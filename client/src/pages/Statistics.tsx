@@ -432,8 +432,8 @@ export default function Statistics() {
                   Domínio por tópico
                 </h2>
                 <p className="mt-1 text-[11px] text-muted-foreground">
-                  Dominado exige 3 recuperações espaçadas + acerto em questão
-                  nova.
+                  Dominado exige 2 recuperações espaçadas + acerto em questão
+                  nova; consolidado, 3.
                 </p>
               </div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
