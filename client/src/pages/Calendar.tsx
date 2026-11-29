@@ -18,6 +18,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { readJson } from "@/lib/safeStorage";
 import {
   ChevronLeft,
   ChevronRight,
@@ -58,7 +59,7 @@ import { formatDateForDb } from "@shared/scheduling";
 const LS_LINKS = "soe_tec_links";
 function getLinks(): Record<number, string> {
   try {
-    return JSON.parse(localStorage.getItem(LS_LINKS) || "{}");
+    return readJson(LS_LINKS, {});
   } catch {
     return {};
   }

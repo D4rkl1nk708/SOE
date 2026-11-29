@@ -1,6 +1,7 @@
 import QRCode from "qrcode";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { toast } from "sonner";
+import { readJson } from "@/lib/safeStorage";
 import { Capacitor } from "@capacitor/core";
 import { localDayISO } from "@shared/localDay";
 import { DataHealthCard } from "@/components/DataHealthCard";
@@ -179,7 +180,7 @@ export default function Sync() {
   const { data: dataHealth } = trpc.study.dataHealth.useQuery();
   const [lastSync, setLastSync] = useState<any>(() => {
     try {
-      return JSON.parse(localStorage.getItem("soe_last_sync_stats") || "null");
+      return readJson("soe_last_sync_stats", null);
     } catch {
       return null;
     }

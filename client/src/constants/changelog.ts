@@ -11,6 +11,22 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.9.16",
+    date: "27/11/2026",
+    title: "Calendário e Sync não quebram mais com dado corrompido",
+    categories: [
+      {
+        title: "🛠 Correções",
+        type: "fix",
+        items: [
+          "Calendário e Sync liam o armazenamento local com JSON.parse direto: um valor corrompido (escrita interrompida, versão antiga, extensão do navegador) derrubava a página inteira em tela branca. Agora o dado inválido é ignorado e a tela abre normal.",
+          "Card de domínio em Estatísticas dizia '3 recuperações espaçadas'; o critério vigente é 2 (3 apenas para o selo consolidado).",
+        ],
+      },
+    ],
+  },
+
+  {
     version: "6.9.15",
     date: "27/11/2026",
     title: "Julgamento atrasado, A/B interno e pendências",
