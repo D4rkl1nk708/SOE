@@ -133,9 +133,13 @@ function initApp() {
         show: false,
         webPreferences: { sandbox: true, contextIsolation: true },
       });
+      // v6.9.17: o caderno traz o CSS de impressão dentro do próprio HTML
+      // (ExamPrintView), inclusive a @page A4 com margem de 12mm. O rodapé com
+      // "Página X de Y" vem do printToPDF nativo: o Chromium não implementa as
+      // caixas de margem do @page, então o contador de páginas não sai por CSS.
       const printCss = `
         <style>
-          @page { size: A4; margin: 14mm; }
+          @page { size: A4; margin: 12mm; }
           * { box-sizing: border-box; }
           body { margin: 0; }
           .exam-print { display: block !important; position: static !important; }
@@ -147,6 +151,10 @@ function initApp() {
       const pdf = await win.webContents.printToPDF({
         printBackground: true,
         pageSize: "A4",
+        preferCSSPageSize: true,
+        displayHeaderFooter: true,
+        headerTemplate: "<div></div>",
+        footerTemplate: `<div style="width:100%;font-family:Arial,Helvetica,sans-serif;font-size:7pt;color:#333;text-align:center;">Página <span class="pageNumber"></span> de <span class="totalPages"></span></div>`,
       });
       const result = await dialog.showSaveDialog({
         title: "Salvar prova em PDF",

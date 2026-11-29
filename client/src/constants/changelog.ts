@@ -11,6 +11,33 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.9.17",
+    date: "29/11/2026",
+    title: "Caderno de prova no padrão de banca",
+    categories: [
+      {
+        title: "📄 Caderno impresso",
+        type: "feature",
+        items: [
+          "O PDF do simulado agora tem folha de rosto de banca: instruções numeradas de 01 a 13 (sete comuns e quatro do modo), ficha técnica com tipo de material, numeração do simulado, órgão, cargo, banca, edital e data, e um código curto do simulado para conferência.",
+          "As questões são agrupadas por área — CONHECIMENTOS GERAIS (Português, Raciocínio Lógico, Inglês, Informática) e CONHECIMENTOS ESPECÍFICOS — com cabeçalho de disciplina e contagem de itens (ex.: DIREITO ADMINISTRATIVO · 8 itens).",
+          "Numeração contínua de 1 a N no caderno inteiro, nunca reiniciando por disciplina, em coluna única com alternativas empilhadas.",
+          "Cabeçalho corrente em toda página (simulado à esquerda, modo à direita), rodapé com o código do simulado e Página X de Y.",
+        ],
+      },
+      {
+        title: "✍️ Folha de respostas",
+        type: "feature",
+        items: [
+          "Última página destacável, com linha DESTAQUE AQUI, bloco de identificação (nome, inscrição, cargo, data e assinatura) e instrução de preenchimento.",
+          "Múltipla escolha: grade em blocos de 25 itens por coluna, com as cinco alternativas em círculos vazados.",
+          "Certo/Errado: três campos por item — C, E e EM BRANCO — com o aviso de que uma resposta errada anula uma resposta certa.",
+        ],
+      },
+    ],
+  },
+
+  {
     version: "6.9.16",
     date: "27/11/2026",
     title: "Calendário e Sync não quebram mais com dado corrompido",

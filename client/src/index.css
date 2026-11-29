@@ -260,6 +260,14 @@ body {
 
 /* ── Print / PDF Styles ──────────────────────────────────────────────────────── */
 @media print {
+  /* v6.9.17: caderno de prova no padrão de banca (A4 retrato, 12 mm). O
+     ExamPrintView injeta a mesma folha de estilo dentro do HTML exportado para
+     o PDF do Electron, que não carrega este arquivo. */
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
   /* Ocultar barra lateral, navegação, botões e elementos interativos */
   aside,
   header,
@@ -302,6 +310,60 @@ body {
   /* Cabeçalho impresso visível apenas na impressão */
   .print-only {
     display: block !important;
+  }
+
+  /* Caderno de prova: só ele aparece, ocupando a folha inteira. */
+  .exam-print {
+    display: block !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+    font-size: 10pt !important;
+  }
+
+  .exam-print .exam-question,
+  .exam-print .exam-rule,
+  .exam-print .exam-alt,
+  .exam-print .exam-sheet-block,
+  .exam-print .exam-key-item {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .exam-print .exam-cover {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .exam-print .exam-key,
+  .exam-print .exam-answer-sheet {
+    page-break-before: always;
+    break-before: page;
+  }
+
+  /* O cabeçalho e o rodapé correntes são thead/tfoot de uma table.exam-flow:
+     sem position: fixed, para não caírem em cima do conteúdo de cada página. */
+  .exam-print table.exam-flow {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .exam-print table.exam-flow > thead > tr > td,
+  .exam-print table.exam-flow > tbody > tr > td,
+  .exam-print table.exam-flow > tfoot > tr > td {
+    padding: 0;
+    vertical-align: top;
+  }
+
+  .exam-print .exam-run-head,
+  .exam-print .exam-run-foot {
+    position: static;
   }
 }
 

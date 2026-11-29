@@ -7,6 +7,7 @@ import { PageShell } from "@/components/layout/PageShell";
 import { useSimuladoGeneration } from "@/contexts/SimuladoGenerationContext";
 import { PaceCard } from "@/components/apple/PaceCard";
 import { bancaPaceSeconds } from "@shared/examPace";
+import { ExamPrintView } from "@/components/exam/ExamPrintView";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -75,206 +76,6 @@ function formatTime(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(
     seconds % 60,
   ).padStart(2, "0")}`;
-}
-
-function ExamPrintView({
-  title,
-  mode,
-  questions,
-  blueprint,
-  includeKey,
-}: {
-  title: string;
-  mode: Mode;
-  questions: Question[];
-  blueprint: BlueprintItem[];
-  includeKey: boolean;
-}) {
-  const total = questions.length;
-  return (
-    <div
-      className="exam-print"
-      style={{
-        color: "#111",
-        background: "#fff",
-        fontFamily: "Arial, Helvetica, sans-serif",
-      }}
-    >
-      <section style={{ pageBreakAfter: "always", padding: "24px" }}>
-        <div style={{ borderTop: "4px solid #1f2937", paddingTop: 18 }}>
-          <p style={{ fontSize: 11, letterSpacing: 2, margin: 0 }}>
-            SOE · SISTEMA DE OTIMIZAÇÃO DE ESTUDOS
-          </p>
-          <h1 style={{ fontSize: 28, margin: "10px 0 4px" }}>
-            CADERNO DE PROVAS
-          </h1>
-          <h2 style={{ fontSize: 22, margin: 0 }}>OBJETIVAS · 2026</h2>
-          <p style={{ fontSize: 12, marginTop: 18 }}>
-            {title} ·{" "}
-            {mode === "cebraspe" ? "Certo/Errado" : "Múltipla escolha"}
-          </p>
-        </div>
-        <div style={{ marginTop: 40, border: "1px solid #999", padding: 20 }}>
-          <p style={{ fontSize: 12, lineHeight: 1.6, margin: 0 }}>
-            <b>LEIA COM ATENÇÃO AS INSTRUÇÕES.</b>
-          </p>
-          <p style={{ fontSize: 11, lineHeight: 1.6 }}>
-            Este caderno contém {total} questões. Confira se todas estão
-            presentes e legíveis. O gabarito não acompanha este caderno. Reserve
-            tempo para preencher a folha de respostas.
-          </p>
-          <p style={{ fontSize: 11, lineHeight: 1.6 }}>
-            {mode === "cebraspe"
-              ? "Para cada item, marque C se julgar CERTO ou E se julgar ERRADO."
-              : "Para cada questão, marque a única alternativa correta (A-E)."}
-          </p>
-        </div>
-        <div style={{ marginTop: 40, fontSize: 11 }}>
-          <p>
-            <b>Blueprint:</b>
-          </p>
-          {blueprint.map((item) => (
-            <p key={item.disciplineId} style={{ margin: "2px 0" }}>
-              {item.disciplineName}: {item.count} questão(ões)
-            </p>
-          ))}
-        </div>
-        <p style={{ marginTop: 60, fontSize: 10, color: "#555" }}>
-          Gerado pelo SOE · use a folha de respostas ao final.
-        </p>
-      </section>
-
-      <section style={{ pageBreakAfter: "always", padding: "24px" }}>
-        <h2 style={{ fontSize: 18, marginTop: 0 }}>INSTRUÇÕES GERAIS</h2>
-        <ul style={{ fontSize: 11, lineHeight: 1.8, paddingLeft: 18 }}>
-          <li>
-            O tempo de prova inclui o preenchimento da folha de respostas.
-          </li>
-          <li>Não é permitido consultar o gabarito durante a realização.</li>
-          <li>
-            Marque apenas uma resposta por questão; rasuras podem invalidá-la.
-          </li>
-          <li>Em caso de dúvida, siga o comando da questão.</li>
-          <li>
-            Ao terminar, preencha a folha de respostas e entregue o caderno.
-          </li>
-        </ul>
-        <div style={{ marginTop: 30, border: "1px solid #aaa", padding: 14 }}>
-          <p style={{ fontSize: 11, margin: 0 }}>
-            <b>Assinatura:</b> ______________________________________________
-          </p>
-          <p style={{ fontSize: 11, margin: "18px 0 0" }}>
-            <b>Data:</b> ____/____/______
-          </p>
-        </div>
-      </section>
-
-      <section style={{ padding: "24px" }}>
-        <div style={{ borderBottom: "2px solid #1f2937", paddingBottom: 8 }}>
-          <b style={{ fontSize: 11 }}>{title}</b>
-          <span style={{ float: "right", fontSize: 10 }}>
-            {mode === "cebraspe" ? "CEBRASPE · C/E" : "MÚLTIPLA ESCOLHA"}
-          </span>
-        </div>
-        <div style={{ columnCount: 2, columnGap: "22px", marginTop: 14 }}>
-          {questions.map((question) => (
-            <article
-              key={question.id}
-              style={{
-                breakInside: "avoid",
-                marginBottom: 14,
-                fontSize: 10.5,
-                lineHeight: 1.45,
-              }}
-            >
-              <p style={{ margin: "0 0 3px", fontSize: 9, color: "#555" }}>
-                {question.disciplineName}
-                {question.topicName ? ` · ${question.topicName}` : ""}
-              </p>
-              <p style={{ margin: "0 0 4px" }}>
-                <b>{question.number}.</b> {question.statement}
-              </p>
-              {question.alternatives.map((alternative) => (
-                <p
-                  key={alternative.letter}
-                  style={{ margin: "1px 0 1px 14px" }}
-                >
-                  <b>{alternative.letter})</b> {alternative.text}
-                </p>
-              ))}
-            </article>
-          ))}
-        </div>
-        {includeKey && (
-          <div
-            style={{
-              marginTop: 24,
-              borderTop: "2px solid #1f2937",
-              paddingTop: 10,
-            }}
-          >
-            <h2 style={{ fontSize: 14 }}>GABARITO E COMENTÁRIOS</h2>
-            {questions.map((question) => (
-              <p
-                key={`key-${question.id}`}
-                style={{ fontSize: 9.5, lineHeight: 1.5 }}
-              >
-                <b>
-                  {question.number}. {question.correctAnswer}
-                </b>{" "}
-                {question.explanation || ""}
-              </p>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section style={{ pageBreakBefore: "always", padding: "24px" }}>
-        <h2 style={{ fontSize: 18, marginTop: 0 }}>FOLHA DE RESPOSTAS</h2>
-        <p style={{ fontSize: 11 }}>
-          {title} · {total} questões · {mode === "cebraspe" ? "C/E" : "A-E"}
-        </p>
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(5, 1fr)",
-            gap: 8,
-            marginTop: 20,
-          }}
-        >
-          {questions.map((question) => (
-            <div
-              key={`sheet-${question.id}`}
-              style={{ border: "1px solid #999", padding: 6, fontSize: 10 }}
-            >
-              <b>{String(question.number).padStart(3, "0")}</b>
-              <div style={{ display: "flex", gap: 6, marginTop: 5 }}>
-                {(mode === "cebraspe"
-                  ? ["C", "E"]
-                  : ["A", "B", "C", "D", "E"]
-                ).map((letter) => (
-                  <span
-                    key={letter}
-                    style={{
-                      border: "1px solid #777",
-                      width: 14,
-                      height: 14,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontSize: 8,
-                    }}
-                  >
-                    {letter}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-    </div>
-  );
 }
 
 export default function SimuladoInteligente() {
@@ -740,12 +541,15 @@ export default function SimuladoInteligente() {
   return (
     <>
       <style>{`
+        /* v6.9.17: as regras do caderno vivem em client/src/index.css (impressão
+           do navegador/WebView do Android) e dentro do próprio ExamPrintView
+           (HTML exportado para o PDF do Electron, que não carrega o index.css). */
         @media screen { .exam-print { display: none; } }
         @media print {
-          @page { size: A4; margin: 14mm; }
+          @page { size: A4 portrait; margin: 12mm; }
           body * { visibility: hidden; }
           .exam-print, .exam-print * { visibility: visible; }
-          .exam-print { display: block !important; position: absolute; left: 0; top: 0; width: 100%; }
+          .exam-print { display: block !important; position: absolute; left: 0; top: 0; width: 100%; padding: 0 !important; margin: 0 !important; }
           .no-print { display: none !important; }
         }
       `}</style>
@@ -764,6 +568,12 @@ export default function SimuladoInteligente() {
               }))
         }
         includeKey={printKey}
+        examId={examId === null ? undefined : String(examId)}
+        banca={
+          questions.find((question) => Boolean(question.banca))?.banca as
+            | string
+            | undefined
+        }
       />
 
       <PageShell
