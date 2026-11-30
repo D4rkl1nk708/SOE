@@ -11,6 +11,23 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.9.19",
+    date: "29/11/2026",
+    title: "Caderno com as duas colunas lado a lado, de verdade",
+    categories: [
+      {
+        title: "📄 Diagramação",
+        type: "fix",
+        items: [
+          "A versão anterior tentou duas colunas com CSS multicoluna e o resultado saiu empilhado em uma coluna só. Agora cada disciplina é dividida em duas colunas explícitas, lado a lado, com divisória entre elas.",
+          "A leitura desce a coluna da esquerda e continua na direita, na mesma ordem da numeração, como no caderno da banca.",
+          "Divisão equilibrada pelo volume de texto de cada questão, para as colunas não ficarem desiguais.",
+        ],
+      },
+    ],
+  },
+
+  {
     version: "6.9.18",
     date: "29/11/2026",
     title: "Caderno do simulado em duas colunas, como o modelo de banca",

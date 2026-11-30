@@ -426,15 +426,20 @@ export const EXAM_PRINT_CSS = `
  * disciplina atravessa as duas colunas e as questões correm embaixo, uma
  * coluna depois da outra. Questão nunca é cortada entre colunas ou páginas.
  */
-.exam-discipline-block {
-  column-count: 2;
+.exam-discipline-block { display: block; }
+
+.exam-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   column-gap: 8mm;
-  column-rule: 0.25pt solid #d4d4d4;
-  column-fill: auto;
+  align-items: start;
 }
 
-.exam-discipline {
-  column-span: all;
+.exam-col { min-width: 0; }
+
+.exam-col-right {
+  border-left: 0.25pt solid #d4d4d4;
+  padding-left: 4mm;
 }
 
 .exam-question {
@@ -615,6 +620,40 @@ export const EXAM_PRINT_CSS = `
 
 type OrderedQuestion = { question: ExamPrintQuestion; ordinal: number };
 
+/**
+ * Divide a lista em duas colunas na ordem de leitura: a primeira metade (por
+ * volume de texto) vai para a coluna da esquerda e a segunda para a direita,
+ * como no caderno da banca — quem lê desce a coluna inteira e continua na outra.
+ */
+function splitInTwoColumns(
+  items: OrderedQuestion[],
+): [OrderedQuestion[], OrderedQuestion[]] {
+  const weight = (item: OrderedQuestion) =>
+    item.question.statement.length +
+    (item.question.alternatives || []).reduce(
+      (sum, alt) => sum + String(alt.text || "").length,
+      0,
+    );
+  const total = items.reduce((sum, item) => sum + weight(item), 0);
+  const half = total / 2;
+  const left: OrderedQuestion[] = [];
+  const right: OrderedQuestion[] = [];
+  let acc = 0;
+  for (const item of items) {
+    if (acc < half || right.length === 0) {
+      left.push(item);
+      acc += weight(item);
+    } else {
+      right.push(item);
+    }
+  }
+  // Nunca deixa a coluna da direita vazia quando há 2+ itens.
+  if (right.length === 0 && left.length > 1) {
+    right.push(left.pop()!);
+  }
+  return [left, right];
+}
+
 function AreaSection({
   area,
   disciplines,
@@ -637,41 +676,57 @@ function AreaSection({
               }`}
             </span>
           </h3>
-          {discipline.items.map(({ question, ordinal }) => (
-            <article
-              className="exam-question"
-              data-qnum={ordinal}
-              key={question.id}
-            >
-              <div className="exam-q-head">
-                <span className="exam-q-num">{ordinal}.</span>
-                <p className="exam-q-statement">{question.statement}</p>
+          {(() => {
+            const [left, right] = splitInTwoColumns(discipline.items);
+            const renderItem = (item: OrderedQuestion) => {
+              const { question, ordinal } = item;
+              return (
+                <article
+                  className="exam-question"
+                  data-qnum={ordinal}
+                  key={question.id}
+                >
+                  <div className="exam-q-head">
+                    <span className="exam-q-num">{ordinal}.</span>
+                    <p className="exam-q-statement">{question.statement}</p>
+                  </div>
+                  {question.topicName ? (
+                    <p className="exam-q-topic">{question.topicName}</p>
+                  ) : null}
+                  <ul className="exam-alts">
+                    {(mode === "cebraspe"
+                      ? [
+                          { letter: "C", text: "Certo." },
+                          { letter: "E", text: "Errado." },
+                        ]
+                      : question.alternatives
+                    ).map((alternative) => (
+                      <li
+                        className="exam-alt"
+                        data-alt={alternative.letter}
+                        key={`${question.id}-${alternative.letter}`}
+                      >
+                        <span className="exam-alt-letter">
+                          ({alternative.letter})
+                        </span>
+                        <span className="exam-alt-text">
+                          {alternative.text}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              );
+            };
+            return (
+              <div className="exam-columns">
+                <div className="exam-col">{left.map(renderItem)}</div>
+                <div className="exam-col exam-col-right">
+                  {right.map(renderItem)}
+                </div>
               </div>
-              {question.topicName ? (
-                <p className="exam-q-topic">{question.topicName}</p>
-              ) : null}
-              <ul className="exam-alts">
-                {(mode === "cebraspe"
-                  ? [
-                      { letter: "C", text: "Certo." },
-                      { letter: "E", text: "Errado." },
-                    ]
-                  : question.alternatives
-                ).map((alternative) => (
-                  <li
-                    className="exam-alt"
-                    data-alt={alternative.letter}
-                    key={`${question.id}-${alternative.letter}`}
-                  >
-                    <span className="exam-alt-letter">
-                      ({alternative.letter})
-                    </span>
-                    <span className="exam-alt-text">{alternative.text}</span>
-                  </li>
-                ))}
-              </ul>
-            </article>
-          ))}
+            );
+          })()}
         </div>
       ))}
     </section>
