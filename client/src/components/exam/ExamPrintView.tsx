@@ -421,10 +421,26 @@ export const EXAM_PRINT_CSS = `
   text-transform: none;
 }
 
+/*
+ * Duas colunas como no caderno de banca (Gran/Cesgranrio): o cabeçalho da
+ * disciplina atravessa as duas colunas e as questões correm embaixo, uma
+ * coluna depois da outra. Questão nunca é cortada entre colunas ou páginas.
+ */
+.exam-discipline-block {
+  column-count: 2;
+  column-gap: 8mm;
+  column-rule: 0.25pt solid #d4d4d4;
+  column-fill: auto;
+}
+
+.exam-discipline {
+  column-span: all;
+}
+
 .exam-question {
-  margin: 0 0 4mm;
-  font-size: 9.5pt;
-  line-height: 1.35;
+  margin: 0 0 3.4mm;
+  font-size: 9pt;
+  line-height: 1.32;
   break-inside: avoid;
   page-break-inside: avoid;
 }
@@ -441,9 +457,9 @@ export const EXAM_PRINT_CSS = `
   color: #555;
 }
 
-.exam-q-statement { flex: 1 1 auto; margin: 0; text-align: justify; }
+.exam-q-statement { flex: 1 1 auto; margin: 0; text-align: left; hyphens: auto; }
 
-.exam-alts { margin: 0; padding: 0 0 0 9mm; list-style: none; }
+.exam-alts { margin: 0; padding: 0 0 0 7mm; list-style: none; }
 
 .exam-alt {
   display: flex;

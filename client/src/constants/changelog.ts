@@ -11,6 +11,23 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.9.18",
+    date: "29/11/2026",
+    title: "Caderno do simulado em duas colunas, como o modelo de banca",
+    categories: [
+      {
+        title: "📄 Diagramação do simulado",
+        type: "improvement",
+        items: [
+          "As questões passaram a correr em duas colunas, com o cabeçalho da disciplina atravessando as duas — igual ao caderno da banca.",
+          "Questão nunca é cortada entre colunas ou páginas; a numeração continua de 1 a N ao trocar de disciplina.",
+          "Fonte e espaçamento ajustados para caber mais itens por página sem perder legibilidade.",
+        ],
+      },
+    ],
+  },
+
+  {
     version: "6.9.17",
     date: "29/11/2026",
     title: "Caderno de prova no padrão de banca",

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import * as storage from "../server/jsonStorage";
+import { localDayISO } from "../shared/localDay";
 
 const DIR = path.join(process.cwd(), "test-data-history");
 
@@ -80,7 +81,8 @@ describe("histórico diário do tópico", () => {
   it("a entrada de hoje mostra o resultado ATUAL, não o anterior", async () => {
     await storage.setTopicPerformance(1, 1, { correctCount: 8, errorCount: 6 });
     const topic = storage.readDatabase().topics.find((t) => t.id === 1)!;
-    const today = new Date().toISOString().slice(0, 10);
+    // dia LOCAL: em UTC, depois das 21h em Brasília, "hoje" vira amanhã.
+    const today = localDayISO();
     const entry = (topic.performance?.history ?? []).find(
       (h) => h.date === today,
     )!;
@@ -93,7 +95,8 @@ describe("histórico diário do tópico", () => {
     await storage.setTopicPerformance(1, 1, { correctCount: 8, errorCount: 6 });
     await storage.setTopicPerformance(1, 1, { correctCount: 9, errorCount: 6 });
     const topic = storage.readDatabase().topics.find((t) => t.id === 1)!;
-    const today = new Date().toISOString().slice(0, 10);
+    // dia LOCAL: em UTC, depois das 21h em Brasília, "hoje" vira amanhã.
+    const today = localDayISO();
     const entries = (topic.performance?.history ?? []).filter(
       (h) => h.date === today,
     );

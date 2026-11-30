@@ -3,6 +3,7 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import * as storage from "../server/jsonStorage";
+import { localDayISO } from "../shared/localDay";
 import { summarizePace } from "../shared/examPace";
 
 const TEST_DATA_DIR = path.join(process.cwd(), "test-data-697");
@@ -333,7 +334,8 @@ describe("deck Lei seca (item 3)", () => {
     storage.resetCache();
 
     await storage.buildLeiSecaDeck(1);
-    const today = new Date().toISOString().split("T")[0];
+    // dia LOCAL: em UTC, depois das 21h em Brasília, "hoje" vira amanhã.
+    const today = localDayISO();
     await storage.updateUserSettings(1, { leiSecaDailyCap: 1 });
 
     const batch = await storage.getLeiSecaToday(1);
