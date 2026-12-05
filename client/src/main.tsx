@@ -8,7 +8,11 @@ import { Capacitor } from "@capacitor/core";
 import App from "./App";
 import { getLoginUrl, isLocalMode } from "./const";
 import { createLocalLink } from "./lib/localLink";
+import { installChunkRecovery } from "./lib/chunkRecovery";
 import "./index.css";
+
+// Chunk lazy que não baixou (offline ou bundle antigo em cache): recarrega uma vez.
+installChunkRecovery();
 
 // App local/offline: refetch agressivo só custa CPU e I/O de disco.
 // Antes: retry 3 + staleTime 0 em 145 queries.

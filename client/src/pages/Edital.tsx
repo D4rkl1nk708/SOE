@@ -52,7 +52,6 @@ import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/layout/PageShell";
 import { formatDateForDb } from "@shared/scheduling";
 import { EditalCoveragePanel } from "@/components/EditalCoveragePanel";
-import * as XLSX from "xlsx";
 import { cn } from "@/lib/utils";
 
 type CycleType = "numbered" | "weekdays";
@@ -138,7 +137,7 @@ function hitColor(acerto?: number): string {
   return "var(--accent-red)";
 }
 
-function parseXlsxRows(wb: any): EditalTopico[] {
+function parseXlsxRows(wb: any, XLSX: any): EditalTopico[] {
   const rows: EditalTopico[] = [];
   const sheetNames = wb.SheetNames.filter((n: string) => n !== "CONTROLE");
 
@@ -606,8 +605,10 @@ function EditalTab({
     setImporting(true);
     try {
       const buf = await file.arrayBuffer();
+      // chunk do xlsx só carrega quando o aluno importa planilha
+      const XLSX = await import("xlsx");
       const wb = XLSX.read(buf, { type: "array" });
-      const newRows = parseXlsxRows(wb);
+      const newRows = parseXlsxRows(wb, XLSX);
       setRows(newRows);
       saveAll(newRows);
       toast.success(`Itens importados com sucesso!`);

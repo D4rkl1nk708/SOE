@@ -3,6 +3,7 @@ import { safeJoin } from "./_core/safePath";
 import { z } from "zod";
 import { callAiProvider } from "./aiProviders";
 import { extractJSON } from "./mentorRouter";
+import { extractPdfText } from "./pdfText";
 import * as storage from "./jsonStorage";
 import path from "path";
 import fs from "fs";
@@ -40,13 +41,10 @@ export const labRouter = router({
         `[Lab] Processando PDF: ${input.fileName} (${(input.base64.length / 1024).toFixed(1)} KB)`,
       );
       try {
-        const { createRequire } = await import("module");
-        const require = createRequire(import.meta.url);
-        const pdfParse = require("pdf-parse/lib/pdf-parse.js");
-
         const buffer = Buffer.from(input.base64, "base64");
-        const data = await pdfParse(buffer);
-        const fullText = data.text;
+        // Import normal: `createRequire` em runtime não resolve no app empacotado,
+        // que não leva node_modules.
+        const { text: fullText } = await extractPdfText(buffer);
 
         if (!fullText || fullText.trim().length < 50) {
           throw new Error("O PDF parece não conter texto extraível.");

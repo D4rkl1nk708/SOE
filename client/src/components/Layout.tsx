@@ -1,4 +1,11 @@
-import { type CSSProperties, ReactNode, useEffect, useState } from "react";
+import {
+  type CSSProperties,
+  ReactNode,
+  Suspense,
+  useEffect,
+  lazy,
+  useState,
+} from "react";
 import { useSpacingGuard } from "@/lib/useSpacingGuard";
 import { Link, useLocation } from "wouter";
 import {
@@ -37,7 +44,10 @@ import {
 import { useTheme } from "@/contexts/ThemeContext";
 import { GlobalSearch, SearchButton } from "./GlobalSearch";
 import { FontSizeControl, useFontScale } from "./FontSizeControl";
-import { ChangelogModal } from "./ChangelogModal";
+// changelog (51 KB de dados) só entra no bundle quando o modal abre
+const ChangelogModal = lazy(() =>
+  import("./ChangelogModal").then((m) => ({ default: m.ChangelogModal })),
+);
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { trpc } from "@/lib/trpc";
 
@@ -606,7 +616,9 @@ function Sidebar({
         )}
       </div>
 
-      <ChangelogModal />
+      <Suspense fallback={null}>
+        <ChangelogModal />
+      </Suspense>
     </aside>
   );
 }

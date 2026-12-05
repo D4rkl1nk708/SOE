@@ -1,6 +1,5 @@
-// @ts-ignore
-import pdf from "pdf-parse/lib/pdf-parse.js";
 import { normalizeString } from "../shared/utils";
+import { extractPdfText } from "./pdfText";
 import { extractJSON } from "./mentorRouter";
 
 export interface EditalInspection {
@@ -31,8 +30,8 @@ export async function loadEditalText(input: {
 }): Promise<{ text: string; pages: number }> {
   if (input.pdfBase64) {
     const buffer = Buffer.from(input.pdfBase64, "base64");
-    const data = await pdf(buffer);
-    return { text: data.text || "", pages: Number(data.numpages) || 0 };
+    const { text, numPages } = await extractPdfText(buffer);
+    return { text, pages: numPages };
   }
   return { text: input.text || "", pages: 0 };
 }

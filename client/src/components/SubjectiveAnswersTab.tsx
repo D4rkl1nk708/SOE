@@ -36,11 +36,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
-import {
-  localGetSubjectiveAnswers,
-  localDeleteSubjectiveAnswer,
-  type SubjectiveAnswer,
-} from "@/lib/localDb";
+import type { SubjectiveAnswer } from "@/lib/localDb";
 import {
   Dialog,
   DialogContent,
@@ -218,6 +214,7 @@ function AnswerCard({
       setTimeout(() => setConfirmDelete(false), 3000);
       return;
     }
+    const { localDeleteSubjectiveAnswer } = await import("@/lib/localDb");
     await localDeleteSubjectiveAnswer(answer.id);
     onDelete(answer.id);
     toast.success("Resposta removida.");
@@ -1413,10 +1410,12 @@ export default function SubjectiveAnswersTab() {
   const [manualQuestion, setManualQuestion] = useState("");
 
   const loadAnswers = () => {
-    localGetSubjectiveAnswers().then((data) => {
-      setAnswers(data);
-      setLoading(false);
-    });
+    import("@/lib/localDb")
+      .then((db) => db.localGetSubjectiveAnswers())
+      .then((data) => {
+        setAnswers(data);
+        setLoading(false);
+      });
   };
 
   const loadDrafts = () => {

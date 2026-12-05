@@ -8,6 +8,11 @@ describe("changelog acompanha a versão", () => {
     expect(CHANGELOG_DATA[0].version).toBe(pkg.version);
   });
 
+  it("não repete a mesma versão em entradas diferentes", () => {
+    const versions = CHANGELOG_DATA.map((entry) => entry.version);
+    expect(new Set(versions).size).toBe(versions.length);
+  });
+
   it("a entrada mais recente tem conteúdo", () => {
     const latest = CHANGELOG_DATA[0];
     expect(latest.title.length).toBeGreaterThan(10);

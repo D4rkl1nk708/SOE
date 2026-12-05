@@ -59,6 +59,11 @@ export function writeDatabase(db: Database): void {
   engine.writeDatabase(db);
 }
 
+/** Versão do cache do motor ativo: muda a cada escrita. */
+export function databaseVersion(): number {
+  return engine.databaseVersion();
+}
+
 export function runInTransaction<T>(
   fn: (db: Database) => T | Promise<T>,
 ): Promise<T> {

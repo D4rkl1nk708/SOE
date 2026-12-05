@@ -1,0 +1,314 @@
+{
+  "generatedWith": "0.18.5",
+  "fixture": "tests/fixtures/xlsx-parity.xlsx",
+  "snapshot": {
+    "sheetNames": ["Edital", "CONTROLE"],
+    "ref": "A1:H6",
+    "range": {
+      "s": {
+        "c": 0,
+        "r": 0
+      },
+      "e": {
+        "c": 7,
+        "r": 5
+      }
+    },
+    "cells": {
+      "A1": {
+        "t": "s",
+        "v": "Hierarquia",
+        "w": "Hierarquia"
+      },
+      "B1": {
+        "t": "s",
+        "v": "Índice",
+        "w": "Índice"
+      },
+      "C1": {
+        "t": "s",
+        "v": "Disciplina",
+        "w": "Disciplina"
+      },
+      "D1": {
+        "t": "s",
+        "v": "Tópico",
+        "w": "Tópico"
+      },
+      "E1": {
+        "t": "s",
+        "v": "Quantidade de acertos",
+        "w": "Quantidade de acertos"
+      },
+      "F1": {
+        "t": "s",
+        "v": "Brancos",
+        "w": "Brancos"
+      },
+      "G1": {
+        "t": "s",
+        "v": "Quantidade de erros",
+        "w": "Quantidade de erros"
+      },
+      "H1": {
+        "t": "s",
+        "v": "Aproveitamento",
+        "w": "Aproveitamento"
+      },
+      "A2": {
+        "t": "s",
+        "v": "",
+        "w": ""
+      },
+      "B2": {
+        "t": "s",
+        "v": "1",
+        "w": "1"
+      },
+      "C2": {
+        "t": "s",
+        "v": "Português",
+        "w": "Português"
+      },
+      "D2": {
+        "t": "s",
+        "v": "Interpretação de texto",
+        "w": "Interpretação de texto"
+      },
+      "E2": {
+        "t": "n",
+        "v": 18,
+        "w": "18"
+      },
+      "F2": {
+        "t": "n",
+        "v": 1,
+        "w": "1"
+      },
+      "G2": {
+        "t": "n",
+        "v": 2,
+        "w": "2"
+      },
+      "H2": {
+        "t": "s",
+        "v": "85,7%",
+        "w": "85,7%"
+      },
+      "A3": {
+        "t": "s",
+        "v": "1.1",
+        "w": "1.1"
+      },
+      "B3": {
+        "t": "s",
+        "v": "1.1",
+        "w": "1.1"
+      },
+      "C3": {
+        "t": "s",
+        "v": "",
+        "w": ""
+      },
+      "D3": {
+        "t": "s",
+        "v": "Ortografia oficial",
+        "w": "Ortografia oficial"
+      },
+      "E3": {
+        "t": "n",
+        "v": 9,
+        "w": "9"
+      },
+      "F3": {
+        "t": "n",
+        "v": 0,
+        "w": "0"
+      },
+      "G3": {
+        "t": "n",
+        "v": 3,
+        "w": "3"
+      },
+      "H3": {
+        "t": "s",
+        "v": "75,0%",
+        "w": "75,0%"
+      },
+      "A4": {
+        "t": "s",
+        "v": "",
+        "w": ""
+      },
+      "B4": {
+        "t": "s",
+        "v": "2",
+        "w": "2"
+      },
+      "C4": {
+        "t": "s",
+        "v": "Direito Administrativo",
+        "w": "Direito Administrativo"
+      },
+      "D4": {
+        "t": "s",
+        "v": "Atos administrativos",
+        "w": "Atos administrativos"
+      },
+      "E4": {
+        "t": "n",
+        "v": 12,
+        "w": "12"
+      },
+      "F4": {
+        "t": "n",
+        "v": 0,
+        "w": "0"
+      },
+      "G4": {
+        "t": "n",
+        "v": 4,
+        "w": "4"
+      },
+      "H4": {
+        "t": "s",
+        "v": "75,0%",
+        "w": "75,0%"
+      },
+      "A5": {
+        "t": "s",
+        "v": "",
+        "w": ""
+      },
+      "B5": {
+        "t": "s",
+        "v": "3",
+        "w": "3"
+      },
+      "C5": {
+        "t": "s",
+        "v": "Raciocínio Lógico",
+        "w": "Raciocínio Lógico"
+      },
+      "D5": {
+        "t": "s",
+        "v": "Proposições",
+        "w": "Proposições"
+      },
+      "E5": {
+        "t": "n",
+        "v": 10,
+        "w": "10"
+      },
+      "F5": {
+        "t": "n",
+        "v": 2,
+        "w": "2"
+      },
+      "G5": {
+        "t": "n",
+        "v": 5,
+        "w": "5"
+      },
+      "H5": {
+        "t": "s",
+        "v": "66,7%",
+        "w": "66,7%"
+      },
+      "A6": {
+        "t": "s",
+        "v": "",
+        "w": ""
+      },
+      "B6": {
+        "t": "s",
+        "v": "4",
+        "w": "4"
+      },
+      "C6": {
+        "t": "s",
+        "v": "Tópico com acento: ção/ã",
+        "w": "Tópico com acento: ção/ã"
+      },
+      "D6": {
+        "t": "s",
+        "v": "Língua e sinal",
+        "w": "Língua e sinal"
+      },
+      "E6": {
+        "t": "n",
+        "v": 7,
+        "w": "7"
+      },
+      "F6": {
+        "t": "n",
+        "v": 0,
+        "w": "0"
+      },
+      "G6": {
+        "t": "n",
+        "v": 1,
+        "w": "1"
+      },
+      "H6": {
+        "t": "s",
+        "v": "87,5%",
+        "w": "87,5%"
+      }
+    },
+    "headerRows": [
+      [
+        "Hierarquia",
+        "Índice",
+        "Disciplina",
+        "Tópico",
+        "Quantidade de acertos",
+        "Brancos",
+        "Quantidade de erros",
+        "Aproveitamento"
+      ],
+      ["", "1", "Português", "Interpretação de texto", 18, 1, 2, "85,7%"],
+      ["1.1", "1.1", "", "Ortografia oficial", 9, 0, 3, "75,0%"],
+      [
+        "",
+        "2",
+        "Direito Administrativo",
+        "Atos administrativos",
+        12,
+        0,
+        4,
+        "75,0%"
+      ],
+      ["", "3", "Raciocínio Lógico", "Proposições", 10, 2, 5, "66,7%"],
+      ["", "4", "Tópico com acento: ção/ã", "Língua e sinal", 7, 0, 1, "87,5%"]
+    ],
+    "controlSheet": [
+      ["Legenda", "Valor"],
+      ["Acertos", 56],
+      ["Erros", 15]
+    ],
+    "encoded": ["A1", "Z4", "B10"],
+    "decoded": [
+      {
+        "s": {
+          "c": 0,
+          "r": 0
+        },
+        "e": {
+          "c": 7,
+          "r": 5
+        }
+      },
+      {
+        "s": {
+          "c": 26,
+          "r": 0
+        },
+        "e": {
+          "c": 51,
+          "r": 8
+        }
+      }
+    ]
+  }
+}

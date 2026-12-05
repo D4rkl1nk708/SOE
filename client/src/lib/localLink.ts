@@ -8,181 +8,122 @@ import { TRPCClientError } from "@trpc/client";
 import superjson from "superjson";
 import type { TRPCLink } from "@trpc/client";
 import type { AppRouter } from "../../../server/routers";
-import {
-  localAuthMe,
-  localUpdateSettings,
-  localExamList,
-  localExamUpsert,
-  localExamRemove,
-  localDisciplineList,
-  localDisciplineCreate,
-  localDisciplineUpdate,
-  localDisciplineDelete,
-  localDisciplineReorder,
-  localTopicList,
-  localTopicCreate,
-  localTopicDelete,
-  localTopicUpdate,
-  localTopicSetPerformance,
-  localTopicAddStudyTime,
-  localTopicReorder,
-  localTopicResetAllStats,
-  localRevisionList,
-  localRevisionMarkCompleted,
-  localRevisionTopicBacklog,
-  localRevisionCompleteTopicBacklog,
-  localRevisionMarkIgnored,
-  localImportExportBackup,
-  localImportImportBackup,
-  localCalendarGetData,
-  localCalendarGetActivities,
-  localCalendarSaveLink,
-  localDashboardGetStats,
-  localMockExamList,
-  localMockExamCreate,
-  localNoteList,
-  localNoteUpsert,
-  localNoteDelete,
-  localMockExamUpdate,
-  localMockExamDelete,
-  localDashboardGetWeeklyStats,
-  localSaveQuestionError,
-  localGetQuestionErrors,
-  localDeleteQuestionError,
-  localFlashcardList,
-  localFlashcardCreate,
-  localFlashcardUpdate,
-  localFlashcardDelete,
-  localFlashcardReview,
-  localGetTecRegressions,
-  localMentorChat,
-  localGenerateAdaptiveQuestion,
-  localTestAiKey,
-  localReviewSimulado,
-  localStudyWeeklyReview,
-  localRecordQuestionAttempt,
-  localRecordTecAnswer,
-  localImportCaderno,
-  localStudyOverview,
-  localStudyRecordSession,
-  localStudyMasterySnapshot,
-  localStudyErrorPatterns,
-  localStudyCalibration,
-  localBuildLeiSeca,
-  localLeiSecaToday,
-  localDisciplineConsolidationPreview,
-  localConsolidateDisciplines,
-  localEssayList,
-  localEssaySave,
-  localEssayUpdate,
-  localEssayDelete,
-  localSaveSubjectiveAnswer,
-  localGetSubjectiveAnswers,
-  localDeleteSubjectiveAnswer,
-  localGetWeakProfile,
-  localGetDailyBriefing,
-  localDiagnoseError,
-  localProcessText,
-  localGenerateFlashcardsFromText,
-  localGetConceptConfusions,
-  localSaveConceptConfusion,
-  localStudyAttemptTrends,
-  localGenerateFlashcardsFromErrors,
-  localEditalOverview,
-  localEditalSetActiveExam,
-  localEditalCoverage,
-  localEditalSuggestLinks,
-  localEditalLinkRow,
-  localTecLiveActivity,
-  localTecAddManualAnswer,
-  localTecUndoLastAnswer,
-  localTecPendingClassifications,
-  localTecResolvePending,
-  localLearningList,
-  localLearningGet,
-  localLearningRemove,
-  localLearningImportPdf,
-  localLearningAnalogies,
-  localLearningSaveAnalogy,
-  localLearningMicroWorlds,
-  localLearningSaveMicroWorld,
-  localLearningLessons,
-  localLearningSaveLesson,
-  localLearningDeleteLesson,
-  localLessonStudiedToday,
-  localMarkLessonStudied,
-  localStartGeneration,
-  localGenerationStatus,
-  localCancelGeneration,
-  localApplySpacingGuard,
-  localStartPretest,
-  localSavePrediction,
-  localStudyExperimentReport,
-  localTutorTurn,
-  localStudyRetentionMetrics,
-  localSaveSectionRecall,
-  localGetSectionRecalls,
-  localSetQuestionErrorCause,
-  localGetErrorCauses,
-} from "./localDb";
+// localDb carrega sob demanda: mantém ~150 KB de código + dexie (95 KB) fora do
+// caminho de entrada. As telas que usam IndexedDB baixam esse chunk ao abrir.
+type LocalDbModule = typeof import("./localDb");
+let localDbPromise: Promise<LocalDbModule> | null = null;
+function loadDb(): Promise<LocalDbModule> {
+  // `??=` sozinho memorizaria também a falha: se o primeiro carregamento
+  // rejeitar (offline, cache velho no APK), tudo falharia até recarregar.
+  localDbPromise ??= import("./localDb").catch((error: unknown) => {
+    localDbPromise = null;
+    throw error;
+  });
+  return localDbPromise;
+}
 
 const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
-  "auth.me": () => localAuthMe(),
+  "auth.me": () => loadDb().then((db) => db.localAuthMe()),
   "auth.updateSettings": (i) =>
-    localUpdateSettings(i as Record<string, unknown>),
+    loadDb().then((db) => db.localUpdateSettings(i as Record<string, unknown>)),
   "auth.logout": () => Promise.resolve({ success: true }),
-  "exam.list": () => localExamList(),
+  "exam.list": () => loadDb().then((db) => db.localExamList()),
   "exam.upsert": (i) =>
-    localExamUpsert(i as { id?: string; name: string; date: string }),
-  "exam.remove": (i) => localExamRemove(i as { id: string }),
-  "discipline.list": () => localDisciplineList(),
+    loadDb().then((db) =>
+      db.localExamUpsert(i as { id?: string; name: string; date: string }),
+    ),
+  "exam.remove": (i) =>
+    loadDb().then((db) => db.localExamRemove(i as { id: string })),
+  "discipline.list": () => loadDb().then((db) => db.localDisciplineList()),
   "discipline.create": (i) =>
-    localDisciplineCreate(i as { name: string; color: string; weight: number }),
+    loadDb().then((db) =>
+      db.localDisciplineCreate(
+        i as { name: string; color: string; weight: number },
+      ),
+    ),
   "discipline.update": (i) =>
-    localDisciplineUpdate(
-      i as { id: number; name?: string; color?: string; weight?: number },
+    loadDb().then((db) =>
+      db.localDisciplineUpdate(
+        i as { id: number; name?: string; color?: string; weight?: number },
+      ),
     ),
-  "discipline.delete": (i) => localDisciplineDelete(i as { id: number }),
+  "discipline.delete": (i) =>
+    loadDb().then((db) => db.localDisciplineDelete(i as { id: number })),
   "discipline.reorder": (i) =>
-    localDisciplineReorder(i as { orderedIds: number[] }),
+    loadDb().then((db) =>
+      db.localDisciplineReorder(i as { orderedIds: number[] }),
+    ),
   "topic.list": (i) =>
-    localTopicList(i as { disciplineId?: number; search?: string }),
+    loadDb().then((db) =>
+      db.localTopicList(i as { disciplineId?: number; search?: string }),
+    ),
   "topic.create": (i) =>
-    localTopicCreate(
-      i as {
-        name: string;
-        disciplineId: number;
-        studyDate?: string;
-        notes?: string;
-      },
+    loadDb().then((db) =>
+      db.localTopicCreate(
+        i as {
+          name: string;
+          disciplineId: number;
+          studyDate?: string;
+          notes?: string;
+        },
+      ),
     ),
-  "topic.delete": (i) => localTopicDelete(i as { id: number }),
+  "topic.delete": (i) =>
+    loadDb().then((db) => db.localTopicDelete(i as { id: number })),
   "topic.update": (i) =>
-    localTopicUpdate(
-      i as { id: number; name?: string; disciplineId?: number; notes?: string },
+    loadDb().then((db) =>
+      db.localTopicUpdate(
+        i as {
+          id: number;
+          name?: string;
+          disciplineId?: number;
+          notes?: string;
+        },
+      ),
     ),
-  "topic.setPerformance": (i) => localTopicSetPerformance(i as any),
-  "topic.addStudyTime": (i) => localTopicAddStudyTime(i as any),
+  "topic.setPerformance": (i) =>
+    loadDb().then((db) => db.localTopicSetPerformance(i as any)),
+  "topic.addStudyTime": (i) =>
+    loadDb().then((db) => db.localTopicAddStudyTime(i as any)),
   "topic.reorder": (i) =>
-    localTopicReorder(i as { disciplineId: number; orderedIds: number[] }),
-  "topic.resetAllStats": () => localTopicResetAllStats(),
+    loadDb().then((db) =>
+      db.localTopicReorder(i as { disciplineId: number; orderedIds: number[] }),
+    ),
+  "topic.resetAllStats": () =>
+    loadDb().then((db) => db.localTopicResetAllStats()),
   "revision.list": (i) =>
-    localRevisionList(i as { completed?: boolean; ignored?: boolean }),
+    loadDb().then((db) =>
+      db.localRevisionList(i as { completed?: boolean; ignored?: boolean }),
+    ),
   "revision.markCompleted": (i) =>
-    localRevisionMarkCompleted(i as { id: number; completed: boolean }),
+    loadDb().then((db) =>
+      db.localRevisionMarkCompleted(i as { id: number; completed: boolean }),
+    ),
   // v6.9.11: espaçamento e pré-teste também no aparelho.
   "revision.applySpacingGuard": (i) =>
-    localApplySpacingGuard(
-      i as { today?: string; minGapDays?: number } | undefined,
+    loadDb().then((db) =>
+      db.localApplySpacingGuard(
+        i as { today?: string; minGapDays?: number } | undefined,
+      ),
     ),
   "revision.markIgnored": (i) =>
-    localRevisionMarkIgnored(i as { id: number; ignored: boolean }),
+    loadDb().then((db) =>
+      db.localRevisionMarkIgnored(i as { id: number; ignored: boolean }),
+    ),
   "revision.topicBacklog": (i) =>
-    localRevisionTopicBacklog(i as { topicId: number }),
+    loadDb().then((db) =>
+      db.localRevisionTopicBacklog(i as { topicId: number }),
+    ),
   "revision.completeTopicBacklog": (i) =>
-    localRevisionCompleteTopicBacklog(i as { topicId: number; today?: string }),
-  "import.exportBackup": () => localImportExportBackup(),
-  "import.importBackup": (i) => localImportImportBackup(i as { json: string }),
+    loadDb().then((db) =>
+      db.localRevisionCompleteTopicBacklog(
+        i as { topicId: number; today?: string },
+      ),
+    ),
+  "import.exportBackup": () =>
+    loadDb().then((db) => db.localImportExportBackup()),
+  "import.importBackup": (i) =>
+    loadDb().then((db) => db.localImportImportBackup(i as { json: string })),
   "import.tecConcursos": () =>
     Promise.reject(
       new Error(
@@ -202,154 +143,238 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     Promise.reject(new Error("Disponível apenas na versão web.")),
   "import.getPushToken": () => Promise.resolve({ token: null }),
   "calendar.getData": (i) =>
-    localCalendarGetData(i as { startDate: string; endDate: string }),
-  "calendar.getActivities": (i) => localCalendarGetActivities(i as any),
-  "calendar.saveLink": (i) => localCalendarSaveLink(i as any),
-  "calendar.markCompleted": (i) => {
-    const input = i as { revisionId: number; completed: boolean };
-    return localRevisionMarkCompleted({
-      id: input.revisionId,
-      completed: input.completed,
-    });
-  },
-  "dashboard.getStats": () => localDashboardGetStats(),
-  "dashboard.getWeeklyStats": () => localDashboardGetWeeklyStats(),
-  "mockExam.list": () => localMockExamList(),
+    loadDb().then((db) =>
+      db.localCalendarGetData(i as { startDate: string; endDate: string }),
+    ),
+  "calendar.getActivities": (i) =>
+    loadDb().then((db) => db.localCalendarGetActivities(i as any)),
+  "calendar.saveLink": (i) =>
+    loadDb().then((db) => db.localCalendarSaveLink(i as any)),
+  "calendar.markCompleted": (i) =>
+    loadDb().then((db) => {
+      const input = i as { revisionId: number; completed: boolean };
+      return db.localRevisionMarkCompleted({
+        id: input.revisionId,
+        completed: input.completed,
+      });
+    }),
+  "dashboard.getStats": () =>
+    loadDb().then((db) => db.localDashboardGetStats()),
+  "dashboard.getWeeklyStats": () =>
+    loadDb().then((db) => db.localDashboardGetWeeklyStats()),
+  "mockExam.list": () => loadDb().then((db) => db.localMockExamList()),
   "mockExam.create": (i) =>
-    localMockExamCreate(
-      i as {
-        name: string;
-        date: string;
-        correct: number;
-        wrong: number;
-        blank: number;
-        totalQuestions: number;
-      },
+    loadDb().then((db) =>
+      db.localMockExamCreate(
+        i as {
+          name: string;
+          date: string;
+          correct: number;
+          wrong: number;
+          blank: number;
+          totalQuestions: number;
+        },
+      ),
     ),
-  "note.list": () => localNoteList(),
+  "note.list": () => loadDb().then((db) => db.localNoteList()),
   "note.upsert": (i) =>
-    localNoteUpsert(
-      i as {
-        id?: number;
-        userId: number;
-        disciplineId: number;
-        topicId?: number;
-        title: string;
-        content: string;
-      },
+    loadDb().then((db) =>
+      db.localNoteUpsert(
+        i as {
+          id?: number;
+          userId: number;
+          disciplineId: number;
+          topicId?: number;
+          title: string;
+          content: string;
+        },
+      ),
     ),
-  "note.delete": (i) => localNoteDelete(i as { id: number }),
+  "note.delete": (i) =>
+    loadDb().then((db) => db.localNoteDelete(i as { id: number })),
   "mockExam.update": (i) =>
-    localMockExamUpdate(
-      i as {
-        id: number;
-        name?: string;
-        date?: string;
-        correct?: number;
-        wrong?: number;
-        blank?: number;
-        totalQuestions?: number;
-      },
+    loadDb().then((db) =>
+      db.localMockExamUpdate(
+        i as {
+          id: number;
+          name?: string;
+          date?: string;
+          correct?: number;
+          wrong?: number;
+          blank?: number;
+          totalQuestions?: number;
+        },
+      ),
     ),
-  "mockExam.delete": (i) => localMockExamDelete(i as { id: number }),
+  "mockExam.delete": (i) =>
+    loadDb().then((db) => db.localMockExamDelete(i as { id: number })),
   "questionError.save": (i) =>
-    localSaveQuestionError(i as Parameters<typeof localSaveQuestionError>[0]),
-  "questionError.list": (i) =>
-    localGetQuestionErrors(
-      i as
-        | { topicId?: number; disciplineId?: number; limit?: number }
-        | undefined,
+    loadDb().then((db) =>
+      db.localSaveQuestionError(
+        i as Parameters<typeof db.localSaveQuestionError>[0],
+      ),
     ),
-  "questionError.delete": (i) => localDeleteQuestionError(i as { id: number }),
-  "questionError.setCause": (i) => localSetQuestionErrorCause(i as any),
-  "questionError.causes": () => localGetErrorCauses(),
+  "questionError.list": (i) =>
+    loadDb().then((db) =>
+      db.localGetQuestionErrors(
+        i as
+          | { topicId?: number; disciplineId?: number; limit?: number }
+          | undefined,
+      ),
+    ),
+  "questionError.delete": (i) =>
+    loadDb().then((db) => db.localDeleteQuestionError(i as { id: number })),
+  "questionError.setCause": (i) =>
+    loadDb().then((db) => db.localSetQuestionErrorCause(i as any)),
+  "questionError.causes": () => loadDb().then((db) => db.localGetErrorCauses()),
   // Mentor / Flashcards (v10 Standalone)
-  "mentor.chat": (i) => localMentorChat(i as any),
+  "mentor.chat": (i) => loadDb().then((db) => db.localMentorChat(i as any)),
   "mentor.generateAdaptiveQuestion": (i) =>
-    localGenerateAdaptiveQuestion(i as any),
+    loadDb().then((db) => db.localGenerateAdaptiveQuestion(i as any)),
   // v6.9.15 (C1): ajuda do tutor tambem no APK (mesma politica, sem IA).
-  "mentor.tutorTurn": (i) => localTutorTurn(i as any),
-  "mentor.testKey": (i) => localTestAiKey(i as any),
-  "mentor.reviewSimulado": (i) => localReviewSimulado(i as any),
-  "study.overview": (i) => localStudyOverview(i as any),
-  "study.startPretest": (i) => localStartPretest(i as { topicId: number }),
-  "study.savePrediction": (i) => localSavePrediction(i as any),
+  "mentor.tutorTurn": (i) => loadDb().then((db) => db.localTutorTurn(i as any)),
+  "mentor.testKey": (i) => loadDb().then((db) => db.localTestAiKey(i as any)),
+  "mentor.reviewSimulado": (i) =>
+    loadDb().then((db) => db.localReviewSimulado(i as any)),
+  "study.overview": (i) =>
+    loadDb().then((db) => db.localStudyOverview(i as any)),
+  "study.startPretest": (i) =>
+    loadDb().then((db) => db.localStartPretest(i as { topicId: number })),
+  "study.savePrediction": (i) =>
+    loadDb().then((db) => db.localSavePrediction(i as any)),
   "study.experimentReport": (i) =>
-    localStudyExperimentReport(i as { key?: string } | undefined),
-  "study.retentionMetrics": () => localStudyRetentionMetrics(),
-  "study.weeklyReview": () => localStudyWeeklyReview(),
+    loadDb().then((db) =>
+      db.localStudyExperimentReport(i as { key?: string } | undefined),
+    ),
+  "study.retentionMetrics": () =>
+    loadDb().then((db) => db.localStudyRetentionMetrics()),
+  "study.weeklyReview": () =>
+    loadDb().then((db) => db.localStudyWeeklyReview()),
   "study.recordSession": (i) =>
-    localStudyRecordSession(i as Parameters<typeof localStudyRecordSession>[0]),
+    loadDb().then((db) =>
+      db.localStudyRecordSession(
+        i as Parameters<typeof db.localStudyRecordSession>[0],
+      ),
+    ),
   "study.masterySnapshot": () =>
-    localStudyMasterySnapshot().then((topics) => ({ topics })),
+    loadDb().then((db) =>
+      db.localStudyMasterySnapshot().then((topics) => ({ topics })),
+    ),
   "study.recordAttempt": (i) =>
-    localRecordQuestionAttempt(
-      i as Parameters<typeof localRecordQuestionAttempt>[0],
+    loadDb().then((db) =>
+      db.localRecordQuestionAttempt(
+        i as Parameters<typeof db.localRecordQuestionAttempt>[0],
+      ),
     ),
   "study.recordTecAnswer": (i) =>
-    localRecordTecAnswer(i as Parameters<typeof localRecordTecAnswer>[0]),
+    loadDb().then((db) =>
+      db.localRecordTecAnswer(
+        i as Parameters<typeof db.localRecordTecAnswer>[0],
+      ),
+    ),
   "study.importCaderno": (i) =>
-    localImportCaderno(i as Parameters<typeof localImportCaderno>[0]),
-  "study.errorPatterns": () => localStudyErrorPatterns(),
-  "mentor.getTecRegressions": (i) => localGetTecRegressions(i as any),
-  "flashcard.list": () => localFlashcardList(),
-  "flashcard.create": (i) => localFlashcardCreate(i as any),
-  "flashcard.update": (i) => localFlashcardUpdate(i as any),
-  "flashcard.delete": (i) => localFlashcardDelete(i as any),
-  "flashcard.review": (i) => localFlashcardReview(i as any),
-  "essay.list": (i) => localEssayList((i as any)?.disciplineId),
-  "essay.save": (i) => localEssaySave(i as any),
-  "essay.update": (i) => localEssayUpdate((i as any).id, (i as any).data),
-  "essay.delete": (i) => localEssayDelete((i as any).id),
-  "subjectiveAnswer.save": (i) => localSaveSubjectiveAnswer(i as any),
-  "subjectiveAnswer.list": (i) => localGetSubjectiveAnswers(i as any),
-  "subjectiveAnswer.delete": (i) => localDeleteSubjectiveAnswer(i as any),
-  "mentor.getWeakProfile": () => localGetWeakProfile(),
-  "mentor.getDailyBriefing": () => localGetDailyBriefing(),
-  "mentor.diagnoseError": (i) => localDiagnoseError(i as any),
-  "ai.processText": (i) => localProcessText(i as any),
+    loadDb().then((db) =>
+      db.localImportCaderno(i as Parameters<typeof db.localImportCaderno>[0]),
+    ),
+  "study.errorPatterns": () =>
+    loadDb().then((db) => db.localStudyErrorPatterns()),
+  "mentor.getTecRegressions": (i) =>
+    loadDb().then((db) => db.localGetTecRegressions(i as any)),
+  "flashcard.list": () => loadDb().then((db) => db.localFlashcardList()),
+  "flashcard.create": (i) =>
+    loadDb().then((db) => db.localFlashcardCreate(i as any)),
+  "flashcard.update": (i) =>
+    loadDb().then((db) => db.localFlashcardUpdate(i as any)),
+  "flashcard.delete": (i) =>
+    loadDb().then((db) => db.localFlashcardDelete(i as any)),
+  "flashcard.review": (i) =>
+    loadDb().then((db) => db.localFlashcardReview(i as any)),
+  "essay.list": (i) =>
+    loadDb().then((db) => db.localEssayList((i as any)?.disciplineId)),
+  "essay.save": (i) => loadDb().then((db) => db.localEssaySave(i as any)),
+  "essay.update": (i) =>
+    loadDb().then((db) => db.localEssayUpdate((i as any).id, (i as any).data)),
+  "essay.delete": (i) =>
+    loadDb().then((db) => db.localEssayDelete((i as any).id)),
+  "subjectiveAnswer.save": (i) =>
+    loadDb().then((db) => db.localSaveSubjectiveAnswer(i as any)),
+  "subjectiveAnswer.list": (i) =>
+    loadDb().then((db) => db.localGetSubjectiveAnswers(i as any)),
+  "subjectiveAnswer.delete": (i) =>
+    loadDb().then((db) => db.localDeleteSubjectiveAnswer(i as any)),
+  "mentor.getWeakProfile": () =>
+    loadDb().then((db) => db.localGetWeakProfile()),
+  "mentor.getDailyBriefing": () =>
+    loadDb().then((db) => db.localGetDailyBriefing()),
+  "mentor.diagnoseError": (i) =>
+    loadDb().then((db) => db.localDiagnoseError(i as any)),
+  "ai.processText": (i) => loadDb().then((db) => db.localProcessText(i as any)),
   "ai.generateFlashcardsFromText": (i) =>
-    localGenerateFlashcardsFromText(i as any),
-  "mentor.getConceptConfusions": () => localGetConceptConfusions(),
-  "mentor.saveConceptConfusion": (i) => localSaveConceptConfusion(i as any),
-  "study.attemptTrends": () => localStudyAttemptTrends(),
+    loadDb().then((db) => db.localGenerateFlashcardsFromText(i as any)),
+  "mentor.getConceptConfusions": () =>
+    loadDb().then((db) => db.localGetConceptConfusions()),
+  "mentor.saveConceptConfusion": (i) =>
+    loadDb().then((db) => db.localSaveConceptConfusion(i as any)),
+  "study.attemptTrends": () =>
+    loadDb().then((db) => db.localStudyAttemptTrends()),
   // v6.9.7: calibração, lei seca e consolidação no APK (mesmas funções puras).
-  "study.calibration": () => localStudyCalibration(),
+  "study.calibration": () => loadDb().then((db) => db.localStudyCalibration()),
   "flashcard.buildLeiSeca": (i) =>
-    localBuildLeiSeca(i as { topicIds?: number[] } | undefined),
-  "flashcard.leiSecaToday": () => localLeiSecaToday(),
+    loadDb().then((db) =>
+      db.localBuildLeiSeca(i as { topicIds?: number[] } | undefined),
+    ),
+  "flashcard.leiSecaToday": () => loadDb().then((db) => db.localLeiSecaToday()),
   "discipline.consolidationPreview": () =>
-    localDisciplineConsolidationPreview(),
-  "discipline.consolidate": () => localConsolidateDisciplines(),
+    loadDb().then((db) => db.localDisciplineConsolidationPreview()),
+  "discipline.consolidate": () =>
+    loadDb().then((db) => db.localConsolidateDisciplines()),
   "mockExam.paceReport": () => Promise.resolve(null),
   "flashcard.generateFromErrors": (i) =>
-    localGenerateFlashcardsFromErrors(i as { errorIds?: number[] } | undefined),
-  "edital.overview": () => localEditalOverview(),
+    loadDb().then((db) =>
+      db.localGenerateFlashcardsFromErrors(
+        i as { errorIds?: number[] } | undefined,
+      ),
+    ),
+  "edital.overview": () => loadDb().then((db) => db.localEditalOverview()),
   "edital.setActiveExam": (i) =>
-    localEditalSetActiveExam(i as { examId: string }),
-  "edital.coverage": () => localEditalCoverage(),
+    loadDb().then((db) => db.localEditalSetActiveExam(i as { examId: string })),
+  "edital.coverage": () => loadDb().then((db) => db.localEditalCoverage()),
   "edital.suggestLinks": (i) =>
-    localEditalSuggestLinks(i as { apply?: boolean; threshold?: number }),
-  "edital.linkRow": (i) => localEditalLinkRow(i as any),
+    loadDb().then((db) =>
+      db.localEditalSuggestLinks(i as { apply?: boolean; threshold?: number }),
+    ),
+  "edital.linkRow": (i) =>
+    loadDb().then((db) => db.localEditalLinkRow(i as any)),
   "v10.updateV10Settings": (i) =>
-    localUpdateSettings(i as Record<string, unknown>),
+    loadDb().then((db) => db.localUpdateSettings(i as Record<string, unknown>)),
   "v10.saveRecallRating": (i) => Promise.resolve({ success: true }),
   // v6.9.5: paridade offline da captura do TEC na Sessão Guiada.
   "tec.liveActivity": (i) =>
-    localTecLiveActivity(
-      i as { since: string; until?: string; limit?: number },
+    loadDb().then((db) =>
+      db.localTecLiveActivity(
+        i as { since: string; until?: string; limit?: number },
+      ),
     ),
   "tec.addManualAnswer": (i) =>
-    localTecAddManualAnswer(i as { correct: boolean; topicId?: number | null }),
-  "tec.undoLastAnswer": (i) => localTecUndoLastAnswer(i as { since: string }),
-  "tec.pendingClassifications": () => localTecPendingClassifications(),
-  "tec.resolvePending": (i) => localTecResolvePending(i),
+    loadDb().then((db) =>
+      db.localTecAddManualAnswer(
+        i as { correct: boolean; topicId?: number | null },
+      ),
+    ),
+  "tec.undoLastAnswer": (i) =>
+    loadDb().then((db) => db.localTecUndoLastAnswer(i as { since: string })),
+  "tec.pendingClassifications": () =>
+    loadDb().then((db) => db.localTecPendingClassifications()),
+  "tec.resolvePending": (i) =>
+    loadDb().then((db) => db.localTecResolvePending(i)),
   "tec.setAutoCompleteAfter": () => Promise.resolve({ ok: true, value: 0 }),
   // v6.9.6: Caderno Vivo no APK — lê/cria o que é dado do aluno; o que depende
   // do servidor (PDF e IA) responde com uma explicação clara.
-  "learning.list": () => localLearningList(),
-  "learning.get": (i) => localLearningGet(i as { docId?: string }),
-  "learning.remove": (i) => localLearningRemove(i as { docId: string }),
+  "learning.list": () => loadDb().then((db) => db.localLearningList()),
+  "learning.get": (i) =>
+    loadDb().then((db) => db.localLearningGet(i as { docId?: string })),
+  "learning.remove": (i) =>
+    loadDb().then((db) => db.localLearningRemove(i as { docId: string })),
   // Mensagem honesta em vez de "Procedimento local não implementado".
   "learning.sectionQuestions": async () => {
     throw new Error(
@@ -367,31 +392,54 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     );
   },
   "learning.importPdf": (i) =>
-    localLearningImportPdf(i as { base64: string; fileName?: string }),
+    loadDb().then((db) =>
+      db.localLearningImportPdf(i as { base64: string; fileName?: string }),
+    ),
   "learning.analogiesFor": (i) =>
-    localLearningAnalogies(i as { topicName?: string } | undefined),
+    loadDb().then((db) =>
+      db.localLearningAnalogies(i as { topicName?: string } | undefined),
+    ),
   "learning.saveAnalogy": (i) =>
-    localLearningSaveAnalogy(i as Record<string, unknown>),
+    loadDb().then((db) =>
+      db.localLearningSaveAnalogy(i as Record<string, unknown>),
+    ),
   "learning.microWorldsFor": (i) =>
-    localLearningMicroWorlds(i as { topicName?: string } | undefined),
+    loadDb().then((db) =>
+      db.localLearningMicroWorlds(i as { topicName?: string } | undefined),
+    ),
   "learning.saveMicroWorld": (i) =>
-    localLearningSaveMicroWorld(i as Record<string, unknown>),
+    loadDb().then((db) =>
+      db.localLearningSaveMicroWorld(i as Record<string, unknown>),
+    ),
   "learning.lessonsFor": (i) =>
-    localLearningLessons(i as { topicName?: string } | undefined),
-  "learning.saveLesson": (i) => localLearningSaveLesson(i as any),
+    loadDb().then((db) =>
+      db.localLearningLessons(i as { topicName?: string } | undefined),
+    ),
+  "learning.saveLesson": (i) =>
+    loadDb().then((db) => db.localLearningSaveLesson(i as any)),
   "learning.deleteLesson": (i) =>
-    localLearningDeleteLesson(i as { lessonId: string }),
+    loadDb().then((db) =>
+      db.localLearningDeleteLesson(i as { lessonId: string }),
+    ),
   "learning.lessonStudiedToday": (i) =>
-    localLessonStudiedToday(i as { topicName: string }),
+    loadDb().then((db) =>
+      db.localLessonStudiedToday(i as { topicName: string }),
+    ),
   "learning.markLessonStudied": (i) =>
-    localMarkLessonStudied(i as { topicName: string; topicId?: number }),
-  "learning.startGeneration": () => localStartGeneration(),
-  "learning.generationStatus": () => localGenerationStatus(),
-  "learning.cancelGeneration": () => localCancelGeneration(),
+    loadDb().then((db) =>
+      db.localMarkLessonStudied(i as { topicName: string; topicId?: number }),
+    ),
+  "learning.startGeneration": () =>
+    loadDb().then((db) => db.localStartGeneration()),
+  "learning.generationStatus": () =>
+    loadDb().then((db) => db.localGenerationStatus()),
+  "learning.cancelGeneration": () =>
+    loadDb().then((db) => db.localCancelGeneration()),
   // v6.9.11 (B7): micro-recuperação da seção também no aparelho.
-  "learning.saveSectionRecall": (i) => localSaveSectionRecall(i as any),
+  "learning.saveSectionRecall": (i) =>
+    loadDb().then((db) => db.localSaveSectionRecall(i as any)),
   "learning.sectionRecalls": (i) =>
-    localGetSectionRecalls(i as { docId: string }),
+    loadDb().then((db) => db.localGetSectionRecalls(i as { docId: string })),
 };
 
 export function createLocalLink(): TRPCLink<AppRouter> {

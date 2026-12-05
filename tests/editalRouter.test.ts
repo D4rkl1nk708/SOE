@@ -3,18 +3,15 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { appRouter } from "../server/routers";
 import * as storage from "../server/jsonStorage";
 import { callAiProvider } from "../server/aiProviders";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+// PDF real: a extração agora passa pelo pdfjs-dist (`server/pdfText.ts`), então o
+// teste usa o fixture do repo em vez de um base64 inventado.
+const pdfFixture = readFileSync(path.join("tests", "fixtures", "apostila.pdf"));
 
 vi.mock("../server/jsonStorage");
 vi.mock("../server/aiProviders");
-vi.mock("pdf-parse/lib/pdf-parse.js", () => {
-  return {
-    default: vi.fn(async () => ({
-      text: "Texto extraído do PDF com pelo menos 50 caracteres para passar na validacao do tamanho minimo exigido pelo editalRouter",
-    })),
-    __esModule: true,
-  };
-});
-
 const ctx = { user: { id: 1 } };
 
 beforeEach(() => {
@@ -64,7 +61,7 @@ describe("editalRouter", () => {
       JSON.stringify([{ discipline: "Matemática", topic: "Frações" }]),
     );
 
-    const pdfBase64 = Buffer.from("fake-pdf-content").toString("base64");
+    const pdfBase64 = pdfFixture.toString("base64");
 
     const result = await caller.edital.parseEdital({
       pdfBase64,

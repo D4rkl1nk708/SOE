@@ -171,7 +171,6 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { toast as sonnerToast } from "sonner";
-import { AIChatBox, type Message } from "@/components/AIChatBox";
 
 export default function ComponentsShowcase() {
   const { theme, toggleTheme } = useTheme();
@@ -187,12 +186,6 @@ export default function ComponentsShowcase() {
   const [dialogInput, setDialogInput] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
 
-  // AI ChatBox demo state
-  const [chatMessages, setChatMessages] = useState<Message[]>([
-    { role: "system", content: "You are a helpful assistant." },
-  ]);
-  const [isChatLoading, setIsChatLoading] = useState(false);
-
   const handleDialogSubmit = () => {
     console.log("Dialog submitted with value:", dialogInput);
     sonnerToast.success("Submitted successfully", {
@@ -207,23 +200,6 @@ export default function ComponentsShowcase() {
       e.preventDefault();
       handleDialogSubmit();
     }
-  };
-
-  const handleChatSend = (content: string) => {
-    // Add user message
-    const newMessages: Message[] = [...chatMessages, { role: "user", content }];
-    setChatMessages(newMessages);
-
-    // Simulate AI response with delay
-    setIsChatLoading(true);
-    setTimeout(() => {
-      const aiResponse: Message = {
-        role: "assistant",
-        content: `This is a **demo response**. In a real app, you would call a tRPC mutation here:\n\n\`\`\`typescript\nconst chatMutation = trpc.ai.chat.useMutation({\n  onSuccess: (response) => {\n    setChatMessages(prev => [...prev, {\n      role: "assistant",\n      content: response.choices[0].message.content\n    }]);\n  }\n});\n\nchatMutation.mutate({ messages: newMessages });\n\`\`\`\n\nYour message was: "${content}"`,
-      };
-      setChatMessages([...newMessages, aiResponse]);
-      setIsChatLoading(false);
-    }, 1500);
   };
 
   return (
@@ -508,7 +484,7 @@ export default function ComponentsShowcase() {
                                   ? format(datePickerDate, "HH:mm")
                                   : "00:00"
                               }
-                              onChange={e => {
+                              onChange={(e) => {
                                 const [hours, minutes] =
                                   e.target.value.split(":");
                                 const newDate = datePickerDate
@@ -552,7 +528,8 @@ export default function ComponentsShowcase() {
                               { value: "nextjs", label: "Next.js" },
                               { value: "nuxt", label: "Nuxt" },
                               { value: "remix", label: "Remix" },
-                            ].find(fw => fw.value === selectedFramework)?.label
+                            ].find((fw) => fw.value === selectedFramework)
+                              ?.label
                           : "Select framework..."}
                         <CalendarIcon className="ml-2 h-4 w-4 shrink-0 opacity-50" />
                       </Button>
@@ -571,15 +548,15 @@ export default function ComponentsShowcase() {
                               { value: "nextjs", label: "Next.js" },
                               { value: "nuxt", label: "Nuxt" },
                               { value: "remix", label: "Remix" },
-                            ].map(framework => (
+                            ].map((framework) => (
                               <CommandItem
                                 key={framework.value}
                                 value={framework.value}
-                                onSelect={currentValue => {
+                                onSelect={(currentValue) => {
                                   setSelectedFramework(
                                     currentValue === selectedFramework
                                       ? ""
-                                      : currentValue
+                                      : currentValue,
                                   );
                                   setOpenCombobox(false);
                                 }}
@@ -611,7 +588,7 @@ export default function ComponentsShowcase() {
                           { value: "nextjs", label: "Next.js" },
                           { value: "nuxt", label: "Nuxt" },
                           { value: "remix", label: "Remix" },
-                        ].find(fw => fw.value === selectedFramework)?.label
+                        ].find((fw) => fw.value === selectedFramework)?.label
                       }
                     </p>
                   )}
@@ -631,14 +608,14 @@ export default function ComponentsShowcase() {
                         </SelectTrigger>
                         <SelectContent>
                           {Array.from({ length: 12 }, (_, i) => i + 1).map(
-                            month => (
+                            (month) => (
                               <SelectItem
                                 key={month}
                                 value={month.toString().padStart(2, "0")}
                               >
                                 {month.toString().padStart(2, "0")}
                               </SelectItem>
-                            )
+                            ),
                           )}
                         </SelectContent>
                       </Select>
@@ -657,8 +634,8 @@ export default function ComponentsShowcase() {
                         <SelectContent>
                           {Array.from(
                             { length: 10 },
-                            (_, i) => new Date().getFullYear() - 5 + i
-                          ).map(year => (
+                            (_, i) => new Date().getFullYear() - 5 + i,
+                          ).map((year) => (
                             <SelectItem key={year} value={year.toString()}>
                               {year}
                             </SelectItem>
@@ -740,18 +717,18 @@ export default function ComponentsShowcase() {
                       <PaginationItem>
                         <PaginationPrevious
                           href="#"
-                          onClick={e => {
+                          onClick={(e) => {
                             e.preventDefault();
                             setCurrentPage(Math.max(1, currentPage - 1));
                           }}
                         />
                       </PaginationItem>
-                      {[1, 2, 3, 4, 5].map(page => (
+                      {[1, 2, 3, 4, 5].map((page) => (
                         <PaginationItem key={page}>
                           <PaginationLink
                             href="#"
                             isActive={currentPage === page}
-                            onClick={e => {
+                            onClick={(e) => {
                               e.preventDefault();
                               setCurrentPage(page);
                             }}
@@ -763,7 +740,7 @@ export default function ComponentsShowcase() {
                       <PaginationItem>
                         <PaginationNext
                           href="#"
-                          onClick={e => {
+                          onClick={(e) => {
                             e.preventDefault();
                             setCurrentPage(Math.min(5, currentPage + 1));
                           }}
@@ -1028,7 +1005,8 @@ export default function ComponentsShowcase() {
                       <DialogHeader>
                         <DialogTitle>Test Input</DialogTitle>
                         <DialogDescription>
-                          Enter some text below. Press Enter to submit (IME composition supported).
+                          Enter some text below. Press Enter to submit (IME
+                          composition supported).
                         </DialogDescription>
                       </DialogHeader>
                       <div className="space-y-4 py-4">
@@ -1373,8 +1351,8 @@ export default function ComponentsShowcase() {
                     <Button
                       variant="outline"
                       onClick={() => {
-                        const promise = new Promise(resolve =>
-                          setTimeout(resolve, 2000)
+                        const promise = new Promise((resolve) =>
+                          setTimeout(resolve, 2000),
                         );
                         sonnerToast.promise(promise, {
                           loading: "Processing...",
@@ -1392,38 +1370,6 @@ export default function ComponentsShowcase() {
           </section>
 
           {/* AI ChatBox Section */}
-          <section className="space-y-4">
-            <h3 className="text-2xl font-semibold">AI ChatBox</h3>
-            <Card>
-              <CardContent className="pt-6">
-                <div className="space-y-4">
-                  <div className="text-sm text-muted-foreground">
-                    <p>
-                      A ready-to-use chat interface component that integrates with the LLM system.
-                      Features markdown rendering, auto-scrolling, and loading states.
-                    </p>
-                    <p className="mt-2">
-                      This is a demo with simulated responses. In a real app, you'd connect it to a tRPC mutation.
-                    </p>
-                  </div>
-                  <AIChatBox
-                    messages={chatMessages}
-                    onSendMessage={handleChatSend}
-                    isLoading={isChatLoading}
-                    placeholder="Try sending a message..."
-                    height="500px"
-                    emptyStateMessage="How can I help you today?"
-                    suggestedPrompts={[
-                      "What is React?",
-                      "Explain TypeScript",
-                      "How to use tRPC?",
-                      "Best practices for web development",
-                    ]}
-                  />
-                </div>
-              </CardContent>
-            </Card>
-          </section>
         </div>
       </main>
 

@@ -241,6 +241,11 @@ export function writeDatabase(db: Database): void {
   triggerDebouncedBackup(db);
 }
 
+/** Versão do cache: muda a cada escrita, para memoização segura. */
+export function databaseVersion(): number {
+  return _dbCacheVersion;
+}
+
 export function now(): string {
   return new Date().toISOString();
 }

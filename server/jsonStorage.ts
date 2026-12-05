@@ -66,6 +66,7 @@ import * as path from "path";
 import {
   readDatabase,
   writeDatabase,
+  databaseVersion,
   runInTransaction,
   acquireWriteLock,
   resetCache,
@@ -1477,11 +1478,38 @@ export interface RevisionFilters {
   ignored?: boolean;
 }
 
+/**
+ * Memo da lista de revisões por (usuário, filtros).
+ *
+ * Ordenar 21 mil revisões custa ~15 ms e acontecia em TODA leitura: qualquer
+ * tela que pedisse revisões pagava o preço. A chave carrega a versão do banco,
+ * que muda a cada escrita, então nunca serve dado velho.
+ */
+let revisionListCache: {
+  version: number;
+  key: string;
+  list: Revision[];
+} | null = null;
+
 export async function getRevisionsByUser(
   userId: number,
   filters?: RevisionFilters,
 ): Promise<Revision[]> {
   const db = readDatabase();
+  const filterKey = [
+    userId,
+    filters?.topicId ?? "",
+    filters?.completed ?? "",
+    filters?.ignored ?? "",
+  ].join("|");
+  const version = databaseVersion();
+  if (
+    revisionListCache &&
+    revisionListCache.version === version &&
+    revisionListCache.key === filterKey
+  ) {
+    return revisionListCache.list.slice();
+  }
   let revisions = db.revisions.filter((r) => r.userId === userId);
   if (filters?.topicId)
     revisions = revisions.filter((r) => r.topicId === filters.topicId);
@@ -1489,9 +1517,16 @@ export async function getRevisionsByUser(
     revisions = revisions.filter((r) => r.completed === filters.completed);
   if (filters?.ignored !== undefined)
     revisions = revisions.filter((r) => r.ignored === filters.ignored);
-  return revisions.sort((a, b) =>
-    (a.scheduledDate || "").localeCompare(b.scheduledDate || ""),
-  );
+  // Data ISO ordena lexicograficamente; comparar direto é mais barato que
+  // `localeCompare` (collation-aware). O custo real, porém, era reordenar a
+  // lista a cada leitura — por isso o memo acima.
+  revisions.sort((a, b) => {
+    const left = a.scheduledDate || "";
+    const right = b.scheduledDate || "";
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+  revisionListCache = { version, key: filterKey, list: revisions };
+  return revisions.slice();
 }
 
 export interface RevisionInput {

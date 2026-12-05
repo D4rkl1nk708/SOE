@@ -39,7 +39,6 @@ import {
   FileText,
 } from "lucide-react";
 import { toast } from "sonner";
-import { localSaveSubjectiveAnswer } from "@/lib/localDb";
 import { callAiProvider, extractJSON } from "@/lib/aiHelpers";
 import { trpc } from "@/lib/trpc";
 
@@ -569,7 +568,8 @@ export default function SubjectiveEssayModal({
 
       setResult(parsed);
 
-      // Save to DB
+      // Save to DB (localDb só carrega aqui, no primeiro salvamento)
+      const { localSaveSubjectiveAnswer } = await import("@/lib/localDb");
       await localSaveSubjectiveAnswer({
         revisionId,
         topicId,

@@ -11,6 +11,62 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.9.20",
+    date: "05/12/2026",
+    title: "O app abre na metade do tempo e não quebra quando uma tela falha",
+    categories: [
+      {
+        title: "⚡ Abertura mais leve",
+        type: "improvement",
+        items: [
+          "A página inicial caiu de 368 KB para 2 KB: o runtime que era injetado no build de produção agora fica só no ambiente de desenvolvimento.",
+          "O banco local do aparelho e o histórico de versões saíram da carga inicial: a entrada caiu de 951 KB para 133 KB (43 KB comprimidos).",
+          "Os blocos pesados (banco local, histórico de versões, planilha, PDF, gráfico) saíram da carga inicial e só baixam quando a tela usa.",
+          "As fontes do editor de fórmulas ficam só em woff2: 40 arquivos (cerca de 800 KB) a menos no pacote, com as fórmulas idênticas.",
+        ],
+      },
+      {
+        title: "📊 Importação de planilha",
+        type: "improvement",
+        items: [
+          "O leitor de XLSX só carrega no clique de importar, em vez de vir junto com a tela Editais.",
+        ],
+      },
+      {
+        title: "📶 Offline",
+        type: "fix",
+        items: [
+          "O cache offline guarda o essencial para abrir o app; planilha, PDF e gráfico de barras baixam na primeira vez que são usados e ficam guardados depois.",
+        ],
+      },
+      {
+        title: "🛡️ Quando algo dá errado",
+        type: "improvement",
+        items: [
+          "Tela de erro em português, com explicação curta e botão de tentar de novo, no lugar do texto técnico em inglês.",
+          "Enquanto uma tela carrega aparece um esqueleto de carregamento, no lugar da tela em branco.",
+          "Falha ao baixar parte do app (offline ou versão antiga em cache) faz o app se recarregar uma única vez, em vez de travar com a tela quebrada.",
+        ],
+      },
+      {
+        title: "🔐 Bibliotecas atualizadas",
+        type: "fix",
+        items: [
+          "Atualizamos as bibliotecas com falha de segurança conhecida: o leitor de planilhas foi para a versão 0.20.3 e as dependências internas do servidor subiram para as versões corrigidas. O app passou de 18 vulnerabilidades conhecidas para 4, e nenhuma delas é grave.",
+        ],
+      },
+      {
+        title: "📚 Revisões e dados",
+        type: "improvement",
+        items: [
+          "A lista de revisões deixou de ser reordenada a cada leitura: o resultado fica guardado e é descartado a cada escrita no banco.",
+          "O banco local grava de forma mais econômica em disco e o arquivo de transações é enxugado ao fechar o app.",
+        ],
+      },
+    ],
+  },
+
+  {
     version: "6.9.19",
     date: "29/11/2026",
     title: "Caderno com as duas colunas lado a lado, de verdade",

@@ -98,6 +98,7 @@ let DB_FILE = path.join(DATA_DIR, "soe.sqlite");
 
 let _handle: SqliteDatabase | null = null;
 let _dbCache: Database | null = null;
+let _cacheVersion = 0;
 let _persisted = new Map<Collection, Map<string, string>>();
 let _persistedMeta = new Map<string, string>();
 let _lastWriteError: Error | null = null;
@@ -139,6 +140,13 @@ export function closeDatabase() {
 
 function closeHandle() {
   if (_handle) {
+    try {
+      // Encolhe o WAL no fechamento: o arquivo não fica com sobra de páginas
+      // antigas e a próxima abertura não precisa varrê-las.
+      _handle.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      /* checkpoint é otimização; se falhar, fecha mesmo assim */
+    }
     try {
       _handle.close();
     } catch {
@@ -220,6 +228,11 @@ function ensureOpen(): SqliteDatabase {
     handle.exec("PRAGMA journal_mode = WAL;");
     handle.exec("PRAGMA synchronous = NORMAL;");
     handle.exec("PRAGMA busy_timeout = 5000;");
+    // WAL não cresce sem limite: checkpoint a cada ~4 MB escritos e o arquivo
+    // volta a 16 MiB depois do checkpoint. Sem isso o WAL fica em dezenas de MB
+    // em uso longo e a abertura seguinte relê tudo.
+    handle.exec("PRAGMA wal_autocheckpoint = 1000;");
+    handle.exec("PRAGMA journal_size_limit = 16777216;");
     handle.exec(
       `CREATE TABLE IF NOT EXISTS records (
          collection TEXT NOT NULL,
@@ -388,6 +401,11 @@ function persist(handle: SqliteDatabase, db: Database): void {
   _persistedMeta = meta;
 }
 
+/** Versão do cache: muda a cada escrita (para memoização segura). */
+export function databaseVersion(): number {
+  return _cacheVersion;
+}
+
 export function readDatabase(): Database {
   if (_dbCache !== null) return _dbCache;
 
@@ -446,6 +464,7 @@ export function readDatabase(): Database {
 }
 
 export function writeDatabase(db: Database): void {
+  _cacheVersion += 1;
   try {
     const handle = ensureOpen();
     persist(handle, db);
