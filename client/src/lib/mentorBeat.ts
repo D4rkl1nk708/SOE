@@ -1,0 +1,115 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import type { MentorRecadoPayload } from "@shared/mentorRecado";
+
+/**
+ * Ponte com a camada nativa de recados do Mentor (Android).
+ * O plugin só entrega o que o JS já pensou: não chama IA nem guarda chave.
+ */
+export interface MentorBeatPluginInterface {
+  schedule(options: {
+    items: Array<{
+      id: number;
+      messageId?: number | string;
+      at: number;
+      title?: string;
+      body: string;
+    }>;
+  }): Promise<{
+    scheduled: number;
+    canNotify: boolean;
+    canScheduleExact?: boolean;
+  }>;
+  cancel(): Promise<{ cancelled: boolean }>;
+  cancelNotification(options: {
+    notificationId: number;
+  }): Promise<{ cancelled: boolean }>;
+  requestExactAlarmPermission(): Promise<{
+    canScheduleExact: boolean;
+    opened: boolean;
+  }>;
+  pending(): Promise<{
+    count: number;
+    canNotify: boolean;
+    canScheduleExact?: boolean;
+  }>;
+  consumePending(): Promise<{
+    found: boolean;
+    recado?: MentorRecadoPayload;
+  }>;
+  addListener(
+    eventName: "recadoTapped",
+    listenerFunc: (recado: MentorRecadoPayload) => void,
+  ): Promise<{ remove: () => void }>;
+}
+
+export const MentorBeat =
+  registerPlugin<MentorBeatPluginInterface>("MentorBeat");
+
+/**
+ * 6.10.0: a conversa do Mentor vive no storage (Dexie/sqlite). As chaves antigas
+ * de localStorage ficaram só para a migração de uma vez (`mentorMigrate.ts`);
+ * aqui não se lê nem se grava mais nada delas.
+ */
+export const MENTOR_RECADO_EVENT = "soe:mentor-recado";
+
+/**
+ * Avisa a tela de que o recado já está na conversa.
+ *
+ * 6.10.0: a mensagem é gravada no storage ANTES do alarme tocar, então aqui
+ * não se grava nada — a ponte antiga de `soe_mentor_sessions` em localStorage
+ * saiu (a chave nem é mais lida depois da migração). A idempotência é do
+ * `messageId`: o toque trata cada id uma vez só.
+ */
+export function deliverRecado(
+  recado: MentorRecadoPayload,
+  _now = Date.now(),
+): boolean {
+  if (!recado?.body?.trim()) return false;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(MENTOR_RECADO_EVENT, { detail: recado }),
+    );
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/** Recado que o aluno tocou com o app fechado (uma vez só). */
+export async function consumePendingRecado(): Promise<MentorRecadoPayload | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const result = await MentorBeat.consumePending();
+    if (result?.found && result.recado?.body) return result.recado;
+  } catch {}
+  return null;
+}
+
+/** Recado tocado com o app já aberto. */
+export async function onRecadoTapped(
+  callback: (recado: MentorRecadoPayload) => void,
+): Promise<() => void> {
+  if (!Capacitor.isNativePlatform()) return () => {};
+  try {
+    const handle = await MentorBeat.addListener("recadoTapped", (recado) => {
+      if (recado?.body) callback(recado);
+    });
+    return () => {
+      try {
+        handle?.remove?.();
+      } catch {}
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+/** Tira a notificação da gaveta quando o aluno abre o recado. */
+export async function dismissRecadoNotification(
+  notificationId?: number,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform() || !notificationId) return;
+  try {
+    await MentorBeat.cancelNotification({ notificationId });
+  } catch {}
+}

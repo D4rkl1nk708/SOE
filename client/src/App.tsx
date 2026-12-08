@@ -14,6 +14,8 @@ import { SimuladoGenerationProvider } from "./contexts/SimuladoGenerationContext
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 const StudyHub = lazy(() => import("@/pages/StudyHub"));
 import { TecConfidencePrompt } from "@/components/TecConfidencePrompt";
+import { MentorRecadoBridge } from "@/components/MentorRecadoBridge";
+import { MentorMemoryBoot } from "@/components/MentorMemoryBoot";
 const StudyPlan = lazy(() => import("@/pages/StudyPlan"));
 const GuidedSession = lazy(() => import("@/pages/GuidedSession"));
 const Disciplines = lazy(() => import("@/pages/Disciplines"));
@@ -107,6 +109,8 @@ function Router() {
             <Route component={NotFound} />
           </Switch>
           <TecConfidencePrompt />
+          <MentorRecadoBridge />
+          <MentorMemoryBoot />
         </Suspense>
       </ErrorBoundary>
     </SimuladoGenerationProvider>

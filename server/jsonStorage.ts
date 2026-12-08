@@ -18,6 +18,11 @@ import type {
   Database,
   StudyEventRecord,
   EditalRow,
+  MentorThread,
+  MentorMessage,
+  MentorFactRecord,
+  MentorAgendaItem,
+  MentorTurnRecord,
 } from "../shared/types";
 
 export type {
@@ -48,6 +53,8 @@ import { persistBase64Media } from "./mediaStorage";
 import { backupJsonPayload } from "./storage/backup";
 import { preserveRowLinks } from "../shared/editalCoverage";
 import { smartMergeDatabases, normalizeString } from "../shared/merge";
+import { upsertFact } from "../shared/mentorMemory";
+import { stableHash } from "../shared/mentorPolicy";
 import {
   LEI_SECA_DECK,
   buildLeiSecaCards,
@@ -2036,6 +2043,11 @@ export async function exportDatabaseForUser(userId: number): Promise<string> {
     questionAttempts: (db.questionAttempts || []).filter(
       (attempt) => !attempt.userId || attempt.userId === userId,
     ),
+    mentorThread: (db.mentorThread || []).filter((t) => t.userId === userId),
+    mentorMessage: (db.mentorMessage || []).filter((m) => m.userId === userId),
+    mentorFact: (db.mentorFact || []).filter((f) => f.userId === userId),
+    mentorAgenda: (db.mentorAgenda || []).filter((a) => a.userId === userId),
+    mentorTurn: (db.mentorTurn || []).filter((t) => t.userId === userId),
     cadernosTec: db.cadernosTec?.[userId]
       ? { [userId]: db.cadernosTec[userId] }
       : {},
@@ -3929,6 +3941,467 @@ export async function addMentorObservation(
 
     writeDatabase(db);
   }
+}
+
+// ============ MENTOR MEMORY (6.10.0) ============
+//
+// Memória durável do Mentor: thread (conversa), mensagem (o que foi dito),
+// fato (o que ele sabe do aluno), agenda (alarme) e turno (por que falou ou
+// calou). Tudo passa por aqui: nada de histórico em localStorage.
+
+const MENTOR_COLLECTIONS = [
+  "mentorThread",
+  "mentorMessage",
+  "mentorFact",
+  "mentorAgenda",
+  "mentorTurn",
+] as const;
+
+/** Garante os arrays e contadores (banco antigo não tem essas coleções). */
+function mentorDb(db: Database): Database {
+  for (const key of MENTOR_COLLECTIONS) {
+    const current = (db as unknown as Record<string, unknown>)[key];
+    if (!Array.isArray(current)) {
+      (db as unknown as Record<string, unknown>)[key] = [];
+    }
+    if (!db.counters[key]) db.counters[key] = 0;
+  }
+  return db;
+}
+
+function nextMentorId(db: Database, key: (typeof MENTOR_COLLECTIONS)[number]) {
+  const rows = (db as unknown as Record<string, Array<{ id: number }>>)[key];
+  const highest = rows.reduce((max, row) => Math.max(max, row.id || 0), 0);
+  const next = Math.max(db.counters[key] || 0, highest) + 1;
+  db.counters[key] = next;
+  return next;
+}
+
+/**
+ * Thread principal do aluno. Cria na primeira leitura para o chat nunca abrir
+ * "sem conversa" e para a migração ter onde gravar.
+ */
+export async function getOrCreateMentorThread(
+  userId: number,
+  threadId?: number,
+): Promise<MentorThread> {
+  const db = mentorDb(readDatabase());
+  const threads = db.mentorThread!;
+
+  const found = threadId
+    ? threads.find((t) => t.id === threadId && t.userId === userId)
+    : threads.find((t) => t.userId === userId);
+  if (found) return found;
+
+  const iso = new Date().toISOString();
+  const thread: MentorThread = {
+    id: nextMentorId(db, "mentorThread"),
+    userId,
+    title: "Mentor",
+    createdAt: iso,
+    updatedAt: iso,
+    source: "main",
+  };
+  threads.push(thread);
+  writeDatabase(db);
+  return thread;
+}
+
+export async function listMentorMessages(
+  userId: number,
+  threadId: number,
+  limit = 40,
+): Promise<MentorMessage[]> {
+  const db = mentorDb(readDatabase());
+  return db
+    .mentorMessage!.filter(
+      (m) => m.userId === userId && m.threadId === threadId,
+    )
+    .sort((a, b) => a.id - b.id)
+    .slice(-Math.max(1, limit));
+}
+
+/** Grava uma fala (do aluno ou do mentor). É a fonte da verdade do chat. */
+export async function appendMentorMessage(
+  userId: number,
+  input: {
+    threadId?: number;
+    role: "assistant" | "user";
+    content: string;
+    recadoId?: number;
+    notificationId?: number;
+    kind?: string;
+    citations?: Array<{ field: string; label: string; value: string }>;
+    read?: boolean;
+    createdAt?: string;
+  },
+): Promise<MentorMessage> {
+  const db = mentorDb(readDatabase());
+  const thread = input.threadId
+    ? db.mentorThread!.find(
+        (t) => t.id === input.threadId && t.userId === userId,
+      )
+    : db.mentorThread!.find((t) => t.userId === userId);
+
+  if (!thread) {
+    const iso = new Date().toISOString();
+    db.mentorThread!.push({
+      id: nextMentorId(db, "mentorThread"),
+      userId,
+      title: "Mentor",
+      createdAt: iso,
+      updatedAt: iso,
+      source: "main",
+    });
+  }
+  const threadId =
+    thread?.id ?? db.mentorThread!.find((t) => t.userId === userId)!.id;
+
+  const message: MentorMessage = {
+    id: nextMentorId(db, "mentorMessage"),
+    userId,
+    threadId,
+    role: input.role,
+    content: String(input.content ?? "").trim(),
+    createdAt: input.createdAt ?? new Date().toISOString(),
+    ...(input.recadoId ? { recadoId: input.recadoId } : {}),
+    ...(input.notificationId ? { notificationId: input.notificationId } : {}),
+    ...(input.kind ? { kind: input.kind } : {}),
+    ...(input.citations?.length ? { citations: input.citations } : {}),
+    read: input.read ?? input.role === "user",
+  };
+  db.mentorMessage!.push(message);
+
+  const target = db.mentorThread!.find((t) => t.id === threadId);
+  if (target) target.updatedAt = message.createdAt;
+
+  writeDatabase(db);
+  return message;
+}
+
+/** Total real de mensagens da thread (sem paginação). */
+export async function countMentorMessages(
+  userId: number,
+  threadId: number,
+): Promise<number> {
+  const db = mentorDb(readDatabase());
+  return db.mentorMessage!.filter(
+    (message) => message.userId === userId && message.threadId === threadId,
+  ).length;
+}
+
+export async function markMentorMessagesRead(
+  userId: number,
+  messageIds: number[],
+): Promise<number> {
+  if (!Array.isArray(messageIds) || messageIds.length === 0) return 0;
+  const db = mentorDb(readDatabase());
+  const wanted = new Set(messageIds);
+  let changed = 0;
+  for (const message of db.mentorMessage!) {
+    if (message.userId !== userId || !wanted.has(message.id)) continue;
+    if (message.read) continue;
+    message.read = true;
+    changed++;
+  }
+  if (changed > 0) writeDatabase(db);
+  return changed;
+}
+
+export async function listMentorThreads(
+  userId: number,
+): Promise<MentorThread[]> {
+  const db = mentorDb(readDatabase());
+  return db
+    .mentorThread!.filter((thread) => thread.userId === userId)
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+}
+
+export async function createMentorThread(
+  userId: number,
+  title = "Nova Conversa",
+): Promise<MentorThread> {
+  const db = mentorDb(readDatabase());
+  const iso = new Date().toISOString();
+  const thread: MentorThread = {
+    id: nextMentorId(db, "mentorThread"),
+    userId,
+    title: title.slice(0, 80),
+    createdAt: iso,
+    updatedAt: iso,
+    source: "main",
+  };
+  db.mentorThread!.push(thread);
+  writeDatabase(db);
+  return thread;
+}
+
+/** Apaga a conversa e as mensagens dela (a memória do aluno fica). */
+export async function deleteMentorThread(
+  userId: number,
+  threadId: number,
+): Promise<boolean> {
+  const db = mentorDb(readDatabase());
+  const exists = db.mentorThread!.some(
+    (thread) => thread.id === threadId && thread.userId === userId,
+  );
+  if (!exists) return false;
+  db.mentorThread = db.mentorThread!.filter(
+    (thread) => !(thread.id === threadId && thread.userId === userId),
+  );
+  db.mentorMessage = db.mentorMessage!.filter(
+    (message) => !(message.threadId === threadId && message.userId === userId),
+  );
+  writeDatabase(db);
+  return true;
+}
+
+/** Fatos do aluno, mais recentes primeiro. */
+export async function listMentorFacts(
+  userId: number,
+): Promise<MentorFactRecord[]> {
+  const db = mentorDb(readDatabase());
+  return db
+    .mentorFact!.filter((fact) => fact.userId === userId)
+    .sort((a, b) =>
+      a.lastSeen < b.lastSeen ? 1 : a.lastSeen > b.lastSeen ? -1 : 0,
+    );
+}
+
+/**
+ * Grava/atualiza fatos aplicando as regras puras de shared/mentorMemory:
+ * contradição vence o mais recente, confirmação sobe `timesSeen`.
+ */
+export async function upsertMentorFacts(
+  userId: number,
+  incoming: Array<
+    Partial<MentorFactRecord> & {
+      kind: MentorFactRecord["kind"];
+      key: string;
+      value: string;
+    }
+  >,
+  nowMs = Date.now(),
+): Promise<{ facts: MentorFactRecord[]; changed: number }> {
+  const db = mentorDb(readDatabase());
+  let state = db
+    .mentorFact!.filter((fact) => fact.userId === userId)
+    .map((fact) => ({ ...fact }));
+  let changed = 0;
+  let nextId = Math.max(
+    db.counters.mentorFact || 0,
+    ...state.map((fact) => fact.id),
+  );
+
+  for (const fact of incoming ?? []) {
+    if (!fact?.kind || !fact.key || !fact.value) continue;
+    const result = upsertFact(state as any, { ...fact, userId } as any, nowMs);
+    state = result.facts as MentorFactRecord[];
+    // O fato é sempre do aluno que pediu (senão ele "desaparece" na leitura).
+    (result.fact as MentorFactRecord).userId = userId;
+    if (result.action === "created") {
+      nextId += 1;
+      result.fact.id = nextId;
+      changed++;
+    } else if (
+      result.action === "confirmed" ||
+      result.action === "contradicted"
+    ) {
+      changed++;
+    }
+  }
+
+  if (changed > 0) {
+    db.mentorFact = state;
+    db.counters.mentorFact = nextId;
+    writeDatabase(db);
+  }
+  return { facts: state, changed };
+}
+
+/**
+ * 6.10.0: as observações antigas do Mentor (settings.mentorObservations, teto de
+ * 20 linhas) viram fatos duráveis.
+ *
+ * Idempotente pela chave derivada do texto: rodar de novo só confirma o fato,
+ * nunca duplica. A ordem é gravar, conferir que todo texto antigo virou fato e
+ * só então apagar o array, para o prompt parar de crescer e o mentor não falar
+ * duas vezes a mesma coisa. Se a gravação falhar, o legado fica intacto.
+ */
+export async function migrateMentorObservationsToFacts(
+  userId: number,
+): Promise<{ migrated: number; cleared: boolean }> {
+  const db = readDatabase();
+  const user = db.users.find((item) => item.id === userId);
+  const legacy = Array.isArray(user?.settings?.mentorObservations)
+    ? (user!.settings!.mentorObservations ?? [])
+        .map((line) => String(line ?? "").trim())
+        .filter(Boolean)
+    : [];
+  if (legacy.length === 0) return { migrated: 0, cleared: false };
+
+  const incoming = legacy.map((line) => {
+    const match = line.match(/^(\d{4}-\d{2}-\d{2}):\s*([\s\S]+)$/);
+    const when = match?.[1] ?? localDayISO();
+    const text = (match?.[2] ?? line).replace(/\s+/g, " ").trim().slice(0, 220);
+    const looksLikePattern =
+      /\b(padr[aã]o|tend[eê]ncia|sempre|costuma|normalmente|repetid)/i.test(
+        text,
+      );
+    return {
+      kind: (looksLikePattern ? "pattern" : "event") as "pattern" | "event",
+      key: `obs:${stableHash(text.toLowerCase())}`,
+      value: text,
+      confidence: 0.6,
+      source: "mentor_observation",
+      firstSeen: when,
+      lastSeen: when,
+    };
+  });
+
+  const result = await upsertMentorFacts(userId, incoming as any);
+  const persisted = result.facts.filter((fact) => fact.userId === userId);
+  // A chave gravada passa por normalização (":" vira "_"), então confiro pelo
+  // texto do fato, que é o que o aluno vê e o que o prompt cita.
+  const covered = incoming.every((item) =>
+    persisted.some((fact) => fact.value === item.value),
+  );
+  if (!covered) return { migrated: persisted.length, cleared: false };
+
+  const fresh = readDatabase();
+  const index = fresh.users.findIndex((item) => item.id === userId);
+  if (index >= 0 && fresh.users[index]?.settings?.mentorObservations?.length) {
+    const { mentorObservations: _legacy, ...settings } = fresh.users[index]
+      .settings as any;
+    fresh.users[index].settings = settings;
+    writeDatabase(fresh);
+  }
+  return { migrated: persisted.length, cleared: true };
+}
+
+export async function deleteMentorFact(
+  userId: number,
+  factId: number,
+): Promise<boolean> {
+  const db = mentorDb(readDatabase());
+  const before = db.mentorFact!.length;
+  db.mentorFact = db.mentorFact!.filter(
+    (fact) => !(fact.id === factId && fact.userId === userId),
+  );
+  if (db.mentorFact.length === before) return false;
+  writeDatabase(db);
+  return true;
+}
+
+/** Agenda: alarme marcado para um recado JÁ gravado em mentorMessage. */
+export async function scheduleMentorAgenda(
+  userId: number,
+  items: Array<{
+    at: string;
+    messageId: number;
+    notificationId?: number;
+    title?: string;
+    body?: string;
+  }>,
+): Promise<MentorAgendaItem[]> {
+  const db = mentorDb(readDatabase());
+  const created: MentorAgendaItem[] = [];
+
+  for (const item of items ?? []) {
+    if (!item?.at || !item?.messageId) continue;
+    const row: MentorAgendaItem = {
+      id: nextMentorId(db, "mentorAgenda"),
+      userId,
+      at: item.at,
+      messageId: item.messageId,
+      notificationId: item.notificationId ?? nextMentorId(db, "mentorAgenda"),
+      state: "pending",
+      title: item.title ?? "Mentor SOE",
+      body: item.body,
+      createdAt: new Date().toISOString(),
+      deliveredAt: null,
+    };
+    db.mentorAgenda!.push(row);
+    created.push(row);
+  }
+
+  if (created.length > 0) writeDatabase(db);
+  return created;
+}
+
+export async function listMentorAgenda(
+  userId: number,
+  options: { state?: MentorAgendaItem["state"]; from?: string } = {},
+): Promise<MentorAgendaItem[]> {
+  const db = mentorDb(readDatabase());
+  return db
+    .mentorAgenda!.filter((item) => item.userId === userId)
+    .filter((item) => (options.state ? item.state === options.state : true))
+    .filter((item) => (options.from ? item.at >= options.from : true))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
+
+export async function updateMentorAgendaState(
+  userId: number,
+  agendaId: number,
+  state: MentorAgendaItem["state"],
+): Promise<boolean> {
+  const db = mentorDb(readDatabase());
+  const item = db.mentorAgenda!.find(
+    (row) => row.id === agendaId && row.userId === userId,
+  );
+  if (!item) return false;
+  item.state = state;
+  if (state === "delivered") item.deliveredAt = new Date().toISOString();
+  writeDatabase(db);
+  return true;
+}
+
+/** Auditoria de turno: por que falou ou por que calou. */
+export async function recordMentorTurn(
+  userId: number,
+  turn: {
+    kind: "reactive" | "proactive";
+    contextHash: string;
+    skipReason?: string | null;
+    delivered: boolean;
+    messageId?: number | null;
+    at?: string;
+  },
+): Promise<MentorTurnRecord> {
+  const db = mentorDb(readDatabase());
+  const row: MentorTurnRecord = {
+    id: nextMentorId(db, "mentorTurn"),
+    userId,
+    kind: turn.kind,
+    at: turn.at ?? new Date().toISOString(),
+    contextHash: turn.contextHash,
+    skipReason: turn.skipReason ?? null,
+    delivered: turn.delivered,
+    messageId: turn.messageId ?? null,
+  };
+  db.mentorTurn!.push(row);
+  // Auditoria não precisa crescer para sempre: 400 turnos por aluno.
+  const mine = db.mentorTurn!.filter((t) => t.userId === userId);
+  if (mine.length > 400) {
+    const keep = new Set(mine.slice(-400).map((t) => t.id));
+    db.mentorTurn = db.mentorTurn!.filter(
+      (t) => t.userId !== userId || keep.has(t.id),
+    );
+  }
+  writeDatabase(db);
+  return row;
+}
+
+/** Turnos de um dia LOCAL do aluno (o teto de recados conta por dia local). */
+export async function getMentorTurnsForLocalDay(
+  userId: number,
+  dayISO: string,
+): Promise<MentorTurnRecord[]> {
+  const db = mentorDb(readDatabase());
+  return db.mentorTurn!.filter(
+    (turn) => turn.userId === userId && localDayFrom(turn.at) === dayISO,
+  );
 }
 
 /** v6.9.12 (A2): guarda só os últimos turnos; a métrica não precisa do histórico inteiro. */

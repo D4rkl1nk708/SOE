@@ -237,6 +237,22 @@ export function normalizeDatabase(raw: unknown): {
   if (!db.counters.questionAttempts)
     db.counters.questionAttempts = db.questionAttempts.length || 0;
 
+  // Memória durável do Mentor (6.10.0): coleções novas, vazias em banco antigo.
+  if (!Array.isArray(db.mentorThread)) db.mentorThread = [];
+  if (!Array.isArray(db.mentorMessage)) db.mentorMessage = [];
+  if (!Array.isArray(db.mentorFact)) db.mentorFact = [];
+  if (!Array.isArray(db.mentorAgenda)) db.mentorAgenda = [];
+  if (!Array.isArray(db.mentorTurn)) db.mentorTurn = [];
+  for (const key of [
+    "mentorThread",
+    "mentorMessage",
+    "mentorFact",
+    "mentorAgenda",
+    "mentorTurn",
+  ]) {
+    if (!db.counters[key]) db.counters[key] = 0;
+  }
+
   type RawRecord = Record<string, unknown>;
   db.disciplines = (db.disciplines as unknown as RawRecord[])
     .map((d) => ({

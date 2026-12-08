@@ -24,6 +24,13 @@ export default defineConfig({
     // tests/tz assume TZ=America/Sao_Paulo e só rodam em vitest.journeys.config.ts
     // (que força o fuso). Na suíte principal falhavam no runner do CI (UTC).
     exclude: ["**/node_modules/**", "tests/tz/**"],
+    // 6.10.0: teto de tempo de cada teste. Os testes que importam o router e o
+    // engine de storage em runtime levam ~1,6 s sozinhos e passavam de 5 s
+    // (padrão) quando a suíte roda em paralelo, derrubando o CI de forma
+    // aleatória: "Test timed out in 5000ms" em experiment69615 e ExtraPages.
+    // Não é teste lento de verdade; é contenção de CPU no mesmo processo.
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
     // A suíte histórica assume o motor JSON (arquivos database.json).
     // O motor SQLite tem spec dedicado: `npm run test:sqlite`.
     env: {

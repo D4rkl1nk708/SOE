@@ -50,6 +50,9 @@ jobs:
     - name: Build
       run: npm run build
 
+    - name: Scan bundle for leaked secrets
+      run: node scripts/scan-secrets.mjs
+
     - name: Smoke test production server
       run: |
         DATA_DIR="$(mktemp -d)" PORT=3101 NODE_ENV=production node dist/index.cjs > /tmp/soe-smoke.log 2>&1 &

@@ -229,6 +229,35 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "questionError.causes": () => loadDb().then((db) => db.localGetErrorCauses()),
   // Mentor / Flashcards (v10 Standalone)
   "mentor.chat": (i) => loadDb().then((db) => db.localMentorChat(i as any)),
+  // 6.10.0: memória durável do Mentor (IndexedDB, nunca localStorage).
+  "mentor.threadOpen": (i) =>
+    loadDb().then((db) => db.localMentorThreadOpen(i as any)),
+  "mentor.threadMessages": (i) =>
+    loadDb()
+      .then((db) => db.localMentorThreadOpen(i as any))
+      .then((result) => result.messages),
+  "mentor.threadMessageCount": (i) =>
+    loadDb().then((db) => db.localMentorMessageCount(i as any)),
+  "mentor.messageMarkRead": (i) =>
+    loadDb().then((db) => db.localMentorMessageMarkRead(i as any)),
+  "mentor.threadList": () => loadDb().then((db) => db.localMentorThreadList()),
+  "mentor.threadCreate": (i) =>
+    loadDb().then((db) => db.localMentorThreadCreate(i as any)),
+  "mentor.threadDelete": (i) =>
+    loadDb().then((db) => db.localMentorThreadDelete(i as any)),
+  "mentor.messageAppend": (i) =>
+    loadDb().then((db) => db.localMentorMessageAppendProc(i as any)),
+  "mentor.memoryList": () => loadDb().then((db) => db.localMentorMemoryList()),
+  "mentor.memoryUpsert": (i) =>
+    loadDb().then((db) => db.localMentorFactUpsert(i as any)),
+  "mentor.memoryDelete": (i) =>
+    loadDb().then((db) => db.localMentorFactDelete(i as any)),
+  "mentor.memoryExtract": (i) =>
+    loadDb().then((db) => db.localMentorMemoryExtract(i as any)),
+  "mentor.proactiveTurn": (i) =>
+    loadDb().then((db) => db.localMentorProactiveTurn(i as any)),
+  "mentor.turnList": (i) =>
+    loadDb().then((db) => db.localMentorTurnList(i as any)),
   "mentor.generateAdaptiveQuestion": (i) =>
     loadDb().then((db) => db.localGenerateAdaptiveQuestion(i as any)),
   // v6.9.15 (C1): ajuda do tutor tambem no APK (mesma politica, sem IA).

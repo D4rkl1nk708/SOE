@@ -1,0 +1,203 @@
+package com.soe.estudos;
+
+import android.app.AlarmManager;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+
+import com.getcapacitor.Bridge;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginHandle;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Ponte JS <-> camada nativa dos recados do Mentor.
+ *
+ * O JS continua sendo o unico que pensa: chama a IA, decide o texto, grava a
+ * mensagem na thread e so entao manda a fila pronta para o Android avisar.
+ */
+@CapacitorPlugin(name = "MentorBeat")
+public class MentorBeatPlugin extends Plugin {
+
+    /**
+     * items: [{ id (notificationId), messageId, at (epochMillis), title, body }]
+     */
+    @PluginMethod
+    public void schedule(PluginCall call) {
+        try {
+            JSONArray raw = call.getArray("items");
+            JSONArray items = new JSONArray();
+            if (raw != null) {
+                for (int i = 0; i < raw.length(); i++) {
+                    JSONObject item = raw.optJSONObject(i);
+                    if (item == null) continue;
+                    items.put(item);
+                }
+            }
+
+            int scheduled = MentorScheduler.schedule(getContext(), items);
+
+            JSObject result = new JSObject();
+            result.put("scheduled", scheduled);
+            result.put("canNotify", MentorScheduler.canNotify(getContext()));
+            result.put("canScheduleExact", MentorScheduler.canScheduleExact(getContext()));
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Falha ao agendar recados do mentor: " + error.getMessage(), error);
+        }
+    }
+
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        try {
+            MentorScheduler.cancelAll(getContext());
+            JSObject result = new JSObject();
+            result.put("cancelled", true);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Falha ao cancelar recados do mentor: " + error.getMessage(), error);
+        }
+    }
+
+    @PluginMethod
+    public void pending(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("count", MentorScheduler.storedItems(getContext()).length());
+        result.put("canNotify", MentorScheduler.canNotify(getContext()));
+        result.put("canScheduleExact", MentorScheduler.canScheduleExact(getContext()));
+        call.resolve(result);
+    }
+
+    /** O JS chama quando o aluno abre o recado: tira a notificacao da gaveta. */
+    @PluginMethod
+    public void cancelNotification(PluginCall call) {
+        Integer notificationId = call.getInt("notificationId", 0);
+        MentorScheduler.cancelNotification(
+                getContext(),
+                notificationId == null ? 0 : notificationId
+        );
+        JSObject result = new JSObject();
+        result.put("cancelled", true);
+        call.resolve(result);
+    }
+
+    /**
+     * Android 12+ exige permissao propria para alarme exato. O app pede com a
+     * tela do sistema; se o aluno negar, o recado ainda chega (janela
+     * tolerante), so nao necessariamente no minuto marcado.
+     */
+    @PluginMethod
+    public void requestExactAlarmPermission(PluginCall call) {
+        Context context = getContext();
+        JSObject result = new JSObject();
+        result.put("canScheduleExact", MentorScheduler.canScheduleExact(context));
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && !MentorScheduler.canScheduleExact(context)) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                intent.setData(Uri.parse("package:" + context.getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(intent);
+                result.put("opened", true);
+            } catch (Exception error) {
+                result.put("opened", false);
+            }
+        } else {
+            result.put("opened", false);
+        }
+        call.resolve(result);
+    }
+
+    /**
+     * O JS chama ao abrir/retomar o app: devolve o recado que o aluno tocou na
+     * notificacao (uma unica vez) e limpa a marca.
+     */
+    @PluginMethod
+    public void consumePending(PluginCall call) {
+        Context context = getContext();
+        String raw = MentorScheduler.prefs(context).getString(MentorScheduler.KEY_PENDING, null);
+        MentorScheduler.prefs(context).edit().remove(MentorScheduler.KEY_PENDING).apply();
+
+        JSObject result = new JSObject();
+        if (raw == null) {
+            result.put("found", false);
+            call.resolve(result);
+            return;
+        }
+        try {
+            result.put("found", true);
+            result.put("recado", new JSObject(raw));
+        } catch (JSONException error) {
+            result.put("found", false);
+        }
+        call.resolve(result);
+    }
+
+    /**
+     * Guarda o recado tocado. `live` = app ja estava aberto (onNewIntent),
+     * entao alem de gravar avisamos a tela na hora.
+     */
+    static void captureTapIntent(Bridge bridge, Intent intent, boolean live) {
+        if (intent == null) return;
+        int notificationId = intent.getIntExtra(MentorScheduler.EXTRA_ID, 0);
+        String body = intent.getStringExtra(MentorScheduler.EXTRA_BODY);
+        if (notificationId == 0 && body == null) return;
+
+        long messageId = intent.getLongExtra(MentorScheduler.EXTRA_MESSAGE_ID, 0L);
+        String title = intent.getStringExtra(MentorScheduler.EXTRA_TITLE);
+        String route = intent.getStringExtra(MentorScheduler.EXTRA_ROUTE);
+        intent.removeExtra(MentorScheduler.EXTRA_ID);
+        intent.removeExtra(MentorScheduler.EXTRA_MESSAGE_ID);
+        intent.removeExtra(MentorScheduler.EXTRA_TITLE);
+        intent.removeExtra(MentorScheduler.EXTRA_BODY);
+        intent.removeExtra(MentorScheduler.EXTRA_ROUTE);
+        if (bridge == null) return;
+
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("notificationId", notificationId);
+            payload.put("messageId", messageId > 0 ? messageId : notificationId);
+            payload.put("recadoId", notificationId);
+            payload.put("title", title == null ? "Mentor SOE" : title);
+            payload.put("body", body == null ? "" : body);
+            payload.put("route", route == null ? "/mentor" : route);
+            payload.put("at", System.currentTimeMillis());
+        } catch (JSONException error) {
+            return;
+        }
+
+        MentorScheduler.prefs(bridge.getContext())
+                .edit()
+                .putString(MentorScheduler.KEY_PENDING, payload.toString())
+                .apply();
+
+        if (!live) return;
+        PluginHandle handle = bridge.getPlugin("MentorBeat");
+        if (handle != null && handle.getInstance() instanceof MentorBeatPlugin) {
+            ((MentorBeatPlugin) handle.getInstance()).emitTap(payload);
+            // Entregue na hora: não deixa sobra para reabrir a aba no próximo boot.
+            MentorScheduler.prefs(bridge.getContext())
+                    .edit()
+                    .remove(MentorScheduler.KEY_PENDING)
+                    .apply();
+        }
+    }
+
+    private void emitTap(JSONObject payload) {
+        try {
+            notifyListeners("recadoTapped", new JSObject(payload.toString()));
+        } catch (JSONException ignored) {
+            // payload invalido: o JS ainda pega pelo consumePending no proximo boot
+        }
+    }
+}

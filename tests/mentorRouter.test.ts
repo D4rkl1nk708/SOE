@@ -25,6 +25,25 @@ describe("mentorRouter and extractJSON", () => {
 
     beforeEach(() => {
       vi.resetAllMocks();
+      // 6.10.0: o chat persiste a thread no storage.
+      vi.mocked(storage.getOrCreateMentorThread).mockResolvedValue({
+        id: 1,
+        userId: 1,
+        title: "Mentor",
+        createdAt: "2026-07-02T10:00:00.000Z",
+        updatedAt: "2026-07-02T10:00:00.000Z",
+        source: "main",
+      } as any);
+      vi.mocked(storage.appendMentorMessage).mockResolvedValue({
+        id: 1,
+        userId: 1,
+        threadId: 1,
+        role: "assistant",
+        content: "ok",
+        createdAt: "2026-07-02T10:00:00.000Z",
+      } as any);
+      vi.mocked(storage.listMentorMessages).mockResolvedValue([]);
+      vi.mocked(storage.listMentorFacts).mockResolvedValue([]);
       vi.mocked(storage.getDisciplinesByUser).mockResolvedValue([
         {
           id: 10,

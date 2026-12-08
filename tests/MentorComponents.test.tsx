@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   mockSaveSessionResult: vi.fn(),
   mockExecuteAction: vi.fn(),
   mockChat: vi.fn(),
+  mockMemoryDelete: vi.fn(),
 }));
 
 const {
@@ -99,6 +100,81 @@ vi.mock("@/lib/trpc", () => {
         },
       },
       mentor: {
+        // 6.10.0: a thread do Mentor vem do storage (mock com uma conversa).
+        threadList: {
+          useQuery: () => ({
+            data: [
+              {
+                id: 1,
+                userId: 1,
+                title: "Mentor",
+                createdAt: new Date("2026-07-02T10:00:00.000Z").toISOString(),
+                updatedAt: new Date("2026-07-02T10:00:00.000Z").toISOString(),
+                messageCount: 1,
+              },
+            ],
+            isSuccess: true,
+            refetch: vi.fn(),
+          }),
+        },
+        threadOpen: mockMutation(null, { thread: { id: 1 }, messages: [] }),
+        threadCreate: mockMutation(null, { thread: { id: 2 } }),
+        threadDelete: mockMutation(null, { deleted: true }),
+        messageAppend: mockMutation(null, { message: { id: 1 } }),
+        threadMessages: {
+          useQuery: () => ({
+            data: [
+              {
+                id: 10,
+                threadId: 1,
+                role: "assistant",
+                content:
+                  "Olá! Sou a **Inteligência Central do SOE**.\n\nComo posso otimizar sua aprovação agora?",
+                createdAt: new Date("2026-07-02T10:00:00.000Z").toISOString(),
+              },
+            ],
+            refetch: vi.fn(),
+          }),
+        },
+        memoryList: {
+          useQuery: () => ({
+            data: {
+              facts: [
+                {
+                  id: 1,
+                  kind: "goal",
+                  key: "objetivo",
+                  value: "vou prestar PF",
+                  confidence: 0.9,
+                  timesSeen: 2,
+                  firstSeen: "2026-07-01T10:00:00.000Z",
+                  lastSeen: "2026-07-02T10:00:00.000Z",
+                  source: "chat",
+                },
+              ],
+              cards: [
+                {
+                  id: 1,
+                  kind: "goal",
+                  key: "objetivo",
+                  label: "Objetivo",
+                  value: "vou prestar PF",
+                  since: "2026-07-01T10:00:00.000Z",
+                  timesSeen: 2,
+                  confidence: 0.9,
+                },
+              ],
+            },
+            isLoading: false,
+            refetch: vi.fn(),
+          }),
+        },
+        memoryDelete: mockMutation(mocks.mockMemoryDelete, { deleted: true }),
+        memoryExtract: mockMutation(null, { facts: [] }),
+        proactiveTurn: mockMutation(null, { delivered: false }),
+        turnList: {
+          useQuery: () => ({ data: { turns: [], deliveredToday: 0 } }),
+        },
         askLibrarian: mockMutation(null, {
           answer: "Library answer",
           sources: 1,
@@ -373,5 +449,34 @@ describe("MentorTab Component", () => {
     await waitFor(() => {
       expect(mockChat).toHaveBeenCalledTimes(2);
     });
+  });
+
+  test("memória abre pelo botão do cabeçalho, sem depender de tela larga", async () => {
+    render(<MentorTab />);
+
+    // O botão existe em qualquer largura e anuncia o painel para o leitor de tela.
+    const memoryButton = screen.getByRole("button", {
+      name: /o que eu lembro de você/i,
+    });
+    expect(memoryButton.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(memoryButton.textContent).toMatch(/memória/i);
+
+    // Recolhido por padrão: nada de memória na tela antes do clique.
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(memoryButton);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /o que eu lembro de você/i,
+    });
+    expect(dialog.textContent).toMatch(/vou prestar PF/);
+    expect(dialog.textContent).toMatch(/visto 2x/);
+    expect(dialog.textContent).toMatch(/confiança 90%/);
+
+    // Apagar o fato a partir do celular.
+    fireEvent.click(
+      screen.getByRole("button", { name: /apagar fato vou prestar PF/i }),
+    );
+    expect(mocks.mockMemoryDelete).toHaveBeenCalledWith({ id: 1 });
   });
 });

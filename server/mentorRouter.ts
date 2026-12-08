@@ -6,7 +6,7 @@
 import { protectedProcedure, router } from "./_core/trpc";
 import { z } from "zod";
 import * as storage from "./jsonStorage";
-import { localDayFrom, localDayISO } from "../shared/localDay";
+import { addLocalDays, localDayFrom, localDayISO } from "../shared/localDay";
 import { classifyTutorIntent, decideTutorMove } from "../shared/tutorPolicy";
 import { buildTutorContext, fallbackTutorReply } from "./tutorGuard";
 import fs from "fs";
@@ -15,6 +15,25 @@ import path from "path";
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
 import { callAiProvider } from "./aiProviders";
+import {
+  decideMentorDelivery,
+  buildTemplate,
+  computeContextHash,
+  factsToPolicyFacts,
+  stableHash,
+  type MentorPolicyContext,
+} from "../shared/mentorPolicy";
+import {
+  activeFacts,
+  extractDerivedFacts,
+  factsToPromptLines,
+  parseModelFacts,
+} from "../shared/mentorMemory";
+import {
+  buildMentorSignals,
+  daysSinceLocalDay,
+  nextExamInDays,
+} from "../shared/mentorSignals";
 import { parseAiJson } from "./aiJson";
 
 async function callAI(
@@ -34,6 +53,146 @@ async function callAI(
     safeTokens,
     imageBase64,
   );
+}
+
+/**
+ * 6.10.0: memória que cresce conversando.
+ *
+ * Junta o extrator determinístico (padrões tirados dos dados do aluno) com uma
+ * chamada curta e opcional de IA que só aceita o que o aluno afirmou de si.
+ * Nunca lança: falha de extração não pode derrubar turno nem aparecer na tela.
+ */
+async function learnFactsForUser(
+  userId: number,
+  options: {
+    apiKey?: string;
+    provider?: "claude" | "gemini" | "openai";
+    /** liga a chamada curta de IA (1 por turno) */
+    ai?: boolean;
+  } = {},
+): Promise<{ saved: number; complemented: number }> {
+  let saved = 0;
+  let complemented = 0;
+
+  try {
+    const [stats, rebalance, errors, topics, revisions, disciplineRows] =
+      await Promise.all([
+        storage.getDashboardStats(userId),
+        storage.getDisciplineRebalanceReport(userId),
+        storage
+          .getQuestionErrorsByUser(userId, { limit: 60 })
+          .then((result) => result.items),
+        storage.getTopicsByUser(userId),
+        storage.getRevisionsByUser(userId),
+        storage.getDisciplinesByUser(userId),
+      ]);
+
+    // Mesma função que o celular usa (`buildMentorSignals`): os dois caminhos
+    // chegam aos mesmos fatos para os mesmos dados.
+    const signals = buildMentorSignals({
+      errors: errors.map((error: any) => ({
+        topicId: error.topicId ?? null,
+        disciplineId: error.disciplineId ?? null,
+        createdAt: error.createdAt ?? null,
+      })),
+      topics: topics.map((topic: any) => ({
+        id: topic.id,
+        name: topic.name,
+        disciplineId: topic.disciplineId ?? null,
+      })),
+      // Tempo em minutos vem dos segundos gravados, igual ao celular: converter
+      // por `studyTimeHours` (arredondado em décimos) trocava o número.
+      disciplines: rebalance.map((row: any) => {
+        const stored = disciplineRows.find(
+          (item: any) => item.id === row.disciplineId,
+        ) as any;
+        const seconds =
+          stored?.studyTimeSeconds ??
+          Math.round((row.studyTimeHours ?? 0) * 3600);
+        return {
+          id: row.disciplineId,
+          name: row.name,
+          accuracy: row.accuracy,
+          questionsResolved: row.questionsResolved,
+          studyMinutes: Math.round(seconds / 60),
+        };
+      }),
+      studyDays: [
+        (stats as any)?.settings?.studyStreak?.lastStudyDate ?? null,
+        ...topics.map((topic: any) => topic.studyDate ?? null),
+        ...revisions
+          .filter((revision: any) => revision.completed)
+          .map((revision: any) => revision.completedAt ?? null),
+        ...errors.map((error: any) => error.createdAt ?? null),
+      ],
+      exams: (stats as any)?.settings?.exams,
+    });
+
+    const written = await storage.upsertMentorFacts(
+      userId,
+      extractDerivedFacts(signals) as any,
+    );
+    saved = written.changed;
+  } catch {
+    // Determinístico falhou: o turno segue, só não aprendeu padrão agora.
+  }
+
+  if (options.ai && options.apiKey) {
+    try {
+      const thread = await storage.getOrCreateMentorThread(userId);
+      const recent = await storage.listMentorMessages(userId, thread.id, 6);
+      if (recent.length > 0) {
+        const prompt = `Você extrai fatos duráveis de um aluno de concurso.
+Liste SÓ o que o aluno afirmou sobre si (objetivo, preferência, restrição, acontecimento). Não invente, não deduza desempenho.
+Responda JSON: {"facts":[{"kind":"goal|preference|constraint|event","key":"curto","value":"frase curta","confidence":0.0-1.0}]}
+Se não houver nada afirmado, responda {"facts":[]}.
+
+MENSAGENS:
+${recent
+  .map((message) => `${message.role}: ${message.content}`)
+  .join("\n")
+  .slice(0, 3000)}`;
+        const raw = await callAiProvider(
+          options.provider ?? "gemini",
+          options.apiKey,
+          prompt,
+          500,
+        );
+        const facts = parseModelFacts(raw, Date.now(), "chat");
+        if (facts.length > 0) {
+          const merged = await storage.upsertMentorFacts(userId, facts as any);
+          complemented = merged.changed;
+        }
+      }
+    } catch {
+      // JSON inválido ou IA fora do ar: o chat responde igual, sem fato novo.
+    }
+  }
+
+  return { saved, complemented };
+}
+
+/**
+ * Linhas de memória para qualquer prompt do Mentor.
+ *
+ * Antes de ler, migra as observações antigas para fato durável (uma vez só) e
+ * depois usa SOMENTE os fatos: o array legado nunca mais entra no prompt.
+ */
+async function durableMemoryLines(
+  userId: number,
+  limit = 12,
+): Promise<string[]> {
+  try {
+    await storage.migrateMentorObservationsToFacts(userId);
+  } catch {
+    // Sem migração o mentor continua; só perde as linhas antigas.
+  }
+  try {
+    const facts = await storage.listMentorFacts(userId);
+    return factsToPromptLines(facts as any, limit);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -135,6 +294,7 @@ export function extractJSON(text: string): unknown {
 
 // ─── router ───────────────────────────────────────────────────────────────────
 
+/** Dias corridos desde um dia local (YYYY-MM-DD) até hoje, no fuso do aluno. */
 export const mentorRouter = router({
   /**
    * Perfil de Pontos Fracos — cruza dados de F04 recall + accuracy + erros salvos
@@ -415,7 +575,7 @@ Responda APENAS o JSON válido.`;
         storage.getTecSnapshots(ctx.user.id, 2),
         storage.getTecRegressions(ctx.user.id, 5),
         storage.getWeakTopicsFromSnapshot(ctx.user.id, 65),
-        storage.getMentorObservations(ctx.user.id),
+        durableMemoryLines(ctx.user.id, 10),
       ]);
 
       const observations = observationsResult as string[];
@@ -507,7 +667,7 @@ DADOS DO ALUNO HOJE:
 - Revisões pendentes HOJE: ${todayRevisions.length}
 - Revisões urgentes: ${urgentRevisions.length > 0 ? urgentRevisions.join("; ") : "nenhuma"}
 - Últimos erros registrados: ${recentErrors.length > 0 ? recentErrors.join(" | ") : "nenhum registrado"}${tecContext}${regressionContext}
-- Memória Estratégica (Padrões detectados anteriormente):
+- Memória durável (fatos que eu já guardei sobre você):
 ${observations.length > 0 ? observations.join("\n") : "Nenhum padrão detectado ainda."}
 
 INSTRUÇÕES:
@@ -1236,6 +1396,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
     .input(
       z.object({
         message: z.string(),
+        threadId: z.number().int().positive().optional(),
         history: z.array(
           z.object({
             role: z.enum(["user", "assistant"]),
@@ -1269,7 +1430,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         storage.getNotesByUser(ctx.user.id),
         storage.getFlashcardsByUser(ctx.user.id),
         storage.getTopicsByUser(ctx.user.id),
-        storage.getMentorObservations(ctx.user.id),
+        durableMemoryLines(ctx.user.id, 8),
         storage.getEssaysByUser(ctx.user.id),
       ]);
 
@@ -1348,8 +1509,32 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
           ? minedExamsList.join(", ")
           : "Nenhum arquivo no laboratório.";
 
-      const transcript = input.history
-        .map((m) => `${m.role === "user" ? "Aluno" : "Mentor"}: ${m.content}`)
+      // 6.10.0: a conversa é do storage, não do cliente. Grava a fala do aluno
+      // e monta o transcript das últimas N mensagens persistidas.
+      const thread = await storage.getOrCreateMentorThread(
+        ctx.user.id,
+        input.threadId,
+      );
+      const savedUserMessage = await storage.appendMentorMessage(ctx.user.id, {
+        threadId: thread.id,
+        role: "user",
+        content: input.message,
+        read: true,
+      });
+      const threadMessages = await storage.listMentorMessages(
+        ctx.user.id,
+        thread.id,
+        20,
+      );
+      const durableFacts = await storage.listMentorFacts(ctx.user.id);
+      const memoryLines = factsToPromptLines(durableFacts, 12);
+
+      const transcriptSource =
+        threadMessages.length > 1 ? threadMessages : input.history;
+      const transcript = transcriptSource
+        .map(
+          (m: any) => `${m.role === "user" ? "Aluno" : "Mentor"}: ${m.content}`,
+        )
         .join("\n\n");
 
       // v6.9.12 (A2): a política de tutoria vale também no chat livre. As
@@ -1358,7 +1543,10 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
       // de questão, mas a instrução proíbe entregar a solução pronta).
       const tutorAttempts = Math.min(
         9,
-        input.history.filter((message) => message.role === "user").length,
+        Math.max(
+          1,
+          threadMessages.filter((message) => message.role === "user").length,
+        ),
       );
       const tutorIntent = classifyTutorIntent(input.message);
       const tutorMove = decideTutorMove({
@@ -1438,6 +1626,8 @@ ${labStr}
 ${topicsStr || "Nenhum tópico em andamento."}
 - Memória Estratégica (Suas observações passadas sobre este aluno):
 ${observations.length > 0 ? observations.join("\n") : "Sem observações prévias."}
+- MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
+${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
 
 FONTES DISPONÍVEIS PARA CITAÇÃO:
 ${sourceBlock}
@@ -1523,9 +1713,35 @@ Mentor:`;
         // Executa observações e confusões silenciosamente (sem perguntar ao usuário pois é interno da IA)
         const obsRegex = /\[OBSERVATION\]([\s\S]*?)\[\/OBSERVATION\]/g;
         let obsMatch;
+        const observationsFromChat: Array<{
+          kind: "pattern" | "event";
+          key: string;
+          value: string;
+          confidence: number;
+          source: string;
+        }> = [];
         while ((obsMatch = obsRegex.exec(finalReply)) !== null) {
           const obs = obsMatch[1].trim();
-          if (obs) await storage.addMentorObservation(ctx.user.id, obs);
+          if (!obs) continue;
+          // 6.10.0: observação do modelo entra como fato durável, no mesmo
+          // caminho do painel (aparece para o aluno e pode ser apagada).
+          observationsFromChat.push({
+            kind: /padr[aã]o|tend[eê]ncia|costuma|sempre/i.test(obs)
+              ? "pattern"
+              : "event",
+            key: `obs:${stableHash(obs.toLowerCase().slice(0, 120))}`,
+            value: obs.replace(/\s+/g, " ").slice(0, 220),
+            confidence: 0.6,
+            source: "chat",
+          });
+        }
+        if (observationsFromChat.length > 0) {
+          try {
+            await storage.upsertMentorFacts(
+              ctx.user.id,
+              observationsFromChat as any,
+            );
+          } catch {}
         }
 
         const confRegex = /\[CONFUSION\]([\s\S]*?)\[\/CONFUSION\]/g;
@@ -1544,7 +1760,31 @@ Mentor:`;
           .replace(/\[CONFUSION\]([\s\S]*?)\[\/CONFUSION\]/g, "")
           .trim();
 
-        return { reply: finalReply, proposals, sources };
+        const savedReply = await storage.appendMentorMessage(ctx.user.id, {
+          threadId: thread.id,
+          role: "assistant",
+          content: finalReply,
+        });
+
+        // 6.10.0: o mentor aprende conversando. Depois de gravar a resposta,
+        // extrai fatos (determinístico + 1 chamada curta). Falha aqui não
+        // muda a resposta nem aparece para o aluno.
+        try {
+          await learnFactsForUser(ctx.user.id, {
+            apiKey: input.apiKey,
+            provider: input.provider,
+            ai: true,
+          });
+        } catch {}
+
+        return {
+          reply: finalReply,
+          proposals,
+          sources,
+          threadId: thread.id,
+          messageId: savedReply.id,
+          userMessageId: savedUserMessage.id,
+        };
       } catch (err: any) {
         throw new Error(
           `Falha no chat: ${err instanceof Error ? err.message : String(err)}`,
@@ -1832,13 +2072,13 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
           storage.getDisciplinesByUser(ctx.user.id),
           storage.getRevisionsByUser(ctx.user.id),
           storage.getNotesByUser(ctx.user.id),
-          storage.getMentorObservations(ctx.user.id),
+          durableMemoryLines(ctx.user.id, 8),
         ]);
 
       const prompt = `Você é o Arquiteto de Aprendizagem SOE. Sua tarefa é realizar uma "Neuro-Análise" do perfil do aluno.
       
       DADOS:
-      - Observações anteriores: ${observations.join(" | ")}
+      - Memória durável (o que eu já sei de você): ${observations.join(" | ")}
       - Tópicos Críticos: ${weak.map((t) => t.topicName).join(", ")}
       - Erros Recentes: ${errors.map((e) => e.errorOrigin).join(", ")}
       
@@ -1875,7 +2115,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
     )
     .mutation(async ({ ctx, input }) => {
       const [observations, errors, weak] = await Promise.all([
-        storage.getMentorObservations(ctx.user.id),
+        durableMemoryLines(ctx.user.id, 8),
         storage
           .getQuestionErrorsByUser(ctx.user.id, { limit: 20 })
           .then((r) => r.items),
@@ -1885,7 +2125,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
       const prompt = `Você é o "Shadow Examiner" do SOE — seu objetivo é criar questões que TESTEM O LIMITE do aluno.
       
       CONTEXTO DE FALHAS DO ALUNO:
-      - Observações do Mentor: ${observations.join(" | ")}
+      - Memória durável: ${observations.join(" | ")}
       - Erros reais cometidos: ${errors.map((e) => e.statement.substring(0, 100)).join("\n")}
       
       TAREFA:
@@ -1975,7 +2215,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
       const [briefing, observations, weak] = await Promise.all([
         // Simulando a chamada interna para pegar o briefing do dia
         Promise.resolve({ briefing: "" }),
-        storage.getMentorObservations(ctx.user.id),
+        durableMemoryLines(ctx.user.id, 6),
         storage.getWeakTopicsFromSnapshot(ctx.user.id, 65),
       ]);
 
@@ -1983,7 +2223,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
       Use uma linguagem natural, falada, encorajadora e direta. Não use listas, use parágrafos narrativos.
       
       CONTEÚDO PARA ABORDAR:
-      - Observações de padrões do aluno: ${observations.slice(-3).join(" | ")}
+      - Memória durável do aluno: ${observations.slice(-3).join(" | ")}
       - Tópicos críticos: ${weak
         .slice(0, 2)
         .map((t) => t.topicName)
@@ -2091,7 +2331,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
         storage.getForgettingVelocityByDiscipline(ctx.user.id),
         storage.getWeakTopicsFromSnapshot(ctx.user.id, 75),
         storage.getEssaysByUser(ctx.user.id),
-        storage.getMentorObservations(ctx.user.id),
+        durableMemoryLines(ctx.user.id, 6),
         storage
           .getQuestionErrorsByUser(ctx.user.id, { limit: 15 })
           .then((r) => r.items),
@@ -2180,7 +2420,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
       - Últimos Erros: ${recentErrors.map((e: any) => `${e.disciplineName} > ${e.errorOrigin}`).join(", ")}
       - Regressões Detectadas: ${regressions.length > 0 ? regressions.map((r: any) => `${r.disciplineName} > ${r.topicName} (-${r.accuracyDrop}%)`).join(", ") : "Nenhuma"}
       - Temas em Platô (Estagnados): ${plateaus.length > 0 ? plateaus.map((p: any) => `${p.disciplineName} > ${p.topicName} (${Math.round((p.performance?.correctCount / p.performance?.questionsResolved) * 100)}%)`).join(", ") : "Nenhum"}
-      - Memória Histórica (Seus Últimos Diagnósticos a este aluno): ${observations.slice(-5).join(" | ")}
+      - Memória durável (fatos guardados sobre este aluno): ${observations.slice(-5).join(" | ")}
       
       ANÁLISE DE FUGA COGNITIVA E TOM MENTAL:
       - ${crossPollination}
@@ -2250,10 +2490,19 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
 
         // IDEA 1: Gravar este diagnóstico na memória estratégica do mentor
         if (parsed.diagnostic) {
-          await storage.addMentorObservation(
-            ctx.user.id,
-            `Diagnosticou (${parsed.disciplineName}): ${parsed.diagnostic}`,
-          );
+          try {
+            await storage.upsertMentorFacts(ctx.user.id, [
+              {
+                kind: "pattern",
+                key: `diag:${stableHash(String(parsed.disciplineName ?? "").toLowerCase())}`,
+                value: `${parsed.disciplineName ?? "Diagnóstico"}: ${String(
+                  parsed.diagnostic,
+                ).slice(0, 200)}`,
+                confidence: 0.7,
+                source: "diagnose",
+              } as any,
+            ]);
+          } catch {}
         }
 
         // Find the IDs to return to the frontend for the "Resolve Questions" button
@@ -2561,6 +2810,462 @@ Retorne um JSON:
       return {
         mockTitle: `Simulado Fogo Cruzado - ${new Date().toLocaleDateString()}`,
         questions: all,
+      };
+    }),
+
+  // ─── Memória durável e recado proativo (6.10.0) ──────────────────────────
+  //
+  // Tudo aqui passa pela camada de storage. O cliente não manda histórico, não
+  // guarda thread e não decide entrega: ele só mostra o que foi persistido.
+
+  /** Abre (ou cria) a conversa principal e devolve o que já estava gravado. */
+  threadOpen: protectedProcedure
+    .input(
+      z
+        .object({
+          threadId: z.number().int().positive().optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+        })
+        .optional(),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const thread = await storage.getOrCreateMentorThread(
+        ctx.user.id,
+        input?.threadId,
+      );
+      const messages = await storage.listMentorMessages(
+        ctx.user.id,
+        thread.id,
+        input?.limit ?? 60,
+      );
+      return { thread, messages };
+    }),
+
+  threadMessages: protectedProcedure
+    .input(
+      z.object({
+        threadId: z.number().int().positive().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const thread = await storage.getOrCreateMentorThread(
+        ctx.user.id,
+        input.threadId,
+      );
+      return storage.listMentorMessages(
+        ctx.user.id,
+        thread.id,
+        input.limit ?? 60,
+      );
+    }),
+
+  /**
+   * Total de mensagens da thread, sem paginação. A migração do histórico
+   * antigo confere por este número: contar uma página de 200 reprovava
+   * qualquer aluno com mais de 200 mensagens e recriava a conversa a cada boot.
+   */
+  threadMessageCount: protectedProcedure
+    .input(z.object({ threadId: z.number().int().positive().optional() }))
+    .query(async ({ ctx, input }) => {
+      const thread = await storage.getOrCreateMentorThread(
+        ctx.user.id,
+        input.threadId,
+      );
+      const total = await storage.countMentorMessages(ctx.user.id, thread.id);
+      return { threadId: thread.id, total };
+    }),
+
+  messageMarkRead: protectedProcedure
+    .input(z.object({ messageIds: z.array(z.number().int()).max(200) }))
+    .mutation(async ({ ctx, input }) => ({
+      changed: await storage.markMentorMessagesRead(
+        ctx.user.id,
+        input.messageIds,
+      ),
+    })),
+
+  threadList: protectedProcedure.query(async ({ ctx }) => {
+    const threads = await storage.listMentorThreads(ctx.user.id);
+    const result = [];
+    for (const thread of threads) {
+      const messages = await storage.listMentorMessages(
+        ctx.user.id,
+        thread.id,
+        200,
+      );
+      result.push({
+        ...thread,
+        messageCount: messages.length,
+        lastMessageAt: messages[messages.length - 1]?.createdAt ?? null,
+      });
+    }
+    return result;
+  }),
+
+  threadCreate: protectedProcedure
+    .input(z.object({ title: z.string().max(80).optional() }).optional())
+    .mutation(async ({ ctx, input }) => {
+      const thread = await storage.createMentorThread(
+        ctx.user.id,
+        input?.title ?? "Nova Conversa",
+      );
+      return { thread };
+    }),
+
+  threadDelete: protectedProcedure
+    .input(z.object({ threadId: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => ({
+      deleted: await storage.deleteMentorThread(ctx.user.id, input.threadId),
+    })),
+
+  messageAppend: protectedProcedure
+    .input(
+      z.object({
+        threadId: z.number().int().positive().optional(),
+        role: z.enum(["assistant", "user"]),
+        content: z.string().min(1).max(8000),
+        createdAt: z.string().optional(),
+        kind: z.string().max(40).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => ({
+      message: await storage.appendMentorMessage(ctx.user.id, input),
+    })),
+
+  /** Painel "O que eu lembro de você". */
+  memoryList: protectedProcedure.query(async ({ ctx }) => {
+    const facts = await storage.listMentorFacts(ctx.user.id);
+    const active = activeFacts(facts);
+    return {
+      facts: active,
+      cards: active.map((fact) => ({
+        id: fact.id,
+        kind: fact.kind,
+        key: fact.key,
+        label:
+          {
+            goal: "Objetivo",
+            preference: "Preferência",
+            pattern: "Padrão de estudo",
+            constraint: "Restrição",
+            event: "Acontecimento",
+          }[fact.kind] ?? fact.kind,
+        value: fact.value,
+        since: fact.firstSeen,
+        lastSeen: fact.lastSeen,
+        timesSeen: fact.timesSeen,
+        confidence: fact.confidence,
+        source: fact.source,
+      })),
+    };
+  }),
+
+  memoryUpsert: protectedProcedure
+    .input(
+      z.object({
+        facts: z
+          .array(
+            z.object({
+              kind: z.enum([
+                "goal",
+                "preference",
+                "pattern",
+                "constraint",
+                "event",
+              ]),
+              key: z.string().min(2).max(64),
+              value: z.string().min(2).max(160),
+              confidence: z.number().min(0).max(1).optional(),
+              source: z.string().max(24).optional(),
+            }),
+          )
+          .max(20),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const result = await storage.upsertMentorFacts(ctx.user.id, input.facts);
+      return { facts: activeFacts(result.facts), changed: result.changed };
+    }),
+
+  /** Apagar um fato. Ele também sai do prompt (a montagem lê do storage). */
+  memoryDelete: protectedProcedure
+    .input(z.object({ id: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => ({
+      deleted: await storage.deleteMentorFact(ctx.user.id, input.id),
+    })),
+
+  /**
+   * Extrai fatos dos dados reais do aluno (determinístico, sem token) e, se
+   * houver chave, complementa com objetivo/preferência que ele contou no chat.
+   */
+  memoryExtract: protectedProcedure
+    .input(
+      z
+        .object({
+          apiKey: z.string().optional(),
+          provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
+        })
+        .optional(),
+    )
+    .mutation(async ({ ctx, input }) => {
+      // Mesmo caminho do turno do chat: um extrator só, determinístico + IA
+      // opcional, para a memória não divergir dependendo de quem chamou.
+      const { saved, complemented } = await learnFactsForUser(ctx.user.id, {
+        apiKey: input?.apiKey,
+        provider: input?.provider ?? "gemini",
+        ai: Boolean(input?.apiKey),
+      });
+
+      const facts = activeFacts(await storage.listMentorFacts(ctx.user.id));
+      return { facts, saved, complemented };
+    }),
+
+  /**
+   * Turno proativo: decide, grava e só então agenda o alarme.
+   *
+   * Ordem obrigatória: guard -> mensagem no storage -> agenda -> turno.
+   * Se o guard reprovar, grava o turno com skipReason e não agenda nada.
+   */
+  proactiveTurn: protectedProcedure
+    .input(
+      z.object({
+        apiKey: z.string().optional(),
+        provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
+        /** epoch ms do disparo desejado (padrão: agora + 60s) */
+        at: z.number().int().optional(),
+        /** teto do dia; fora de 1..8 é ajustado */
+        dailyCap: z.number().int().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const [
+        stats,
+        revisions,
+        rebalance,
+        errors,
+        topics,
+        disciplines,
+        facts,
+        agenda,
+      ] = await Promise.all([
+        storage.getDashboardStats(ctx.user.id),
+        storage.getRevisionsByUser(ctx.user.id),
+        storage.getDisciplineRebalanceReport(ctx.user.id),
+        storage
+          .getQuestionErrorsByUser(ctx.user.id, { limit: 10 })
+          .then((r) => r.items),
+        storage.getTopicsByUser(ctx.user.id),
+        storage.getDisciplinesByUser(ctx.user.id),
+        storage.listMentorFacts(ctx.user.id),
+        storage.listMentorAgenda(ctx.user.id, { state: "pending" }),
+      ]);
+
+      const today = localDayISO();
+      const pending = revisions.filter(
+        (r: any) => !r.completed && !r.ignored && r.scheduledDate <= today,
+      );
+      const todayRevisions = pending.slice(0, 8).map((revision: any) => {
+        const topic = topics.find((t) => t.id === revision.topicId);
+        const discipline = disciplines.find(
+          (d) => d.id === topic?.disciplineId,
+        );
+        return {
+          discipline: discipline?.name,
+          topic: topic?.name,
+          revisionNumber: revision.revisionNumber,
+        };
+      });
+
+      const weakDisciplines = rebalance
+        .filter((row) => row.questionsResolved > 0 && row.accuracy < 65)
+        .sort((a, b) => a.accuracy - b.accuracy)
+        .slice(0, 5)
+        .map((row) => ({
+          name: row.name,
+          accuracy: row.accuracy,
+          questionsResolved: row.questionsResolved,
+        }));
+
+      const recentErrors = errors.slice(0, 5).map((error: any) => {
+        const topic = topics.find((t) => t.id === error.topicId);
+        const discipline = disciplines.find((d) => d.id === error.disciplineId);
+        return {
+          topic: topic?.name,
+          discipline: discipline?.name,
+          count: 1,
+          total: 1,
+        };
+      });
+
+      const accuracyRows = rebalance.filter((row) => row.questionsResolved > 0);
+      const totalResolved = accuracyRows.reduce(
+        (sum, row) => sum + row.questionsResolved,
+        0,
+      );
+      const accuracy =
+        totalResolved > 0
+          ? Math.round(
+              accuracyRows.reduce(
+                (sum, row) => sum + row.accuracy * row.questionsResolved,
+                0,
+              ) / totalResolved,
+            )
+          : undefined;
+
+      const turnsToday = await storage.getMentorTurnsForLocalDay(
+        ctx.user.id,
+        today,
+      );
+      const deliveredToday = turnsToday.filter((turn) => turn.delivered).length;
+      const lastDelivered = [...turnsToday]
+        .reverse()
+        .find((turn) => turn.delivered);
+      const previousDelivered =
+        lastDelivered ??
+        (
+          await storage.getMentorTurnsForLocalDay(
+            ctx.user.id,
+            addLocalDays(today, -1),
+          )
+        )
+          .reverse()
+          .find((turn) => turn.delivered);
+
+      const thread = await storage.getOrCreateMentorThread(ctx.user.id);
+      const threadMessages = await storage.listMentorMessages(
+        ctx.user.id,
+        thread.id,
+        120,
+      );
+      const fourteenDaysAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
+      const recentTexts = threadMessages
+        .filter(
+          (message) =>
+            message.role === "assistant" &&
+            Date.parse(message.createdAt) >= fourteenDaysAgo,
+        )
+        .map((message) => message.content);
+
+      const policyContext = {
+        now: Date.now(),
+        data: {
+          pendingRevisions: pending.length,
+          todayRevisions,
+          weakDisciplines,
+          recentErrors,
+          daysWithoutStudy: daysSinceLocalDay(
+            (stats as any)?.settings?.studyStreak?.lastStudyDate ?? null,
+          ),
+          accuracy,
+          questionsResolved: totalResolved || undefined,
+          daysToExam: nextExamInDays((stats as any)?.settings?.exams),
+        },
+        facts: factsToPolicyFacts(
+          activeFacts(facts).map((fact) => ({
+            kind: fact.kind,
+            key: fact.key,
+            value: fact.value,
+            confidence: fact.confidence,
+          })),
+        ),
+        dailyCap: input.dailyCap,
+        deliveredToday,
+        lastDeliveredContextHash:
+          (previousDelivered as any)?.contextHash ?? null,
+        recentTexts,
+      } as MentorPolicyContext;
+
+      let candidate: string | null = null;
+      if (input.apiKey) {
+        try {
+          const prompt = `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases para o aluno agora.
+Regras: use pelo menos um dado real abaixo (número, disciplina, tópico ou data), não invente nada, não use clichê ("foco", "disciplina", "não desista", "você consegue"), não repita recado anterior.
+Responda só o texto, sem aspas e sem JSON.
+
+DADOS:
+- Revisões pendentes hoje: ${pending.length}
+- Disciplinas com acerto baixo: ${weakDisciplines.map((d) => `${d.name} ${d.accuracy}%`).join("; ") || "nenhuma"}
+- Erros recentes: ${recentErrors.map((e) => e.topic ?? e.discipline ?? "?").join("; ") || "nenhum"}
+- Acerto geral: ${accuracy ?? "sem dado"}%
+- Dias sem estudar: ${policyContext.data.daysWithoutStudy ?? 0}
+- Fatos do aluno: ${factsToPromptLines(activeFacts(facts), 8).join(" | ") || "nenhum"}`;
+          const raw = await callAI(input.provider, input.apiKey, prompt, 400);
+          candidate = raw.trim().slice(0, 400) || null;
+        } catch {
+          candidate = null;
+        }
+      }
+
+      const verdict = decideMentorDelivery(
+        candidate ? { text: candidate, kind: "briefing" } : null,
+        policyContext,
+      );
+
+      if (verdict.action === "silence") {
+        await storage.recordMentorTurn(ctx.user.id, {
+          kind: "proactive",
+          contextHash: verdict.contextHash,
+          skipReason: verdict.skipReason ?? "sem_dado_verificavel",
+          delivered: false,
+        });
+        return {
+          delivered: false,
+          skipReason: verdict.skipReason,
+          contextHash: verdict.contextHash,
+        };
+      }
+
+      // 1) grava a mensagem (o toque depende dela existir)
+      const message = await storage.appendMentorMessage(ctx.user.id, {
+        threadId: thread.id,
+        role: "assistant",
+        content: verdict.text!,
+        kind: verdict.kind ?? "briefing",
+        citations: verdict.citations,
+      });
+
+      // 2) só depois agenda o alarme
+      const at = new Date(input.at ?? Date.now() + 60_000);
+      const [agendaItem] = await storage.scheduleMentorAgenda(ctx.user.id, [
+        {
+          at: at.toISOString(),
+          messageId: message.id,
+          title: "Mentor SOE",
+          body: verdict.text!,
+        },
+      ]);
+      // 3) auditoria do turno
+      await storage.recordMentorTurn(ctx.user.id, {
+        kind: "proactive",
+        contextHash: verdict.contextHash,
+        delivered: true,
+        messageId: message.id,
+      });
+
+      return {
+        delivered: true,
+        messageId: message.id,
+        notificationId: agendaItem?.notificationId ?? null,
+        at: at.toISOString(),
+        text: verdict.text,
+        citations: verdict.citations,
+        usedTemplate: verdict.usedTemplate ?? false,
+        contextHash: verdict.contextHash,
+        pendingAgenda: agenda.length,
+      };
+    }),
+
+  /** Auditoria: por que falou ou por que calou nos últimos turnos. */
+  turnList: protectedProcedure
+    .input(z.object({ limit: z.number().int().min(1).max(100).default(20) }))
+    .query(async ({ ctx, input }) => {
+      const today = localDayISO();
+      const turns = await storage.getMentorTurnsForLocalDay(ctx.user.id, today);
+      return {
+        today,
+        deliveredToday: turns.filter((turn) => turn.delivered).length,
+        turns: turns.slice(-input.limit),
       };
     }),
 });

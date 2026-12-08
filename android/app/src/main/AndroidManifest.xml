@@ -25,6 +25,22 @@
 
         </activity>
 
+        <!-- Recados do Mentor: entregues por alarme nativo, com o app fechado. -->
+        <receiver
+            android:name=".MentorAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".MentorBootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -40,4 +56,10 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Recados do Mentor com o app fechado (Android 13+ pede em runtime) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Alarme exato do recado (Android 12+). NUNCA USE_EXACT_ALARM: a Play
+         restringe e o aluno pode negar sem quebrar o app. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 </manifest>

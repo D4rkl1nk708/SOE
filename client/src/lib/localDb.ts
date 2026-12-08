@@ -27,6 +27,7 @@ import {
 } from "@shared/planRules";
 import { callAiProvider, extractJSON, AiProvider } from "./aiHelpers";
 import { computeDisciplineTrends } from "@shared/attemptTrends";
+import { buildMentorSignals } from "@shared/mentorSignals";
 import {
   computeEditalCoverage,
   suggestTopicLinks,
@@ -62,6 +63,24 @@ import { classifyTutorIntent, decideTutorMove } from "@shared/tutorPolicy";
 import { computeRetentionMetrics } from "@shared/retention";
 import { buildContrastPairs } from "@shared/confusable";
 import { expectedGainPerMinute } from "@shared/expectedGain";
+import {
+  extractDerivedFacts,
+  factsToPromptLines,
+  parseModelFacts,
+  upsertFact,
+} from "@shared/mentorMemory";
+import {
+  decideMentorDelivery,
+  factsToPolicyFacts,
+  type MentorPolicyContext,
+} from "@shared/mentorPolicy";
+import type {
+  MentorAgendaItem,
+  MentorFactRecord,
+  MentorMessage,
+  MentorThread,
+  MentorTurnRecord,
+} from "@shared/types";
 
 const now = () => new Date().toISOString();
 
@@ -170,6 +189,7 @@ interface Note {
 }
 
 interface Counters {
+  [key: string]: number;
   users: number;
   disciplines: number;
   topics: number;
@@ -307,6 +327,11 @@ class LocalDb extends Dexie {
   subjectiveAnswers!: Table<SubjectiveAnswer & { id: number }>;
   conceptConfusions!: Table<ConceptConfusion & { id: number }>;
   essays!: Table<Essay & { id: number }>;
+  mentorThread!: Table<MentorThread & { id: number }>;
+  mentorMessage!: Table<MentorMessage & { id: number }>;
+  mentorFact!: Table<MentorFactRecord & { id: number }>;
+  mentorAgenda!: Table<MentorAgendaItem & { id: number }>;
+  mentorTurn!: Table<MentorTurnRecord & { id: number }>;
   learningDocs!: Table<{
     id: string;
     userId: number;
@@ -439,6 +464,29 @@ class LocalDb extends Dexie {
       essays: "++id, userId, disciplineId, topicId, status, createdAt",
       learningDocs: "id, userId",
     });
+    // v6.10.0: memória durável do Mentor (fim do histórico em localStorage).
+    this.version(10).stores({
+      users: "id, openId",
+      disciplines: "id, userId",
+      topics: "id, userId, disciplineId, [userId+disciplineId]",
+      revisions: "id, userId, topicId, scheduledDate",
+      mockExams: "id, userId",
+      notes: "id, userId, disciplineId, topicId",
+      questionErrors: "id, userId, topicId, disciplineId",
+      flashcards: "id, userId, disciplineId, topicId",
+      tecSnapshots: "id, userId, importedAt",
+      extraCollections: "key",
+      counters: "key",
+      subjectiveAnswers: "++id, userId, revisionId, topicId, banca, createdAt",
+      conceptConfusions: "id, userId, disciplineId, lastDetectedAt",
+      essays: "++id, userId, disciplineId, topicId, status, createdAt",
+      learningDocs: "id, userId",
+      mentorThread: "id, userId",
+      mentorMessage: "id, userId, threadId",
+      mentorFact: "id, userId, kind, key",
+      mentorAgenda: "id, userId, messageId, at",
+      mentorTurn: "id, userId, at",
+    });
   }
 }
 
@@ -460,13 +508,18 @@ async function getCounters(): Promise<Counters> {
     tecSnapshots: m.tecSnapshots ?? 0,
     conceptConfusions: m.conceptConfusions ?? 0,
     essays: m.essays ?? 0,
+    // 6.10.0: qualquer contador gravado volta na leitura. Sem este spread, o
+    // incCounter da memória do Mentor (thread/mensagem/fato/agenda/turno)
+    // relia 0 e devolvia sempre 1, sobrescrevendo a linha anterior.
+    ...m,
   };
 }
 
-async function incCounter(key: keyof Counters): Promise<number> {
+async function incCounter(key: keyof Counters | string): Promise<number> {
   const c = await getCounters();
-  const v = (c[key] ?? 0) + 1;
-  await db.counters.put({ key, value: v });
+  const name = String(key);
+  const v = (c[name] ?? 0) + 1;
+  await db.counters.put({ key: name, value: v });
   return v;
 }
 
@@ -1133,12 +1186,17 @@ export async function localRecordQuestionAttempt(input: {
           attempt.correct === true,
       )
       .map((attempt) => ({
-        // sweep-ok: bucket de domínio/memória (mastery é intocável nesta versão).
-        day: String(attempt.createdAt || "").slice(0, 10),
+        // Dia local do aparelho (não recorte de UTC): 22:30 em São Paulo
+        // pertence ao dia de hoje, não ao de amanhã.
+        day: localDayFrom(attempt.createdAt ?? null),
         correct: true as const,
         fresh: Boolean(attempt.fresh),
       }))
-      .filter((recall) => Boolean(recall.day));
+      .filter(
+        (recall): recall is { day: string; correct: true; fresh: boolean } =>
+          Boolean(recall.day),
+      )
+      .map((recall) => ({ ...recall, day: recall.day as string }));
     const result = masteryFromRecalls(recalls);
     nextSettings.topicMastery = {
       ...(nextSettings.topicMastery || {}),
@@ -1545,14 +1603,14 @@ export async function localImportExportBackup(): Promise<string> {
   const extras: Record<string, any> = {};
   for (const ext of rawExtras) extras[ext.key] = ext.data;
 
-  let mentorSessions: any[] = [];
-  try {
-    const rawMentor =
-      typeof window !== "undefined"
-        ? localStorage.getItem("soe_mentor_sessions")
-        : null;
-    if (rawMentor) mentorSessions = JSON.parse(rawMentor);
-  } catch {}
+  // 6.10.0: a memória durável sai no backup. As 5 coleções vêm do storage
+  // (Dexie), não de localStorage: a chave antiga `soe_mentor_sessions` já foi
+  // apagada pela migração e não é mais lida por ninguém.
+  const mentorThread = await db.mentorThread.toArray();
+  const mentorMessage = await db.mentorMessage.toArray();
+  const mentorFact = await db.mentorFact.toArray();
+  const mentorAgenda = await db.mentorAgenda.toArray();
+  const mentorTurn = await db.mentorTurn.toArray();
 
   const c = await getCounters();
   return JSON.stringify(
@@ -1569,7 +1627,11 @@ export async function localImportExportBackup(): Promise<string> {
       subjectiveAnswers,
       essays,
       conceptConfusions,
-      mentorSessions,
+      mentorThread,
+      mentorMessage,
+      mentorFact,
+      mentorAgenda,
+      mentorTurn,
       counters: c,
       ...extras,
     },
@@ -1615,6 +1677,11 @@ export async function localImportImportBackup(input: {
       db.essays,
       db.extraCollections,
       db.counters,
+      db.mentorThread,
+      db.mentorMessage,
+      db.mentorFact,
+      db.mentorAgenda,
+      db.mentorTurn,
     ],
     async () => {
       // Clear all tables first
@@ -1632,6 +1699,11 @@ export async function localImportImportBackup(input: {
       await db.essays.clear();
       await db.extraCollections.clear();
       await db.counters.clear();
+      await db.mentorThread.clear();
+      await db.mentorMessage.clear();
+      await db.mentorFact.clear();
+      await db.mentorAgenda.clear();
+      await db.mentorTurn.clear();
 
       // Use put() (upsert) instead of add() to avoid "Key already exists" errors
       for (const u of data.users) await db.users.put(u);
@@ -1665,40 +1737,16 @@ export async function localImportImportBackup(input: {
           data: data.cadernosTec,
         });
 
-      // Restore mentorSessions in localStorage for AI chat conversations
-      if (
-        Array.isArray(data.mentorSessions) &&
-        data.mentorSessions.length > 0
-      ) {
-        try {
-          const rawCurrent =
-            typeof window !== "undefined"
-              ? localStorage.getItem("soe_mentor_sessions")
-              : null;
-          const currentList: any[] = rawCurrent ? JSON.parse(rawCurrent) : [];
-          const sessionMap = new Map<string, any>();
-          for (const s of currentList)
-            if (s && s.id) sessionMap.set(String(s.id), s);
-          for (const s of data.mentorSessions) {
-            if (!s || !s.id) continue;
-            const key = String(s.id);
-            if (!sessionMap.has(key)) {
-              sessionMap.set(key, s);
-            } else {
-              const exist = sessionMap.get(key);
-              const existMsgs = exist.messages?.length || 0;
-              const newMsgs = s.messages?.length || 0;
-              if (newMsgs >= existMsgs) sessionMap.set(key, s);
-            }
-          }
-          localStorage.setItem(
-            "soe_mentor_sessions",
-            JSON.stringify(Array.from(sessionMap.values())),
-          );
-        } catch (e) {
-          console.warn("Could not merge mentor sessions into localStorage:", e);
-        }
-      }
+      // 6.10.0: memória durável restaurada no storage. O import já passou pelo
+      // merge, que remapeia thread/mensagem/agenda/turno sem deixar órfão.
+      for (const thread of data.mentorThread ?? [])
+        await db.mentorThread.put(thread);
+      for (const message of data.mentorMessage ?? [])
+        await db.mentorMessage.put(message);
+      for (const fact of data.mentorFact ?? []) await db.mentorFact.put(fact);
+      for (const item of data.mentorAgenda ?? [])
+        await db.mentorAgenda.put(item);
+      for (const turn of data.mentorTurn ?? []) await db.mentorTurn.put(turn);
 
       // Restore counters — use max of existing IDs to avoid future collisions
       const c = data.counters ?? {};
@@ -1721,6 +1769,28 @@ export async function localImportImportBackup(input: {
         const existing = await db.counters.get(k);
         if (!existing || existing.value < fallback) {
           await db.counters.put({ key: k, value: fallback });
+        }
+      }
+
+      // Memória do Mentor conta por MAIOR ID (id de linha, não quantidade),
+      // senão o próximo insert colide com o que acabou de voltar.
+      const mentorKeys: [string, number][] = [
+        ["mentorThread", data.mentorThread ?? []],
+        ["mentorMessage", data.mentorMessage ?? []],
+        ["mentorFact", data.mentorFact ?? []],
+        ["mentorAgenda", data.mentorAgenda ?? []],
+        ["mentorTurn", data.mentorTurn ?? []],
+      ].map(([key, rows]) => [
+        String(key),
+        (rows as Array<{ id?: number }>).reduce(
+          (max, row) => Math.max(max, Number(row?.id) || 0),
+          0,
+        ),
+      ]);
+      for (const [k, maxId] of mentorKeys) {
+        const existing = await db.counters.get(k);
+        if (!existing || existing.value < maxId) {
+          await db.counters.put({ key: k, value: maxId });
         }
       }
     },
@@ -1849,6 +1919,41 @@ export async function localDashboardGetStats(): Promise<
       }),
     };
   });
+  // 6.10.0: os mesmos sinais que o servidor entrega ao extrator de memória.
+  // Sem isso o celular nunca via "erra sempre este tópico" nem "dias parado".
+  const mentorErrors = await db.questionErrors
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  const mentorSignals = buildMentorSignals({
+    errors: mentorErrors.map((error) => ({
+      topicId: error.topicId ?? null,
+      disciplineId: error.disciplineId ?? null,
+      createdAt: error.createdAt ?? null,
+    })),
+    topics: topics.map((topic) => ({
+      id: topic.id,
+      name: topic.name,
+      disciplineId: topic.disciplineId ?? null,
+    })),
+    disciplines: disciplineStats.map((row) => ({
+      id: row.disciplineId,
+      name: row.name,
+      accuracy: row.performance?.accuracy ?? 0,
+      questionsResolved: row.performance?.questionsResolved ?? 0,
+      studyMinutes: Math.round((row.studyTimeSeconds ?? 0) / 60),
+    })),
+    studyDays: [
+      (u.settings as any)?.studyStreak?.lastStudyDate ?? null,
+      ...topics.map((topic) => topic.studyDate ?? null),
+      ...revisions
+        .filter((revision) => revision.completed)
+        .map((revision) => revision.completedAt ?? null),
+      ...mentorErrors.map((error) => error.createdAt ?? null),
+    ],
+    exams: (u.settings as any)?.exams,
+  });
+
   return {
     totalTopics: topics.length,
     totalDisciplines: disciplines.length,
@@ -1856,6 +1961,12 @@ export async function localDashboardGetStats(): Promise<
     completedRevisions,
     settings: u.settings,
     disciplineStats,
+    // Extras do 6.10.0 (usados pela extração de fatos e pelo link local).
+    signals: mentorSignals,
+    recentErrors: mentorSignals.recentErrors,
+    daysWithoutStudy: mentorSignals.daysWithoutStudy,
+    minutesByDiscipline: mentorSignals.minutesByDiscipline,
+    daysToExam: mentorSignals.daysToExam,
   };
 }
 
@@ -3102,10 +3213,16 @@ export async function localGetTecRegressions(input: {
 
 export async function localMentorChat(input: {
   message: string;
+  threadId?: number;
   history: { role: "user" | "assistant"; content: string }[];
   apiKey: string;
   provider: AiProvider;
-}): Promise<{ reply: string }> {
+}): Promise<{
+  reply: string;
+  threadId: number;
+  messageId: number;
+  userMessageId: number;
+}> {
   const [
     stats,
     snaps,
@@ -3177,11 +3294,28 @@ export async function localMentorChat(input: {
     .map((t) => `ID: ${t.id} | ${t.name}`)
     .join("\n");
 
-  const transcript = input.history
+  // 6.10.0: a conversa mora no IndexedDB, não no cliente.
+  const thread = await localMentorThreadEnsure({ threadId: input.threadId });
+  const savedUser = await localMentorMessageAppend({
+    threadId: thread.id,
+    role: "user",
+    content: input.message,
+    read: true,
+  });
+  const threadMessages = await localMentorMessageList({
+    threadId: thread.id,
+    limit: 20,
+  });
+  const memoryLines = await localMentorFactsForPrompt();
+  const transcriptSource =
+    threadMessages.length > 1 ? threadMessages : input.history;
+  const transcript = transcriptSource
     .map((m) => `${m.role === "user" ? "Aluno" : "Mentor"}: ${m.content}`)
     .join("\n\n");
 
   const prompt = `Você é o Mentor SOE — professor particular de concursos. Responda ao aluno baseado no contexto:
+MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
+${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
 DADOS:
 - Resolvidas: ${totalResolved}
 - Pontos fracos: ${weakStr}
@@ -3254,7 +3388,27 @@ Mentor:`;
   if (createdCount > 0)
     finalReply += `\n\n✨ *(Criei ${createdCount} flashcard${createdCount > 1 ? "s" : ""} para você!)*`;
 
-  return { reply: finalReply };
+  const savedReply = await localMentorMessageAppend({
+    threadId: thread.id,
+    role: "assistant",
+    content: finalReply,
+  });
+
+  // 6.10.0: no celular o mentor também aprende conversando. Mesmo caminho do
+  // servidor: determinístico + 1 extração curta, com falha silenciosa.
+  try {
+    await localMentorMemoryExtract({
+      apiKey: input.apiKey,
+      provider: input.provider,
+    });
+  } catch {}
+
+  return {
+    reply: finalReply,
+    threadId: thread.id,
+    messageId: savedReply.id,
+    userMessageId: savedUser.id,
+  };
 }
 
 export async function localGetWeakProfile(): Promise<{
@@ -5035,4 +5189,624 @@ export async function localGetErrorCauses(): Promise<{ rows: any[] }> {
   }
   rows.sort((a, b) => b.total - a.total);
   return { rows };
+}
+
+// ============ MENTOR MEMORY (6.10.0, IndexedDB) ============
+// Mesma forma do servidor: thread, mensagem, fato, agenda e turno. O celular
+// não tem Node, então esta é a camada de storage dele (nunca localStorage).
+
+export async function localMentorThreadEnsure(input?: {
+  threadId?: number;
+  title?: string;
+}): Promise<MentorThread> {
+  const wanted = input?.threadId;
+  const found = wanted
+    ? await db.mentorThread.get(wanted)
+    : await db.mentorThread.where("userId").equals(LOCAL_USER_ID).first();
+  if (found && found.userId === LOCAL_USER_ID) return found;
+
+  const iso = new Date().toISOString();
+  const id = await incCounter("mentorThread");
+  const thread: MentorThread = {
+    id,
+    userId: LOCAL_USER_ID,
+    title: input?.title || "Mentor",
+    createdAt: iso,
+    updatedAt: iso,
+    source: "main",
+  };
+  await db.mentorThread.put(thread);
+  return thread;
+}
+
+export async function localMentorMessageList(input: {
+  threadId?: number;
+  limit?: number;
+}): Promise<MentorMessage[]> {
+  const thread = await localMentorThreadEnsure({ threadId: input?.threadId });
+  const limit = Math.max(1, Math.min(200, input?.limit ?? 40));
+  const rows = await db.mentorMessage
+    .where("threadId")
+    .equals(thread.id)
+    .sortBy("id");
+  return rows.slice(-limit);
+}
+
+/** Total real de mensagens da thread (sem paginação), para a migração. */
+export async function localMentorMessageCount(input: {
+  threadId?: number;
+}): Promise<{ threadId: number; total: number }> {
+  const thread = await localMentorThreadEnsure({ threadId: input?.threadId });
+  const total = await db.mentorMessage
+    .where("threadId")
+    .equals(thread.id)
+    .count();
+  return { threadId: thread.id, total };
+}
+
+export async function localMentorMessageAppend(input: {
+  threadId?: number;
+  role: "assistant" | "user";
+  content: string;
+  recadoId?: number;
+  notificationId?: number;
+  kind?: string;
+  citations?: Array<{ field: string; label: string; value: string }>;
+  read?: boolean;
+  createdAt?: string;
+}): Promise<MentorMessage> {
+  const thread = await localMentorThreadEnsure({ threadId: input.threadId });
+  const message: MentorMessage = {
+    id: await incCounter("mentorMessage"),
+    userId: LOCAL_USER_ID,
+    threadId: thread.id,
+    role: input.role,
+    content: String(input.content ?? "").trim(),
+    createdAt: input.createdAt || new Date().toISOString(),
+    read: input.read ?? input.role === "user",
+  };
+  if (input.recadoId) message.recadoId = input.recadoId;
+  if (input.notificationId) message.notificationId = input.notificationId;
+  if (input.kind) message.kind = input.kind;
+  if (input.citations?.length) message.citations = input.citations;
+  await db.mentorMessage.put(message);
+  await db.mentorThread.update(thread.id, { updatedAt: message.createdAt });
+  return message;
+}
+
+export async function localMentorMessageMarkRead(input: {
+  messageIds: number[];
+}): Promise<number> {
+  let changed = 0;
+  for (const id of input?.messageIds ?? []) {
+    const message = await db.mentorMessage.get(id);
+    if (!message || message.userId !== LOCAL_USER_ID || message.read) continue;
+    await db.mentorMessage.update(id, { read: true });
+    changed++;
+  }
+  return changed;
+}
+
+export async function localMentorFactList(): Promise<MentorFactRecord[]> {
+  const rows = await db.mentorFact
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return rows.sort((a, b) => (a.lastSeen < b.lastSeen ? 1 : -1));
+}
+
+export async function localMentorFactUpsert(input: {
+  facts: Array<
+    Partial<MentorFactRecord> & {
+      kind: MentorFactRecord["kind"];
+      key: string;
+      value: string;
+    }
+  >;
+}): Promise<{ facts: MentorFactRecord[]; changed: number }> {
+  const existing = await localMentorFactList();
+  let state = existing.map((fact) => ({ ...fact }));
+  let nextId = Math.max(
+    await currentCounter("mentorFact"),
+    ...state.map((fact) => fact.id),
+  );
+  let changed = 0;
+
+  for (const fact of input?.facts ?? []) {
+    if (!fact?.kind || !fact.key || !fact.value) continue;
+    const result = upsertFact(
+      state as any,
+      { ...fact, userId: LOCAL_USER_ID } as any,
+    );
+    state = result.facts as MentorFactRecord[];
+    (result.fact as MentorFactRecord).userId = LOCAL_USER_ID;
+    if (result.action === "created") {
+      nextId += 1;
+      result.fact.id = nextId;
+      changed++;
+    } else if (
+      result.action === "confirmed" ||
+      result.action === "contradicted"
+    ) {
+      changed++;
+    }
+  }
+
+  if (changed > 0) {
+    await db.mentorFact.bulkPut(state);
+    await db.counters.put({ key: "mentorFact", value: nextId });
+  }
+  return { facts: state, changed };
+}
+
+export async function localMentorFactDelete(input: {
+  id: number;
+}): Promise<boolean> {
+  const fact = await db.mentorFact.get(input?.id);
+  if (!fact || fact.userId !== LOCAL_USER_ID) return false;
+  await db.mentorFact.delete(input.id);
+  return true;
+}
+
+export async function localMentorAgendaList(input?: {
+  state?: MentorAgendaItem["state"];
+}): Promise<MentorAgendaItem[]> {
+  const rows = await db.mentorAgenda
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return rows
+    .filter((item) => (input?.state ? item.state === input.state : true))
+    .sort((a, b) => (a.at < b.at ? -1 : 1));
+}
+
+export async function localMentorAgendaSchedule(input: {
+  items: Array<{
+    at: string;
+    messageId: number;
+    notificationId?: number;
+    title?: string;
+    body?: string;
+  }>;
+}): Promise<MentorAgendaItem[]> {
+  const created: MentorAgendaItem[] = [];
+  for (const item of input?.items ?? []) {
+    if (!item?.at || !item?.messageId) continue;
+    const id = await incCounter("mentorAgenda");
+    const row: MentorAgendaItem = {
+      id,
+      userId: LOCAL_USER_ID,
+      at: item.at,
+      messageId: item.messageId,
+      notificationId: item.notificationId ?? 7000 + id,
+      state: "pending",
+      title: item.title || "Mentor SOE",
+      body: item.body,
+      createdAt: new Date().toISOString(),
+      deliveredAt: null,
+    };
+    await db.mentorAgenda.put(row);
+    created.push(row);
+  }
+  return created;
+}
+
+export async function localMentorAgendaSetState(input: {
+  id: number;
+  state: MentorAgendaItem["state"];
+}): Promise<boolean> {
+  const item = await db.mentorAgenda.get(input?.id);
+  if (!item || item.userId !== LOCAL_USER_ID) return false;
+  await db.mentorAgenda.update(input.id, {
+    state: input.state,
+    ...(input.state === "delivered"
+      ? { deliveredAt: new Date().toISOString() }
+      : {}),
+  });
+  return true;
+}
+
+export async function localMentorTurnRecord(input: {
+  kind: "reactive" | "proactive";
+  contextHash: string;
+  skipReason?: string | null;
+  delivered: boolean;
+  messageId?: number | null;
+  at?: string;
+}): Promise<MentorTurnRecord> {
+  const row: MentorTurnRecord = {
+    id: await incCounter("mentorTurn"),
+    userId: LOCAL_USER_ID,
+    kind: input.kind,
+    at: input.at || new Date().toISOString(),
+    contextHash: input.contextHash,
+    skipReason: input.skipReason ?? null,
+    delivered: input.delivered,
+    messageId: input.messageId ?? null,
+  };
+  await db.mentorTurn.put(row);
+  return row;
+}
+
+/** Fatos ativos já formatados para o prompt (o celular monta o prompt). */
+export async function localMentorFactsForPrompt(): Promise<string[]> {
+  return factsToPromptLines(await localMentorFactList(), 12);
+}
+
+async function currentCounter(key: string): Promise<number> {
+  const row = await db.counters.get(key);
+  return row?.value ?? 0;
+}
+
+/** Abre a conversa e devolve o que está gravado (mesmo contrato do servidor). */
+export async function localMentorThreadOpen(input?: {
+  threadId?: number;
+  limit?: number;
+}): Promise<{ thread: MentorThread; messages: MentorMessage[] }> {
+  const thread = await localMentorThreadEnsure({ threadId: input?.threadId });
+  const messages = await localMentorMessageList({
+    threadId: thread.id,
+    limit: input?.limit ?? 60,
+  });
+  return { thread, messages };
+}
+
+export async function localMentorMemoryList(): Promise<{
+  facts: MentorFactRecord[];
+  cards: Array<{
+    id: number;
+    kind: string;
+    key: string;
+    label: string;
+    value: string;
+    since: string;
+    lastSeen: string;
+    timesSeen: number;
+    confidence: number;
+    source: string;
+  }>;
+}> {
+  const labels: Record<string, string> = {
+    goal: "Objetivo",
+    preference: "Preferência",
+    pattern: "Padrão de estudo",
+    constraint: "Restrição",
+    event: "Acontecimento",
+  };
+  const facts = await localMentorFactList();
+  return {
+    facts,
+    cards: facts.map((fact) => ({
+      id: fact.id,
+      kind: fact.kind,
+      key: fact.key,
+      label: labels[fact.kind] ?? fact.kind,
+      value: fact.value,
+      since: fact.firstSeen,
+      lastSeen: fact.lastSeen,
+      timesSeen: fact.timesSeen,
+      confidence: fact.confidence,
+      source: fact.source,
+    })),
+  };
+}
+
+/** Extrai fatos dos dados locais (sem token) e complementa com a IA se houver chave. */
+export async function localMentorMemoryExtract(input?: {
+  apiKey?: string;
+  provider?: AiProvider;
+}): Promise<{
+  facts: MentorFactRecord[];
+  saved: number;
+  complemented: number;
+  /** Números que geraram os fatos (paridade com o caminho do servidor). */
+  signals: ReturnType<typeof buildMentorSignals>;
+}> {
+  // Os sinais vêm do dashboard local, que já calcula erros por tópico, dias
+  // sem estudar, tempo por matéria e prova próxima com dia local correto.
+  const stats = await localDashboardGetStats();
+  const signals =
+    ((stats as any)?.signals as ReturnType<typeof buildMentorSignals>) ??
+    buildMentorSignals({});
+
+  const derived = extractDerivedFacts(signals as any);
+
+  const saved = await localMentorFactUpsert({ facts: derived as any });
+  let complemented = 0;
+
+  if (input?.apiKey) {
+    try {
+      const messages = await localMentorMessageList({ limit: 8 });
+      const prompt = `Você extrai fatos duráveis de um aluno de concurso.
+Liste SÓ o que o aluno afirmou sobre si (objetivo, preferência, restrição, acontecimento). Não invente desempenho.
+Responda JSON: {"facts":[{"kind":"goal|preference|constraint|event","key":"curto","value":"frase curta","confidence":0.0-1.0}]}
+Se não houver nada, responda {"facts":[]}.
+
+MENSAGENS:
+${messages
+  .map((m) => `${m.role}: ${m.content}`)
+  .join("\n")
+  .slice(0, 4000)}`;
+      const raw = await callAiProvider(
+        input.provider ?? "gemini",
+        input.apiKey,
+        prompt,
+        400,
+      );
+      const facts = parseModelFacts(raw, Date.now(), "chat");
+      if (facts.length > 0) {
+        const merged = await localMentorFactUpsert({ facts: facts as any });
+        complemented = merged.changed;
+      }
+    } catch {
+      // extração por modelo é opcional
+    }
+  }
+
+  return {
+    facts: await localMentorFactList(),
+    saved: saved.changed,
+    complemented,
+    signals,
+  };
+}
+
+/**
+ * Turno proativo no celular: mesma ordem do servidor (guard -> mensagem ->
+ * agenda -> turno). Sem chave ou com IA fora, cai no template com dado real.
+ */
+export async function localMentorProactiveTurn(input: {
+  apiKey?: string;
+  provider?: AiProvider;
+  dailyCap?: number;
+  at?: number;
+}): Promise<{
+  delivered: boolean;
+  skipReason?: string;
+  messageId?: number;
+  notificationId?: number;
+  at?: string;
+  text?: string;
+  citations?: Array<{ field: string; label: string; value: string }>;
+  usedTemplate?: boolean;
+  contextHash: string;
+}> {
+  const [stats, revisions, errors, facts] = await Promise.all([
+    localDashboardGetStats(),
+    localRevisionList(),
+    localGetQuestionErrors({ limit: 10 }),
+    localMentorFactList(),
+  ]);
+
+  const today = localDayISO();
+  const pending = revisions.filter(
+    (revision) =>
+      !revision.completed &&
+      !revision.ignored &&
+      revision.scheduledDate <= today,
+  );
+  const disciplineStats = ((stats as any)?.disciplineStats ?? []) as Array<{
+    name?: string;
+    performance?: { questionsResolved?: number; accuracy?: number };
+  }>;
+
+  const weakDisciplines = disciplineStats
+    .filter(
+      (row) =>
+        (row.performance?.questionsResolved ?? 0) > 0 &&
+        (row.performance?.accuracy ?? 100) < 65,
+    )
+    .map((row) => ({
+      name: row.name ?? "Disciplina",
+      accuracy: Math.round(row.performance?.accuracy ?? 0),
+      questionsResolved: row.performance?.questionsResolved ?? 0,
+    }));
+
+  const turns = (
+    await db.mentorTurn.where("userId").equals(LOCAL_USER_ID).toArray()
+  ).filter((turn) => localDayFrom(turn.at) === today);
+  const deliveredToday = turns.filter((turn) => turn.delivered).length;
+  const previous = await db.mentorTurn
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  const lastDelivered = [...previous]
+    .sort((a, b) => (a.at < b.at ? 1 : -1))
+    .find((turn) => turn.delivered);
+
+  const recentMessages = await localMentorMessageList({ limit: 120 });
+  const fourteenDaysAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
+
+  const policyContext: MentorPolicyContext = {
+    now: Date.now(),
+    data: {
+      pendingRevisions: pending.length,
+      weakDisciplines,
+      recentErrors: errors.items.slice(0, 5).map((error: any) => ({
+        discipline: error.disciplineName,
+        topic: error.topicName,
+        count: 1,
+        total: 1,
+      })),
+    },
+    facts: factsToPolicyFacts(
+      facts.map((fact) => ({
+        kind: fact.kind,
+        key: fact.key,
+        value: fact.value,
+        confidence: fact.confidence,
+      })),
+    ),
+    dailyCap: input.dailyCap,
+    deliveredToday,
+    lastDeliveredContextHash: (lastDelivered as any)?.contextHash ?? null,
+    recentTexts: recentMessages
+      .filter(
+        (message) =>
+          message.role === "assistant" &&
+          Date.parse(message.createdAt) >= fourteenDaysAgo,
+      )
+      .map((message) => message.content),
+  };
+
+  let candidate: string | null = null;
+  if (input.apiKey) {
+    try {
+      const prompt = `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases.
+Use pelo menos um dado real abaixo, não invente, não use clichê, não repita.
+Responda só o texto.
+
+DADOS:
+- Revisões pendentes hoje: ${pending.length}
+- Disciplinas com acerto baixo: ${weakDisciplines.map((d) => `${d.name} ${d.accuracy}%`).join("; ") || "nenhuma"}
+- Fatos do aluno: ${factsToPromptLines(facts, 8).join(" | ") || "nenhum"}`;
+      candidate = (
+        await callAiProvider(
+          input.provider ?? "gemini",
+          input.apiKey,
+          prompt,
+          400,
+        )
+      )
+        .trim()
+        .slice(0, 400);
+    } catch {
+      candidate = null;
+    }
+  }
+
+  const verdict = decideMentorDelivery(
+    candidate ? { text: candidate, kind: "briefing" } : null,
+    policyContext,
+  );
+
+  if (verdict.action === "silence") {
+    await localMentorTurnRecord({
+      kind: "proactive",
+      contextHash: verdict.contextHash,
+      skipReason: verdict.skipReason ?? "sem_dado_verificavel",
+      delivered: false,
+    });
+    return {
+      delivered: false,
+      skipReason: verdict.skipReason,
+      contextHash: verdict.contextHash,
+    };
+  }
+
+  const message = await localMentorMessageAppend({
+    role: "assistant",
+    content: verdict.text!,
+    kind: verdict.kind ?? "briefing",
+    citations: verdict.citations,
+  });
+  const at = new Date(input.at ?? Date.now() + 60_000);
+  const [agenda] = await localMentorAgendaSchedule({
+    items: [
+      {
+        at: at.toISOString(),
+        messageId: message.id,
+        title: "Mentor SOE",
+        body: verdict.text!,
+      },
+    ],
+  });
+  await localMentorTurnRecord({
+    kind: "proactive",
+    contextHash: verdict.contextHash,
+    delivered: true,
+    messageId: message.id,
+  });
+
+  return {
+    delivered: true,
+    messageId: message.id,
+    notificationId: agenda?.notificationId,
+    at: at.toISOString(),
+    text: verdict.text,
+    citations: verdict.citations,
+    usedTemplate: verdict.usedTemplate ?? false,
+    contextHash: verdict.contextHash,
+  };
+}
+
+export async function localMentorTurnList(input?: { limit?: number }): Promise<{
+  today: string;
+  deliveredToday: number;
+  turns: MentorTurnRecord[];
+}> {
+  const today = localDayISO();
+  const turns = (
+    await db.mentorTurn.where("userId").equals(LOCAL_USER_ID).toArray()
+  )
+    .filter((turn) => localDayFrom(turn.at) === today)
+    .sort((a, b) => (a.at < b.at ? -1 : 1));
+  return {
+    today,
+    deliveredToday: turns.filter((turn) => turn.delivered).length,
+    turns: turns.slice(-(input?.limit ?? 20)),
+  };
+}
+
+export async function localMentorThreadList(): Promise<
+  Array<MentorThread & { messageCount: number; lastMessageAt: string | null }>
+> {
+  const threads = await db.mentorThread
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  const result: Array<
+    MentorThread & { messageCount: number; lastMessageAt: string | null }
+  > = [];
+  for (const thread of threads) {
+    const messages = await db.mentorMessage
+      .where("threadId")
+      .equals(thread.id)
+      .toArray();
+    result.push({
+      ...thread,
+      messageCount: messages.length,
+      lastMessageAt:
+        messages.sort((a, b) => a.id - b.id)[messages.length - 1]?.createdAt ??
+        null,
+    });
+  }
+  return result.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+}
+
+export async function localMentorThreadCreate(input?: {
+  title?: string;
+}): Promise<{ thread: MentorThread }> {
+  const iso = new Date().toISOString();
+  const thread: MentorThread = {
+    id: await incCounter("mentorThread"),
+    userId: LOCAL_USER_ID,
+    title: (input?.title || "Nova Conversa").slice(0, 80),
+    createdAt: iso,
+    updatedAt: iso,
+    source: "main",
+  };
+  await db.mentorThread.put(thread);
+  return { thread };
+}
+
+export async function localMentorThreadDelete(input: {
+  threadId: number;
+}): Promise<{ deleted: boolean }> {
+  const thread = await db.mentorThread.get(input?.threadId);
+  if (!thread || thread.userId !== LOCAL_USER_ID) return { deleted: false };
+  await db.mentorMessage.where("threadId").equals(thread.id).delete();
+  await db.mentorThread.delete(thread.id);
+  return { deleted: true };
+}
+
+export async function localMentorMessageAppendProc(input: {
+  threadId?: number;
+  role: "assistant" | "user";
+  content: string;
+  createdAt?: string;
+  kind?: string;
+}): Promise<{ message: MentorMessage }> {
+  const message = await localMentorMessageAppend(input);
+  return { message };
 }

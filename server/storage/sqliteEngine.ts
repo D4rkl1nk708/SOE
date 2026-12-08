@@ -30,6 +30,11 @@ const COLLECTIONS = [
   "essays",
   "tecSnapshots",
   "questionAttempts",
+  "mentorThread",
+  "mentorMessage",
+  "mentorFact",
+  "mentorAgenda",
+  "mentorTurn",
 ] as const;
 
 type Collection = (typeof COLLECTIONS)[number];
@@ -196,6 +201,11 @@ export function getEmptyDatabase(): Database {
     tecSnapshots: [],
     cadernosTec: {},
     questionAttempts: [],
+    mentorThread: [],
+    mentorMessage: [],
+    mentorFact: [],
+    mentorAgenda: [],
+    mentorTurn: [],
     counters: getEmptyCounters(),
   };
 }

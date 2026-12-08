@@ -1042,6 +1042,169 @@ export function smartMergeDatabases(
     });
   }
 
+  // 11c. Memória durável do Mentor (6.10.0): thread, mensagem, fato, agenda e
+  // turno. Ids do que entra por import são remapeados (nada de colisão) e o
+  // vínculo threadId/messageId é mantido, sem linha órfã.
+  const mentorThreadsA = Array.isArray(safeA.mentorThread)
+    ? safeA.mentorThread
+    : [];
+  const mentorThreadsB = Array.isArray(safeB.mentorThread)
+    ? safeB.mentorThread
+    : [];
+  const mentorMessagesA = Array.isArray(safeA.mentorMessage)
+    ? safeA.mentorMessage
+    : [];
+  const mentorMessagesB = Array.isArray(safeB.mentorMessage)
+    ? safeB.mentorMessage
+    : [];
+  const mentorFactsA = Array.isArray(safeA.mentorFact) ? safeA.mentorFact : [];
+  const mentorFactsB = Array.isArray(safeB.mentorFact) ? safeB.mentorFact : [];
+  const mentorAgendaA = Array.isArray(safeA.mentorAgenda)
+    ? safeA.mentorAgenda
+    : [];
+  const mentorAgendaB = Array.isArray(safeB.mentorAgenda)
+    ? safeB.mentorAgenda
+    : [];
+  const mentorTurnsA = Array.isArray(safeA.mentorTurn) ? safeA.mentorTurn : [];
+  const mentorTurnsB = Array.isArray(safeB.mentorTurn) ? safeB.mentorTurn : [];
+
+  const maxId = (rows: Array<{ id?: number }>) =>
+    rows.reduce((max, row) => Math.max(max, Number(row?.id) || 0), 0);
+
+  let nextMentorThreadId =
+    Math.max(maxId(mentorThreadsA), maxId(mentorThreadsB)) + 1;
+  let nextMentorMessageId =
+    Math.max(maxId(mentorMessagesA), maxId(mentorMessagesB)) + 1;
+  let nextMentorFactId = Math.max(maxId(mentorFactsA), maxId(mentorFactsB)) + 1;
+  let nextMentorAgendaId =
+    Math.max(maxId(mentorAgendaA), maxId(mentorAgendaB)) + 1;
+  let nextMentorTurnId = Math.max(maxId(mentorTurnsA), maxId(mentorTurnsB)) + 1;
+
+  const mergedMentorThreads = mentorThreadsA.map((thread) => ({
+    ...thread,
+    userId: effectiveUserId,
+  }));
+  const threadRemapB = new Map<number, number>();
+  for (const thread of mentorThreadsB) {
+    if (!thread) continue;
+    const duplicate = mergedMentorThreads.find(
+      (existing) =>
+        existing.createdAt === thread.createdAt &&
+        existing.title === thread.title,
+    );
+    if (duplicate) {
+      threadRemapB.set(thread.id, duplicate.id);
+      continue;
+    }
+    const id = nextMentorThreadId++;
+    threadRemapB.set(thread.id, id);
+    mergedMentorThreads.push({ ...thread, id, userId: effectiveUserId });
+  }
+
+  const mergedMentorMessages = mentorMessagesA.map((message) => ({
+    ...message,
+    userId: effectiveUserId,
+  }));
+  const messageRemapB = new Map<number, number>();
+  const messageKey = (message: any) =>
+    `${message.threadId}::${message.role}::${message.createdAt}::${String(
+      message.content ?? "",
+    ).slice(0, 80)}`;
+  const knownMessages = new Set(mergedMentorMessages.map(messageKey));
+  for (const message of mentorMessagesB) {
+    if (!message) continue;
+    const threadId = threadRemapB.get(message.threadId) ?? message.threadId;
+    const candidate = { ...message, threadId, userId: effectiveUserId };
+    const key = messageKey(candidate);
+    if (knownMessages.has(key)) {
+      const existing = mergedMentorMessages.find(
+        (row) => messageKey(row) === key,
+      );
+      if (existing) messageRemapB.set(message.id, existing.id);
+      continue;
+    }
+    const id = nextMentorMessageId++;
+    messageRemapB.set(message.id, id);
+    knownMessages.add(key);
+    mergedMentorMessages.push({ ...candidate, id });
+  }
+
+  const mergedMentorFacts = mentorFactsA.map((fact) => ({
+    ...fact,
+    userId: effectiveUserId,
+  }));
+  const factKey = (fact: any) =>
+    `${fact.kind}::${String(fact.key ?? "").toLowerCase()}`;
+  const factsByKey = new Map(
+    mergedMentorFacts.map((fact) => [factKey(fact), fact]),
+  );
+  for (const fact of mentorFactsB) {
+    if (!fact || !fact.key) continue;
+    const key = factKey(fact);
+    const existing = factsByKey.get(key);
+    if (existing) {
+      // Contradição vinda do import: vence o fato confirmado mais recentemente.
+      if (String(fact.lastSeen ?? "") > String(existing.lastSeen ?? "")) {
+        Object.assign(existing, {
+          ...fact,
+          id: existing.id,
+          userId: effectiveUserId,
+        });
+      }
+      continue;
+    }
+    const id = nextMentorFactId++;
+    const copy = { ...fact, id, userId: effectiveUserId };
+    factsByKey.set(key, copy);
+    mergedMentorFacts.push(copy);
+  }
+
+  const mergedMentorAgenda = mentorAgendaA.map((item) => ({
+    ...item,
+    userId: effectiveUserId,
+  }));
+  const agendaKeys = new Set(
+    mergedMentorAgenda.map((item) => `${item.messageId}::${item.at}`),
+  );
+  for (const item of mentorAgendaB) {
+    if (!item) continue;
+    const messageId = messageRemapB.get(item.messageId) ?? item.messageId;
+    const key = `${messageId}::${item.at}`;
+    if (agendaKeys.has(key)) continue;
+    agendaKeys.add(key);
+    mergedMentorAgenda.push({
+      ...item,
+      id: nextMentorAgendaId++,
+      messageId,
+      userId: effectiveUserId,
+    });
+  }
+
+  const mergedMentorTurns = mentorTurnsA.map((turn) => ({
+    ...turn,
+    userId: effectiveUserId,
+  }));
+  const turnKeys = new Set(
+    mergedMentorTurns.map(
+      (turn) => `${turn.kind}::${turn.at}::${turn.contextHash}`,
+    ),
+  );
+  for (const turn of mentorTurnsB) {
+    if (!turn) continue;
+    const key = `${turn.kind}::${turn.at}::${turn.contextHash}`;
+    if (turnKeys.has(key)) continue;
+    turnKeys.add(key);
+    mergedMentorTurns.push({
+      ...turn,
+      id: nextMentorTurnId++,
+      messageId:
+        turn.messageId != null
+          ? (messageRemapB.get(turn.messageId) ?? turn.messageId)
+          : null,
+      userId: effectiveUserId,
+    });
+  }
+
   const mergedDb: Database = {
     users: [primaryUser],
     disciplines: finalDisciplines,
@@ -1057,6 +1220,11 @@ export function smartMergeDatabases(
     subjectiveAnswers: Array.from(canonicalSubjective.values()),
     conceptConfusions: Array.from(canonicalConfusions.values()),
     mentorSessions: Array.from(canonicalMentorSessions.values()),
+    mentorThread: mergedMentorThreads,
+    mentorMessage: mergedMentorMessages,
+    mentorFact: mergedMentorFacts,
+    mentorAgenda: mergedMentorAgenda,
+    mentorTurn: mergedMentorTurns,
     cadernosTec: mergedCadernos,
     counters: {
       users: 1,
@@ -1070,6 +1238,11 @@ export function smartMergeDatabases(
       essays: nextEssayId - 1,
       tecSnapshots: nextSnapId - 1,
       questionAttempts: finalAttempts.length,
+      mentorThread: mergedMentorThreads.length,
+      mentorMessage: mergedMentorMessages.length,
+      mentorFact: mergedMentorFacts.length,
+      mentorAgenda: mergedMentorAgenda.length,
+      mentorTurn: mergedMentorTurns.length,
     },
     _mergeReport: {
       disciplinesCount: finalDisciplines.length,

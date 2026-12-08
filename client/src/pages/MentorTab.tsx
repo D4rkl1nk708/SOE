@@ -1,5 +1,6 @@
-import { useState, useRef, useEffect, Fragment } from "react";
+import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { trpc } from "@/lib/trpc";
+import { MENTOR_RECADO_EVENT } from "@/lib/mentorBeat";
 import { useLocation } from "wouter";
 import {
   Brain,
@@ -33,6 +34,10 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import {
+  MentorMemoryList,
+  MentorMemoryPanel,
+} from "@/components/MentorMemoryPanel";
 
 function RenderText({ text }: { text: string }) {
   return (
@@ -44,8 +49,22 @@ function RenderText({ text }: { text: string }) {
   );
 }
 
+/** `m=<messageId>` na URL: recado aberto pelo toque na notificação. */
+function readFocusedMessageId(): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get("m");
+  } catch {
+    return null;
+  }
+}
+
 export default function MentorTab() {
   const [, navigate] = useLocation();
+  // Toque na notificação: /mentor?m=<messageId> rola até o recado.
+  // Lido de window.location para não depender do Router no mock dos testes.
+  const [focusedMessageId, setFocusedMessageId] = useState<string | null>(() =>
+    readFocusedMessageId(),
+  );
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const { data: stats } = trpc.dashboard.getStats.useQuery();
   const apiKey = (stats?.settings as any)?.aiApiKey ?? "";
@@ -79,38 +98,108 @@ export default function MentorTab() {
   const hasRegressions = regressions.length > 0;
   const [showRegressions, setShowRegressions] = useState(false);
 
-  const [sessions, setSessions] = useState<
-    { id: string; title: string; messages: any[]; createdAt: number }[]
-  >(() => {
-    try {
-      const saved = localStorage.getItem("soe_mentor_sessions");
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [
-      {
-        id: "default",
-        title: "Nova Conversa",
-        messages: [
-          {
-            role: "assistant",
-            content:
-              "Olá! Sou a **Inteligência Central do SOE**. \n\nEstou conectada a todo o seu ecossistema: estatísticas, regressões, anotações e flashcards. Você pode me pedir para:\n\n- **Agendar revisões** ou criar um cronograma dinâmico.\n- **Gerar flashcards** sobre temas específicos que você está errando.\n- **Explicar conceitos** ou tirar dúvidas sobre qualquer tópico do seu edital.\n- **Analisar seu progresso** e identificar onde você deve focar hoje.\n\nComo posso otimizar sua aprovação agora?",
-          },
-        ],
-        createdAt: Date.now(),
-      },
-    ];
+  // 6.10.0: a conversa é do storage (thread + mensagem), não do localStorage.
+  const threadsQuery = trpc.mentor.threadList.useQuery(undefined, {
+    staleTime: 10_000,
   });
-  const [activeSessionId, setActiveSessionId] = useState(
-    () => localStorage.getItem("soe_mentor_active_session") || "default",
+  const openThread = trpc.mentor.threadOpen.useMutation();
+  const createThread = trpc.mentor.threadCreate.useMutation();
+  const deleteThread = trpc.mentor.threadDelete.useMutation();
+  const [activeSessionId, setActiveSessionId] = useState<string>("");
+  const activeThreadId = Number(activeSessionId) || undefined;
+  const messagesQuery = trpc.mentor.threadMessages.useQuery(
+    { threadId: activeThreadId, limit: 120 },
+    { enabled: Boolean(activeThreadId) },
   );
+  const threads = (threadsQuery.data ?? []) as any[];
+  const toChatMessage = (m: any) => ({
+    id: m.id,
+    messageId: m.id,
+    role: m.role,
+    content: m.content,
+    createdAt: m.createdAt,
+    sources: Array.isArray(m.citations)
+      ? m.citations.map((c: any, index: number) => ({
+          id: String(index + 1),
+          label: c.label,
+          detail: `${c.value} (${c.field})`,
+        }))
+      : [],
+  });
+  const sessions = threads.map((thread) => ({
+    id: String(thread.id),
+    title: thread.title,
+    createdAt: Date.parse(thread.createdAt) || Date.now(),
+    messages:
+      Number(activeSessionId) === thread.id
+        ? ((messagesQuery.data ?? []) as any[]).map(toChatMessage)
+        : [],
+  }));
+  const refreshThread = () => {
+    void threadsQuery.refetch();
+    if (activeThreadId) void messagesQuery.refetch();
+  };
+  // Compatibilidade com os pontos que antes mutavam a lista local.
+  const setSessions = (_value: unknown) => refreshThread();
+
+  // Abre a conversa principal quando ainda não existe nenhuma.
+  useEffect(() => {
+    if (threads.length > 0) {
+      if (!threads.some((thread) => String(thread.id) === activeSessionId)) {
+        setActiveSessionId(String(threads[0].id));
+      }
+      return;
+    }
+    if (!threadsQuery.isSuccess) return;
+    if (openThread.isPending || openThread.isSuccess) return;
+    openThread.mutate({}, { onSuccess: () => void threadsQuery.refetch() });
+    // Só a existência da thread importa aqui; objetos do tRPC mudam a cada render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threads.length, threadsQuery.isSuccess, activeSessionId]);
+
+  // Recado novo (notificação) chega pelo storage: recarrega a conversa.
+  useEffect(() => {
+    const onRecado = () => refreshThread();
+    window.addEventListener(MENTOR_RECADO_EVENT, onRecado);
+    return () => window.removeEventListener(MENTOR_RECADO_EVENT, onRecado);
+    // refetch preso à thread ativa, não ao objeto de query (que muda a cada render).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeThreadId]);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) || sessions[0];
-  const messages = activeSession.messages;
+  // 6.10.0: a conversa é do storage; propostas de ação são desta sessão e só
+  // viram dado quando o aluno aceita (execução continua sendo clique dele).
+  const [liveProposals, setLiveProposals] = useState<any[]>([]);
+  const messages = useMemo<any[]>(() => {
+    const base = ((messagesQuery.data ?? []) as any[]).map(toChatMessage);
+    return [
+      ...base,
+      ...liveProposals.map((action) => ({
+        role: "assistant",
+        content: "",
+        action,
+      })),
+    ];
+  }, [messagesQuery.data, liveProposals]);
   const [input, setInput] = useState("");
+  // Estado "sem rede": o recado já gravado continua visível, a resposta espera.
+  const [offline, setOffline] = useState(false);
+  // 6.10.0: no celular a memória abre pelo cabeçalho. Mesmo conteúdo da lateral.
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const pendingPrompt = useRef<string | null>(null);
+
+  useEffect(() => {
+    const update = () => setOffline(!navigator.onLine);
+    update();
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -122,48 +211,40 @@ export default function MentorTab() {
     } catch {}
   }, []);
 
+  // Deep link do recado: rola até a mensagem e destaca (sem mexer no foco do campo).
   useEffect(() => {
-    localStorage.setItem("soe_mentor_sessions", JSON.stringify(sessions));
-  }, [sessions]);
-  useEffect(() => {
-    localStorage.setItem("soe_mentor_active_session", activeSessionId);
-  }, [activeSessionId]);
+    const sync = () => setFocusedMessageId(readFocusedMessageId());
+    window.addEventListener("popstate", sync);
+    window.addEventListener(MENTOR_RECADO_EVENT, sync);
+    return () => {
+      window.removeEventListener("popstate", sync);
+      window.removeEventListener(MENTOR_RECADO_EVENT, sync);
+    };
+  }, []);
 
-  const setMessages = (updater: (prev: any[]) => any[]) => {
-    setSessions((prev) =>
-      prev.map((s) => {
-        if (s.id === activeSessionId) {
-          const newMsgs = updater(s.messages);
-          let newTitle = s.title;
-          if (s.title === "Nova Conversa") {
-            const firstUserMsg = newMsgs.find((m) => m.role === "user");
-            if (firstUserMsg)
-              newTitle =
-                firstUserMsg.content.slice(0, 30) +
-                (firstUserMsg.content.length > 30 ? "..." : "");
-          }
-          return { ...s, messages: newMsgs, title: newTitle };
-        }
-        return s;
-      }),
-    );
-  };
+  useEffect(() => {
+    if (!focusedMessageId) return;
+    const timer = setTimeout(() => {
+      const element = document.getElementById(`msg-${focusedMessageId}`);
+      if (element)
+        element.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [focusedMessageId, messages.length]);
+
+  const setMessages = (_updater: (prev: any[]) => any[]) => refreshThread();
 
   const createNewSession = () => {
-    const newId = Math.random().toString(36).substring(7);
-    const newSession = {
-      id: newId,
-      title: "Nova Conversa",
-      messages: [
-        {
-          role: "assistant",
-          content: "Olá! Como posso ajudar nesta nova conversa?",
+    createThread.mutate(
+      { title: "Nova Conversa" },
+      {
+        onSuccess: (result: any) => {
+          setActiveSessionId(String(result.thread.id));
+          void threadsQuery.refetch();
         },
-      ],
-      createdAt: Date.now(),
-    };
-    setSessions((prev) => [newSession, ...prev]);
-    setActiveSessionId(newId);
+        onError: (error: any) => toast.error(error.message),
+      },
+    );
     setIsSidebarOpen(false);
   };
 
@@ -173,9 +254,16 @@ export default function MentorTab() {
       toast.error("Mantenha ao menos uma conversa.");
       return;
     }
-    const newSessions = sessions.filter((s) => s.id !== id);
-    setSessions(newSessions);
-    if (activeSessionId === id) setActiveSessionId(newSessions[0].id);
+    deleteThread.mutate(
+      { threadId: Number(id) },
+      {
+        onSuccess: () => {
+          if (activeSessionId === id) setActiveSessionId("");
+          void threadsQuery.refetch();
+        },
+        onError: (error: any) => toast.error(error.message),
+      },
+    );
   };
 
   const execAction = trpc.mentor.executeAction.useMutation({
@@ -185,24 +273,15 @@ export default function MentorTab() {
 
   const chatMut = trpc.mentor.chat.useMutation({
     onSuccess: (data: any) => {
-      const newMsgs: any[] = [
-        { role: "assistant", content: data.reply, sources: data.sources || [] },
-      ];
-      if (data.proposals && data.proposals.length > 0) {
-        data.proposals.forEach((p: any) => {
-          newMsgs.push({
-            role: "assistant",
-            content: "",
-            action: p,
-          });
-        });
-      }
-      setMessages((prev) => [...prev, ...newMsgs]);
+      // A fala do aluno e a resposta já estão no storage: só recarrega. As
+      // propostas de ação ficam na tela até o aluno aceitar ou recusar.
+      setLiveProposals(Array.isArray(data?.proposals) ? data.proposals : []);
+      refreshThread();
     },
     onError: (err, vars) => {
       toast.error(err.message);
-      setMessages((prev) => prev.slice(0, -1));
       setInput(vars.message);
+      refreshThread();
     },
   });
 
@@ -241,13 +320,14 @@ export default function MentorTab() {
     if (!input.trim() || chatMut.isPending || !apiKey) return;
     const userMsg = input.trim();
     setInput("");
+    setLiveProposals([]);
     const newHistory = [
       ...messages,
       { role: "user" as const, content: userMsg },
     ];
-    setMessages(() => newHistory);
     chatMut.mutate({
       message: userMsg,
+      threadId: activeThreadId,
       history: newHistory.filter(
         (m) => m.role === "user" || m.role === "assistant",
       ),
@@ -454,6 +534,18 @@ export default function MentorTab() {
               )}
               <div className="h-4 w-px bg-border mx-1" />
               <button
+                type="button"
+                onClick={() => setMemoryOpen(true)}
+                aria-label="O que eu lembro de você"
+                aria-haspopup="dialog"
+                className="flex min-h-[48px] min-w-[48px] items-center gap-2 rounded-md border border-border/70 bg-secondary/40 px-3 text-[10.5px] font-bold uppercase tracking-wider text-foreground transition-colors hover:bg-secondary/70 active:scale-95"
+              >
+                <Brain size={15} className="text-primary" />
+                <span>Memória</span>
+              </button>
+
+              <div className="h-4 w-px bg-border mx-1" />
+              <button
                 onClick={() =>
                   setMessages(() => [
                     { role: "assistant", content: "Como posso ajudar agora?" },
@@ -558,9 +650,13 @@ export default function MentorTab() {
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       key={i}
+                      id={m.messageId ? `msg-${m.messageId}` : undefined}
                       className={cn(
                         "flex gap-4 md:gap-8",
                         m.role === "user" ? "flex-row-reverse" : "flex-row",
+                        focusedMessageId &&
+                          String(m.messageId) === focusedMessageId &&
+                          "scroll-mt-24",
                       )}
                     >
                       <div
@@ -583,6 +679,9 @@ export default function MentorTab() {
                           m.role === "user"
                             ? "bg-secondary/30 border-border/50"
                             : "bg-transparent border-transparent",
+                          focusedMessageId &&
+                            String(m.messageId) === focusedMessageId &&
+                            "ring-1 ring-primary/50 bg-primary/5",
                         )}
                       >
                         {m.role === "assistant" && m.content ? (
@@ -674,6 +773,13 @@ export default function MentorTab() {
             </div>
           </div>
 
+          {offline && (
+            <div className="absolute bottom-28 left-6 right-6 z-20 mx-auto max-w-4xl rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+              Sem internet. Seus recados e a memória continuam aqui; eu respondo
+              quando a conexão voltar.
+            </div>
+          )}
+
           {apiKey && (
             <div className="absolute bottom-8 left-0 right-0 px-6 z-20">
               <div className="max-w-4xl mx-auto">
@@ -709,8 +815,42 @@ export default function MentorTab() {
           )}
         </div>
 
+        {memoryOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="O que eu lembro de você"
+            onClick={() => setMemoryOpen(false)}
+            className="fixed inset-0 z-[130] flex items-end justify-center bg-background/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          >
+            <div
+              onClick={(event) => event.stopPropagation()}
+              className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:rounded-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-border/60 px-4 py-2">
+                <p className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
+                  <Brain size={14} className="text-primary" />O que eu lembro de
+                  você
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setMemoryOpen(false)}
+                  aria-label="Fechar memória"
+                  className="flex h-12 w-12 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/60"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="overflow-y-auto px-4 py-3">
+                <MentorMemoryList />
+              </div>
+            </div>
+          </div>
+        )}
+
         {isFocus && (
           <aside className="hidden w-72 shrink-0 flex-col gap-4 border-l border-border/60 bg-card/30 p-4 xl:flex">
+            <MentorMemoryPanel />
             <div className="space-y-1">
               <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
                 Contexto da conversa
@@ -734,15 +874,15 @@ export default function MentorTab() {
               <div className="flex items-center justify-between text-[10px]">
                 <span className="text-muted-foreground">Sessão</span>
                 <b className="truncate pl-2 text-right text-foreground">
-                  {activeSession.title}
+                  {activeSession?.title ?? "Mentor"}
                 </b>
               </div>
               <div className="flex items-center justify-between text-[10px]">
                 <span className="text-muted-foreground">Criada</span>
                 <b className="text-foreground">
-                  {new Date(activeSession.createdAt).toLocaleDateString(
-                    "pt-BR",
-                  )}
+                  {new Date(
+                    activeSession?.createdAt ?? Date.now(),
+                  ).toLocaleDateString("pt-BR")}
                 </b>
               </div>
             </div>
@@ -753,19 +893,7 @@ export default function MentorTab() {
                   Sessões recentes
                 </p>
                 <button
-                  onClick={() => {
-                    const id = `session-${Date.now()}`;
-                    setSessions((prev) => [
-                      {
-                        id,
-                        title: "Nova Conversa",
-                        messages: [],
-                        createdAt: Date.now(),
-                      },
-                      ...prev,
-                    ]);
-                    setActiveSessionId(id);
-                  }}
+                  onClick={createNewSession}
                   className="text-[10px] font-semibold text-primary"
                 >
                   + Nova

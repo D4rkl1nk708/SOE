@@ -185,6 +185,8 @@ function SettingsTab() {
   const [fsrsPreviewOpen, setFsrsPreviewOpen] = useState(false);
   const [layoutMode, setLayoutMode] = useState<"v2" | "classic">("v2");
   const [uiMode, setUiMode] = useState<"focused" | "complete">("focused");
+  // 6.10.0: teto de recados proativos do Mentor por dia (1 a 8, padrão 4).
+  const [mentorCap, setMentorCap] = useState(4);
   // v6.9.11 (B2/4.5): gabarito em bloco é o padrão; reversível aqui.
   const [feedbackMode, setFeedbackMode] = useState<"block" | "immediate">(
     "block",
@@ -218,6 +220,8 @@ function SettingsTab() {
       setLayoutMode(s.layoutMode === "classic" ? "classic" : "v2");
       setUiMode(s.uiMode === "complete" ? "complete" : "focused");
       setFeedbackMode(s.feedbackMode === "immediate" ? "immediate" : "block");
+      const cap = Number(s.mentorDailyCap);
+      setMentorCap(Number.isFinite(cap) && cap >= 1 && cap <= 8 ? cap : 4);
       setScheduler(s.scheduler === "fsrs" ? "fsrs" : "classic");
       const captureMode =
         s.tecCaptureMode === "manual" || s.tecCaptureMode === "import"
@@ -542,6 +546,37 @@ function SettingsTab() {
                     : "Salvar Configuração"}
                 </button>
               </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between ml-1">
+                <label className="text-[9px] font-black uppercase tracking-widest opacity-30">
+                  Recados do Mentor por dia
+                </label>
+                <span className="text-[10px] font-bold text-primary">
+                  {mentorCap}
+                </span>
+              </div>
+              <select
+                aria-label="Teto de recados proativos por dia"
+                value={mentorCap}
+                onChange={(e) => {
+                  const value = Number(e.target.value);
+                  setMentorCap(value);
+                  updateSettings.mutate({ mentorDailyCap: value } as any);
+                }}
+                className="w-full px-5 py-4 rounded-2xl bg-secondary/40 border border-border/70 text-xs font-bold outline-none focus:border-primary transition-all"
+              >
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
+                  <option key={value} value={value}>
+                    {value} recado{value > 1 ? "s" : ""} por dia
+                  </option>
+                ))}
+              </select>
+              <p className="ml-1 text-[10px] leading-relaxed text-muted-foreground">
+                Não existe horário proibido: o mentor fala quando há novidade de
+                verdade. Quem segura o barulho é o Não Perturbe do aparelho.
+              </p>
             </div>
 
             <div className="space-y-3">

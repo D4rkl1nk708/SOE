@@ -92,6 +92,31 @@ jobs:
           distribution: 'zulu'
           java-version: '21'
 
+      # Assinatura de release: sem os secrets abaixo o build continua e cai na
+      # chave de debug. O passo de verificacao no fim marca isso como erro se o
+      # keystore estiver configurado e mesmo assim sair APK de debug.
+      - name: Configurar keystore de release (opcional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::Sem ANDROID_KEYSTORE_BASE64: o APK saira assinado com a chave de DEBUG e nao serve para producao."
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/soe-release.keystore
+          chmod 600 android/soe-release.keystore
+          umask 077
+          cat > android/keystore.properties <<PROPS
+          storeFile=../soe-release.keystore
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          PROPS
+          echo "Keystore de release materializado (sem imprimir credenciais)."
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -173,6 +198,27 @@ jobs:
           echo "Found Android APK: $APK_FILE"
           cp "$APK_FILE" "../Android-SOE-v${{ needs.prepare.outputs.version }}.apk"
           ls -la "../Android-SOE-v${{ needs.prepare.outputs.version }}.apk"
+
+      - name: Verificar assinatura do APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          APK=$(ls -1 Android-SOE-v*.apk | head -1)
+          echo "APK: $APK"
+          APKSIGNER=$(ls -1 "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::warning::apksigner nao encontrado no runner; assinatura nao verificada."
+            exit 0
+          fi
+          CERT=$("$APKSIGNER" verify --print-certs "$APK" 2>&1 | grep -i "certificate DN" | head -1)
+          echo "Assinatura: ${CERT:-nao lida}"
+          if echo "$CERT" | grep -qi "Android Debug"; then
+            if [ -n "$KEYSTORE_BASE64" ]; then
+              echo "::error::Keystore configurado, mas o APK saiu com a chave de DEBUG. Build bloqueado."
+              exit 1
+            fi
+            echo "::warning::APK publico assinado com a chave de DEBUG (CN=Android Debug): nao serve para producao nem para Play Store."
+          fi
 
       - name: Upload Android Artifact
         uses: actions/upload-artifact@v4

@@ -761,6 +761,91 @@ export interface CadernoTec {
   topicsCount: number;
 }
 
+export type MentorFactKindRecord =
+  | "goal"
+  | "preference"
+  | "pattern"
+  | "constraint"
+  | "event";
+
+export type MentorAgendaState =
+  | "pending"
+  | "delivered"
+  | "cancelled"
+  | "failed"
+  | "skipped";
+
+/** Uma conversa com o Mentor (a thread que o aluno vê no chat). */
+export interface MentorThread {
+  id: number;
+  userId: number;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  /** `main` = conversa principal; `day` = conversa criada por um dia de recados. */
+  source?: string;
+}
+
+/** Uma fala do Mentor ou do aluno, já persistida (nada de histórico no cliente). */
+export interface MentorMessage {
+  id: number;
+  userId: number;
+  threadId: number;
+  role: "assistant" | "user";
+  content: string;
+  createdAt: string;
+  /** preenchido quando a mensagem nasceu de um recado proativo */
+  recadoId?: number;
+  notificationId?: number;
+  /** kind do recado: briefing, revisao, padrao_de_erro, meta... */
+  kind?: string;
+  /** de onde o mentor tirou aquilo (bloco "de onde eu tirei isso") */
+  citations?: Array<{ field: string; label: string; value: string }>;
+  read?: boolean;
+}
+
+/** Fato durável sobre o aluno. Só o fato, nunca a transcrição da conversa. */
+export interface MentorFactRecord {
+  id: number;
+  userId: number;
+  kind: MentorFactKindRecord;
+  key: string;
+  value: string;
+  confidence: number;
+  source: string;
+  firstSeen: string;
+  lastSeen: string;
+  timesSeen: number;
+  expiresAt?: string | null;
+}
+
+/** Alarme marcado para um recado já gravado em `mentorMessage`. */
+export interface MentorAgendaItem {
+  id: number;
+  userId: number;
+  /** ISO do disparo */
+  at: string;
+  messageId: number;
+  notificationId: number;
+  state: MentorAgendaState;
+  title?: string;
+  body?: string;
+  createdAt: string;
+  deliveredAt?: string | null;
+}
+
+/** Auditoria de cada tentativa de fala (por que falou ou por que calou). */
+export interface MentorTurnRecord {
+  id: number;
+  userId: number;
+  kind: "reactive" | "proactive";
+  at: string;
+  contextHash: string;
+  skipReason?: string | null;
+  delivered: boolean;
+  messageId?: number | null;
+}
+
 export interface Database {
   users: User[];
   disciplines: Discipline[];
@@ -774,6 +859,16 @@ export interface Database {
   tecSnapshots: TecSnapshot[];
   /** Histórico por questão — coleção própria desde a v6.9.4 (fora de settings). */
   questionAttempts?: QuestionAttempt[];
+  /**
+   * Memória durável do Mentor (6.10.0). Thread é a conversa, mensagem é o que
+   * foi dito (inclusive recado proativo), fato é o que o mentor sabe do aluno.
+   * `mentorAgenda` guarda o alarme e `mentorTurn` audita por que falou/calou.
+   */
+  mentorThread?: MentorThread[];
+  mentorMessage?: MentorMessage[];
+  mentorFact?: MentorFactRecord[];
+  mentorAgenda?: MentorAgendaItem[];
+  mentorTurn?: MentorTurnRecord[];
   cadernosTec: Record<string | number, any>;
   mentorSessions?: any[];
   subjectiveAnswers?: any[];
