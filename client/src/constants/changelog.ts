@@ -11,6 +11,52 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.0",
+    date: "08/12/2026",
+    title:
+      "O mentor lembra de você e chama no celular, mesmo com o app fechado",
+    categories: [
+      {
+        title: "\u{1F9E0} Memória que fica",
+        type: "feature",
+        items: [
+          "A conversa do Mentor saiu do armazenamento temporário do navegador e foi para o banco do app: fechar, limpar dados ou reiniciar não apaga mais nada.",
+          "Cada conversa vira fato durável (objetivo, rotina, restrição, erro que se repete, dias parado), com a data em que apareceu e quantas vezes se repetiu.",
+          'Novo painel "O que eu lembro de você" no celular, com lixeira por fato: apagar tira o fato do próximo recado na hora.',
+          "O export/import em .json leva e traz mensagens, fatos, agenda e recados, com os ids remapeados.",
+        ],
+      },
+      {
+        title: "\u{1F4E3} Recado com o app fechado",
+        type: "feature",
+        items: [
+          "Os recados são entregues por alarme do próprio Android, sem depender do app aberto, e sobrevivem ao reinício do aparelho.",
+          "Tocar na notificação abre a aba Mentor com o recado já dentro da conversa, com o app aberto, em segundo plano ou morto.",
+          "Canal silencioso: o recado não toca nem vibra, e a prévia na tela de bloqueio fica escondida.",
+          "Sem janela de horário: quem segura barulho é o Não Perturbe do celular.",
+        ],
+      },
+      {
+        title: "\u{1F3AF} Nada de frase genérica",
+        type: "improvement",
+        items: [
+          "Todo recado precisa citar um dado real do aluno; sem dado, o app cala em vez de falar frase de vendedor.",
+          "O mentor não repete o mesmo texto em 14 dias e fala no máximo 4 vezes por dia, ajustável no perfil.",
+        ],
+      },
+      {
+        title: "\u{1FA79} Correções",
+        type: "fix",
+        items: [
+          "No celular, cada mensagem nova sobrescrevia a anterior porque o contador de ids voltava a 1. Corrigido, junto com thread, agenda e turno.",
+          "A migração da conversa antiga duplicava histórico acima de 200 mensagens. Corrigido, com retomada no mesmo ponto se falhar no meio.",
+          "O selo de domínio contava o dia em UTC, então acerto às 22h30 podia cair no dia seguinte. Passou a usar o dia local (o bug da 6.9.21).",
+          "O CI agora varre o pacote do cliente atrás de chave de IA vazada e falha se encontrar.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.9.20",
     date: "05/12/2026",
     title: "O app abre na metade do tempo e não quebra quando uma tela falha",
