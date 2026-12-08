@@ -105,6 +105,22 @@ describe("export/import da memória no celular", () => {
     await localDb.localAuthMe();
     await seedMemory(localDb);
 
+    await localDb.localAiKeyStatsSave([
+      {
+        id: "deadbeef|gemini|gemini-2.5-flash",
+        fingerprint: "deadbeef",
+        provider: "gemini",
+        model: "gemini-2.5-flash",
+        day: "2026-12-08",
+        uses: 1,
+        failures: 0,
+        cooldownUntil: null,
+        cooldownReason: null,
+        lastUsedAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    ]);
+
     const json = await localDb.localImportExportBackup();
     const parsed = JSON.parse(json);
 
@@ -114,6 +130,9 @@ describe("export/import da memória no celular", () => {
     expect(parsed.mentorAgenda).toHaveLength(1);
     expect(parsed.mentorTurn).toHaveLength(1);
     expect(parsed.mentorSessions).toBeUndefined();
+    // 6.10.2: estatística de chave (só fingerprint) fica FORA do backup, porque
+    // fingerprint não significa nada em outro aparelho.
+    expect(parsed.aiKeyStat).toBeUndefined();
     expect(parsed.mentorMessage[0].citations).toHaveLength(1);
     expect(parsed.mentorAgenda[0].messageId).toBe(parsed.mentorMessage[0].id);
   });

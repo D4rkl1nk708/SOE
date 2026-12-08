@@ -70,13 +70,30 @@ import {
   upsertFact,
 } from "@shared/mentorMemory";
 import {
-  clampMentorDailyCap,
+  aiKeyFingerprint,
+  aiRetryMessage,
+  sanitizeAiError,
+} from "@shared/aiRotation";
+import { keepLocalSecrets, withoutSecrets } from "@shared/backupSecrets";
+import {
+  MENTOR_DAILY_CAP_HARD,
+  computeContextHash,
   decideMentorDelivery,
   factsToPolicyFacts,
+  mentorDailyCapForDay,
   type MentorPolicyContext,
+  type MentorPolicyData,
 } from "@shared/mentorPolicy";
-import { nextMentorBeatTime } from "@shared/mentorBeat";
+import {
+  MENTOR_WEEK_DAYS,
+  mentorIntentFallback,
+  mentorIntentPrompt,
+  mentorIntentsWithData,
+  planMentorWeek,
+  type MentorIntent,
+} from "@shared/mentorWeek";
 import type {
+  AiKeyStatRecord,
   MentorAgendaItem,
   MentorFactRecord,
   MentorMessage,
@@ -334,6 +351,8 @@ class LocalDb extends Dexie {
   mentorFact!: Table<MentorFactRecord & { id: number }>;
   mentorAgenda!: Table<MentorAgendaItem & { id: number }>;
   mentorTurn!: Table<MentorTurnRecord & { id: number }>;
+  /** 6.10.2: estatística do rodízio de chaves (só fingerprint, nunca a chave). */
+  aiKeyStat!: Table<AiKeyStatRecord & { id: string }>;
   learningDocs!: Table<{
     id: string;
     userId: number;
@@ -488,6 +507,31 @@ class LocalDb extends Dexie {
       mentorFact: "id, userId, kind, key",
       mentorAgenda: "id, userId, messageId, at",
       mentorTurn: "id, userId, at",
+    });
+
+    // v11 (6.10.2): estatística do rodízio de chaves de IA. Só fingerprint.
+    this.version(11).stores({
+      users: "id, openId",
+      disciplines: "id, userId",
+      topics: "id, userId, disciplineId, [userId+disciplineId]",
+      revisions: "id, userId, topicId, scheduledDate",
+      mockExams: "id, userId",
+      notes: "id, userId, disciplineId, topicId",
+      questionErrors: "id, userId, topicId, disciplineId",
+      flashcards: "id, userId, disciplineId, topicId",
+      tecSnapshots: "id, userId, importedAt",
+      extraCollections: "key",
+      counters: "key",
+      subjectiveAnswers: "++id, userId, revisionId, topicId, banca, createdAt",
+      conceptConfusions: "id, userId, disciplineId, lastDetectedAt",
+      essays: "++id, userId, disciplineId, topicId, status, createdAt",
+      learningDocs: "id, userId",
+      mentorThread: "id, userId",
+      mentorMessage: "id, userId, threadId",
+      mentorFact: "id, userId, kind, key",
+      mentorAgenda: "id, userId, messageId, at",
+      mentorTurn: "id, userId, at",
+      aiKeyStat: "id, userId, provider, model",
     });
   }
 }
@@ -1589,7 +1633,9 @@ export async function localCalendarGetActivities(input: {
 }
 
 export async function localImportExportBackup(): Promise<string> {
-  const users = await db.users.toArray();
+  // 6.10.2 (QA, ressalva alta): backup de dados do aluno não carrega
+  // credencial. Mesma regra do desktop, uma função só (`shared/backupSecrets`).
+  const users = (await db.users.toArray()).map(withoutSecrets);
   const disciplines = await localDisciplineList();
   const topics = await db.topics.toArray();
   const revisions = await db.revisions.toArray();
@@ -1650,6 +1696,10 @@ export async function localImportImportBackup(input: {
   if (!incoming.disciplines && !incoming.topics)
     throw new Error("Invalid database format");
 
+  // A chave que já está no aparelho sobrevive ao import (o arquivo nunca manda
+  // credencial). Lido antes do clear, porque a transação limpa `users`.
+  const localUsersBefore = await db.users.toArray();
+
   let data = incoming;
   if (!input.forceOverwrite) {
     try {
@@ -1708,7 +1758,8 @@ export async function localImportImportBackup(input: {
       await db.mentorTurn.clear();
 
       // Use put() (upsert) instead of add() to avoid "Key already exists" errors
-      for (const u of data.users) await db.users.put(u);
+      for (const u of keepLocalSecrets(data.users, localUsersBefore))
+        await db.users.put(u);
       for (const d of data.disciplines) await db.disciplines.put(d);
       for (const t of data.topics) await db.topics.put(t);
       for (const r of data.revisions) await db.revisions.put(r);
@@ -2096,7 +2147,8 @@ export async function localTestAiKey(input: {
 }): Promise<{
   success: boolean;
   details: {
-    keyPrefix: string;
+    /** Fingerprint (hash). Nunca a chave nem pedaço dela. */
+    keyFingerprint: string;
     status: "ok" | "error";
     models: string[];
     error?: string;
@@ -2112,17 +2164,18 @@ export async function localTestAiKey(input: {
     try {
       await callAiProvider(input.provider, key, "health check", 8);
       details.push({
-        keyPrefix: `${key.substring(0, 6)}...`,
+        // 6.10.2: só fingerprint (hash). Nada de pedaço de chave na tela.
+        keyFingerprint: aiKeyFingerprint(key),
         status: "ok",
         models: ["gemini"],
       });
       success = true;
     } catch (error: any) {
       details.push({
-        keyPrefix: `${key.substring(0, 6)}...`,
+        keyFingerprint: aiKeyFingerprint(key),
         status: "error",
         models: [],
-        error: error?.message || String(error),
+        error: sanitizeAiError(error?.message || String(error)),
       });
     }
   }
@@ -3318,7 +3371,7 @@ export async function localMentorChat(input: {
   const prompt = `Você é o Mentor SOE — professor particular de concursos. Responda ao aluno baseado no contexto:
 MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
 ${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
-COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto): você não é só um chat; ao longo do dia você procura o aluno sozinho por notificação do celular, até ${clampMentorDailyCap(((stats as any)?.settings ?? {}).mentorDailyCap)} recados por dia (ajustável de 1 a 8 no perfil), e o toque na notificação abre esta conversa, na mensagem do recado. Só manda recado com dado real para citar; sem dado, fica quieto em vez de inventar assunto. Se ele perguntar se você fala sozinho, responda que sim, por notificação. Nunca diga que é apenas um chat.
+COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto): você não é só um chat; ao longo do dia você procura o aluno sozinho por notificação do celular, até ${mentorDailyCapForDay(((stats as any)?.settings ?? {}).mentorDailyCap, 3)} recados por dia (o teto é automático, com disjuntor técnico de ${MENTOR_DAILY_CAP_HARD}; o perfil ajusta de 1 a 12), e o toque na notificação abre esta conversa, na mensagem do recado. Só manda recado com dado real para citar; sem dado, fica quieto em vez de inventar assunto. Se ele perguntar se você fala sozinho, responda que sim, por notificação. Nunca diga que é apenas um chat.
 DADOS:
 - Resolvidas: ${totalResolved}
 - Pontos fracos: ${weakStr}
@@ -3341,12 +3394,33 @@ ${transcript}
 Aluno: ${input.message}
 Mentor:`;
 
-  const reply = await callAiProvider(
-    input.provider,
-    input.apiKey,
-    prompt,
-    1500,
-  );
+  let reply: string;
+  try {
+    reply = await callAiProvider(input.provider, input.apiKey, prompt, 1500);
+  } catch (err: any) {
+    // 6.10.2: chaves em descanso viram resposta honesta, não erro na tela.
+    if (
+      err?.code === "AI_ALL_KEYS_COOLING" ||
+      typeof err?.retryAfterMs === "number"
+    ) {
+      const honest =
+        aiRetryMessage(err?.retryAfterMs ?? null) ||
+        "As chaves de IA estão em descanso. Tento de novo em instantes.";
+      const saved = await localMentorMessageAppend({
+        threadId: thread.id,
+        role: "assistant",
+        content: honest,
+        kind: "briefing",
+      });
+      return {
+        reply: honest,
+        threadId: thread.id,
+        messageId: saved.id,
+        userMessageId: savedUser.id,
+      };
+    }
+    throw err;
+  }
   let finalReply = reply.trim();
 
   // Process Flashcards
@@ -5559,81 +5633,26 @@ ${messages
  * agenda -> turno). Sem chave ou com IA fora, cai no template com dado real.
  */
 /**
- * 6.10.1: plano do dia do recado proativo no celular, com a mesma conta do
- * servidor (teto 1..8, entregues + agendados, próximo horário livre).
- * Não chama IA.
+ * Fotografia local dos dados que viram recado (6.10.2). Mesma derivação do
+ * servidor: o plano da semana e o turno proativo têm que contar os mesmos
+ * sinais, senão o celular agenda um assunto e escreve outro.
  */
-export async function localMentorBeatPlan(): Promise<{
-  today: string;
-  dailyCap: number;
-  deliveredToday: number;
-  pendingToday: number;
-  remaining: number;
-  at: string | null;
-  items: Array<{
-    id: number;
-    messageId: number;
-    at: string;
-    title: string;
-    body: string;
-  }>;
+async function localMentorPolicyDataFor(): Promise<{
+  policyData: MentorPolicyData;
+  facts: MentorFactRecord[];
+  agenda: MentorAgendaItem[];
+  capChoice: unknown;
 }> {
-  const [stats, agenda, turns] = await Promise.all([
-    localDashboardGetStats(),
-    localMentorAgendaList({ state: "pending" }),
-    localMentorTurnList({ limit: 100 }),
-  ]);
-  const today = localDayISO();
-  const dailyCap = clampMentorDailyCap(
-    ((stats as any)?.settings ?? {}).mentorDailyCap,
-  );
-  const pending = agenda.filter((item) => localDayFrom(item.at) === today);
-  const next = nextMentorBeatTime({
-    now: Date.now(),
-    dailyCap,
-    deliveredToday: turns.deliveredToday,
-    pendingToday: pending.length,
-  });
-
-  return {
-    today,
-    dailyCap,
-    deliveredToday: turns.deliveredToday,
-    pendingToday: pending.length,
-    remaining: Math.max(0, dailyCap - turns.deliveredToday - pending.length),
-    at: next == null ? null : new Date(next).toISOString(),
-    items: pending.map((item) => ({
-      id: item.notificationId,
-      messageId: item.messageId,
-      at: item.at,
-      title: item.title || "Mentor SOE",
-      body: item.body ?? "",
-    })),
-  };
-}
-
-export async function localMentorProactiveTurn(input: {
-  apiKey?: string;
-  provider?: AiProvider;
-  dailyCap?: number;
-  at?: number;
-}): Promise<{
-  delivered: boolean;
-  skipReason?: string;
-  messageId?: number;
-  notificationId?: number;
-  at?: string;
-  text?: string;
-  citations?: Array<{ field: string; label: string; value: string }>;
-  usedTemplate?: boolean;
-  contextHash: string;
-}> {
-  const [stats, revisions, errors, facts] = await Promise.all([
-    localDashboardGetStats(),
-    localRevisionList(),
-    localGetQuestionErrors({ limit: 10 }),
-    localMentorFactList(),
-  ]);
+  const [stats, revisions, errors, facts, agenda, essays, user] =
+    await Promise.all([
+      localDashboardGetStats(),
+      localRevisionList(),
+      localGetQuestionErrors({ limit: 10 }),
+      localMentorFactList(),
+      localMentorAgendaList({ state: "pending" }),
+      localEssayList().catch(() => [] as any[]),
+      db.users.get(LOCAL_USER_ID),
+    ]);
 
   const today = localDayISO();
   const pending = revisions.filter(
@@ -5643,9 +5662,16 @@ export async function localMentorProactiveTurn(input: {
       revision.scheduledDate <= today,
   );
   const disciplineStats = ((stats as any)?.disciplineStats ?? []) as Array<{
+    disciplineId?: number;
     name?: string;
+    studyTimeSeconds?: number;
     performance?: { questionsResolved?: number; accuracy?: number };
   }>;
+  const signals = ((stats as any)?.signals ?? {}) as {
+    daysWithoutStudy?: number;
+    daysToExam?: number;
+    minutesByDiscipline?: Array<{ name: string; minutes: number }>;
+  };
 
   const weakDisciplines = disciplineStats
     .filter(
@@ -5659,33 +5685,200 @@ export async function localMentorProactiveTurn(input: {
       questionsResolved: row.performance?.questionsResolved ?? 0,
     }));
 
+  const resolvedRows = disciplineStats.filter(
+    (row) => (row.performance?.questionsResolved ?? 0) > 0,
+  );
+  const totalResolved = resolvedRows.reduce(
+    (sum, row) => sum + (row.performance?.questionsResolved ?? 0),
+    0,
+  );
+  const accuracy =
+    totalResolved > 0
+      ? Math.round(
+          resolvedRows.reduce(
+            (sum, row) =>
+              sum +
+              (row.performance?.accuracy ?? 0) *
+                (row.performance?.questionsResolved ?? 0),
+            0,
+          ) / totalResolved,
+        )
+      : undefined;
+
+  const minutesByDiscipline =
+    Array.isArray(signals.minutesByDiscipline) &&
+    signals.minutesByDiscipline.length > 0
+      ? signals.minutesByDiscipline
+      : disciplineStats
+          .map((row) => ({
+            name: row.name ?? "Disciplina",
+            minutes: Math.round((row.studyTimeSeconds ?? 0) / 60),
+          }))
+          .filter((row) => row.minutes > 0);
+
+  const policyData: MentorPolicyData = {
+    pendingRevisions: pending.length,
+    weakDisciplines,
+    recentErrors: errors.items.slice(0, 5).map((error: any) => ({
+      discipline: error.disciplineName,
+      topic: error.topicName,
+      count: 1,
+      total: 1,
+    })),
+    daysWithoutStudy:
+      signals.daysWithoutStudy ?? (stats as any)?.daysWithoutStudy,
+    accuracy,
+    questionsResolved: totalResolved || undefined,
+    daysToExam: signals.daysToExam ?? (stats as any)?.daysToExam,
+    minutesByDiscipline: minutesByDiscipline.slice(0, 5),
+    essays: Array.isArray(essays) ? essays.length : 0,
+  };
+
+  return {
+    policyData,
+    facts,
+    agenda,
+    capChoice: ((user?.settings as any) ?? {}).mentorDailyCap,
+  };
+}
+
+/**
+ * 6.10.2: plano da semana no celular, com a mesma conta do servidor.
+ * Não chama IA.
+ */
+export async function localMentorBeatPlan(): Promise<{
+  today: string;
+  window: string;
+  dailyCap: number;
+  deliveredToday: number;
+  pendingToday: number;
+  remaining: number;
+  at: string | null;
+  intents: MentorIntent[];
+  slots: Array<{
+    dayOffset: number;
+    day: string;
+    at: string;
+    intent: MentorIntent;
+  }>;
+  items: Array<{
+    id: number;
+    messageId: number;
+    at: string;
+    title: string;
+    body: string;
+  }>;
+}> {
+  const { policyData, agenda, capChoice } = await localMentorPolicyDataFor();
+  const today = localDayISO();
+  const turns = await localMentorTurnList({ limit: 100 });
+  const pendingToday = agenda.filter((item) => localDayFrom(item.at) === today);
+  const intents = mentorIntentsWithData(policyData);
+  const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
+  const now = Date.now();
+  const slots = planMentorWeek({
+    now,
+    days: MENTOR_WEEK_DAYS,
+    dailyCapChoice: capChoice,
+    deliveredToday: turns.deliveredToday,
+    pendingToday: pendingToday.length,
+    intents,
+  });
+
+  return {
+    today,
+    window: `${today}:${MENTOR_WEEK_DAYS}`,
+    dailyCap,
+    deliveredToday: turns.deliveredToday,
+    pendingToday: pendingToday.length,
+    remaining: Math.max(
+      0,
+      dailyCap - turns.deliveredToday - pendingToday.length,
+    ),
+    at: slots[0] ? new Date(slots[0].at).toISOString() : null,
+    intents,
+    slots: slots.map((slot) => ({
+      dayOffset: slot.dayOffset,
+      day: slot.day,
+      at: new Date(slot.at).toISOString(),
+      intent: slot.intent,
+    })),
+    items: pendingToday
+      .filter((item) => Date.parse(item.at) > now)
+      .map((item) => ({
+        id: item.notificationId,
+        messageId: item.messageId,
+        at: item.at,
+        title: item.title || "Mentor SOE",
+        body: item.body ?? "",
+      })),
+  };
+}
+
+/** 6.10.2: cancela só o futuro ainda não entregue e apaga os rascunhos. */
+export async function localMentorClearFutureAgenda(): Promise<{
+  cancelled: number;
+  messages: number;
+}> {
+  const today = localDayISO();
+  const agenda = await localMentorAgendaList({ state: "pending" });
+  const future = agenda.filter((item) => localDayFrom(item.at) !== today);
+  for (const item of future) {
+    await localMentorAgendaSetState({ id: item.id, state: "cancelled" });
+  }
+  const ids = future.map((item) => item.messageId).filter(Boolean);
+  if (ids.length > 0) await db.mentorMessage.bulkDelete(ids);
+  return { cancelled: future.length, messages: ids.length };
+}
+
+export async function localMentorProactiveTurn(input: {
+  apiKey?: string;
+  provider?: AiProvider;
+  dailyCap?: number;
+  at?: number;
+  intent?: MentorIntent;
+  planDay?: number;
+}): Promise<{
+  delivered: boolean;
+  skipReason?: string;
+  messageId?: number;
+  notificationId?: number;
+  at?: string;
+  text?: string;
+  citations?: Array<{ field: string; label: string; value: string }>;
+  usedTemplate?: boolean;
+  contextHash: string;
+  intent?: MentorIntent | null;
+  planDay?: number;
+}> {
+  const { policyData, facts, agenda, capChoice } =
+    await localMentorPolicyDataFor();
+  const today = localDayISO();
+  const planDay = Math.max(0, Math.round(input.planDay ?? 0));
+  const futureDay = planDay > 0;
+  const intent = input.intent;
+  const at = new Date(input.at ?? Date.now() + 60_000);
+
   const turns = (
     await db.mentorTurn.where("userId").equals(LOCAL_USER_ID).toArray()
   ).filter((turn) => localDayFrom(turn.at) === today);
   const deliveredToday = turns.filter((turn) => turn.delivered).length;
-  const previous = await db.mentorTurn
+  const allTurns = await db.mentorTurn
     .where("userId")
     .equals(LOCAL_USER_ID)
     .toArray();
-  const lastDelivered = [...previous]
+  const lastDelivered = [...allTurns]
     .sort((a, b) => (a.at < b.at ? 1 : -1))
     .find((turn) => turn.delivered);
 
   const recentMessages = await localMentorMessageList({ limit: 120 });
   const fourteenDaysAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
+  const intents = mentorIntentsWithData(policyData);
+  const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
 
   const policyContext: MentorPolicyContext = {
     now: Date.now(),
-    data: {
-      pendingRevisions: pending.length,
-      weakDisciplines,
-      recentErrors: errors.items.slice(0, 5).map((error: any) => ({
-        discipline: error.disciplineName,
-        topic: error.topicName,
-        count: 1,
-        total: 1,
-      })),
-    },
+    data: policyData,
     facts: factsToPolicyFacts(
       facts.map((fact) => ({
         kind: fact.kind,
@@ -5694,9 +5887,11 @@ export async function localMentorProactiveTurn(input: {
         confidence: fact.confidence,
       })),
     ),
-    dailyCap: input.dailyCap,
-    deliveredToday,
-    lastDeliveredContextHash: (lastDelivered as any)?.contextHash ?? null,
+    dailyCap,
+    deliveredToday: futureDay ? 0 : deliveredToday,
+    lastDeliveredContextHash: futureDay
+      ? null
+      : ((lastDelivered as any)?.contextHash ?? null),
     recentTexts: recentMessages
       .filter(
         (message) =>
@@ -5704,18 +5899,45 @@ export async function localMentorProactiveTurn(input: {
           Date.parse(message.createdAt) >= fourteenDaysAgo,
       )
       .map((message) => message.content),
+    contextSalt: intent
+      ? `${intent}|${planDay}`
+      : planDay > 0
+        ? `plano|${planDay}`
+        : undefined,
   };
+
+  // Plano retomado não duplica: mesmo horário já agendado não gera de novo.
+  if (
+    agenda.some(
+      (item) => item.state === "pending" && item.at === at.toISOString(),
+    )
+  ) {
+    return {
+      delivered: false,
+      skipReason: "ja_agendado",
+      contextHash: computeContextHash(policyContext),
+      intent: intent ?? null,
+      planDay,
+    };
+  }
 
   let candidate: string | null = null;
   if (input.apiKey) {
     try {
-      const prompt = `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases.
+      const prompt = intent
+        ? mentorIntentPrompt({
+            intent,
+            dayOffset: planDay,
+            data: policyData,
+            facts: factsToPromptLines(facts, 6),
+          })
+        : `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases.
 Use pelo menos um dado real abaixo, não invente, não use clichê, não repita.
 Responda só o texto.
 
 DADOS:
-- Revisões pendentes hoje: ${pending.length}
-- Disciplinas com acerto baixo: ${weakDisciplines.map((d) => `${d.name} ${d.accuracy}%`).join("; ") || "nenhuma"}
+- Revisões pendentes hoje: ${policyData.pendingRevisions ?? 0}
+- Disciplinas com acerto baixo: ${(policyData.weakDisciplines ?? []).map((d) => `${d.name} ${d.accuracy}%`).join("; ") || "nenhuma"}
 - Fatos do aluno: ${factsToPromptLines(facts, 8).join(" | ") || "nenhum"}`;
       candidate = (
         await callAiProvider(
@@ -5732,22 +5954,46 @@ DADOS:
     }
   }
 
-  const verdict = decideMentorDelivery(
+  let verdict = decideMentorDelivery(
     candidate ? { text: candidate, kind: "briefing" } : null,
     policyContext,
   );
 
+  if (verdict.action === "silence" && intent) {
+    const fallback = mentorIntentFallback(intent, policyData);
+    if (fallback) {
+      const retry = decideMentorDelivery(
+        { text: fallback, kind: "briefing" },
+        policyContext,
+      );
+      if (retry.action === "deliver")
+        verdict = { ...retry, usedTemplate: true };
+    }
+  }
+
   if (verdict.action === "silence") {
+    // Disjuntor (24 em 24 h): quando dispara, fica uma linha de log com o
+    // motivo. Nunca é meta, é rede de segurança.
+    if (verdict.skipReason === "teto_atingido") {
+      console.warn(
+        `[mentor] disjuntor de ${MENTOR_DAILY_CAP_HARD} recados no dia local atingido ` +
+          `(dia local: ${today}, entregues: ${deliveredToday}). ` +
+          `Motivo do silêncio: ${verdict.skipReason}.`,
+      );
+    }
     await localMentorTurnRecord({
       kind: "proactive",
       contextHash: verdict.contextHash,
       skipReason: verdict.skipReason ?? "sem_dado_verificavel",
       delivered: false,
+      at: futureDay ? at.toISOString() : undefined,
     });
     return {
       delivered: false,
       skipReason: verdict.skipReason,
       contextHash: verdict.contextHash,
+      intent: intent ?? null,
+      planDay,
     };
   }
 
@@ -5757,8 +6003,7 @@ DADOS:
     kind: verdict.kind ?? "briefing",
     citations: verdict.citations,
   });
-  const at = new Date(input.at ?? Date.now() + 60_000);
-  const [agenda] = await localMentorAgendaSchedule({
+  const [agendaItem] = await localMentorAgendaSchedule({
     items: [
       {
         at: at.toISOString(),
@@ -5773,18 +6018,51 @@ DADOS:
     contextHash: verdict.contextHash,
     delivered: true,
     messageId: message.id,
+    at: futureDay ? at.toISOString() : undefined,
   });
 
   return {
     delivered: true,
     messageId: message.id,
-    notificationId: agenda?.notificationId,
+    notificationId: agendaItem?.notificationId,
     at: at.toISOString(),
     text: verdict.text,
     citations: verdict.citations,
     usedTemplate: verdict.usedTemplate ?? false,
     contextHash: verdict.contextHash,
+    intent: intent ?? null,
+    planDay,
   };
+}
+
+/**
+ * 6.10.2: estatística do rodízio de chaves (só fingerprint). Fora do
+ * export/import de propósito: hash de chave não serve em outro aparelho.
+ */
+export async function localAiKeyStatsList(): Promise<AiKeyStatRecord[]> {
+  return db.aiKeyStat.toArray();
+}
+
+export async function localAiKeyStatsSave(
+  stats: AiKeyStatRecord[],
+): Promise<number> {
+  const rows = (stats ?? []).map((row) => ({ ...row }));
+  if (rows.length > 0) await db.aiKeyStat.bulkPut(rows);
+  return rows.length;
+}
+
+/** Deslocamento persistido do rodízio (não é estatística, é cursor). */
+export async function localAiRotationOffset(): Promise<number> {
+  const row = await db.counters.get("aiRotationOffset");
+  const value = Number(row?.value ?? 0);
+  return Number.isFinite(value) && value >= 0 ? Math.round(value) : 0;
+}
+
+export async function localSaveAiRotationOffset(offset: number): Promise<void> {
+  await db.counters.put({
+    key: "aiRotationOffset",
+    value: Math.max(0, Math.round(offset) || 0),
+  });
 }
 
 export async function localMentorTurnList(input?: { limit?: number }): Promise<{

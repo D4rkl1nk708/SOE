@@ -11,6 +11,58 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.2",
+    date: "08/12/2026",
+    title:
+      "Uma semana de recados na frente, chaves em rodízio e o aparelho sem backup automático",
+    categories: [
+      {
+        title: "\u{1F4C5} Uma semana de recados planejada",
+        type: "feature",
+        items: [
+          "Ao abrir o app, ele agenda os recados dos próximos 7 dias, não só do dia: cada abertura confere a semana e completa o que falta.",
+          "Os assuntos alternam e o mesmo tema não cai em dois dias seguidos, então o mentor não fica repetindo o mesmo ponto fraco.",
+          "O recado só nasce quando você abre o app: é ali que a semana é recalculada e os alarmes são marcados.",
+        ],
+      },
+      {
+        title: "\u{23F1}\u{FE0F} Cadência sem sufoco",
+        type: "improvement",
+        items: [
+          "Espaçamento mínimo de 30 minutos entre recados e disjuntor de 24 por dia (no dia local, virando à meia-noite).",
+          "Teto automático de 1 a 3 recados por dia conforme os seus sinais, com o perfil podendo ir de 1 a 12.",
+          "Nenhum horário vencido no plano: perto da meia-noite ele empurra para os próximos 5 minutos em vez de marcar no passado.",
+        ],
+      },
+      {
+        title: "\u{1F511} Rodízio de chaves de IA",
+        type: "improvement",
+        items: [
+          "As duas pontas usam a mesma regra de rodízio: começa pela chave menos usada no dia, guarda espera com tempo de retry e não faz duas chamadas simultâneas na mesma chave.",
+          "O estado por chave e modelo ficou gravado no aparelho (nova coleção, Dexie v11) e guarda só uma impressão digital da chave, nunca a chave.",
+          "Essa coleção fica fora do export/import: backup de dado do aluno não carrega credencial.",
+          "Nenhum caminho imprime, mostra, devolve em erro ou grava a chave ou parte dela; as mensagens de erro passam por uma máscara.",
+        ],
+      },
+      {
+        title: "\u{1F512} Seus dados fora do backup do sistema",
+        type: "fix",
+        items: [
+          "O backup automático do Android foi desligado e as regras de nuvem e de transferência entre aparelhos fechadas: o caminho de backup é o export/import do próprio app, com você no controle.",
+          "O backup do celular saiu sem chave de IA e sem token de push, e o import nunca instala credencial vinda de arquivo: a do aparelho é preservada.",
+        ],
+      },
+      {
+        title: "\u{1F3AF} Guarda mais firme",
+        type: "fix",
+        items: [
+          "A guarda de especificidade passou a validar por campo e a reconhecer número escrito por extenso, então número inventado por extenso também é recusado.",
+          "Os textos que citam o disjuntor leem a constante de verdade: acabou o número escrito à mão no prompt e no perfil.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.1",
     date: "08/12/2026",
     title:

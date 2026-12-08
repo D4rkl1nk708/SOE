@@ -869,6 +869,12 @@ export interface Database {
   mentorFact?: MentorFactRecord[];
   mentorAgenda?: MentorAgendaItem[];
   mentorTurn?: MentorTurnRecord[];
+  /**
+   * Estatística do rodízio de chaves de IA (6.10.2). SÓ fingerprint (hash),
+   * nunca a chave nem pedaço dela. Fica fora do export/import porque hash de
+   * chave não significa nada em outro aparelho.
+   */
+  aiKeyStat?: AiKeyStatRecord[];
   cadernosTec: Record<string | number, any>;
   mentorSessions?: any[];
   subjectiveAnswers?: any[];
@@ -893,3 +899,26 @@ export interface Database {
 
 // Erros compartilhados
 export * from "./_core/errors";
+
+/**
+ * Estado de uma chave de IA para o rodízio (6.10.2).
+ *
+ * `id` é `${fingerprint}|${provider}|${model}`: a chave em si nunca é gravada,
+ * nem em log, nem em tabela, nem em backup.
+ */
+export interface AiKeyStatRecord {
+  id: string;
+  /** Preenchido só na cópia por usuário (storage relacional). */
+  userId?: number;
+  fingerprint: string;
+  provider: string;
+  model: string;
+  /** Dia local do contador, `YYYY-MM-DD`. */
+  day: string;
+  uses: number;
+  failures: number;
+  cooldownUntil: number | null;
+  cooldownReason: "quota" | "overload" | "invalid" | "unknown" | null;
+  lastUsedAt: number | null;
+  updatedAt: number;
+}

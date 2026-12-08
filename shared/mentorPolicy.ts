@@ -57,6 +57,10 @@ export interface MentorPolicyData {
   questionsResolved?: number;
   /** Dias até a prova mais próxima. */
   daysToExam?: number;
+  /** Tempo de estudo por matéria, para validar "40 minutos de X". */
+  minutesByDiscipline?: Array<{ name: string; minutes: number }>;
+  /** Redações/subjetivas entregues (rotação de assunto). */
+  essays?: number;
 }
 
 export interface MentorFactLite {
@@ -81,6 +85,12 @@ export interface MentorPolicyContext {
   recentTexts?: string[];
   /** Números que o chamador libera explicitamente (ex.: teto, hora). */
   allowedNumbers?: number[];
+  /**
+   * Sal do plano da semana (6.10.2): `intent|dia`. Cada recado planejado para
+   * dias diferentes é uma fotografia diferente, então não conta como repetição
+   * do mesmo contexto. Sem sal, o comportamento é o de sempre.
+   */
+  contextSalt?: string;
 }
 
 export interface MentorCitation {
@@ -194,9 +204,8 @@ export function allowedNumbersFromContext(
   for (const extra of ctx.allowedNumbers ?? []) {
     if (Number.isFinite(extra)) allowed.add(Math.abs(Math.round(extra)));
   }
-  // "1" e "2" aparecem como ordinal/contagem curta em quase toda frase útil.
-  allowed.add(1);
-  allowed.add(2);
+  // 6.10.2: nada de liberar 1 e 2 "porque aparecem sempre". Um número só vale
+  // se existir no contexto (era a fresta do QA: "faltam 2 dias" com 21 reais).
   return allowed;
 }
 
@@ -258,6 +267,192 @@ export function findCliches(
     }
   }
   return Array.from(new Set(hits));
+}
+
+/**
+ * Números escritos por extenso que contam como quantidade.
+ *
+ * "um/uma" fica de fora: quase sempre é artigo ("um bom dia"), e tratá-lo como
+ * número produziria falso positivo. De "dois" para cima vale, inclusive
+ * centenas, mil e milhão, porque "oitocentas questões" era a fresta do QA.
+ */
+const SPELLED_NUMBERS: Array<[RegExp, number]> = [
+  [/\b(?:dois|duas)\b/gi, 2],
+  [/\btr[eê]s\b/gi, 3],
+  [/\bquatro\b/gi, 4],
+  [/\bcinco\b/gi, 5],
+  [/\bseis\b/gi, 6],
+  [/\bsete\b/gi, 7],
+  [/\boito\b/gi, 8],
+  [/\bnove\b/gi, 9],
+  [/\bdez\b/gi, 10],
+  [/\bonze\b/gi, 11],
+  [/\bdoze\b/gi, 12],
+  [/\btreze\b/gi, 13],
+  [/\bquatorze\b|\bcatorze\b/gi, 14],
+  [/\bquinze\b/gi, 15],
+  [/\bdezesseis\b|\bdezasseis\b/gi, 16],
+  [/\bdezessete\b|\bdezassete\b/gi, 17],
+  [/\bdezoito\b/gi, 18],
+  [/\bdezenove\b/gi, 19],
+  [/\bvinte\b/gi, 20],
+  [/\btrinta\b/gi, 30],
+  [/\bquarenta\b/gi, 40],
+  [/\bcinquenta\b/gi, 50],
+  [/\bsessenta\b/gi, 60],
+  [/\bsetenta\b/gi, 70],
+  [/\boitenta\b/gi, 80],
+  [/\bnoventa\b/gi, 90],
+  [/\bcem\b|\bcento\b/gi, 100],
+  [/\bduzentos\b|\bduzentas\b/gi, 200],
+  [/\btrezentos\b|\btrezentas\b/gi, 300],
+  [/\bquatrocentos\b|\bquatrocentas\b/gi, 400],
+  [/\bquinhentos\b|\bquinhentas\b/gi, 500],
+  [/\bseiscentos\b|\bseiscentas\b/gi, 600],
+  [/\bsetecentos\b|\bsetecentas\b/gi, 700],
+  [/\boitocentos\b|\boitocentas\b/gi, 800],
+  [/\bnovecentos\b|\bnovecentas\b/gi, 900],
+  [/\bmil\b/gi, 1000],
+  [/\bmilh(?:ão|ao)\b|\bmilh(?:ões|oes)\b/gi, 1_000_000],
+];
+
+/** Números escritos por extenso encontrados no texto. */
+export function extractSpelledNumbers(text: string): number[] {
+  if (!text) return [];
+  const found: number[] = [];
+  for (const [pattern, value] of SPELLED_NUMBERS) {
+    const regex = new RegExp(pattern.source, pattern.flags);
+    while (regex.exec(text) !== null) found.push(value);
+  }
+  return found;
+}
+
+/** Palavra por extenso de 1 a 20, para casar texto com dado do contexto. */
+const SPELLED_WORDS: Record<number, string[]> = {
+  1: ["um", "uma"],
+  2: ["dois", "duas"],
+  3: ["três", "tres"],
+  4: ["quatro"],
+  5: ["cinco"],
+  6: ["seis"],
+  7: ["sete"],
+  8: ["oito"],
+  9: ["nove"],
+  10: ["dez"],
+  11: ["onze"],
+  12: ["doze"],
+  13: ["treze"],
+  14: ["quatorze", "catorze"],
+  15: ["quinze"],
+  16: ["dezesseis", "dezasseis"],
+  17: ["dezessete", "dezassete"],
+  18: ["dezoito"],
+  19: ["dezenove"],
+  20: ["vinte"],
+};
+
+function spelledNeedles(value: number): string[] {
+  return SPELLED_WORDS[Math.round(value)] ?? [];
+}
+
+interface MentorUnitRule {
+  unit: string;
+  /** Número imediatamente antes da unidade ("8 dias", "40 %"). */
+  pattern: RegExp;
+  /** Campos que podem legitimamente carregar aquele número. */
+  values: (data: MentorPolicyData) => number[];
+}
+
+const MENTOR_UNIT_RULES: MentorUnitRule[] = [
+  {
+    unit: "questões",
+    pattern: /(\d+)\s*(?:quest(?:õ|o)es?|questao)\b/gi,
+    values: (data) => [
+      ...(data.questionsResolved != null ? [data.questionsResolved] : []),
+      ...(data.weakDisciplines ?? []).flatMap((w) =>
+        w.questionsResolved != null ? [w.questionsResolved] : [],
+      ),
+      // `count` é "errou N questões neste ponto"; `total` é o tamanho da série.
+      ...(data.recentErrors ?? []).flatMap((e) =>
+        [e.count, e.total].filter((n): n is number => n != null),
+      ),
+    ],
+  },
+  {
+    unit: "dias",
+    pattern: /(\d+)\s*dias?\b/gi,
+    values: (data) => [
+      ...(data.daysWithoutStudy != null ? [data.daysWithoutStudy] : []),
+      ...(data.daysToExam != null ? [data.daysToExam] : []),
+    ],
+  },
+  {
+    unit: "%",
+    pattern: /(\d+(?:[.,]\d+)?)\s*%/g,
+    values: (data) => [
+      ...(data.accuracy != null ? [data.accuracy] : []),
+      ...(data.weakDisciplines ?? []).flatMap((w) =>
+        w.accuracy != null ? [w.accuracy] : [],
+      ),
+    ],
+  },
+  {
+    unit: "minutos",
+    pattern: /(\d+)\s*(?:minutos?|min)\b/gi,
+    values: (data) =>
+      (data.minutesByDiscipline ?? []).map((row) => row.minutes),
+  },
+  {
+    unit: "revisões",
+    pattern: /(\d+)\s*revis(?:õ|o)es?\b/gi,
+    values: (data) => [
+      ...(data.pendingRevisions != null ? [data.pendingRevisions] : []),
+      ...(data.todayRevisions ?? []).flatMap((r) =>
+        r.revisionNumber != null ? [r.revisionNumber] : [],
+      ),
+    ],
+  },
+  {
+    unit: "erros",
+    pattern: /(\d+)\s*erros?\b/gi,
+    values: (data) =>
+      (data.recentErrors ?? []).flatMap((e) =>
+        [e.count, e.total].filter((n): n is number => n != null),
+      ),
+  },
+];
+
+/**
+ * Valida número **por campo** quando o texto associa número a unidade.
+ *
+ * Antes a checagem era por conjunto: "5% de acerto" passava se existisse um 5
+ * em qualquer canto (dias parado, por exemplo). Agora "5%" só vale se o acerto
+ * real for 5; "8 dias" só vale se houver 8 dias em dias parado ou até a prova.
+ */
+export function assertNumberUnits(
+  text: string,
+  ctx: MentorPolicyContext,
+): Array<{ number: number; unit: string }> {
+  if (!text) return [];
+  const data = ctx.data ?? {};
+  const mismatches: Array<{ number: number; unit: string }> = [];
+  for (const rule of MENTOR_UNIT_RULES) {
+    const allowed = new Set(
+      rule
+        .values(data)
+        .filter((value) => Number.isFinite(value))
+        .map((value) => Math.round(value)),
+    );
+    const regex = new RegExp(rule.pattern.source, rule.pattern.flags);
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      const value = Math.round(Number(String(match[1]).replace(",", ".")));
+      if (!Number.isFinite(value)) continue;
+      if (!allowed.has(value))
+        mismatches.push({ number: value, unit: rule.unit });
+    }
+  }
+  return mismatches;
 }
 
 /**
@@ -347,7 +542,10 @@ export function assertIsSpecific(
       "pendingRevisions",
       "Revisões pendentes",
       `${data.pendingRevisions} revisão(ões)`,
-      [`${data.pendingRevisions} revis`],
+      [
+        `${data.pendingRevisions} revis`,
+        ...spelledNeedles(data.pendingRevisions),
+      ],
     );
   }
   if (data.daysWithoutStudy != null && data.daysWithoutStudy > 0) {
@@ -355,7 +553,10 @@ export function assertIsSpecific(
       "daysWithoutStudy",
       "Dias sem estudar",
       `${data.daysWithoutStudy} dia(s)`,
-      [`${data.daysWithoutStudy} dia`],
+      [
+        `${data.daysWithoutStudy} dia`,
+        ...spelledNeedles(data.daysWithoutStudy),
+      ],
     );
   }
   if (data.accuracy != null) {
@@ -369,14 +570,28 @@ export function assertIsSpecific(
       "questionsResolved",
       "Questões resolvidas",
       `${data.questionsResolved} questões`,
-      [`${data.questionsResolved} quest`],
+      [
+        `${data.questionsResolved} quest`,
+        ...spelledNeedles(data.questionsResolved),
+      ],
     );
   }
   if (data.daysToExam != null && data.daysToExam >= 0) {
     push("daysToExam", "Dias até a prova", `${data.daysToExam} dia(s)`, [
       `${data.daysToExam} dia`,
+      ...spelledNeedles(data.daysToExam),
     ]);
   }
+
+  (data.minutesByDiscipline ?? []).forEach((row, index) => {
+    if (!row.name || row.minutes == null) return;
+    push(
+      `minutesByDiscipline[${index}]`,
+      "Tempo por matéria",
+      `${row.name}, ${row.minutes} minutos`,
+      [`${row.minutes} minuto`, `${row.minutes} min`, row.name],
+    );
+  });
 
   (ctx.facts ?? []).forEach((fact, index) => {
     if (!fact.value) return;
@@ -394,6 +609,28 @@ export function assertIsSpecific(
   const unknownNumbers = extractNumbers(clean).filter(
     (number) => !allowed.has(number),
   );
+  // 6.10.2: número por extenso também conta ("oitocentas questões" não passa).
+  const spelledUnknown =
+    extractSpelledNumbers(clean).filter((number) => !allowed.has(number))
+      .length > 0;
+  // 6.10.2: número real citado na unidade errada também derruba o recado.
+  const unitMismatches = assertNumberUnits(clean, ctx);
+
+  if (spelledUnknown || unitMismatches.length > 0) {
+    return {
+      ok: false,
+      reason: "sem_dado_verificavel",
+      evidence,
+      citations,
+      unknownNumbers: [
+        ...unknownNumbers,
+        ...extractSpelledNumbers(clean).filter(
+          (number) => !allowed.has(number),
+        ),
+        ...unitMismatches.map((mismatch) => mismatch.number),
+      ],
+    };
+  }
 
   if (unknownNumbers.length > 0) {
     return {
@@ -480,6 +717,12 @@ export function computeContextHash(ctx: MentorPolicyContext): string {
     facts: (ctx.facts ?? [])
       .map((fact) => `${fact.kind}:${fact.key}=${fact.value}`)
       .sort(),
+    minutesByDiscipline: (data.minutesByDiscipline ?? []).map((row) => [
+      row.name,
+      row.minutes,
+    ]),
+    essays: data.essays ?? 0,
+    salt: ctx.contextSalt ?? "",
   };
   return stableHash(JSON.stringify(normalized));
 }
@@ -623,15 +866,55 @@ export function buildTemplate(
 }
 
 /**
- * Teto de recados proativos por dia: 1 a 8, padrão 4.
+ * Teto de recados: o número saiu da mão do aluno (6.10.2).
  *
- * Uma regra só para o perfil, a política, o agendador e o prompt: qualquer
- * valor estranho (texto, negativo, 99) cai no padrão em vez de virar silêncio.
+ *  - padrão AUTOMÁTICO: o plano do dia decide entre 1 e 3 conforme quantos
+ *    sinais têm dado real (`autoMentorDailyCap`);
+ *  - o perfil ainda pode escolher de 1 a 12, para quem quiser mexer;
+ *  - disjuntor técnico em 8 por dia: nenhum dia passa disto, nem com escolha
+ *    alta nem com laço de bug. O limite de produto é a novidade, não o teto.
+ *
+ * Uma regra só para perfil, política, agendador e prompt.
  */
+export const MENTOR_DAILY_CAP_AUTO = 0;
+export const MENTOR_DAILY_CAP_PROFILE_MIN = 1;
+export const MENTOR_DAILY_CAP_PROFILE_MAX = 12;
+/**
+ * Disjuntor técnico: 24 recados em 24 h. NÃO é meta nem limite de produto — a
+ * cadência real é a novidade (automático 1 a 3/dia). Existe só para um bug ou
+ * laço não inundar o aluno; se for atingido, o app grava uma linha de log com
+ * o motivo.
+ */
+export const MENTOR_DAILY_CAP_HARD = 24;
+export const MENTOR_AUTO_CAP_MIN = 1;
+export const MENTOR_AUTO_CAP_MAX = 3;
+
+/** Escolha do perfil: 0 (ou ausente) = automático; senão 1..12. */
 export function clampMentorDailyCap(value: unknown): number {
   const parsed = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(parsed)) return 4;
-  return Math.max(1, Math.min(8, Math.round(parsed)));
+  if (!Number.isFinite(parsed) || parsed <= 0) return MENTOR_DAILY_CAP_AUTO;
+  return Math.max(
+    MENTOR_DAILY_CAP_PROFILE_MIN,
+    Math.min(MENTOR_DAILY_CAP_PROFILE_MAX, Math.round(parsed)),
+  );
+}
+
+/** Teto automático: 1 a 3, conforme quantos sinais têm dado real. */
+export function autoMentorDailyCap(signalsWithData: number): number {
+  const count = Math.round(Number(signalsWithData) || 0);
+  return Math.max(MENTOR_AUTO_CAP_MIN, Math.min(MENTOR_AUTO_CAP_MAX, count));
+}
+
+/**
+ * Teto que vale no dia: escolha do perfil (0 = automático) sob o disjuntor 8.
+ */
+export function mentorDailyCapForDay(
+  choice: unknown,
+  signalsWithData: number,
+): number {
+  const chosen = clampMentorDailyCap(choice);
+  const cap = chosen > 0 ? chosen : autoMentorDailyCap(signalsWithData);
+  return Math.min(MENTOR_DAILY_CAP_HARD, Math.max(1, cap));
 }
 
 /**
@@ -645,7 +928,10 @@ export function decideMentorDelivery(
   const contextHash = computeContextHash(ctx);
   const now = ctx.now ?? Date.now();
   const recentTexts = ctx.recentTexts ?? [];
-  const cap = clampMentorDailyCap(ctx.dailyCap);
+  const cap = Math.min(
+    MENTOR_DAILY_CAP_HARD,
+    Math.max(1, Math.round(ctx.dailyCap ?? MENTOR_AUTO_CAP_MAX)),
+  );
   const delivered = Math.max(0, ctx.deliveredToday ?? 0);
 
   const silence = (skipReason: MentorSkipReason): MentorPolicyVerdict => ({

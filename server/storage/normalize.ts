@@ -243,6 +243,8 @@ export function normalizeDatabase(raw: unknown): {
   if (!Array.isArray(db.mentorFact)) db.mentorFact = [];
   if (!Array.isArray(db.mentorAgenda)) db.mentorAgenda = [];
   if (!Array.isArray(db.mentorTurn)) db.mentorTurn = [];
+  // 6.10.2: estatística do rodízio de chaves (só fingerprint).
+  if (!Array.isArray(db.aiKeyStat)) db.aiKeyStat = [];
   for (const key of [
     "mentorThread",
     "mentorMessage",

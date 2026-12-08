@@ -1,4 +1,4 @@
-import { clampMentorDailyCap } from "./mentorPolicy";
+import { MENTOR_DAILY_CAP_HARD, clampMentorDailyCap } from "./mentorPolicy";
 
 /**
  * Planejamento dos recados proativos (6.10.1).
@@ -19,8 +19,6 @@ import { clampMentorDailyCap } from "./mentorPolicy";
 
 export const MENTOR_BEAT_LEAD_MS = 5 * 60 * 1000;
 export const MENTOR_BEAT_MIN_GAP_MS = 60 * 60 * 1000;
-/** Fim do "dia útil" do app: 22h local. Depois disso o recado encosta em agora. */
-export const MENTOR_BEAT_DAY_END_HOUR = 22;
 
 export interface MentorBeatPlanInput {
   /** Epoch ms de agora. */
@@ -46,16 +44,27 @@ export interface MentorBeatPlan {
   times: number[];
 }
 
-/** Fim do "dia" do agendador: 22h no fuso do aparelho. */
+/**
+ * Fim do "dia" do agendador: meia-noite local (6.10.2).
+ *
+ * Antes era 22h, o que era uma janela de impedimento disfarçada: depois das 22h
+ * o recado não tinha para onde ser espalhado. Agora o dia é o dia.
+ */
 export function mentorBeatDayEnd(now: number): number {
   const end = new Date(now);
-  end.setHours(MENTOR_BEAT_DAY_END_HOUR, 0, 0, 0);
+  end.setHours(0, 0, 0, 0);
+  end.setDate(end.getDate() + 1);
   return end.getTime();
 }
 
 /** Quantos recados ainda cabem hoje (nunca negativo). */
 export function mentorBeatRemaining(input: MentorBeatPlanInput): number {
-  const cap = clampMentorDailyCap(input.dailyCap);
+  // Aqui o teto já vem decidido (1..8): 0 significa "automático" e quem resolve
+  // isso é `mentorDailyCapForDay`, não esta conta.
+  const cap = Math.max(
+    1,
+    Math.min(MENTOR_DAILY_CAP_HARD, Math.round(input.dailyCap ?? 1)),
+  );
   const used =
     Math.max(0, Math.round(input.deliveredToday ?? 0)) +
     Math.max(0, Math.round(input.pendingToday ?? 0));

@@ -45,6 +45,7 @@ import {
   DEFAULT_INTERVAL_MINUTES,
 } from "@/hooks/useDiarioOficial";
 import { toast } from "sonner";
+import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
 import Revisions from "./Revisions";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -111,7 +112,7 @@ function AIHealthCheck({
               <div key={i} className="space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="text-[9px] font-mono opacity-40">
-                    {d.keyPrefix}
+                    {d.keyFingerprint}
                   </span>
                   <span
                     className={`text-[8px] font-black uppercase tracking-widest ${d.status === "ok" ? "text-[var(--accent-green)]" : "text-rose-500"}`}
@@ -186,7 +187,8 @@ function SettingsTab() {
   const [layoutMode, setLayoutMode] = useState<"v2" | "classic">("v2");
   const [uiMode, setUiMode] = useState<"focused" | "complete">("focused");
   // 6.10.0: teto de recados proativos do Mentor por dia (1 a 8, padrão 4).
-  const [mentorCap, setMentorCap] = useState(4);
+  // 0 = automático (o mentor decide entre 1 e 3 conforme a novidade).
+  const [mentorCap, setMentorCap] = useState(0);
   // v6.9.11 (B2/4.5): gabarito em bloco é o padrão; reversível aqui.
   const [feedbackMode, setFeedbackMode] = useState<"block" | "immediate">(
     "block",
@@ -221,7 +223,7 @@ function SettingsTab() {
       setUiMode(s.uiMode === "complete" ? "complete" : "focused");
       setFeedbackMode(s.feedbackMode === "immediate" ? "immediate" : "block");
       const cap = Number(s.mentorDailyCap);
-      setMentorCap(Number.isFinite(cap) && cap >= 1 && cap <= 8 ? cap : 4);
+      setMentorCap(Number.isFinite(cap) && cap >= 1 && cap <= 12 ? cap : 0);
       setScheduler(s.scheduler === "fsrs" ? "fsrs" : "classic");
       const captureMode =
         s.tecCaptureMode === "manual" || s.tecCaptureMode === "import"
@@ -554,7 +556,7 @@ function SettingsTab() {
                   Recados do Mentor por dia
                 </label>
                 <span className="text-[10px] font-bold text-primary">
-                  {mentorCap}
+                  {mentorCap === 0 ? "automático" : mentorCap}
                 </span>
               </div>
               <select
@@ -567,15 +569,20 @@ function SettingsTab() {
                 }}
                 className="w-full px-5 py-4 rounded-2xl bg-secondary/40 border border-border/70 text-xs font-bold outline-none focus:border-primary transition-all"
               >
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
+                <option value={0}>
+                  Automático (1 a 3, conforme a novidade)
+                </option>
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((value) => (
                   <option key={value} value={value}>
-                    {value} recado{value > 1 ? "s" : ""} por dia
+                    Até {value} recado{value > 1 ? "s" : ""} por dia
                   </option>
                 ))}
               </select>
               <p className="ml-1 text-[10px] leading-relaxed text-muted-foreground">
-                Não existe horário proibido: o mentor fala quando há novidade de
-                verdade. Quem segura o barulho é o Não Perturbe do aparelho.
+                O limite de verdade é a novidade: sem dado novo, ele cala. O
+                automático usa de 1 a 3 recados por dia, e nenhum dia passa de{" "}
+                {MENTOR_DAILY_CAP_HARD} (disjuntor técnico). Não existe horário
+                proibido: quem segura o barulho é o Não Perturbe do aparelho.
               </p>
             </div>
 

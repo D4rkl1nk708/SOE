@@ -35,6 +35,7 @@ const COLLECTIONS = [
   "mentorFact",
   "mentorAgenda",
   "mentorTurn",
+  "aiKeyStat",
 ] as const;
 
 type Collection = (typeof COLLECTIONS)[number];
@@ -206,6 +207,7 @@ export function getEmptyDatabase(): Database {
     mentorFact: [],
     mentorAgenda: [],
     mentorTurn: [],
+    aiKeyStat: [],
     counters: getEmptyCounters(),
   };
 }

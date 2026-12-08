@@ -58,6 +58,21 @@ export function resolveLocalAiConfig(
  * flash-lite-latest costuma ter cota própria; 3.x oscila (503) e o 3.5 chegou
  * a travar mais de 20s, por isso fica por último e toda chamada tem timeout.
  */
+import {
+  aiKeyFingerprint,
+  aiRetryAfterMs,
+  aiRetryMessage,
+  classifyAiError,
+  normalizeAiRotationState,
+  recordAiFailure,
+  recordAiSuccess,
+  recordAiUse,
+  rotateAiKeys,
+  sanitizeAiError,
+  type AiRotationState,
+} from "../shared/aiRotation";
+import * as storage from "./jsonStorage";
+
 const GEMINI_MODELS = [
   "gemini-2.5-flash",
   "gemini-flash-lite-latest",
@@ -117,6 +132,11 @@ function setCooldown(key: string, model: string, ms: number) {
 export function __resetAiCooldownsForTests() {
   cooldownUntil.clear();
   nextKeyOffset = 0;
+  // 6.10.2: o rodízio persistido também volta ao zero, senão um teste herda o
+  // cooldown e o deslocamento do anterior.
+  rotationState = { offset: 0, stats: [] };
+  rotationInFlight.clear();
+  rotationPersistAt = 0;
 }
 
 /** Quantos segundos o Google pediu para esperar (RetryInfo), se vier. */
@@ -361,6 +381,65 @@ export async function callClaude(
 }
 
 /**
+ * Estado do rodízio no servidor (6.10.2).
+ *
+ * Carrega uma vez da camada de storage, mantém em memória durante o turno e
+ * grava de forma espaçada (no máximo uma gravação a cada 1,5 s): rodízio não
+ * pode virar escrita de banco em cada chamada de IA.
+ */
+let rotationState: AiRotationState | null = null;
+let rotationPersistAt = 0;
+const rotationInFlight = new Set<string>();
+
+async function loadRotationState(): Promise<AiRotationState> {
+  if (rotationState) return rotationState;
+  try {
+    const [stats, offset] = await Promise.all([
+      storage.listAiKeyStats(SYSTEM_KEY_OWNER),
+      storage.getAiRotationOffset(),
+    ]);
+    rotationState = normalizeAiRotationState({ offset, stats });
+  } catch {
+    rotationState = { offset: 0, stats: [] };
+  }
+  return rotationState;
+}
+
+function scheduleRotationPersist(state: AiRotationState) {
+  rotationState = state;
+  const now = Date.now();
+  if (now - rotationPersistAt < 1500) return;
+  rotationPersistAt = now;
+  void (async () => {
+    try {
+      await storage.saveAiKeyStats(
+        SYSTEM_KEY_OWNER,
+        state.stats.map((stat) => ({
+          ...stat,
+          id: `${stat.fingerprint}|${stat.provider}|${stat.model}`,
+        })),
+      );
+      await storage.saveAiRotationOffset(state.offset);
+    } catch {
+      // Estatística de cota não pode derrubar chamada de IA.
+    }
+  })();
+}
+
+/**
+ * Dono da linha de estatística. A tabela guarda só fingerprint; não é dado do
+ * aluno e não entra em export/import. 0 = rotina interna do app.
+ */
+const SYSTEM_KEY_OWNER = 0;
+
+/** Modelo de referência para o estado por chave+modelo. */
+function rotationModelFor(provider: AiProvider): string {
+  if (provider === "gemini") return GEMINI_MODELS[0];
+  if (provider === "openai") return "gpt-4o-mini";
+  return "claude-3-5-sonnet-20241022";
+}
+
+/**
  * Chama o provedor de IA especificado com suporte a múltiplas chaves (rotação) e imagens.
  * Mantém as chaves configuradas pelo usuário locais e nunca as expira automaticamente.
  */
@@ -386,61 +465,92 @@ export async function callAiProvider(
     );
   }
 
-  // Rodízio: cada chamada começa numa chave diferente, espalhando a cota e o
-  // limite por minuto em vez de martelar sempre a chave 1.
-  const start = provider === "gemini" ? nextKeyOffset++ % apiKeys.length : 0;
-
+  const model = rotationModelFor(provider);
+  let state = await loadRotationState();
   let lastError = "";
-  for (let n = 0; n < apiKeys.length; n++) {
-    const key = apiKeys[(start + n) % apiKeys.length];
+
+  for (let attempt = 0; attempt < apiKeys.length; attempt += 1) {
+    // 6.10.2: menor uso no dia, sem cooldown, sem chave já em voo.
+    const pick = rotateAiKeys({
+      keys: apiKeys,
+      provider,
+      model,
+      state,
+      inFlight: rotationInFlight,
+    });
+    const key = pick.order[0];
+    if (!key) break;
+
+    const fingerprint = aiKeyFingerprint(key);
+    rotationInFlight.add(fingerprint);
+    state = recordAiUse(state, {
+      key,
+      provider,
+      model,
+      keyCount: apiKeys.length,
+    });
     try {
+      let text: string;
       switch (provider) {
         case "gemini":
-          return await callGeminiWithFallback(
+          text = await callGeminiWithFallback(
             key,
             prompt,
             maxTokens,
             imageBase64,
             options,
           );
+          break;
         case "openai":
-          return await callOpenAi(key, prompt, maxTokens, imageBase64);
+          text = await callOpenAi(key, prompt, maxTokens, imageBase64);
+          break;
         case "claude":
-          return await callClaude(key, prompt, maxTokens, imageBase64);
+          text = await callClaude(key, prompt, maxTokens, imageBase64);
+          break;
         default:
           throw new Error(`Provider não suportado: ${provider}`);
       }
+      state = recordAiSuccess(state, { key, provider, model });
+      scheduleRotationPersist(state);
+      return text;
     } catch (err: any) {
-      lastError = err.message;
+      // Nunca logar a chave: só o fingerprint.
+      const message = sanitizeAiError(err?.message ?? String(err));
+      lastError = message;
       console.warn(
-        `[AI Rotation] Falha com a chave #${((start + n) % apiKeys.length) + 1} (${fingerprint(key)}): ${err.message}`,
+        `[AI Rotation] Falha na chave ${fingerprint} (${provider}/${model}): ${message}`,
       );
 
-      const lower = String(err.message).toLowerCase();
-      const isQuota =
-        lower.includes("quota") ||
-        lower.includes("exceeded") ||
-        err.message.includes("429");
-      const isInvalid =
-        lower.includes("invalid") ||
-        lower.includes("inválida") ||
-        lower.includes("key") ||
-        err.message.includes("401");
-      const isNotFound =
-        lower.includes("not found") ||
-        lower.includes("not supported") ||
-        lower.includes("nenhum modelo");
+      const reason = classifyAiError(message);
+      state = recordAiFailure(state, {
+        key,
+        provider,
+        model,
+        reason,
+        retryDelayMs: parseRetryDelayMs(message),
+      });
+      scheduleRotationPersist(state);
 
-      if (apiKeys.length > 1 && (isQuota || isInvalid || isNotFound)) {
-        continue;
+      // Chave única ou erro que não é de rotação: propaga o erro original.
+      if (apiKeys.length === 1 || reason === "unknown") {
+        (err as any).fingerprint = fingerprint;
+        throw err;
       }
-      throw err;
+    } finally {
+      rotationInFlight.delete(fingerprint);
     }
   }
 
-  throw new Error(
-    `Todas as ${apiKeys.length} chaves falharam. Último erro: ${lastError}`,
+  scheduleRotationPersist(state);
+  const wait = aiRetryAfterMs({ keys: apiKeys, provider, model, state });
+  const error: any = new Error(
+    wait != null
+      ? `Todas as ${apiKeys.length} chaves falharam. ${aiRetryMessage(wait)}`
+      : `Todas as ${apiKeys.length} chaves falharam. Último erro: ${lastError}`,
   );
+  error.retryAfterMs = wait;
+  error.code = wait != null ? "AI_ALL_KEYS_COOLING" : "AI_ALL_KEYS_FAILED";
+  throw error;
 }
 
 /**
@@ -452,7 +562,8 @@ export async function testAiKey(
 ): Promise<{
   success: boolean;
   details: {
-    keyPrefix: string;
+    /** Fingerprint (hash djb2) da chave. Nunca a chave nem pedaço dela. */
+    keyFingerprint: string;
     status: "ok" | "error";
     models: string[];
     error?: string;
@@ -463,7 +574,8 @@ export async function testAiKey(
   let totalSuccess = false;
 
   for (const key of apiKeys) {
-    const keyPrefix = `${key.substring(0, 6)}...`;
+    // 6.10.2: só fingerprint. Pedaço de chave não vai para tela, log ou banco.
+    const keyFingerprint = aiKeyFingerprint(key);
     const workingModels: string[] = [];
     let firstError = "";
 
@@ -498,7 +610,7 @@ export async function testAiKey(
     }
 
     details.push({
-      keyPrefix,
+      keyFingerprint,
       status: workingModels.length > 0 ? "ok" : "error",
       models: workingModels,
       error: workingModels.length === 0 ? firstError : undefined,

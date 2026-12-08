@@ -5,7 +5,6 @@ import {
   nextMentorBeatTime,
   planMentorBeatTimes,
 } from "../shared/mentorBeat";
-import { clampMentorDailyCap } from "../shared/mentorPolicy";
 
 /** 6.10.1: o horário do recado é espalhado no dia, não tudo em "agora + 60s". */
 
@@ -13,12 +12,15 @@ const nineAM = new Date("2026-12-08T12:00:00.000Z").getTime(); // 09h BRT
 const dayEnd = new Date("2026-12-09T01:00:00.000Z").getTime(); // 22h BRT
 
 describe("plano do recado proativo", () => {
-  test("teto 1..8 com padrão 4", () => {
-    expect(clampMentorDailyCap(undefined)).toBe(4);
-    expect(clampMentorDailyCap(0)).toBe(1);
-    expect(clampMentorDailyCap(99)).toBe(8);
-    expect(clampMentorDailyCap("6")).toBe(6);
-    expect(clampMentorDailyCap("abc")).toBe(4);
+  test("teto efetivo já resolvido (disjuntor 24), sem automático aqui", () => {
+    // 0 (automático) não chega nesta função: quem resolve é o plano do dia.
+    expect(
+      planMentorBeatTimes({ now: nineAM, dayEnd, dailyCap: 0 }),
+    ).toHaveLength(1);
+    // Com 24 livres e o dia inteiro, o espaçamento de 30 min manda no número.
+    expect(
+      planMentorBeatTimes({ now: nineAM, dayEnd, dailyCap: 99 }).length,
+    ).toBeLessThanOrEqual(24);
   });
 
   test("conta entregues + agendados e nunca fica negativo", () => {

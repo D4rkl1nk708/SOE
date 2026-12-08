@@ -163,18 +163,50 @@ describe("Dexie: subida v9 -> v10 com memória durável", () => {
     expect(facts.map((fact) => fact.value)).toContain("estuda de manhã");
 
     const reopened = new Dexie(DB_NAME);
-    reopened.version(10).stores({
+    reopened.version(11).stores({
       ...V9_STORES,
       mentorThread: "id, userId",
       mentorMessage: "id, userId, threadId",
       mentorFact: "id, userId, kind, key",
       mentorAgenda: "id, userId, messageId, at",
       mentorTurn: "id, userId, at",
+      aiKeyStat: "id, userId, provider, model",
     });
     await reopened.open();
-    expect(reopened.verno).toBe(10);
+    // A 6.10.2 subiu para v11; o Dexie abre a base antiga e sobe sozinho.
+    expect(reopened.verno).toBe(11);
     const rows = await reopened.table("mentorFact").toArray();
     expect(rows.map((row: any) => row.value)).toContain("estuda de manhã");
     reopened.close();
+  });
+
+  it("a v11 guarda a estatística do rodízio de chaves (e nada de chave)", async () => {
+    const localDb = await import("../client/src/lib/localDb");
+    const { aiKeyFingerprint } = await import("../shared/aiRotation");
+
+    const key = "AIzaSyTESTE_CHAVE_NAO_GRAVAR_0123456789";
+    const fingerprint = aiKeyFingerprint(key);
+    await localDb.localAiKeyStatsSave([
+      {
+        id: `${fingerprint}|gemini|gemini-2.5-flash`,
+        fingerprint,
+        provider: "gemini",
+        model: "gemini-2.5-flash",
+        day: "2026-12-08",
+        uses: 2,
+        failures: 0,
+        cooldownUntil: null,
+        cooldownReason: null,
+        lastUsedAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    ]);
+
+    const rows = await localDb.localAiKeyStatsList();
+    const json = JSON.stringify(rows);
+    expect(json).toContain(fingerprint);
+    expect(json).not.toContain(key);
+    expect(json).not.toContain(key.substring(0, 8));
+    expect(rows[0].uses).toBe(2);
   });
 });

@@ -2,39 +2,38 @@ import { useEffect, useRef } from "react";
 import { Capacitor } from "@capacitor/core";
 import { trpc } from "@/lib/trpc";
 import { MentorBeat } from "@/lib/mentorBeat";
-import { clampMentorDailyCap } from "@shared/mentorPolicy";
-import { nextMentorBeatTime } from "@shared/mentorBeat";
+import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
 
 /**
- * A ignição do recado proativo (6.10.1).
+ * A ignição do recado proativo, agora com a semana inteira (6.10.2).
  *
- * Toda a máquina existia e ninguém ligava: o servidor/celular sabia escrever o
- * recado e o Android sabia avisar, mas nada chamava `mentor.proactiveTurn` nem
- * `MentorBeat.schedule`. Aqui o app, ao abrir, faz a conta do dia e agenda.
+ * Toda a máquina existia e ninguém ligava. Ao abrir o app, este componente:
  *
- * Regras (todas silenciosas, nenhuma derruba o boot):
- *  - só no aplicativo (Capacitor); no desktop não faz nada;
- *  - sem chave de IA, sai sem chamar IA;
- *  - sem permissão de notificação (`canNotify` falso), sai quieto;
- *  - teto do dia (1..8, padrão 4) = entregues hoje + já agendados hoje;
- *    teto batido não chama IA;
- *  - um horário espalhado no dia, nunca tudo em "agora + 60s";
- *  - idempotente: uma chave de ciclo (dia + teto + contadores) impede a
- *    segunda chamada de IA no mesmo estado, e a fila enviada ao Android é a
- *    fila inteira (o nativo substitui a fila, não acumula).
+ *  1. só age no aplicativo (desktop sai fora);
+ *  2. sem chave de IA ou sem permissão de notificação, sai calado;
+ *  3. lê o plano da semana (dia + assunto de cada recado, sem IA);
+ *  4. substitui o futuro que ainda não foi entregue (o plano novo vence porque
+ *     tem dado mais fresco) e mantém intacto o que já saiu e o histórico;
+ *  5. escreve cada recado planejado com dado real (guard antes de gravar);
+ *  6. manda a fila completa para o Android, que avisa com o app fechado.
+ *
+ * Idempotência: a chave de ciclo é `janela do plano` (dia + 7 dias). Abrir dez
+ * vezes no mesmo dia não gera de novo; no dia seguinte a janela muda e a semana
+ * é refeita. Além disso o servidor recusa o mesmo horário já agendado.
+ *
+ * Silêncio absoluto: qualquer falha (rede, IA, nativo) solta a marca e o boot
+ * segue. Nada aparece para o aluno.
  */
 
-/** Ciclo já processado: dia local + teto + contadores do dia. */
+/** Ciclo já processado: janela do plano (dia + horizonte de 7 dias). */
 export const MENTOR_BEAT_CYCLE_KEY = "soe_mentor_beat_cycle";
 
-export function mentorBeatCycleKey(plan: {
-  today: string;
-  dailyCap: number;
-  deliveredToday: number;
-  pendingToday: number;
-}): string {
-  return `${plan.today}|${plan.dailyCap}|${plan.deliveredToday}|${plan.pendingToday}`;
+export function mentorBeatCycleKey(plan: { window?: string }): string {
+  return plan.window ?? "";
 }
+
+/** Timeout de segurança do lote (uma abertura não fica pendurada). */
+export const MENTOR_BEAT_BUDGET_MS = 25_000;
 
 export function MentorBeatBoot() {
   const native = Capacitor.isNativePlatform();
@@ -43,9 +42,10 @@ export function MentorBeatBoot() {
   // No desktop as duas consultas nem saem (enabled: false).
   const { data: plan } = trpc.mentor.beatPlan.useQuery(undefined, {
     enabled: native,
-    staleTime: 30_000,
+    staleTime: 60_000,
   });
   const proactive = trpc.mentor.proactiveTurn.useMutation();
+  const clearFuture = trpc.mentor.clearFutureAgenda.useMutation();
   const ran = useRef(false);
 
   const apiKey = (stats?.settings as any)?.aiApiKey ?? "";
@@ -55,16 +55,26 @@ export function MentorBeatBoot() {
     if (!native || ran.current || !stats || !plan) return;
     ran.current = true;
 
-    const claimed: string[] = [];
-    const release = () => {
+    let claimed = "";
+    const claim = (key: string) => {
       try {
-        for (const key of claimed) {
-          if (window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY) === key)
-            window.localStorage.removeItem(MENTOR_BEAT_CYCLE_KEY);
-        }
+        if (window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY) === key)
+          return false;
+        window.localStorage.setItem(MENTOR_BEAT_CYCLE_KEY, key);
+        claimed = key;
+        return true;
       } catch {
-        // Sem localStorage não há marca: a idempotência fica com o teto.
+        // Sem localStorage não há marca: a proteção vira o "mesmo horário já
+        // agendado" do servidor.
+        return true;
       }
+    };
+    const release = () => {
+      if (!claimed) return;
+      try {
+        if (window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY) === claimed)
+          window.localStorage.removeItem(MENTOR_BEAT_CYCLE_KEY);
+      } catch {}
     };
 
     void (async () => {
@@ -74,47 +84,74 @@ export function MentorBeatBoot() {
         const pending = await MentorBeat.pending().catch(() => null);
         if (!pending?.canNotify) return;
 
-        const dailyCap = clampMentorDailyCap(plan.dailyCap);
-        if ((plan.remaining ?? 0) <= 0) return;
+        const key = mentorBeatCycleKey(plan);
+        if (!key || !claim(key)) return;
 
-        const cycleKey = mentorBeatCycleKey({ ...plan, dailyCap });
-        try {
-          if (window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY) === cycleKey)
-            return;
-          // Marca antes de gastar token; solta se a chamada falhar de verdade.
-          window.localStorage.setItem(MENTOR_BEAT_CYCLE_KEY, cycleKey);
-          claimed.push(cycleKey);
-        } catch {}
+        const slots = plan.slots ?? [];
+        // `plan.dailyCap` já vem resolvido (automático ou escolha, sob a trava).
+        const dailyCap = Math.max(
+          1,
+          Math.min(MENTOR_DAILY_CAP_HARD, plan.dailyCap || 1),
+        );
 
-        const planAt = plan.at ? Date.parse(plan.at) : NaN;
-        const when =
-          Number.isFinite(planAt) && planAt > Date.now()
-            ? planAt
-            : nextMentorBeatTime({
-                now: Date.now(),
-                dailyCap,
-                deliveredToday: plan.deliveredToday,
-                pendingToday: plan.pendingToday,
+        if (slots.length > 0) {
+          // O futuro rascunhado sai de cena antes de o plano novo entrar.
+          await clearFuture.mutateAsync(undefined);
+        }
+
+        const deadline = Date.now() + MENTOR_BEAT_BUDGET_MS;
+        let attempts = 0;
+        let failures = 0;
+        const generated: Array<{
+          id: number;
+          messageId: number;
+          at: number;
+          title: string;
+          body: string;
+        }> = [];
+
+        for (const slot of slots) {
+          if (Date.now() > deadline) {
+            // Sobrou plano para a próxima abertura: solta a marca e retoma,
+            // sem duplicar (o servidor recusa horário já agendado).
+            release();
+            break;
+          }
+          const at = Date.parse(slot.at);
+          if (!Number.isFinite(at) || at <= Date.now()) continue;
+          attempts += 1;
+          try {
+            const result = await proactive.mutateAsync({
+              provider: provider as "claude" | "gemini" | "openai",
+              apiKey,
+              dailyCap,
+              at,
+              intent: slot.intent,
+              planDay: slot.dayOffset,
+            });
+            if (result?.delivered && result.notificationId) {
+              generated.push({
+                id: result.notificationId,
+                messageId: result.messageId ?? 0,
+                at: result.at ? Date.parse(result.at) : at,
+                title: "Mentor SOE",
+                body: result.text ?? "",
               });
-        if (when == null) return;
+            }
+          } catch {
+            // Um recado que falhou não derruba os outros da fila.
+            failures += 1;
+          }
+        }
 
-        const result = await proactive.mutateAsync({
-          provider: provider as "claude" | "gemini" | "openai",
-          apiKey,
-          dailyCap,
-          at: when,
-        });
-        if (!result?.delivered || !result.notificationId) return;
+        // Tudo falhou (rede/IA fora): solta a marca para a próxima abertura
+        // tentar de novo, em vez de deixar a semana muda até amanhã.
+        if (attempts > 0 && failures === attempts) {
+          release();
+          return;
+        }
 
-        const at = result.at ? Date.parse(result.at) : when;
-        const item = {
-          id: result.notificationId,
-          messageId: result.messageId,
-          at,
-          title: "Mentor SOE",
-          body: result.text ?? "",
-        };
-        // Fila completa: o que já estava agendado hoje continua valendo.
+        // Fila completa: hoje (o que já estava agendado) + o plano novo.
         const queue = [
           ...(plan.items ?? [])
             .map((row) => ({
@@ -131,9 +168,10 @@ export function MentorBeatBoot() {
                 Number.isFinite(row.at) &&
                 row.at > Date.now(),
             ),
-          item,
+          ...generated,
         ];
-        await MentorBeat.schedule({ items: queue });
+        if (queue.length > 0) await MentorBeat.schedule({ items: queue });
+
         utils.mentor.threadList.invalidate();
         utils.mentor.turnList.invalidate();
       } catch {
@@ -141,7 +179,7 @@ export function MentorBeatBoot() {
         release();
       }
     })();
-  }, [native, stats, plan, apiKey, provider, proactive, utils]);
+  }, [native, stats, plan, apiKey, provider, proactive, clearFuture, utils]);
 
   return null;
 }

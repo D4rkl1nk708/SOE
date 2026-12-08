@@ -2,7 +2,80 @@
  * Helpers para chamadas a provedores de IA no modo Standalone.
  */
 
+import {
+  aiKeyFingerprint,
+  aiRetryAfterMs,
+  aiRetryMessage,
+  classifyAiError,
+  normalizeAiRotationState,
+  parseRetryDelayMs,
+  recordAiFailure,
+  recordAiSuccess,
+  recordAiUse,
+  rotateAiKeys,
+  sanitizeAiError,
+  type AiRotationState,
+} from "@shared/aiRotation";
+
 export type AiProvider = "gemini" | "openai" | "claude";
+
+/**
+ * Estado do rodízio no celular (6.10.2): mesma regra do servidor, persistida na
+ * camada de storage (só fingerprint). O import do localDb é dinâmico porque o
+ * localDb importa este arquivo.
+ */
+let rotationState: AiRotationState | null = null;
+let rotationPersistAt = 0;
+const rotationInFlight = new Set<string>();
+
+async function loadRotationState(): Promise<AiRotationState> {
+  if (rotationState) return rotationState;
+  try {
+    const localDb = await import("./localDb");
+    const [stats, offset] = await Promise.all([
+      localDb.localAiKeyStatsList(),
+      localDb.localAiRotationOffset(),
+    ]);
+    rotationState = normalizeAiRotationState({ offset, stats });
+  } catch {
+    rotationState = { offset: 0, stats: [] };
+  }
+  return rotationState;
+}
+
+function persistRotationState(state: AiRotationState) {
+  rotationState = state;
+  const now = Date.now();
+  if (now - rotationPersistAt < 1500) return;
+  rotationPersistAt = now;
+  void (async () => {
+    try {
+      const localDb = await import("./localDb");
+      await localDb.localAiKeyStatsSave(
+        state.stats.map((stat) => ({
+          ...stat,
+          id: `${stat.fingerprint}|${stat.provider}|${stat.model}`,
+        })),
+      );
+      await localDb.localSaveAiRotationOffset(state.offset);
+    } catch {
+      // Estatística de cota não pode derrubar a chamada de IA.
+    }
+  })();
+}
+
+/** Só para testes: esquece o estado em memória. */
+export function __resetAiRotationForTests() {
+  rotationState = { offset: 0, stats: [] };
+  rotationInFlight.clear();
+  rotationPersistAt = 0;
+}
+
+function rotationModelFor(provider: AiProvider): string {
+  if (provider === "gemini") return GEMINI_MODELS[0];
+  if (provider === "openai") return "gpt-4o-mini";
+  return "claude-3-5-sonnet-20241022";
+}
 
 const GEMINI_MODELS = [
   "gemini-2.5-flash",
@@ -158,41 +231,80 @@ export async function callAiProvider(
   if (apiKeys.length === 0)
     throw new Error("Nenhuma API Key configurada no perfil.");
 
+  const model = rotationModelFor(provider);
+  let state = await loadRotationState();
   let lastError = "";
-  for (let i = 0; i < apiKeys.length; i++) {
-    const key = apiKeys[i];
+
+  for (let attempt = 0; attempt < apiKeys.length; attempt += 1) {
+    // 6.10.2: menor uso no dia, sem cooldown, sem chave já em voo.
+    const pick = rotateAiKeys({
+      keys: apiKeys,
+      provider,
+      model,
+      state,
+      inFlight: rotationInFlight,
+    });
+    const key = pick.order[0];
+    if (!key) break;
+
+    // Nunca logar a chave: só o fingerprint.
+    const fingerprint = aiKeyFingerprint(key);
+    rotationInFlight.add(fingerprint);
+    state = recordAiUse(state, {
+      key,
+      provider,
+      model,
+      keyCount: apiKeys.length,
+    });
     try {
+      let text: string;
       if (provider === "gemini")
-        return await callGemini(key, prompt, maxTokens, imageBase64);
-      if (provider === "openai")
-        return await callOpenAI(key, prompt, maxTokens, imageBase64);
-      if (provider === "claude")
-        return await callClaude(key, prompt, maxTokens, imageBase64);
-      throw new Error(`Provider inválido: ${provider}`);
+        text = await callGemini(key, prompt, maxTokens, imageBase64);
+      else if (provider === "openai")
+        text = await callOpenAI(key, prompt, maxTokens, imageBase64);
+      else if (provider === "claude")
+        text = await callClaude(key, prompt, maxTokens, imageBase64);
+      else throw new Error(`Provider inválido: ${provider}`);
+
+      state = recordAiSuccess(state, { key, provider, model });
+      persistRotationState(state);
+      return text;
     } catch (err: any) {
-      lastError = err.message;
+      const message = sanitizeAiError(err?.message ?? String(err));
+      lastError = message;
       console.warn(
-        `[AI Rotation] Falha com a chave ${key.substring(0, 6)}... : ${err.message}`,
+        `[AI Rotation] Falha na chave ${fingerprint} (${provider}/${model}): ${message}`,
       );
 
-      const isQuota =
-        err.message.toLowerCase().includes("quota") ||
-        err.message.toLowerCase().includes("exceeded") ||
-        err.message.includes("429");
-      const isInvalid =
-        err.message.toLowerCase().includes("invalid") ||
-        err.message.toLowerCase().includes("key") ||
-        err.message.includes("401");
+      const reason = classifyAiError(message);
+      state = recordAiFailure(state, {
+        key,
+        provider,
+        model,
+        reason,
+        retryDelayMs: parseRetryDelayMs(message),
+      });
+      persistRotationState(state);
 
-      if (apiKeys.length > 1 && (isQuota || isInvalid)) {
-        continue; // Tenta a próxima chave
+      // Chave única ou erro que não é de cota/chave: propaga o erro original.
+      if (apiKeys.length === 1 || reason === "unknown") {
+        (err as any).fingerprint = fingerprint;
+        throw err;
       }
-      throw err;
+    } finally {
+      rotationInFlight.delete(fingerprint);
     }
   }
-  throw new Error(
-    `Todas as ${apiKeys.length} chaves falharam. Último erro: ${lastError}`,
+
+  const wait = aiRetryAfterMs({ keys: apiKeys, provider, model, state });
+  const error: any = new Error(
+    wait != null
+      ? `Todas as ${apiKeys.length} chaves falharam. ${aiRetryMessage(wait)}`
+      : `Todas as ${apiKeys.length} chaves falharam. Último erro: ${lastError}`,
   );
+  error.retryAfterMs = wait;
+  error.code = wait != null ? "AI_ALL_KEYS_COOLING" : "AI_ALL_KEYS_FAILED";
+  throw error;
 }
 
 export function extractJSON(text: string): any {

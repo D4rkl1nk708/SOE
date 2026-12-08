@@ -273,3 +273,88 @@ describe("mentorPolicy: decisão de entrega", () => {
     expect(buildTemplate({ data: {} })).toBeNull();
   });
 });
+
+describe("guard: as três frestas do QA (6.10.2)", () => {
+  test("1 e 2 inventados não passam mais", () => {
+    const ctx = { data: { daysWithoutStudy: 21, pendingRevisions: 3 } };
+
+    // Era a fresta: "1" e "2" estavam sempre liberados.
+    expect(assertIsSpecific("Faltam 2 dias para a prova.", ctx).ok).toBe(false);
+    expect(assertIsSpecific("Falta 1 dia para a prova.", ctx).ok).toBe(false);
+    expect(
+      assertIsSpecific("Faltam 2 dias para a prova.", ctx).unknownNumbers,
+    ).toContain(2);
+
+    // Número real continua passando, inclusive 1 e 2 quando o dado é esse.
+    expect(assertIsSpecific("Você está 21 dias sem estudar.", ctx).ok).toBe(
+      true,
+    );
+    expect(assertIsSpecific("São 3 revisões vencidas hoje.", ctx).ok).toBe(
+      true,
+    );
+    expect(
+      assertIsSpecific("São 2 revisões vencidas hoje.", {
+        data: { pendingRevisions: 2, daysWithoutStudy: 9 },
+      }).ok,
+    ).toBe(true);
+  });
+
+  test("número escrito por extenso é lido (inclusive centena e mil)", () => {
+    const ctx = { data: { questionsResolved: 45 } };
+
+    expect(
+      assertIsSpecific("Você já resolveu oitocentas questões.", ctx).ok,
+    ).toBe(false);
+    expect(assertIsSpecific("Você já resolveu duas questões.", ctx).ok).toBe(
+      false,
+    );
+    expect(
+      assertIsSpecific("Você já resolveu mil questões no app.", ctx).ok,
+    ).toBe(false);
+    // O número real, por extenso, continua valendo.
+    expect(
+      assertIsSpecific("Faz dois dias sem estudar.", {
+        data: { daysWithoutStudy: 2 },
+      }).ok,
+    ).toBe(true);
+  });
+
+  test("número real no campo trocado não passa", () => {
+    // 5 existe no contexto (dias), mas não é o acerto: antes passava.
+    const ctx = { data: { daysWithoutStudy: 5, accuracy: 40 } };
+
+    expect(assertIsSpecific("Seu acerto está em 5% hoje.", ctx).ok).toBe(false);
+    expect(assertIsSpecific("Faz 5 dias sem estudar.", ctx).ok).toBe(true);
+    expect(assertIsSpecific("Seu acerto está em 40%.", ctx).ok).toBe(true);
+  });
+
+  test("número de um campo na unidade de outro também cai", () => {
+    const ctx = {
+      data: {
+        pendingRevisions: 3,
+        minutesByDiscipline: [{ name: "Atos", minutes: 40 }],
+      },
+    };
+
+    // 40 existe, mas em minutos; "40 revisões" não existe.
+    expect(assertIsSpecific("Você tem 40 revisões vencidas.", ctx).ok).toBe(
+      false,
+    );
+    expect(assertIsSpecific("Você estudou 40 minutos de Atos.", ctx).ok).toBe(
+      true,
+    );
+    expect(assertIsSpecific("São 3 revisões vencidas hoje.", ctx).ok).toBe(
+      true,
+    );
+  });
+
+  test("caso do parecer: faltam 2 dias com 21 reais é rejeitado", () => {
+    const ctx = { data: { daysToExam: 21, pendingRevisions: 4 } };
+
+    const check = assertIsSpecific("Faltam 2 dias para a prova.", ctx);
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+
+    expect(assertIsSpecific("Faltam 21 dias para a prova.", ctx).ok).toBe(true);
+  });
+});

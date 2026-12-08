@@ -21,6 +21,7 @@ import type {
   MentorThread,
   MentorMessage,
   MentorFactRecord,
+  AiKeyStatRecord,
   MentorAgendaItem,
   MentorTurnRecord,
 } from "../shared/types";
@@ -68,6 +69,8 @@ import {
 } from "../shared/disciplineDuplicates";
 import * as fs from "fs";
 import * as path from "path";
+
+import { withoutSecrets } from "../shared/backupSecrets";
 
 // ── Core Storage Engine delegated to server/storage (SQLite ou JSON) ──────────
 import {
@@ -2006,20 +2009,6 @@ export async function deleteNote(id: number, userId: number): Promise<void> {
 }
 
 // ============ BACKUP OPERATIONS ============
-
-/**
- * Remove credenciais do payload exportado. Chaves de IA e push token nunca
- * devem sair do aparelho, nem em backup/sync.
- */
-function withoutSecrets<T extends { settings?: object }>(user: T): T {
-  if (!user || !user.settings) return user;
-  const {
-    aiApiKey: _ai,
-    pushToken: _token,
-    ...safeSettings
-  } = user.settings as Record<string, unknown>;
-  return { ...user, settings: safeSettings as T["settings"] };
-}
 
 export async function exportDatabaseForUser(userId: number): Promise<string> {
   const db = readDatabase();
@@ -4080,6 +4069,70 @@ export async function appendMentorMessage(
 }
 
 /** Total real de mensagens da thread (sem paginação). */
+/**
+ * Estatística do rodízio de chaves de IA (6.10.2).
+ *
+ * Só fingerprint: a chave nunca é gravada, nem aqui, nem em log, nem em backup
+ * (esta coleção fica fora do export/import de propósito).
+ */
+export async function listAiKeyStats(
+  userId: number,
+): Promise<AiKeyStatRecord[]> {
+  const db = mentorDb(readDatabase());
+  return (db.aiKeyStat ?? [])
+    .filter((row) => row.userId === userId)
+    .map((row) => ({ ...row }));
+}
+
+/** Cursor do rodízio de chaves: persiste entre reinícios do app. */
+export async function getAiRotationOffset(): Promise<number> {
+  const db = readDatabase();
+  const value = Number((db.counters as any)?.aiRotationOffset ?? 0);
+  return Number.isFinite(value) && value >= 0 ? Math.round(value) : 0;
+}
+
+export async function saveAiRotationOffset(offset: number): Promise<void> {
+  const db = readDatabase();
+  (db.counters as any).aiRotationOffset = Math.max(0, Math.round(offset) || 0);
+  writeDatabase(db);
+}
+
+export async function saveAiKeyStats(
+  userId: number,
+  stats: AiKeyStatRecord[],
+): Promise<number> {
+  const db = mentorDb(readDatabase());
+  const others = (db.aiKeyStat ?? []).filter((row) => row.userId !== userId);
+  db.aiKeyStat = [
+    ...others,
+    ...(stats ?? []).map((row) => ({ ...row, userId })),
+  ];
+  writeDatabase(db);
+  return stats?.length ?? 0;
+}
+
+/**
+ * Remove mensagens do Mentor por id (6.10.2).
+ *
+ * Usado só quando um recado planejado para o futuro é substituído antes de
+ * chegar ao aluno: rascunho não é histórico. Recado entregue nunca é apagado.
+ */
+export async function deleteMentorMessages(
+  userId: number,
+  ids: number[],
+): Promise<number> {
+  const wanted = new Set((ids ?? []).filter((id) => Number.isFinite(id)));
+  if (wanted.size === 0) return 0;
+  const db = mentorDb(readDatabase());
+  const before = db.mentorMessage!.length;
+  db.mentorMessage = db.mentorMessage!.filter(
+    (message) => !(message.userId === userId && wanted.has(message.id)),
+  );
+  const removed = before - db.mentorMessage.length;
+  if (removed > 0) writeDatabase(db);
+  return removed;
+}
+
 export async function countMentorMessages(
   userId: number,
   threadId: number,

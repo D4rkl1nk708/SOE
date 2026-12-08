@@ -1587,8 +1587,11 @@ ${input.text.substring(0, 8000)}`;
           scheduler: z.enum(["classic", "fsrs"]).optional(),
           tecCaptureMode: z.enum(["manual", "assisted", "import"]).optional(),
           dailyReviewCap: z.number().min(0).max(500).optional(),
-          /** 6.10.0: teto de recados proativos por dia (1 a 8, padrão 4). */
-          mentorDailyCap: z.number().int().min(1).max(8).optional(),
+          /**
+           * 6.10.2: 0 = automático (1 a 3 conforme a novidade), 1..12 = escolha
+           * do aluno. A trava técnica de 8 por dia vale sempre.
+           */
+          mentorDailyCap: z.number().int().min(0).max(12).optional(),
           activeExamId: z.string().optional(),
           /** v6.9.13: posição do leitor paginado por documento + seção. */
           readingPosition: z

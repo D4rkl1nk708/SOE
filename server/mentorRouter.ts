@@ -22,7 +22,10 @@ import {
   factsToPolicyFacts,
   stableHash,
   type MentorPolicyContext,
+  MENTOR_DAILY_CAP_HARD,
   clampMentorDailyCap,
+  mentorDailyCapForDay,
+  type MentorPolicyData,
 } from "../shared/mentorPolicy";
 import {
   activeFacts,
@@ -36,7 +39,15 @@ import {
   nextExamInDays,
 } from "../shared/mentorSignals";
 import { nextMentorBeatTime } from "../shared/mentorBeat";
+import {
+  MENTOR_WEEK_DAYS,
+  mentorIntentFallback,
+  mentorIntentPrompt,
+  mentorIntentsWithData,
+  planMentorWeek,
+} from "../shared/mentorWeek";
 import { parseAiJson } from "./aiJson";
+import { aiRetryMessage } from "../shared/aiRotation";
 
 async function callAI(
   provider: "claude" | "gemini" | "openai",
@@ -297,6 +308,129 @@ export function extractJSON(text: string): unknown {
 // ─── router ───────────────────────────────────────────────────────────────────
 
 /** Dias corridos desde um dia local (YYYY-MM-DD) até hoje, no fuso do aluno. */
+/**
+ * Fotografia única dos dados que viram recado (6.10.2).
+ *
+ * Servidor e plano da semana usam a MESMA derivação: sem isso o `beatPlan`
+ * contaria sinais diferentes dos que o turno proativo usa para escrever.
+ */
+async function mentorPolicyDataFor(userId: number): Promise<{
+  policyData: MentorPolicyData;
+  facts: any[];
+  agenda: any[];
+  capChoice: unknown;
+}> {
+  const [
+    stats,
+    revisions,
+    rebalance,
+    errors,
+    topics,
+    disciplines,
+    facts,
+    agenda,
+    essays,
+  ] = await Promise.all([
+    storage.getDashboardStats(userId),
+    storage.getRevisionsByUser(userId),
+    storage.getDisciplineRebalanceReport(userId),
+    storage
+      .getQuestionErrorsByUser(userId, { limit: 10 })
+      .then((rows) => rows.items),
+    storage.getTopicsByUser(userId),
+    storage.getDisciplinesByUser(userId),
+    storage.listMentorFacts(userId),
+    storage.listMentorAgenda(userId, { state: "pending" }),
+    storage.getEssaysByUser(userId).catch(() => [] as any[]),
+  ]);
+
+  const today = localDayISO();
+  const pending = revisions.filter(
+    (revision: any) =>
+      !revision.completed &&
+      !revision.ignored &&
+      revision.scheduledDate <= today,
+  );
+  const todayRevisions = pending.slice(0, 8).map((revision: any) => {
+    const topic = topics.find((row) => row.id === revision.topicId);
+    const discipline = disciplines.find(
+      (row) => row.id === topic?.disciplineId,
+    );
+    return {
+      discipline: discipline?.name,
+      topic: topic?.name,
+      revisionNumber: revision.revisionNumber,
+    };
+  });
+
+  const weakDisciplines = rebalance
+    .filter((row) => row.questionsResolved > 0 && row.accuracy < 65)
+    .sort((a, b) => a.accuracy - b.accuracy)
+    .slice(0, 5)
+    .map((row) => ({
+      name: row.name,
+      accuracy: row.accuracy,
+      questionsResolved: row.questionsResolved,
+    }));
+
+  const recentErrors = errors.slice(0, 5).map((error: any) => {
+    const topic = topics.find((row) => row.id === error.topicId);
+    const discipline = disciplines.find((row) => row.id === error.disciplineId);
+    return {
+      topic: topic?.name,
+      discipline: discipline?.name,
+      count: 1,
+      total: 1,
+    };
+  });
+
+  const accuracyRows = rebalance.filter((row) => row.questionsResolved > 0);
+  const totalResolved = accuracyRows.reduce(
+    (sum, row) => sum + row.questionsResolved,
+    0,
+  );
+  const accuracy =
+    totalResolved > 0
+      ? Math.round(
+          accuracyRows.reduce(
+            (sum, row) => sum + row.accuracy * row.questionsResolved,
+            0,
+          ) / totalResolved,
+        )
+      : undefined;
+
+  const minutesByDiscipline = rebalance
+    .map((row) => ({
+      name: row.name,
+      minutes: Math.round((row.studyTimeHours ?? 0) * 60),
+    }))
+    .filter((row) => row.minutes > 0)
+    .sort((a, b) => b.minutes - a.minutes)
+    .slice(0, 5);
+
+  const policyData: MentorPolicyData = {
+    pendingRevisions: pending.length,
+    todayRevisions,
+    weakDisciplines,
+    recentErrors,
+    daysWithoutStudy: daysSinceLocalDay(
+      (stats as any)?.settings?.studyStreak?.lastStudyDate ?? null,
+    ),
+    accuracy,
+    questionsResolved: totalResolved || undefined,
+    daysToExam: nextExamInDays((stats as any)?.settings?.exams),
+    minutesByDiscipline,
+    essays: Array.isArray(essays) ? essays.length : 0,
+  };
+
+  return {
+    policyData,
+    facts,
+    agenda: agenda as any[],
+    capChoice: (stats as any)?.settings?.mentorDailyCap,
+  };
+}
+
 export const mentorRouter = router({
   /**
    * Perfil de Pontos Fracos — cruza dados de F04 recall + accuracy + erros salvos
@@ -1631,7 +1765,7 @@ ${observations.length > 0 ? observations.join("\n") : "Sem observações prévia
 - MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
 ${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
 - COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto):
-Você não é só um chat. Ao longo do dia você procura o aluno sozinho, por notificação do celular, com um recado curto de até 2 frases. O limite dele é de ${clampMentorDailyCap((stats as any)?.settings?.mentorDailyCap)} recados por dia (ajustável de 1 a 8 no perfil). O toque na notificação abre exatamente esta conversa, na mensagem do recado. Se ele perguntar se você fala sozinho, a resposta é sim, por notificação, dentro desse limite e com o app fechado. Você só manda recado quando tem dado real para citar; sem dado, fica quieto em vez de inventar assunto. Nunca diga que é apenas um chat.
+Você não é só um chat. Ao longo do dia você procura o aluno sozinho, por notificação do celular, com um recado curto de até 2 frases. O limite é automático (de 1 a 3 recados por dia, conforme o que houver de novo), com disjuntor técnico de ${MENTOR_DAILY_CAP_HARD}; no perfil ele pode fixar de 1 a 12 se quiser. Você planeja a semana toda ao abrir o app. Sem dado novo, você cala. O toque na notificação abre exatamente esta conversa, na mensagem do recado. Se ele perguntar se você fala sozinho, a resposta é sim, por notificação, dentro desse limite e com o app fechado. Você só manda recado quando tem dado real para citar; sem dado, fica quieto em vez de inventar assunto. Nunca diga que é apenas um chat.
 
 FONTES DISPONÍVEIS PARA CITAÇÃO:
 ${sourceBlock}
@@ -1790,6 +1924,30 @@ Mentor:`;
           userMessageId: savedUserMessage.id,
         };
       } catch (err: any) {
+        // 6.10.2: todas as chaves em descanso não é erro na cara do aluno. Ele
+        // recebe a verdade (quando dá para tentar de novo) e a conversa segue.
+        if (
+          err?.code === "AI_ALL_KEYS_COOLING" ||
+          typeof err?.retryAfterMs === "number"
+        ) {
+          const honest =
+            aiRetryMessage(err?.retryAfterMs ?? null) ||
+            "As chaves de IA estão em descanso. Tento de novo em instantes.";
+          const savedReply = await storage.appendMentorMessage(ctx.user.id, {
+            threadId: thread.id,
+            role: "assistant",
+            content: honest,
+            kind: "briefing",
+          });
+          return {
+            reply: honest,
+            proposals: [],
+            sources: [],
+            threadId: thread.id,
+            messageId: savedReply.id,
+            userMessageId: savedUserMessage.id,
+          };
+        }
         throw new Error(
           `Falha no chat: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -3032,39 +3190,57 @@ Retorne um JSON:
    * Se o guard reprovar, grava o turno com skipReason e não agenda nada.
    */
   /**
-   * Plano do dia do recado proativo (6.10.1): teto, o que já saiu, o que está
-   * agendado e o próximo horário livre. NÃO chama IA e não grava nada — é só
-   * a conta que o app precisa para ligar a ignição sem gastar token.
+   * Plano do recado proativo (6.10.2): a semana, não só o dia.
+   *
+   * Devolve o teto que vale hoje, o que já saiu, o que está agendado, a fila de
+   * hoje e os horários dos próximos 7 dias, cada um com o assunto sorteado pela
+   * rotação. NÃO chama IA e não grava nada: é a conta que o app precisa para
+   * ligar a ignição sem gastar token.
    */
   beatPlan: protectedProcedure.query(async ({ ctx }) => {
-    const [stats, agenda] = await Promise.all([
-      storage.getDashboardStats(ctx.user.id),
-      storage.listMentorAgenda(ctx.user.id, { state: "pending" }),
-    ]);
+    const { policyData, agenda, capChoice } = await mentorPolicyDataFor(
+      ctx.user.id,
+    );
     const today = localDayISO();
     const turns = await storage.getMentorTurnsForLocalDay(ctx.user.id, today);
     const deliveredToday = turns.filter((turn) => turn.delivered).length;
-    const dailyCap = clampMentorDailyCap(
-      (stats as any)?.settings?.mentorDailyCap,
+    const pendingToday = agenda.filter(
+      (item) => localDayFrom(item.at) === today,
     );
-    const pending = agenda.filter((item) => localDayFrom(item.at) === today);
-    const next = nextMentorBeatTime({
-      now: Date.now(),
-      dailyCap,
+    const intents = mentorIntentsWithData(policyData);
+    const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
+    const now = Date.now();
+    const slots = planMentorWeek({
+      now,
+      days: MENTOR_WEEK_DAYS,
+      dailyCapChoice: capChoice,
       deliveredToday,
-      pendingToday: pending.length,
+      pendingToday: pendingToday.length,
+      intents,
     });
+    const todayPending = pendingToday.filter(
+      (item) => Date.parse(item.at) > now,
+    );
 
     return {
       today,
+      // A janela entra na chave de ciclo: abrir dez vezes no mesmo dia não gera
+      // de novo, e no dia seguinte o plano é refeito.
+      window: `${today}:${MENTOR_WEEK_DAYS}`,
       dailyCap,
       deliveredToday,
-      pendingToday: pending.length,
-      remaining: Math.max(0, dailyCap - deliveredToday - pending.length),
-      at: next == null ? null : new Date(next).toISOString(),
-      // Fila já agendada hoje, para o app reenviar a fila completa ao Android
-      // (o `schedule` nativo substitui a fila; mandar só o novo apagaria o resto).
-      items: pending.map((item) => ({
+      pendingToday: pendingToday.length,
+      remaining: Math.max(0, dailyCap - deliveredToday - pendingToday.length),
+      at: slots[0] ? new Date(slots[0].at).toISOString() : null,
+      intents,
+      slots: slots.map((slot) => ({
+        dayOffset: slot.dayOffset,
+        day: slot.day,
+        at: new Date(slot.at).toISOString(),
+        intent: slot.intent,
+      })),
+      // Fila de HOJE já agendada. O futuro é substituído pelo plano novo.
+      items: todayPending.map((item) => ({
         id: item.notificationId,
         messageId: item.messageId,
         at: item.at,
@@ -3074,6 +3250,29 @@ Retorne um JSON:
     };
   }),
 
+  /**
+   * Substitui só o futuro ainda não entregue (6.10.2).
+   *
+   * O plano mais novo vence porque tem dado mais fresco. O que já foi entregue
+   * e o histórico da conversa ficam intactos; os rascunhos que ainda não
+   * chegaram ao aluno saem da agenda e da thread.
+   */
+  clearFutureAgenda: protectedProcedure.mutation(async ({ ctx }) => {
+    const today = localDayISO();
+    const agenda = await storage.listMentorAgenda(ctx.user.id, {
+      state: "pending",
+    });
+    const future = agenda.filter((item) => localDayFrom(item.at) !== today);
+    for (const item of future) {
+      await storage.updateMentorAgendaState(ctx.user.id, item.id, "cancelled");
+    }
+    const messages = await storage.deleteMentorMessages(
+      ctx.user.id,
+      future.map((item) => item.messageId),
+    );
+    return { cancelled: future.length, messages };
+  }),
+
   proactiveTurn: protectedProcedure
     .input(
       z.object({
@@ -3081,84 +3280,31 @@ Retorne um JSON:
         provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
         /** epoch ms do disparo desejado (padrão: agora + 60s) */
         at: z.number().int().optional(),
-        /** teto do dia; fora de 1..8 é ajustado */
+        /** escolha do perfil (0 = automático); o disjuntor técnico vale sempre */
         dailyCap: z.number().int().optional(),
+        /** 6.10.2: assunto do recado planejado (rotação da semana) */
+        intent: z
+          .enum([
+            "revisao_vencida",
+            "erro_recorrente",
+            "tempo_materia",
+            "dias_parado",
+            "redacao",
+            "prova_proxima",
+          ])
+          .optional(),
+        /** 6.10.2: 0 = hoje, 1 = amanhã, ... 6 = daqui a seis dias */
+        planDay: z.number().int().min(0).max(13).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const [
-        stats,
-        revisions,
-        rebalance,
-        errors,
-        topics,
-        disciplines,
-        facts,
-        agenda,
-      ] = await Promise.all([
-        storage.getDashboardStats(ctx.user.id),
-        storage.getRevisionsByUser(ctx.user.id),
-        storage.getDisciplineRebalanceReport(ctx.user.id),
-        storage
-          .getQuestionErrorsByUser(ctx.user.id, { limit: 10 })
-          .then((r) => r.items),
-        storage.getTopicsByUser(ctx.user.id),
-        storage.getDisciplinesByUser(ctx.user.id),
-        storage.listMentorFacts(ctx.user.id),
-        storage.listMentorAgenda(ctx.user.id, { state: "pending" }),
-      ]);
-
+      const { policyData, facts, agenda, capChoice } =
+        await mentorPolicyDataFor(ctx.user.id);
       const today = localDayISO();
-      const pending = revisions.filter(
-        (r: any) => !r.completed && !r.ignored && r.scheduledDate <= today,
-      );
-      const todayRevisions = pending.slice(0, 8).map((revision: any) => {
-        const topic = topics.find((t) => t.id === revision.topicId);
-        const discipline = disciplines.find(
-          (d) => d.id === topic?.disciplineId,
-        );
-        return {
-          discipline: discipline?.name,
-          topic: topic?.name,
-          revisionNumber: revision.revisionNumber,
-        };
-      });
-
-      const weakDisciplines = rebalance
-        .filter((row) => row.questionsResolved > 0 && row.accuracy < 65)
-        .sort((a, b) => a.accuracy - b.accuracy)
-        .slice(0, 5)
-        .map((row) => ({
-          name: row.name,
-          accuracy: row.accuracy,
-          questionsResolved: row.questionsResolved,
-        }));
-
-      const recentErrors = errors.slice(0, 5).map((error: any) => {
-        const topic = topics.find((t) => t.id === error.topicId);
-        const discipline = disciplines.find((d) => d.id === error.disciplineId);
-        return {
-          topic: topic?.name,
-          discipline: discipline?.name,
-          count: 1,
-          total: 1,
-        };
-      });
-
-      const accuracyRows = rebalance.filter((row) => row.questionsResolved > 0);
-      const totalResolved = accuracyRows.reduce(
-        (sum, row) => sum + row.questionsResolved,
-        0,
-      );
-      const accuracy =
-        totalResolved > 0
-          ? Math.round(
-              accuracyRows.reduce(
-                (sum, row) => sum + row.accuracy * row.questionsResolved,
-                0,
-              ) / totalResolved,
-            )
-          : undefined;
+      const planDay = Math.max(0, Math.round(input.planDay ?? 0));
+      const futureDay = planDay > 0;
+      const intent = input.intent;
+      const at = new Date(input.at ?? Date.now() + 60_000);
 
       const turnsToday = await storage.getMentorTurnsForLocalDay(
         ctx.user.id,
@@ -3194,49 +3340,74 @@ Retorne um JSON:
         )
         .map((message) => message.content);
 
+      const intents = mentorIntentsWithData(policyData);
+      const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
+      const activeFactsList = activeFacts(facts);
+
       const policyContext = {
         now: Date.now(),
-        data: {
-          pendingRevisions: pending.length,
-          todayRevisions,
-          weakDisciplines,
-          recentErrors,
-          daysWithoutStudy: daysSinceLocalDay(
-            (stats as any)?.settings?.studyStreak?.lastStudyDate ?? null,
-          ),
-          accuracy,
-          questionsResolved: totalResolved || undefined,
-          daysToExam: nextExamInDays((stats as any)?.settings?.exams),
-        },
+        data: policyData,
         facts: factsToPolicyFacts(
-          activeFacts(facts).map((fact) => ({
+          activeFactsList.map((fact) => ({
             kind: fact.kind,
             key: fact.key,
             value: fact.value,
             confidence: fact.confidence,
           })),
         ),
-        dailyCap: input.dailyCap,
-        deliveredToday,
-        lastDeliveredContextHash:
-          (previousDelivered as any)?.contextHash ?? null,
+        // Dia futuro não consome o teto de hoje; a rotação da semana já limitou
+        // quantos recados cada dia recebe.
+        dailyCap,
+        deliveredToday: futureDay ? 0 : deliveredToday,
+        lastDeliveredContextHash: futureDay
+          ? null
+          : ((previousDelivered as any)?.contextHash ?? null),
         recentTexts,
+        // Cada (assunto, dia) é uma fotografia diferente: sem o sal, o segundo
+        // dia do plano cairia como "sem_novidade" e a semana sairia vazia.
+        contextSalt: intent
+          ? `${intent}|${planDay}`
+          : planDay > 0
+            ? `plano|${planDay}`
+            : undefined,
       } as MentorPolicyContext;
+
+      // Plano retomado não duplica: o mesmo horário já agendado não gera de novo.
+      if (
+        agenda.some(
+          (item) => item.state === "pending" && item.at === at.toISOString(),
+        )
+      ) {
+        return {
+          delivered: false,
+          skipReason: "ja_agendado",
+          contextHash: computeContextHash(policyContext),
+          intent: intent ?? null,
+          planDay,
+        };
+      }
 
       let candidate: string | null = null;
       if (input.apiKey) {
         try {
-          const prompt = `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases para o aluno agora.
+          const prompt = intent
+            ? mentorIntentPrompt({
+                intent,
+                dayOffset: planDay,
+                data: policyData,
+                facts: factsToPromptLines(activeFactsList, 6),
+              })
+            : `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases para o aluno agora.
 Regras: use pelo menos um dado real abaixo (número, disciplina, tópico ou data), não invente nada, não use clichê ("foco", "disciplina", "não desista", "você consegue"), não repita recado anterior.
 Responda só o texto, sem aspas e sem JSON.
 
 DADOS:
-- Revisões pendentes hoje: ${pending.length}
-- Disciplinas com acerto baixo: ${weakDisciplines.map((d) => `${d.name} ${d.accuracy}%`).join("; ") || "nenhuma"}
-- Erros recentes: ${recentErrors.map((e) => e.topic ?? e.discipline ?? "?").join("; ") || "nenhum"}
-- Acerto geral: ${accuracy ?? "sem dado"}%
-- Dias sem estudar: ${policyContext.data.daysWithoutStudy ?? 0}
-- Fatos do aluno: ${factsToPromptLines(activeFacts(facts), 8).join(" | ") || "nenhum"}`;
+- Revisões pendentes hoje: ${policyData.pendingRevisions ?? 0}
+- Disciplinas com acerto baixo: ${(policyData.weakDisciplines ?? []).map((d) => `${d.name} ${d.accuracy}%`).join("; ") || "nenhuma"}
+- Erros recentes: ${(policyData.recentErrors ?? []).map((e) => e.topic ?? e.discipline ?? "?").join("; ") || "nenhum"}
+- Acerto geral: ${policyData.accuracy ?? "sem dado"}%
+- Dias sem estudar: ${policyData.daysWithoutStudy ?? 0}
+- Fatos do aluno: ${factsToPromptLines(activeFactsList, 8).join(" | ") || "nenhum"}`;
           const raw = await callAI(input.provider, input.apiKey, prompt, 400);
           candidate = raw.trim().slice(0, 400) || null;
         } catch {
@@ -3244,22 +3415,51 @@ DADOS:
         }
       }
 
-      const verdict = decideMentorDelivery(
+      let verdict = decideMentorDelivery(
         candidate ? { text: candidate, kind: "briefing" } : null,
         policyContext,
       );
 
+      // Plano B do assunto: texto determinístico com dado real, antes do
+      // template genérico. Sem isso, o dia planejado poderia falar de outro
+      // assunto só porque a IA respondeu genérico.
+      if (verdict.action === "silence" && intent) {
+        const fallback = mentorIntentFallback(intent, policyData);
+        if (fallback) {
+          const retry = decideMentorDelivery(
+            { text: fallback, kind: "briefing" },
+            policyContext,
+          );
+          if (retry.action === "deliver") {
+            verdict = { ...retry, usedTemplate: true };
+          }
+        }
+      }
+
       if (verdict.action === "silence") {
+        // Disjuntor (24 em 24 h): nunca é meta, então quando dispara fica
+        // registrado com o motivo, para a gente saber que foi bug/laço.
+        if (verdict.skipReason === "teto_atingido") {
+          console.warn(
+            `[mentor] disjuntor de ${MENTOR_DAILY_CAP_HARD} recados no dia local atingido ` +
+              `(dia local: ${today}, entregues: ${deliveredToday}). ` +
+              `Motivo do silêncio: ${verdict.skipReason}.`,
+          );
+        }
         await storage.recordMentorTurn(ctx.user.id, {
           kind: "proactive",
           contextHash: verdict.contextHash,
           skipReason: verdict.skipReason ?? "sem_dado_verificavel",
           delivered: false,
+          // Turno de dia futuro não cai no dia de hoje (teto intacto).
+          at: futureDay ? at.toISOString() : undefined,
         });
         return {
           delivered: false,
           skipReason: verdict.skipReason,
           contextHash: verdict.contextHash,
+          intent: intent ?? null,
+          planDay,
         };
       }
 
@@ -3273,7 +3473,6 @@ DADOS:
       });
 
       // 2) só depois agenda o alarme
-      const at = new Date(input.at ?? Date.now() + 60_000);
       const [agendaItem] = await storage.scheduleMentorAgenda(ctx.user.id, [
         {
           at: at.toISOString(),
@@ -3288,6 +3487,7 @@ DADOS:
         contextHash: verdict.contextHash,
         delivered: true,
         messageId: message.id,
+        at: futureDay ? at.toISOString() : undefined,
       });
 
       return {
@@ -3299,6 +3499,8 @@ DADOS:
         citations: verdict.citations,
         usedTemplate: verdict.usedTemplate ?? false,
         contextHash: verdict.contextHash,
+        intent: intent ?? null,
+        planDay,
         pendingAgenda: agenda.length,
       };
     }),
