@@ -70,10 +70,12 @@ import {
   upsertFact,
 } from "@shared/mentorMemory";
 import {
+  clampMentorDailyCap,
   decideMentorDelivery,
   factsToPolicyFacts,
   type MentorPolicyContext,
 } from "@shared/mentorPolicy";
+import { nextMentorBeatTime } from "@shared/mentorBeat";
 import type {
   MentorAgendaItem,
   MentorFactRecord,
@@ -3316,6 +3318,7 @@ export async function localMentorChat(input: {
   const prompt = `Você é o Mentor SOE — professor particular de concursos. Responda ao aluno baseado no contexto:
 MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
 ${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
+COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto): você não é só um chat; ao longo do dia você procura o aluno sozinho por notificação do celular, até ${clampMentorDailyCap(((stats as any)?.settings ?? {}).mentorDailyCap)} recados por dia (ajustável de 1 a 8 no perfil), e o toque na notificação abre esta conversa, na mensagem do recado. Só manda recado com dado real para citar; sem dado, fica quieto em vez de inventar assunto. Se ele perguntar se você fala sozinho, responda que sim, por notificação. Nunca diga que é apenas um chat.
 DADOS:
 - Resolvidas: ${totalResolved}
 - Pontos fracos: ${weakStr}
@@ -5555,6 +5558,60 @@ ${messages
  * Turno proativo no celular: mesma ordem do servidor (guard -> mensagem ->
  * agenda -> turno). Sem chave ou com IA fora, cai no template com dado real.
  */
+/**
+ * 6.10.1: plano do dia do recado proativo no celular, com a mesma conta do
+ * servidor (teto 1..8, entregues + agendados, próximo horário livre).
+ * Não chama IA.
+ */
+export async function localMentorBeatPlan(): Promise<{
+  today: string;
+  dailyCap: number;
+  deliveredToday: number;
+  pendingToday: number;
+  remaining: number;
+  at: string | null;
+  items: Array<{
+    id: number;
+    messageId: number;
+    at: string;
+    title: string;
+    body: string;
+  }>;
+}> {
+  const [stats, agenda, turns] = await Promise.all([
+    localDashboardGetStats(),
+    localMentorAgendaList({ state: "pending" }),
+    localMentorTurnList({ limit: 100 }),
+  ]);
+  const today = localDayISO();
+  const dailyCap = clampMentorDailyCap(
+    ((stats as any)?.settings ?? {}).mentorDailyCap,
+  );
+  const pending = agenda.filter((item) => localDayFrom(item.at) === today);
+  const next = nextMentorBeatTime({
+    now: Date.now(),
+    dailyCap,
+    deliveredToday: turns.deliveredToday,
+    pendingToday: pending.length,
+  });
+
+  return {
+    today,
+    dailyCap,
+    deliveredToday: turns.deliveredToday,
+    pendingToday: pending.length,
+    remaining: Math.max(0, dailyCap - turns.deliveredToday - pending.length),
+    at: next == null ? null : new Date(next).toISOString(),
+    items: pending.map((item) => ({
+      id: item.notificationId,
+      messageId: item.messageId,
+      at: item.at,
+      title: item.title || "Mentor SOE",
+      body: item.body ?? "",
+    })),
+  };
+}
+
 export async function localMentorProactiveTurn(input: {
   apiKey?: string;
   provider?: AiProvider;

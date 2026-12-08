@@ -254,6 +254,7 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     loadDb().then((db) => db.localMentorFactDelete(i as any)),
   "mentor.memoryExtract": (i) =>
     loadDb().then((db) => db.localMentorMemoryExtract(i as any)),
+  "mentor.beatPlan": () => loadDb().then((db) => db.localMentorBeatPlan()),
   "mentor.proactiveTurn": (i) =>
     loadDb().then((db) => db.localMentorProactiveTurn(i as any)),
   "mentor.turnList": (i) =>

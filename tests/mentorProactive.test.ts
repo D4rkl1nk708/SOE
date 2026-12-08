@@ -177,6 +177,40 @@ describe("mentor.proactiveTurn", () => {
 });
 
 describe("mentor.chat persiste a conversa", () => {
+  it("beatPlan conta o dia e não gasta token", async () => {
+    // Nada entregue, nada agendado: o teto inteiro está livre e o horário
+    // devolvido é no futuro (é o que o app usa para ligar o alarme).
+    const empty = await caller().mentor.beatPlan();
+    expect(empty).toMatchObject({
+      today: localDayISO(),
+      dailyCap: 4,
+      deliveredToday: 0,
+      pendingToday: 0,
+      remaining: 4,
+    });
+    expect(Date.parse(empty.at!)).toBeGreaterThan(Date.now());
+
+    // Um turno proativo mexe nos contadores e o plano acompanha.
+    await caller().mentor.proactiveTurn({ apiKey: undefined });
+    const after = await caller().mentor.beatPlan();
+    expect(after.deliveredToday + after.pendingToday).toBeGreaterThan(0);
+    expect(after.remaining).toBe(
+      after.dailyCap - after.deliveredToday - after.pendingToday,
+    );
+  });
+
+  it("beatPlan respeita o teto do perfil, com ajuste para 1..8", async () => {
+    await storage.updateUserSettings(userId, { mentorDailyCap: 2 } as any);
+    const plan = await caller().mentor.beatPlan();
+    expect(plan.dailyCap).toBe(2);
+    expect(plan.remaining).toBeLessThanOrEqual(2);
+
+    // Valor fora da faixa cai no ajuste, sem virar silêncio por acidente.
+    await storage.updateUserSettings(userId, { mentorDailyCap: 99 } as any);
+    const capped = await caller().mentor.beatPlan();
+    expect(capped.dailyCap).toBe(8);
+  });
+
   it("grava a fala do aluno e a resposta na thread do storage", async () => {
     vi.mocked(ai.callAiProvider).mockResolvedValue("Resposta do mentor.");
     const result = await caller().mentor.chat({

@@ -11,6 +11,39 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.1",
+    date: "08/12/2026",
+    title:
+      "Agora o mentor te procura sozinho, e não só responde quando você chama",
+    categories: [
+      {
+        title: "\u{1F511} A ignição que faltava",
+        type: "fix",
+        items: [
+          "O recado proativo estava construído inteiro (memória, guarda, alarme, canal silencioso) e sem gatilho: nada chamava a geração do recado nem agendava o alarme. Ao abrir o app, ele passa a fazer a conta do dia e agendar.",
+          "Sem chave de IA ou sem permissão de notificação, o app sai calado e não gasta nada.",
+          "O recado só é gerado se houver dado real do aluno e respeitando o teto do dia (padrão 4, ajustável de 1 a 8 no perfil).",
+        ],
+      },
+      {
+        title: "\u{1F504} Sem recado repetido",
+        type: "improvement",
+        items: [
+          "Abrir o app dez vezes não duplica recado nem alarme: uma marca de ciclo (dia, teto e contadores) impede a segunda chamada de IA no mesmo estado.",
+          "A fila enviada ao Android é sempre a do dia inteiro, porque o agendador nativo substitui a fila em vez de acumular.",
+          "Os horários são espalhados ao longo do dia, com folga mínima entre eles, em vez de todos caírem no mesmo minuto.",
+        ],
+      },
+      {
+        title: "\u{1F4AC} O mentor conta a verdade sobre si mesmo",
+        type: "fix",
+        items: [
+          "O prompt do chat (servidor e celular) agora diz que ele manda recados por notificação, quantos por dia e que o toque abre a conversa. Antes ele respondia como se fosse só um chat, e dava a impressão de que a memória era tudo.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.0",
     date: "08/12/2026",
     title:

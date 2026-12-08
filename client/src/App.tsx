@@ -16,6 +16,7 @@ const StudyHub = lazy(() => import("@/pages/StudyHub"));
 import { TecConfidencePrompt } from "@/components/TecConfidencePrompt";
 import { MentorRecadoBridge } from "@/components/MentorRecadoBridge";
 import { MentorMemoryBoot } from "@/components/MentorMemoryBoot";
+import { MentorBeatBoot } from "@/components/MentorBeatBoot";
 const StudyPlan = lazy(() => import("@/pages/StudyPlan"));
 const GuidedSession = lazy(() => import("@/pages/GuidedSession"));
 const Disciplines = lazy(() => import("@/pages/Disciplines"));
@@ -111,6 +112,7 @@ function Router() {
           <TecConfidencePrompt />
           <MentorRecadoBridge />
           <MentorMemoryBoot />
+          <MentorBeatBoot />
         </Suspense>
       </ErrorBoundary>
     </SimuladoGenerationProvider>

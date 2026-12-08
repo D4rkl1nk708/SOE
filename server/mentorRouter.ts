@@ -22,6 +22,7 @@ import {
   factsToPolicyFacts,
   stableHash,
   type MentorPolicyContext,
+  clampMentorDailyCap,
 } from "../shared/mentorPolicy";
 import {
   activeFacts,
@@ -34,6 +35,7 @@ import {
   daysSinceLocalDay,
   nextExamInDays,
 } from "../shared/mentorSignals";
+import { nextMentorBeatTime } from "../shared/mentorBeat";
 import { parseAiJson } from "./aiJson";
 
 async function callAI(
@@ -1628,6 +1630,8 @@ ${topicsStr || "Nenhum tópico em andamento."}
 ${observations.length > 0 ? observations.join("\n") : "Sem observações prévias."}
 - MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
 ${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
+- COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto):
+Você não é só um chat. Ao longo do dia você procura o aluno sozinho, por notificação do celular, com um recado curto de até 2 frases. O limite dele é de ${clampMentorDailyCap((stats as any)?.settings?.mentorDailyCap)} recados por dia (ajustável de 1 a 8 no perfil). O toque na notificação abre exatamente esta conversa, na mensagem do recado. Se ele perguntar se você fala sozinho, a resposta é sim, por notificação, dentro desse limite e com o app fechado. Você só manda recado quando tem dado real para citar; sem dado, fica quieto em vez de inventar assunto. Nunca diga que é apenas um chat.
 
 FONTES DISPONÍVEIS PARA CITAÇÃO:
 ${sourceBlock}
@@ -3027,6 +3031,49 @@ Retorne um JSON:
    * Ordem obrigatória: guard -> mensagem no storage -> agenda -> turno.
    * Se o guard reprovar, grava o turno com skipReason e não agenda nada.
    */
+  /**
+   * Plano do dia do recado proativo (6.10.1): teto, o que já saiu, o que está
+   * agendado e o próximo horário livre. NÃO chama IA e não grava nada — é só
+   * a conta que o app precisa para ligar a ignição sem gastar token.
+   */
+  beatPlan: protectedProcedure.query(async ({ ctx }) => {
+    const [stats, agenda] = await Promise.all([
+      storage.getDashboardStats(ctx.user.id),
+      storage.listMentorAgenda(ctx.user.id, { state: "pending" }),
+    ]);
+    const today = localDayISO();
+    const turns = await storage.getMentorTurnsForLocalDay(ctx.user.id, today);
+    const deliveredToday = turns.filter((turn) => turn.delivered).length;
+    const dailyCap = clampMentorDailyCap(
+      (stats as any)?.settings?.mentorDailyCap,
+    );
+    const pending = agenda.filter((item) => localDayFrom(item.at) === today);
+    const next = nextMentorBeatTime({
+      now: Date.now(),
+      dailyCap,
+      deliveredToday,
+      pendingToday: pending.length,
+    });
+
+    return {
+      today,
+      dailyCap,
+      deliveredToday,
+      pendingToday: pending.length,
+      remaining: Math.max(0, dailyCap - deliveredToday - pending.length),
+      at: next == null ? null : new Date(next).toISOString(),
+      // Fila já agendada hoje, para o app reenviar a fila completa ao Android
+      // (o `schedule` nativo substitui a fila; mandar só o novo apagaria o resto).
+      items: pending.map((item) => ({
+        id: item.notificationId,
+        messageId: item.messageId,
+        at: item.at,
+        title: item.title,
+        body: item.body ?? "",
+      })),
+    };
+  }),
+
   proactiveTurn: protectedProcedure
     .input(
       z.object({

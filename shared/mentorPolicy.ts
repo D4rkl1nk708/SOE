@@ -623,6 +623,18 @@ export function buildTemplate(
 }
 
 /**
+ * Teto de recados proativos por dia: 1 a 8, padrão 4.
+ *
+ * Uma regra só para o perfil, a política, o agendador e o prompt: qualquer
+ * valor estranho (texto, negativo, 99) cai no padrão em vez de virar silêncio.
+ */
+export function clampMentorDailyCap(value: unknown): number {
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(parsed)) return 4;
+  return Math.max(1, Math.min(8, Math.round(parsed)));
+}
+
+/**
  * Veredito final. Sem janela de horário em nenhum caminho: 3h da manhã com
  * novidade real é entregue igual a 15h.
  */
@@ -633,7 +645,7 @@ export function decideMentorDelivery(
   const contextHash = computeContextHash(ctx);
   const now = ctx.now ?? Date.now();
   const recentTexts = ctx.recentTexts ?? [];
-  const cap = Math.max(1, Math.min(8, ctx.dailyCap ?? 4));
+  const cap = clampMentorDailyCap(ctx.dailyCap);
   const delivered = Math.max(0, ctx.deliveredToday ?? 0);
 
   const silence = (skipReason: MentorSkipReason): MentorPolicyVerdict => ({
