@@ -35,6 +35,10 @@ export function mentorBeatCycleKey(plan: { window?: string }): string {
 /** Timeout de segurança do lote (uma abertura não fica pendurada). */
 export const MENTOR_BEAT_BUDGET_MS = 25_000;
 
+/** Marca do último ciclo do motor (retorno ao primeiro plano, 30 min). */
+export const MENTOR_PROACTIVE_AT_KEY = "soe_mentor_proactive_at";
+export const MENTOR_PROACTIVE_FOREGROUND_MS = 30 * 60_000;
+
 export function MentorBeatBoot() {
   const native = Capacitor.isNativePlatform();
   const utils = trpc.useUtils();
@@ -46,7 +50,35 @@ export function MentorBeatBoot() {
   });
   const proactive = trpc.mentor.proactiveTurn.useMutation();
   const clearFuture = trpc.mentor.clearFutureAgenda.useMutation();
+  // Motor F1: só pensa e grava. Não depende de chave, permissão ou rede.
+  const motor = trpc.mentor.proactiveCycle.useMutation();
+  const motorRef = useRef(motor.mutate);
+  motorRef.current = motor.mutate;
   const ran = useRef(false);
+
+  useEffect(() => {
+    let last = 0;
+    try {
+      last = Number(window.localStorage.getItem(MENTOR_PROACTIVE_AT_KEY) ?? 0);
+    } catch {}
+    const run = (origem: "abertura" | "retorno") => {
+      const at = Date.now();
+      if (origem === "retorno" && at - last < MENTOR_PROACTIVE_FOREGROUND_MS) {
+        return;
+      }
+      last = at;
+      try {
+        window.localStorage.setItem(MENTOR_PROACTIVE_AT_KEY, String(at));
+      } catch {}
+      motorRef.current({ origem, now: at });
+    };
+    run("abertura");
+    const onVisible = () => {
+      if (document.visibilityState === "visible") run("retorno");
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
 
   const apiKey = (stats?.settings as any)?.aiApiKey ?? "";
   const provider = (stats?.settings as any)?.aiProvider ?? "gemini";

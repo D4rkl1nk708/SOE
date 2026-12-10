@@ -243,6 +243,8 @@ export function normalizeDatabase(raw: unknown): {
   if (!Array.isArray(db.mentorFact)) db.mentorFact = [];
   if (!Array.isArray(db.mentorAgenda)) db.mentorAgenda = [];
   if (!Array.isArray(db.mentorTurn)) db.mentorTurn = [];
+  // Motor de proatividade (F1): auditoria silenciosa, vazia em banco antigo.
+  if (!Array.isArray(db.mentorOpportunity)) db.mentorOpportunity = [];
   // 6.10.2: estatística do rodízio de chaves (só fingerprint).
   if (!Array.isArray(db.aiKeyStat)) db.aiKeyStat = [];
   for (const key of [
@@ -251,6 +253,7 @@ export function normalizeDatabase(raw: unknown): {
     "mentorFact",
     "mentorAgenda",
     "mentorTurn",
+    "mentorOpportunity",
   ]) {
     if (!db.counters[key]) db.counters[key] = 0;
   }

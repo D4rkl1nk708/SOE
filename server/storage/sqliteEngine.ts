@@ -35,6 +35,7 @@ const COLLECTIONS = [
   "mentorFact",
   "mentorAgenda",
   "mentorTurn",
+  "mentorOpportunity",
   "aiKeyStat",
 ] as const;
 

@@ -375,6 +375,12 @@ export interface UserSettings {
   revisionIntervalDays?: number;
   /** Dias entre revisões - fase 2 (padrão 50) */
   revisionSecondPhaseDays?: number;
+  /** Teto de recados proativos por dia (0 = automático). */
+  mentorDailyCap?: number;
+  /** Motor de proatividade (F1): janela silenciosa 22h-7h, ligada por padrão. */
+  mentorQuietHoursEnabled?: boolean;
+  mentorQuietFromHour?: number;
+  mentorQuietToHour?: number;
   /** Meta diária de estudo em minutos */
   dailyGoalMinutes?: number;
   /** Teto diário de revisões exibidas na fila (padrão 25; 0 = sem limite) */
@@ -834,6 +840,94 @@ export interface MentorAgendaItem {
   deliveredAt?: string | null;
 }
 
+/**
+ * Motor de proatividade, fase 1 (silenciosa).
+ *
+ * Uma linha por item preparado, com a decisão e o motivo. Não guarda texto de
+ * mensagem, enunciado, alternativa nem gabarito: só ids e números com origem.
+ */
+export type MentorOpportunityKind =
+  | "revisao_vencendo"
+  | "erro_recorrente"
+  | "janela_ociosa";
+
+export type MentorOpportunityState =
+  | "prepared"
+  | "offered"
+  | "accepted"
+  | "snoozed"
+  | "dismissed"
+  | "expired"
+  | "ignored"
+  | "moot";
+
+export type MentorPreparedAction =
+  | {
+      type: "revisao";
+      revisionIds: number[];
+      count: number;
+      minutes?: number;
+      route: "/revisions";
+    }
+  | {
+      type: "questoes";
+      questionErrorIds: number[];
+      count: number;
+      minutes?: number;
+      route: string;
+    }
+  | {
+      type: "bloco";
+      revisionIds: number[];
+      count: number;
+      minutes: number;
+      route: "/guided";
+    };
+
+/** Decisão auditável de um item (card ou push). */
+export interface MentorOpportunityDecision {
+  action: "send" | "skip";
+  reason: string;
+  channel: "card" | "push";
+  score: number;
+  breakdown: {
+    value: number;
+    urgency: number;
+    novelty: number;
+    timing: number;
+    confidence: number;
+    penalty: number;
+  };
+  at: number;
+}
+
+export interface MentorOpportunityRecord {
+  id: number;
+  userId: number;
+  /** Dedupe determinístico: kind|topicId|localDay. */
+  key: string;
+  kind: MentorOpportunityKind;
+  state: MentorOpportunityState;
+  topicId?: number | null;
+  disciplineId?: number | null;
+  topicName?: string | null;
+  disciplineName?: string | null;
+  createdAt: string;
+  validUntil: string;
+  urgency: number;
+  evidence: Array<{ field: string; label: string; value: string }>;
+  prepared: MentorPreparedAction;
+  /** F1 não gera texto; os campos ficam para F2/F3. */
+  text?: string | null;
+  notificationBody?: string | null;
+  format?: "relatorio" | "conversa" | null;
+  messageId?: number | null;
+  decision?: MentorOpportunityDecision | null;
+  /** Avaliação de push gravada na F1 só para medir a janela e o teto. */
+  pushDecision?: MentorOpportunityDecision | null;
+  reactionAt?: string | null;
+}
+
 /** Auditoria de cada tentativa de fala (por que falou ou por que calou). */
 export interface MentorTurnRecord {
   id: number;
@@ -869,6 +963,8 @@ export interface Database {
   mentorFact?: MentorFactRecord[];
   mentorAgenda?: MentorAgendaItem[];
   mentorTurn?: MentorTurnRecord[];
+  /** Motor de proatividade (F1): item, evidência e decisão, sem texto. */
+  mentorOpportunity?: MentorOpportunityRecord[];
   /**
    * Estatística do rodízio de chaves de IA (6.10.2). SÓ fingerprint (hash),
    * nunca a chave nem pedaço dela. Fica fora do export/import porque hash de

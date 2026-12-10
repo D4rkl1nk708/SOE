@@ -60,6 +60,7 @@ const h = vi.hoisted(() => {
     schedule: vi.fn(),
     mutateAsync: vi.fn(),
     clearFuture: vi.fn(),
+    proactiveCycle: vi.fn(),
     invalidateThread: vi.fn(),
     invalidateTurn: vi.fn(),
   };
@@ -94,6 +95,9 @@ vi.mock("@/lib/trpc", () => ({
       },
       clearFutureAgenda: {
         useMutation: () => ({ mutateAsync: h.clearFuture, isPending: false }),
+      },
+      proactiveCycle: {
+        useMutation: () => ({ mutate: h.proactiveCycle, isPending: false }),
       },
     },
   },

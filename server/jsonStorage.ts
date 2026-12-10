@@ -24,6 +24,9 @@ import type {
   AiKeyStatRecord,
   MentorAgendaItem,
   MentorTurnRecord,
+  MentorOpportunityRecord,
+  MentorOpportunityState,
+  MentorOpportunityDecision,
 } from "../shared/types";
 
 export type {
@@ -3944,6 +3947,7 @@ const MENTOR_COLLECTIONS = [
   "mentorFact",
   "mentorAgenda",
   "mentorTurn",
+  "mentorOpportunity",
 ] as const;
 
 /** Garante os arrays e contadores (banco antigo não tem essas coleções). */
@@ -3994,6 +3998,18 @@ export async function getOrCreateMentorThread(
   threads.push(thread);
   writeDatabase(db);
   return thread;
+}
+
+/** Mensagens do aluno sem criar thread (o ciclo F1 não pode escrever nada). */
+export async function listMentorMessagesForUser(
+  userId: number,
+  limit = 200,
+): Promise<MentorMessage[]> {
+  const db = mentorDb(readDatabase());
+  return db
+    .mentorMessage!.filter((message) => message.userId === userId)
+    .sort((a, b) => a.id - b.id)
+    .slice(-Math.max(1, Math.min(500, limit)));
 }
 
 export async function listMentorMessages(
@@ -4444,6 +4460,128 @@ export async function recordMentorTurn(
   }
   writeDatabase(db);
   return row;
+}
+
+// ============ MOTOR DE PROATIVIDADE (F1) ============
+//
+// Uma linha por item preparado, com evidência e decisão. Sem texto de
+// mensagem, sem enunciado, sem conteúdo de questão. Retenção de 30 dias e
+// teto de 500 linhas por aluno, podados a cada ciclo.
+
+export type MentorOpportunityDraft = Omit<
+  MentorOpportunityRecord,
+  "id" | "userId"
+>;
+
+/** Itens do aluno, mais novos primeiro (auditoria e dedupe). */
+export async function listMentorOpportunities(
+  userId: number,
+  options: { state?: MentorOpportunityState; limit?: number } = {},
+): Promise<MentorOpportunityRecord[]> {
+  const db = mentorDb(readDatabase());
+  return db
+    .mentorOpportunity!.filter((row) => row.userId === userId)
+    .filter((row) => (options.state ? row.state === options.state : true))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, Math.max(1, Math.min(1000, options.limit ?? 500)));
+}
+
+/** Insere ou atualiza pelo `key` (dedupe determinístico). */
+export async function upsertMentorOpportunity(
+  userId: number,
+  draft: MentorOpportunityDraft,
+): Promise<MentorOpportunityRecord> {
+  const db = mentorDb(readDatabase());
+  const existing = db.mentorOpportunity!.find(
+    (row) => row.userId === userId && row.key === draft.key,
+  );
+  if (existing && (existing.state === "prepared" || existing.state === "offered")) {
+    existing.kind = draft.kind;
+    existing.topicId = draft.topicId ?? null;
+    existing.disciplineId = draft.disciplineId ?? null;
+    existing.topicName = draft.topicName ?? null;
+    existing.disciplineName = draft.disciplineName ?? null;
+    existing.validUntil = draft.validUntil;
+    existing.urgency = draft.urgency;
+    existing.evidence = draft.evidence;
+    existing.prepared = draft.prepared;
+    writeDatabase(db);
+    return existing;
+  }
+  if (existing) {
+    // Item já reagiado: não ressuscita com o mesmo key.
+    return existing;
+  }
+  const row: MentorOpportunityRecord = {
+    ...draft,
+    id: nextMentorId(db, "mentorOpportunity"),
+    userId,
+    state: draft.state ?? "prepared",
+  };
+  db.mentorOpportunity!.push(row);
+  writeDatabase(db);
+  return row;
+}
+
+/** Grava a reação/decisão de um item sem tocar no resto. */
+export async function setMentorOpportunityState(
+  userId: number,
+  id: number,
+  state: MentorOpportunityState,
+  patch: {
+    decision?: MentorOpportunityDecision | null;
+    pushDecision?: MentorOpportunityDecision | null;
+    reactionAt?: string | null;
+  } = {},
+): Promise<MentorOpportunityRecord | null> {
+  const db = mentorDb(readDatabase());
+  const row = db.mentorOpportunity!.find(
+    (item) => item.id === id && item.userId === userId,
+  );
+  if (!row) return null;
+  row.state = state;
+  if ("decision" in patch) row.decision = patch.decision ?? null;
+  if ("pushDecision" in patch) row.pushDecision = patch.pushDecision ?? null;
+  if ("reactionAt" in patch) row.reactionAt = patch.reactionAt ?? null;
+  writeDatabase(db);
+  return row;
+}
+
+/** Poda de 30 dias + teto de 500 linhas. Devolve quantas saíram. */
+export async function pruneMentorOpportunities(
+  userId: number,
+  now: number = Date.now(),
+): Promise<number> {
+  const db = mentorDb(readDatabase());
+  const cutoff = new Date(now - 30 * 86_400_000).toISOString();
+  const before = db.mentorOpportunity!.length;
+  let mine = db
+    .mentorOpportunity!.filter((row) => row.userId === userId)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const kept = new Set(
+    mine
+      .filter((row) => String(row.createdAt) >= cutoff)
+      .slice(0, 500)
+      .map((row) => row.id),
+  );
+  db.mentorOpportunity = db.mentorOpportunity!.filter(
+    (row) => row.userId !== userId || kept.has(row.id),
+  );
+  const removed = before - db.mentorOpportunity!.length;
+  if (removed > 0) writeDatabase(db);
+  return removed;
+}
+
+/** Apagar histórico de proatividade (direito do aluno, nasce na F1). */
+export async function clearMentorOpportunities(userId: number): Promise<number> {
+  const db = mentorDb(readDatabase());
+  const before = db.mentorOpportunity!.length;
+  db.mentorOpportunity = db.mentorOpportunity!.filter(
+    (row) => row.userId !== userId,
+  );
+  const removed = before - db.mentorOpportunity!.length;
+  if (removed > 0) writeDatabase(db);
+  return removed;
 }
 
 /** Turnos de um dia LOCAL do aluno (o teto de recados conta por dia local). */

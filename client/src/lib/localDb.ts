@@ -106,6 +106,10 @@ import type {
   MentorMessage,
   MentorThread,
   MentorTurnRecord,
+  MentorOpportunityRecord,
+  MentorOpportunityState,
+  MentorOpportunityDecision,
+  UserSettings,
 } from "@shared/types";
 
 const now = () => new Date().toISOString();
@@ -358,6 +362,8 @@ class LocalDb extends Dexie {
   mentorFact!: Table<MentorFactRecord & { id: number }>;
   mentorAgenda!: Table<MentorAgendaItem & { id: number }>;
   mentorTurn!: Table<MentorTurnRecord & { id: number }>;
+  /** Motor de proatividade (F1): auditoria silenciosa, sem texto. */
+  mentorOpportunity!: Table<MentorOpportunityRecord>;
   /** 6.10.2: estatística do rodízio de chaves (só fingerprint, nunca a chave). */
   aiKeyStat!: Table<AiKeyStatRecord & { id: string }>;
   learningDocs!: Table<{
@@ -539,6 +545,32 @@ class LocalDb extends Dexie {
       mentorAgenda: "id, userId, messageId, at",
       mentorTurn: "id, userId, at",
       aiKeyStat: "id, userId, provider, model",
+    });
+
+    // v12 (motor F1): item + decisão auditável, sem texto e sem tela.
+    this.version(12).stores({
+      users: "id, openId",
+      disciplines: "id, userId",
+      topics: "id, userId, disciplineId, [userId+disciplineId]",
+      revisions: "id, userId, topicId, scheduledDate",
+      mockExams: "id, userId",
+      notes: "id, userId, disciplineId, topicId",
+      questionErrors: "id, userId, topicId, disciplineId",
+      flashcards: "id, userId, disciplineId, topicId",
+      tecSnapshots: "id, userId, importedAt",
+      extraCollections: "key",
+      counters: "key",
+      subjectiveAnswers: "++id, userId, revisionId, topicId, banca, createdAt",
+      conceptConfusions: "id, userId, disciplineId, lastDetectedAt",
+      essays: "++id, userId, disciplineId, topicId, status, createdAt",
+      learningDocs: "id, userId",
+      mentorThread: "id, userId",
+      mentorMessage: "id, userId, threadId",
+      mentorFact: "id, userId, kind, key",
+      mentorAgenda: "id, userId, messageId, at",
+      mentorTurn: "id, userId, at",
+      aiKeyStat: "id, userId, provider, model",
+      mentorOpportunity: "id, userId, key, state, validUntil",
     });
   }
 }
@@ -4478,6 +4510,11 @@ export async function localStudyRecordSession(input: {
       ].slice(-5000),
     );
   }
+  // Fim de sessão é um dos três ganchos do motor (F1 silenciosa). Import
+  // dinâmico para não criar ciclo entre o storage e o orquestrador.
+  void import("./mentorProactiveLocal")
+    .then((motor) => motor.runMentorProactiveLocalCycle({ origem: "fim_de_sessao" }))
+    .catch(() => {});
   return { success: true };
 }
 
@@ -5331,6 +5368,21 @@ export async function localMentorMessageList(input: {
     .equals(thread.id)
     .sortBy("id");
   return rows.slice(-limit);
+}
+
+/**
+ * Leitura pura das mensagens do aluno, sem criar thread.
+ * O motor usa esta função: abrir o app não pode nascer conversa vazia.
+ */
+export async function localMentorMessagesForUser(input?: {
+  limit?: number;
+}): Promise<MentorMessage[]> {
+  const limit = Math.max(1, Math.min(200, input?.limit ?? 200));
+  const rows = await db.mentorMessage
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return rows.sort((a, b) => a.id - b.id).slice(-limit);
 }
 
 /**
@@ -6252,4 +6304,170 @@ export async function localMentorMessageAppendProc(input: {
 }): Promise<{ message: MentorMessage }> {
   const message = await localMentorMessageAppend(input);
   return { message };
+}
+
+// ============ MOTOR DE PROATIVIDADE (F1) ============
+//
+// Auditoria silenciosa no aparelho: item, evidência e decisão. Sem texto de
+// mensagem, sem enunciado, sem chamada de IA ou rede no ciclo.
+
+export type MentorOpportunityDraft = Omit<
+  MentorOpportunityRecord,
+  "id" | "userId"
+>;
+
+export async function localMentorOpportunityList(input?: {
+  state?: MentorOpportunityState;
+  limit?: number;
+}): Promise<MentorOpportunityRecord[]> {
+  const rows = await db.mentorOpportunity
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return rows
+    .filter((row) => (input?.state ? row.state === input.state : true))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, Math.max(1, Math.min(1000, input?.limit ?? 500)));
+}
+
+export async function localMentorOpportunityUpsert(
+  draft: MentorOpportunityDraft,
+): Promise<MentorOpportunityRecord> {
+  const existing = await db.mentorOpportunity
+    .where("key")
+    .equals(draft.key)
+    .first();
+  if (
+    existing &&
+    (existing.state === "prepared" || existing.state === "offered")
+  ) {
+    const next: MentorOpportunityRecord = {
+      ...existing,
+      kind: draft.kind,
+      topicId: draft.topicId ?? null,
+      disciplineId: draft.disciplineId ?? null,
+      topicName: draft.topicName ?? null,
+      disciplineName: draft.disciplineName ?? null,
+      validUntil: draft.validUntil,
+      urgency: draft.urgency,
+      evidence: draft.evidence,
+      prepared: draft.prepared,
+    };
+    await db.mentorOpportunity.put(next);
+    return next;
+  }
+  if (existing) return existing;
+  const row: MentorOpportunityRecord = {
+    ...draft,
+    id: await incCounter("mentorOpportunity"),
+    userId: LOCAL_USER_ID,
+    state: draft.state ?? "prepared",
+  };
+  await db.mentorOpportunity.put(row);
+  return row;
+}
+
+export async function localMentorOpportunitySetState(
+  id: number,
+  state: MentorOpportunityState,
+  patch: {
+    decision?: MentorOpportunityDecision | null;
+    pushDecision?: MentorOpportunityDecision | null;
+    reactionAt?: string | null;
+  } = {},
+): Promise<MentorOpportunityRecord | null> {
+  const row = await db.mentorOpportunity.get(id);
+  if (!row || row.userId !== LOCAL_USER_ID) return null;
+  const next: MentorOpportunityRecord = {
+    ...row,
+    state,
+    ...("decision" in patch ? { decision: patch.decision ?? null } : {}),
+    ...("pushDecision" in patch
+      ? { pushDecision: patch.pushDecision ?? null }
+      : {}),
+    ...("reactionAt" in patch ? { reactionAt: patch.reactionAt ?? null } : {}),
+  };
+  await db.mentorOpportunity.put(next);
+  return next;
+}
+
+export async function localMentorOpportunityPrune(
+  at: number = Date.now(),
+): Promise<number> {
+  // Todas as linhas do aluno: se ler só as 500 primeiras, o que está fora do
+  // topo nunca é podado e o teto do CTO não vale no celular.
+  const rows = await db.mentorOpportunity
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  const cutoff = new Date(at - 30 * 86_400_000).toISOString();
+  const keep = new Set(
+    rows
+      .filter((row) => String(row.createdAt) >= cutoff)
+      // Ordena antes de cortar: as 500 que ficam são as mais novas. O Dexie
+      // devolve por id, que no banco real cresce junto com o tempo, mas a
+      // garantia tem que ser pelo createdAt (id como desempate).
+      .sort((a, b) => {
+        const byDate = String(b.createdAt).localeCompare(String(a.createdAt));
+        return byDate !== 0 ? byDate : b.id - a.id;
+      })
+      .slice(0, 500)
+      .map((row) => row.id),
+  );
+  const remove = rows.filter((row) => !keep.has(row.id)).map((row) => row.id);
+  if (remove.length > 0) await db.mentorOpportunity.bulkDelete(remove);
+  return remove.length;
+}
+
+export async function localMentorClearOpportunities(): Promise<number> {
+  const rows = await db.mentorOpportunity
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  await db.mentorOpportunity.bulkDelete(rows.map((row) => row.id));
+  return rows.length;
+}
+
+/** Entrada crua do modelo/ciclo local: o mesmo que o servidor lê do storage. */
+export async function localMentorProactiveInputs(): Promise<{
+  topics: Topic[];
+  disciplines: Discipline[];
+  revisions: Revision[];
+  errors: QuestionError[];
+  settings: UserSettings;
+  facts: MentorFactRecord[];
+}> {
+  const [topics, disciplines, revisions, errors, user, facts] =
+    await Promise.all([
+      db.topics.where("userId").equals(LOCAL_USER_ID).toArray(),
+      db.disciplines.where("userId").equals(LOCAL_USER_ID).toArray(),
+      db.revisions.where("userId").equals(LOCAL_USER_ID).toArray(),
+      db.questionErrors
+        .where("userId")
+        .equals(LOCAL_USER_ID)
+        .toArray()
+        .then((rows) =>
+          rows
+            .sort((a, b) =>
+              String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")),
+            )
+            .slice(0, 200),
+        ),
+      db.users.get(LOCAL_USER_ID),
+      localMentorFactList(),
+    ]);
+  return {
+    topics,
+    disciplines,
+    revisions,
+    errors,
+    settings: ((user?.settings ?? {}) as unknown) as UserSettings,
+    facts,
+  };
+}
+
+export async function localMentorDecisionList(input?: {
+  limit?: number;
+}): Promise<MentorOpportunityRecord[]> {
+  return localMentorOpportunityList({ limit: input?.limit ?? 50 });
 }

@@ -1,0 +1,416 @@
+/** @vitest-environment node */
+/**
+ * Espelho do celular (Dexie) da F1: sem thread nova, poda 30/500, contratos
+ * do localLink e teto de push consumido no ciclo.
+ */
+import "fake-indexeddb/auto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import Dexie from "dexie";
+import { createTRPCClient } from "@trpc/client";
+import type { AppRouter } from "../server/routers";
+import { addLocalDays, localDayISO } from "@shared/localDay";
+import type { UserSettings } from "@shared/types";
+
+vi.mock("@capacitor/core", () => ({
+  Capacitor: { isNativePlatform: () => false },
+}));
+vi.mock("@capacitor/preferences", () => ({
+  Preferences: {
+    get: vi.fn().mockResolvedValue({ value: null }),
+    set: vi.fn().mockResolvedValue(undefined),
+    remove: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
+const DB_NAME = "SOE_Local";
+const STORES = {
+  users: "id, openId",
+  disciplines: "id, userId",
+  topics: "id, userId, disciplineId, [userId+disciplineId]",
+  revisions: "id, userId, topicId, scheduledDate",
+  mockExams: "id, userId",
+  notes: "id, userId, disciplineId, topicId",
+  questionErrors: "id, userId, topicId, disciplineId",
+  flashcards: "id, userId, disciplineId, topicId",
+  tecSnapshots: "id, userId, importedAt",
+  extraCollections: "key",
+  counters: "key",
+  subjectiveAnswers: "++id, userId, revisionId, topicId, banca, createdAt",
+  conceptConfusions: "id, userId, disciplineId, lastDetectedAt",
+  essays: "++id, userId, disciplineId, topicId, status, createdAt",
+  learningDocs: "id, userId",
+  mentorThread: "id, userId",
+  mentorMessage: "id, userId, threadId",
+  mentorFact: "id, userId, kind, key",
+  mentorAgenda: "id, userId, messageId, at",
+  mentorTurn: "id, userId, at",
+  aiKeyStat: "id, userId, provider, model",
+  mentorOpportunity: "id, userId, key, state, validUntil",
+} as const;
+
+let local: typeof import("../client/src/lib/localDb");
+let cycle: typeof import("../client/src/lib/mentorProactiveLocal");
+let link: typeof import("../client/src/lib/localLink");
+
+async function withDb<T>(fn: (db: Dexie) => Promise<T>): Promise<T> {
+  const db = new Dexie(DB_NAME);
+  db.version(12).stores(STORES);
+  await db.open();
+  try {
+    return await fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+const today = localDayISO();
+
+function settings(extra: Partial<UserSettings> = {}): UserSettings {
+  return {
+    theme: "dark",
+    studyStreak: {
+      current: 5,
+      best: 9,
+      lastStudyDate: addLocalDays(today, -3),
+    },
+    dailyGoalMinutes: 60,
+    exams: [
+      { id: "pf", name: "PF Agente", date: addLocalDays(today, 5), targetScore: 70 },
+    ],
+    activeExamId: "pf",
+    mentorDailyCap: 2,
+    studySessionLog: Array.from({ length: 6 }, (_, index) => ({
+      date: addLocalDays(today, -(index + 1)),
+      hourStart: 21,
+      durationMin: 20 + index,
+      accuracy: 0.7,
+      questions: 10,
+      correct: 7,
+    })),
+    ...extra,
+  };
+}
+
+async function seedUser(db: Dexie, extra: Partial<UserSettings> = {}) {
+  await db.table("users").put({
+    id: 1,
+    openId: "aluno-local",
+    name: "Aluno Local",
+    email: null,
+    settings: settings(extra),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+async function seedMaterial(db: Dexie) {
+  const iso = new Date().toISOString();
+  for (const [index, name] of [
+    "Raciocínio Lógico",
+    "Português",
+    "Direito Constitucional",
+  ].entries()) {
+    await db.table("disciplines").put({
+      id: index + 1,
+      userId: 1,
+      name,
+      color: "#111111",
+      weight: 1,
+      createdAt: iso,
+      updatedAt: iso,
+    });
+  }
+  const accuracies = [32, 55, 60];
+  for (let index = 0; index < 3; index += 1) {
+    const topicId = index + 1;
+    await db.table("topics").put({
+      id: topicId,
+      userId: 1,
+      disciplineId: topicId,
+      name: index === 1 ? "Crase" : `Tópico ${topicId}`,
+      order: topicId,
+      studyDate: addLocalDays(today, -10),
+      notes: null,
+      studyTimeSeconds: 0,
+      performance: {
+        questionsResolved: 12,
+        accuracy: accuracies[index],
+        correctCount: 4,
+        errorCount: 8,
+        history: [
+          { date: addLocalDays(today, -10), accuracy: accuracies[index], questionsResolved: 12 },
+        ],
+      },
+      createdAt: iso,
+      updatedAt: iso,
+    });
+    const rows = [
+      {
+        id: 100 + topicId,
+        scheduledDate: addLocalDays(today, -3),
+        revisionNumber: 1,
+      },
+      {
+        id: 200 + topicId,
+        scheduledDate: today,
+        revisionNumber: 2,
+      },
+    ];
+    for (const row of rows) {
+      await db.table("revisions").put({
+        ...row,
+        userId: 1,
+        topicId,
+        type: "revision",
+        completed: false,
+        ignored: false,
+        completedAt: null,
+        createdAt: `${row.scheduledDate}T08:00:00.000Z`,
+        updatedAt: `${row.scheduledDate}T08:00:00.000Z`,
+      });
+    }
+  }
+  for (let index = 0; index < 7; index += 1) {
+    await db.table("questionErrors").put({
+      id: 500 + index,
+      userId: 1,
+      topicId: 2,
+      disciplineId: 2,
+      statement: `Questão de crase ${index + 1}`,
+      alternatives: [
+        { letter: "A", text: "a" },
+        { letter: "B", text: "à" },
+      ],
+      correctAnswer: "B",
+      cause: "conceito",
+      createdAt: new Date(Date.now() - 60 * 60_000).toISOString(),
+    });
+  }
+  await db.table("counters").bulkPut([
+    { key: "disciplines", value: 3 },
+    { key: "topics", value: 3 },
+    { key: "revisions", value: 203 },
+    { key: "questionErrors", value: 507 },
+    { key: "mentorOpportunity", value: 0 },
+  ]);
+}
+
+async function reset() {
+  await withDb(async (db) => {
+    await Promise.all(
+      Object.keys(STORES).map((table) => db.table(table).clear()),
+    );
+  });
+}
+
+function noon(): number {
+  const date = new Date();
+  date.setHours(12, 0, 0, 0);
+  return date.getTime();
+}
+
+async function count(table: string): Promise<number> {
+  return withDb((db) => db.table(table).count());
+}
+
+beforeAll(async () => {
+  await Dexie.delete(DB_NAME);
+  local = await import("../client/src/lib/localDb");
+  cycle = await import("../client/src/lib/mentorProactiveLocal");
+  link = await import("../client/src/lib/localLink");
+});
+
+beforeEach(async () => {
+  await reset();
+});
+
+afterAll(async () => {
+  await Dexie.delete(DB_NAME);
+});
+
+describe("ciclo local: escrita zero e thread", () => {
+  it("banco sem thread continua sem thread, com e sem item preparado", async () => {
+    await withDb(seedUser);
+    const empty = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(empty.prepared).toBe(0);
+    expect(await count("mentorThread")).toBe(0);
+    expect(await count("mentorMessage")).toBe(0);
+
+    await withDb(seedMaterial);
+    const withItems = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(withItems.prepared).toBeGreaterThanOrEqual(3);
+    expect(await count("mentorThread")).toBe(0);
+    expect(await count("mentorMessage")).toBe(0);
+    expect(await count("mentorAgenda")).toBe(0);
+    expect(await count("mentorTurn")).toBe(0);
+  });
+});
+
+describe("poda local", () => {
+  it("aplica 30 dias e corta em 500 lendo todas as linhas", async () => {
+    await withDb(seedUser);
+    await withDb(async (db) => {
+      const now = Date.now();
+      const rows = [];
+      // Ordem natural: id cresce junto com createdAt, como no banco real.
+      // ids 1-5 têm 40 dias; ids 6-510 são recentes, o 510 é o mais novo.
+      for (let id = 1; id <= 510; id += 1) {
+        const old = id <= 5;
+        rows.push({
+          id,
+          userId: 1,
+          key: `k-${id - 1}`,
+          kind: "revisao_vencendo",
+          state: "prepared",
+          createdAt: new Date(
+            old
+              ? now - 40 * 86_400_000 - (5 - id) * 1_000
+              : now - (510 - id) * 1_000,
+          ).toISOString(),
+          validUntil: new Date(now + 86_400_000).toISOString(),
+          urgency: 0.5,
+          evidence: [
+            { field: "a", label: "A", value: "1" },
+            { field: "b", label: "B", value: "2" },
+          ],
+          prepared: {
+            type: "revisao",
+            revisionIds: [1],
+            count: 1,
+            route: "/revisions",
+          },
+        });
+      }
+      await db.table("mentorOpportunity").bulkPut(rows);
+    });
+
+    const removed = await local.localMentorOpportunityPrune(Date.now());
+    const rows = await withDb((db) => db.table("mentorOpportunity").toArray());
+    expect(removed).toBe(10);
+    expect(rows).toHaveLength(500);
+    const ids = new Set(rows.map((row: { id: number }) => row.id));
+    // As 500 mais novas: 510 até 11. A borda das mais novas fica dentro.
+    expect(ids.has(510)).toBe(true);
+    expect(ids.has(506)).toBe(true);
+    expect(ids.has(505)).toBe(true);
+    expect(ids.has(11)).toBe(true);
+    // O corte cai nas 5 recentes mais velhas (6 a 10) e nas 5 de 40 dias (1 a 5).
+    for (let id = 1; id <= 10; id += 1) expect(ids.has(id)).toBe(false);
+  });
+});
+
+describe("janela de erros", () => {
+  it("lê os 200 mais novos, como o servidor", async () => {
+    await withDb(seedUser);
+    await withDb(async (db) => {
+      const now = Date.now();
+      const rows = Array.from({ length: 205 }, (_, index) => ({
+        id: index + 1,
+        userId: 1,
+        topicId: 1,
+        disciplineId: 1,
+        statement: `Questão ${index + 1}`,
+        alternatives: [],
+        createdAt: new Date(now - (205 - index) * 1_000).toISOString(),
+      }));
+      await db.table("questionErrors").bulkPut(rows);
+    });
+    const inputs = await local.localMentorProactiveInputs();
+    expect(inputs.errors).toHaveLength(200);
+    const ids = new Set(inputs.errors.map((row) => row.id));
+    expect(ids.has(205)).toBe(true);
+    expect(ids.has(1)).toBe(false);
+  });
+});
+
+describe("teto de push no ciclo local", () => {
+  it("teto 2 com 4 candidatos: 2 envios e 2 bloqueios de orçamento", async () => {
+    await withDb(seedUser);
+    await withDb(seedMaterial);
+    const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(result.prepared).toBe(4);
+    const rows = await withDb((db) => db.table("mentorOpportunity").toArray());
+    const pushes = rows
+      .map(
+        (row: { pushDecision?: { action: string; reason: string } }) =>
+          row.pushDecision,
+      )
+      .filter(
+        (row): row is { action: string; reason: string } => row !== undefined,
+      );
+    expect(pushes.filter((row) => row.action === "send")).toHaveLength(2);
+    expect(pushes.filter((row) => row.reason === "budget")).toHaveLength(2);
+  });
+});
+
+describe("contrato servidor e celular", () => {
+  it("decisionList e clearOpportunities têm a mesma forma nos dois caminhos", async () => {
+    await withDb(seedUser);
+    await local.localMentorOpportunityUpsert({
+      key: "contrato|1|2026-12-08",
+      kind: "revisao_vencendo",
+      state: "prepared",
+      createdAt: new Date().toISOString(),
+      validUntil: new Date(Date.now() + 86_400_000).toISOString(),
+      urgency: 0.5,
+      evidence: [
+        { field: "a", label: "A", value: "1" },
+        { field: "b", label: "B", value: "2" },
+      ],
+      prepared: {
+        type: "revisao",
+        revisionIds: [1],
+        count: 1,
+        route: "/revisions",
+      },
+    });
+
+    const storage = await import("../server/jsonStorage");
+    const fs = await import("fs");
+    const os = await import("os");
+    const path = await import("path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-contract-"));
+    storage.setDataDir(dir);
+    storage.resetCache();
+    await storage.upsertUser({ openId: "contrato", name: "Contrato" });
+    const serverUser = (await storage.getUserByOpenId("contrato"))!;
+    await storage.upsertMentorOpportunity(serverUser.id, {
+      key: "contrato|1|2026-12-08",
+      kind: "revisao_vencendo",
+      state: "prepared",
+      createdAt: new Date().toISOString(),
+      validUntil: new Date(Date.now() + 86_400_000).toISOString(),
+      urgency: 0.5,
+      evidence: [
+        { field: "a", label: "A", value: "1" },
+        { field: "b", label: "B", value: "2" },
+      ],
+      prepared: {
+        type: "revisao",
+        revisionIds: [1],
+        count: 1,
+        route: "/revisions",
+      },
+    });
+    const { appRouter } = await import("../server/routers");
+    const server = appRouter.createCaller({
+      user: { id: serverUser.id },
+    } as never);
+    const client = createTRPCClient<AppRouter>({ links: [link.createLocalLink()] });
+
+    const serverList = await server.mentor.decisionList({ limit: 10 });
+    const localList = await client.mentor.decisionList.query({ limit: 10 });
+    expect(Object.keys(localList).sort()).toEqual(Object.keys(serverList).sort());
+    expect(Array.isArray(localList.items)).toBe(true);
+    expect(typeof localList.total).toBe("number");
+    expect(localList.total).toBe(localList.items.length);
+
+    const serverClear = await server.mentor.clearOpportunities();
+    const localClear = await client.mentor.clearOpportunities.mutate();
+    expect(Object.keys(localClear).sort()).toEqual(Object.keys(serverClear).sort());
+    expect(typeof localClear.removed).toBe("number");
+    expect(localClear.removed).toBe(1);
+    expect(serverClear.removed).toBe(1);
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  });
+});

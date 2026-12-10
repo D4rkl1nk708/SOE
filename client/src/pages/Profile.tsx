@@ -208,6 +208,16 @@ function SettingsTab() {
     },
     onError: (e) => toast.error("Falha: " + e.message),
   });
+  // Motor F1: direito de apagar o histórico de proatividade, sem esperar a F2.
+  const clearOpportunities = trpc.mentor.clearOpportunities.useMutation({
+    onSuccess: (result) =>
+      toast.success(
+        result.removed > 0
+          ? `Histórico de proatividade apagado (${result.removed}).`
+          : "Nada de proatividade para apagar.",
+      ),
+    onError: (e) => toast.error("Falha ao apagar: " + e.message),
+  });
 
   useEffect(() => {
     if (stats?.settings) {
@@ -584,6 +594,26 @@ function SettingsTab() {
                 {MENTOR_DAILY_CAP_HARD} (disjuntor técnico). Não existe horário
                 proibido: quem segura o barulho é o Não Perturbe do aparelho.
               </p>
+              <button
+                type="button"
+                aria-label="Apagar histórico de proatividade do mentor"
+                disabled={clearOpportunities.isPending}
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      "Apagar o histórico de proatividade do mentor? Isso não apaga sua conversa nem seus estudos.",
+                    )
+                  ) {
+                    return;
+                  }
+                  clearOpportunities.mutate();
+                }}
+                className="w-full rounded-2xl border border-border/70 px-4 py-3 text-[10px] font-black uppercase tracking-widest text-muted-foreground transition-all hover:border-destructive/60 hover:text-destructive active:scale-[0.99]"
+              >
+                {clearOpportunities.isPending
+                  ? "Apagando..."
+                  : "Apagar histórico de proatividade"}
+              </button>
             </div>
 
             <div className="space-y-3">

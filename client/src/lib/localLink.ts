@@ -261,6 +261,20 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     loadDb().then((db) => db.localMentorProactiveTurn(i as any)),
   "mentor.turnList": (i) =>
     loadDb().then((db) => db.localMentorTurnList(i as any)),
+  // F1 do motor: o ciclo roda no aparelho, sem rede e sem IA.
+  "mentor.proactiveCycle": (i) =>
+    import("./mentorProactiveLocal").then((m) =>
+      m.runMentorProactiveLocalCycle(i as any),
+    ),
+  "mentor.decisionList": (i) =>
+    loadDb().then(async (db) => {
+      const items = await db.localMentorDecisionList(i as any);
+      return { items, total: items.length };
+    }),
+  "mentor.clearOpportunities": () =>
+    loadDb().then(async (db) => ({
+      removed: await db.localMentorClearOpportunities(),
+    })),
   "mentor.generateAdaptiveQuestion": (i) =>
     loadDb().then((db) => db.localGenerateAdaptiveQuestion(i as any)),
   // v6.9.15 (C1): ajuda do tutor tambem no APK (mesma politica, sem IA).

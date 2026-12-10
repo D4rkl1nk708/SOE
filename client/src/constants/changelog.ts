@@ -11,6 +11,25 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.5",
+    date: "10/12/2026",
+    title:
+      "Motor de proatividade em fase de medição: decide e registra, ainda sem entrega visível",
+    categories: [
+      {
+        title: "\u{1F4CA} Fase de medição",
+        type: "improvement",
+        items: [
+          "Esta versão não entrega nada visível: nenhum card, notificação, mensagem ou linha na conversa. O motor apenas prepara, decide e registra para medir antes de qualquer entrega.",
+          "Três gatilhos com piso de dado: revisão vencendo com recorte do dia, erro recorrente e janela ociosa só com sessões suficientes no mesmo horário. Sem dado, não inventa.",
+          "Freios testados: dia da prova bloqueia, janela das 22h às 7h bloqueia push, item é reavaliado ao abrir o app, e o teto de interrupção é consumido a cada envio.",
+          "Retenção de 30 dias e teto de 500 linhas por aluno, guardando as mais novas; o aluno pode apagar o histórico de proatividade nas configurações.",
+          "A tabela nova é aditiva, sem preencher dado antigo e sem tocar no que já existia.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.4",
     date: "10/12/2026",
     title:

@@ -55,6 +55,7 @@ import {
 import { mentorNotificationBody } from "../shared/mentorRecado";
 import { parseAiJson } from "./aiJson";
 import { aiRetryMessage } from "../shared/aiRotation";
+import { runMentorProactiveCycle } from "./mentorProactive";
 
 async function callAI(
   provider: "claude" | "gemini" | "openai",
@@ -3634,5 +3635,44 @@ DADOS:
         deliveredToday: turns.filter((turn) => turn.delivered).length,
         turns: turns.slice(-input.limit),
       };
+    }),
+
+  /**
+   * Motor de proatividade F1: pensa e grava a decisão, sem entregar nada.
+   * Chamado na abertura, no retorno ao primeiro plano e no fim de sessão.
+   */
+  proactiveCycle: protectedProcedure
+    .input(
+      z
+        .object({
+          now: z.number().int().optional(),
+          origem: z
+            .enum(["abertura", "fim_de_sessao", "retorno"])
+            .default("abertura"),
+        })
+        .optional(),
+    )
+    .mutation(async ({ ctx, input }) => {
+      return runMentorProactiveCycle(ctx.user.id, {
+        now: input?.now,
+        origem: input?.origem ?? "abertura",
+      });
+    }),
+
+  /** Consulta de auditoria do time. Sem tela, por decisão do CTO. */
+  decisionList: protectedProcedure
+    .input(z.object({ limit: z.number().int().min(1).max(100).default(50) }))
+    .query(async ({ ctx, input }) => {
+      const items = await storage.listMentorOpportunities(ctx.user.id, {
+        limit: input.limit,
+      });
+      return { items, total: items.length };
+    }),
+
+  /** Apagar histórico de proatividade: direito do aluno, nasce na F1. */
+  clearOpportunities: protectedProcedure
+    .mutation(async ({ ctx }) => {
+      const removed = await storage.clearMentorOpportunities(ctx.user.id);
+      return { removed };
     }),
 });
