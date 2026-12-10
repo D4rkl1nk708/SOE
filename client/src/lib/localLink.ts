@@ -275,6 +275,18 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     loadDb().then(async (db) => ({
       removed: await db.localMentorClearOpportunities(),
     })),
+  "mentor.reactOpportunity": (i) =>
+    loadDb().then(async (db) => {
+      const input = i as {
+        opportunityId: number;
+        reaction: "accepted" | "snoozed" | "dismissed";
+      };
+      const opportunity = await db.localMentorOpportunityReact({
+        id: input.opportunityId,
+        reaction: input.reaction,
+      });
+      return { updated: Boolean(opportunity), opportunity };
+    }),
   "mentor.generateAdaptiveQuestion": (i) =>
     loadDb().then((db) => db.localGenerateAdaptiveQuestion(i as any)),
   // v6.9.15 (C1): ajuda do tutor tambem no APK (mesma politica, sem IA).

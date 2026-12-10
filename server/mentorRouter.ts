@@ -3653,9 +3653,13 @@ DADOS:
         .optional(),
     )
     .mutation(async ({ ctx, input }) => {
+      // A fotografia canônica do dia (a mesma do recado semanal) entra no
+      // ciclo: o texto do card só pode citar número que o guard recebe.
+      const { policyData } = await mentorPolicyDataFor(ctx.user.id);
       return runMentorProactiveCycle(ctx.user.id, {
         now: input?.now,
         origem: input?.origem ?? "abertura",
+        policyData,
       });
     }),
 
@@ -3674,5 +3678,25 @@ DADOS:
     .mutation(async ({ ctx }) => {
       const removed = await storage.clearMentorOpportunities(ctx.user.id);
       return { removed };
+    }),
+
+  /**
+   * F2: reação do aluno ao card (Começar, Depois, Dispensar).
+   * O botão Começar é navegação; aqui só o registro da decisão.
+   */
+  reactOpportunity: protectedProcedure
+    .input(
+      z.object({
+        opportunityId: z.number().int(),
+        reaction: z.enum(["accepted", "snoozed", "dismissed"]),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const opportunity = await storage.reactMentorOpportunity(
+        ctx.user.id,
+        input.opportunityId,
+        input.reaction,
+      );
+      return { updated: Boolean(opportunity), opportunity };
     }),
 });

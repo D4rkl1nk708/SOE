@@ -379,6 +379,11 @@ export interface UserSettings {
   mentorDailyCap?: number;
   /** Motor de proatividade (F1): janela silenciosa 22h-7h, ligada por padrão. */
   mentorQuietHoursEnabled?: boolean;
+  /**
+   * F2: entrega do item do motor dentro da conversa. Ligada por padrão;
+   * desligar volta ao mudo do 6.10.5, sem migração e sem perder dado.
+   */
+  mentorOpportunityDelivery?: boolean;
   mentorQuietFromHour?: number;
   mentorQuietToHour?: number;
   /** Meta diária de estudo em minutos */
@@ -807,6 +812,18 @@ export interface MentorMessage {
   kind?: string;
   /** de onde o mentor tirou aquilo (bloco "de onde eu tirei isso") */
   citations?: Array<{ field: string; label: string; value: string }>;
+  /** Liga a mensagem ao item do motor (dedupe e reação). */
+  opportunityId?: number;
+  /**
+   * Item do motor que virou esta mensagem (F2). O estado é o da última
+   * reação conhecida; a linha em mentorOpportunity é a fonte da verdade.
+   */
+  opportunity?: {
+    id: number;
+    label: string;
+    route: string;
+    state: MentorOpportunityState;
+  } | null;
   read?: boolean;
 }
 
@@ -867,7 +884,8 @@ export type MentorPreparedAction =
       revisionIds: number[];
       count: number;
       minutes?: number;
-      route: "/revisions";
+      /** `/revisions?topicId=<id>` no item novo; "/revisions" em dado antigo. */
+      route: string;
     }
   | {
       type: "questoes";
@@ -917,7 +935,7 @@ export interface MentorOpportunityRecord {
   urgency: number;
   evidence: Array<{ field: string; label: string; value: string }>;
   prepared: MentorPreparedAction;
-  /** F1 não gera texto; os campos ficam para F2/F3. */
+  /** F2: texto determinístico entregue na conversa (nulo enquanto mudo). */
   text?: string | null;
   notificationBody?: string | null;
   format?: "relatorio" | "conversa" | null;
@@ -926,6 +944,8 @@ export interface MentorOpportunityRecord {
   /** Avaliação de push gravada na F1 só para medir a janela e o teto. */
   pushDecision?: MentorOpportunityDecision | null;
   reactionAt?: string | null;
+  /** F2: quando o item entrou na conversa (base do "24 h sem ação"). */
+  offeredAt?: string | null;
 }
 
 /** Auditoria de cada tentativa de fala (por que falou ou por que calou). */

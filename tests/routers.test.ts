@@ -176,4 +176,19 @@ describe("routers.ts — comprehensive procedure coverage", () => {
     await caller.v10.getPreExamStatus();
     await caller.v10.updateV10Settings({ aiProvider: "gemini" });
   });
+
+  it("grava a chave do card do Mentor pelo storage, sem o zod descartar", async () => {
+    const update = vi.mocked(storage.updateUserSettings);
+    update.mockClear();
+
+    await caller.v10.updateV10Settings({
+      mentorOpportunityDelivery: false,
+    });
+
+    // Se o campo sair do input do zod, ele é removido em silêncio e o
+    // interruptor do Perfil voltaria ligado depois de recarregar.
+    expect(update).toHaveBeenCalledWith(1, {
+      mentorOpportunityDelivery: false,
+    });
+  });
 });

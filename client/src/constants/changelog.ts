@@ -11,6 +11,39 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.6",
+    date: "10/12/2026",
+    title:
+      "O Mentor agora puxa assunto com você dentro da conversa, no máximo uma vez por dia",
+    categories: [
+      {
+        title: "\u{1F4AC} Na conversa do Mentor",
+        type: "feature",
+        items: [
+          "O Mentor abre assunto sozinho na conversa, no máximo 1 vez por dia, e sempre sobre algo do seu próprio estudo: revisão vencendo, erro que se repete ou um horário em que você costuma estudar.",
+          "O texto só usa números que existem no seu histórico. Se não houver dado suficiente para dizer algo útil, ele fica quieto naquele dia em vez de inventar.",
+          "O botão Começar leva direto ao item certo, já com o filtro do tópico aplicado na lista de revisões, e um aviso na tela diz que está mostrando só aquele tópico, com o caminho de volta para todas as revisões.",
+        ],
+      },
+      {
+        title: "\u2699\u{FE0F} Como desligar",
+        type: "improvement",
+        items: [
+          "O Perfil ganhou a opção \u201CSugestões na conversa do Mentor\u201D, ligada por padrão. Desligar segura a entrega: nenhuma sugestão aparece na conversa, e nada do seu histórico é apagado.",
+        ],
+      },
+      {
+        title: "\u{1F6AB} O que não muda",
+        type: "improvement",
+        items: [
+          "Neste release não tem notificação, som nem badge. O assunto aparece só quando você abre a conversa do Mentor.",
+          "A mudança não pede permissão nova, não abre tela nova e não mexe no calendário, no plano nem na regra 25/50.",
+          "Quando o nome do tópico tem número, como \u201CLei 8.112/1990\u201D, a sugestão fala pela disciplina, por exemplo Raciocínio Lógico, para não soltar número solto. O nome completo continua na fonte e no botão, e se o nome do tópico for o único caminho possível o Mentor prefere ficar quieto naquele dia.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.5",
     date: "10/12/2026",
     title:

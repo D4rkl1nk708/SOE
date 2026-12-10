@@ -5,6 +5,13 @@ import Revisions from "@/pages/Revisions";
 import { trpc } from "@/lib/trpc";
 import { format } from "date-fns";
 
+// O filtro do card do Mentor vem da URL da tela.
+const wouterMock = vi.hoisted(() => ({ search: "", navigate: vi.fn() }));
+vi.mock("wouter", () => ({
+  useSearch: () => wouterMock.search,
+  useLocation: () => ["/revisions", wouterMock.navigate],
+}));
+
 // Mock trpc
 vi.mock("@/lib/trpc", () => ({
   trpc: {
@@ -143,6 +150,8 @@ describe("Revisions Component - Simple", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    wouterMock.search = "";
+    wouterMock.navigate.mockClear();
     (trpc.useUtils as any).mockReturnValue(mockUtils);
     (trpc.topic.list.useQuery as any).mockReturnValue({ data: mockTopics });
     (trpc.dashboard.getStats.useQuery as any).mockReturnValue({ data: {} });
@@ -211,6 +220,87 @@ describe("Revisions Component - Simple", () => {
     const all = screen.getAllByTestId("icon-eye-off");
     fireEvent.click(all[all.length - 1].closest("button")!);
     expect(mockUtils.revision.list.invalidate).toHaveBeenCalled();
+  });
+
+  const twoTopics = {
+    topics: [
+      { id: 101, name: "Atos Administrativos", disciplineId: 1 },
+      { id: 102, name: "Outro Tema", disciplineId: 1 },
+    ],
+    disciplines: [{ id: 1, name: "Direito Admin", color: "#f00" }],
+  };
+  const twoRevisions = [
+    {
+      id: 1,
+      topicId: 101,
+      scheduledDate: today,
+      completed: false,
+      ignored: false,
+    },
+    {
+      id: 2,
+      topicId: 102,
+      scheduledDate: today,
+      completed: false,
+      ignored: false,
+    },
+  ];
+
+  test("com topicId na URL mostra só o tópico e o aviso, com volta para tudo", () => {
+    wouterMock.search = "?topicId=101";
+    (trpc.topic.list.useQuery as any).mockReturnValue({ data: twoTopics });
+    (trpc.revision.list.useQuery as any).mockReturnValue({
+      data: twoRevisions,
+      isLoading: false,
+    });
+
+    render(<Revisions />);
+
+    expect(screen.getByRole("status").textContent).toMatch(
+      /Mostrando só Atos Administrativos/,
+    );
+    expect(screen.getAllByText("Atos Administrativos").length).toBeGreaterThan(
+      0,
+    );
+    expect(screen.queryByText("Outro Tema")).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Ver todas as revisões/ }),
+    );
+    expect(wouterMock.navigate).toHaveBeenCalledWith("/revisions");
+  });
+
+  test("sem topicId mostra a lista inteira e nenhum aviso", () => {
+    (trpc.topic.list.useQuery as any).mockReturnValue({ data: twoTopics });
+    (trpc.revision.list.useQuery as any).mockReturnValue({
+      data: twoRevisions,
+      isLoading: false,
+    });
+
+    render(<Revisions />);
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getAllByText("Atos Administrativos").length).toBeGreaterThan(
+      0,
+    );
+    expect(screen.getAllByText("Outro Tema").length).toBeGreaterThan(0);
+  });
+
+  test("topicId inexistente cai na lista inteira, sem erro", () => {
+    wouterMock.search = "?topicId=999";
+    (trpc.topic.list.useQuery as any).mockReturnValue({ data: twoTopics });
+    (trpc.revision.list.useQuery as any).mockReturnValue({
+      data: twoRevisions,
+      isLoading: false,
+    });
+
+    render(<Revisions />);
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getAllByText("Atos Administrativos").length).toBeGreaterThan(
+      0,
+    );
+    expect(screen.getAllByText("Outro Tema").length).toBeGreaterThan(0);
   });
 
   test("can trigger teach yourself", () => {

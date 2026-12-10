@@ -4037,6 +4037,8 @@ export async function appendMentorMessage(
     notificationId?: number;
     kind?: string;
     citations?: Array<{ field: string; label: string; value: string }>;
+    opportunityId?: number;
+    opportunity?: MentorMessage["opportunity"];
     read?: boolean;
     createdAt?: string;
   },
@@ -4073,6 +4075,8 @@ export async function appendMentorMessage(
     ...(input.notificationId ? { notificationId: input.notificationId } : {}),
     ...(input.kind ? { kind: input.kind } : {}),
     ...(input.citations?.length ? { citations: input.citations } : {}),
+    ...(input.opportunityId ? { opportunityId: input.opportunityId } : {}),
+    ...(input.opportunity ? { opportunity: input.opportunity } : {}),
     read: input.read ?? input.role === "user",
   };
   db.mentorMessage!.push(message);
@@ -4532,6 +4536,10 @@ export async function setMentorOpportunityState(
     decision?: MentorOpportunityDecision | null;
     pushDecision?: MentorOpportunityDecision | null;
     reactionAt?: string | null;
+    text?: string | null;
+    format?: "relatorio" | "conversa" | null;
+    messageId?: number | null;
+    offeredAt?: string | null;
   } = {},
 ): Promise<MentorOpportunityRecord | null> {
   const db = mentorDb(readDatabase());
@@ -4543,6 +4551,66 @@ export async function setMentorOpportunityState(
   if ("decision" in patch) row.decision = patch.decision ?? null;
   if ("pushDecision" in patch) row.pushDecision = patch.pushDecision ?? null;
   if ("reactionAt" in patch) row.reactionAt = patch.reactionAt ?? null;
+  if ("text" in patch) row.text = patch.text ?? null;
+  if ("format" in patch) row.format = patch.format ?? null;
+  if ("messageId" in patch) row.messageId = patch.messageId ?? null;
+  if ("offeredAt" in patch) row.offeredAt = patch.offeredAt ?? null;
+  writeDatabase(db);
+  return row;
+}
+
+/**
+ * F2: um único write grava o estado offered, o texto, o formato e a mensagem.
+ * É a marca de "já apareceu": sem ela o próximo ciclo duplicaria o card.
+ */
+export async function markMentorOpportunityOffered(
+  userId: number,
+  id: number,
+  input: {
+    text: string;
+    format: "relatorio" | "conversa";
+    messageId: number;
+    offeredAt: string;
+  },
+): Promise<MentorOpportunityRecord | null> {
+  const db = mentorDb(readDatabase());
+  const row = db.mentorOpportunity!.find(
+    (item) => item.id === id && item.userId === userId,
+  );
+  if (!row) return null;
+  row.state = "offered";
+  row.text = input.text;
+  row.format = input.format;
+  row.messageId = input.messageId;
+  row.offeredAt = input.offeredAt;
+  row.reactionAt = null;
+  writeDatabase(db);
+  return row;
+}
+
+/**
+ * Reação do aluno ao card: gravada no item e na mensagem, para a linha de
+ * estado não ficar presa em "oferecido".
+ */
+export async function reactMentorOpportunity(
+  userId: number,
+  id: number,
+  reaction: "accepted" | "snoozed" | "dismissed",
+  at: string = new Date().toISOString(),
+): Promise<MentorOpportunityRecord | null> {
+  const db = mentorDb(readDatabase());
+  const row = db.mentorOpportunity!.find(
+    (item) => item.id === id && item.userId === userId,
+  );
+  if (!row) return null;
+  if (row.state !== "offered") return null;
+  row.state = reaction;
+  row.reactionAt = at;
+  for (const message of db.mentorMessage ?? []) {
+    if (message.userId !== userId || message.opportunityId !== id) continue;
+    if (!message.opportunity) continue;
+    message.opportunity = { ...message.opportunity, state: reaction };
+  }
   writeDatabase(db);
   return row;
 }

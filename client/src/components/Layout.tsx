@@ -96,6 +96,7 @@ const FOCUSED_LIGHT: Record<string, string> = {
   "--sidebar-border-color": "#e0e0e5",
   "--primary-bg-subtle": "rgba(0,102,204,0.10)",
   "--primary-border": "rgba(0,102,204,0.26)",
+  "--mentor-accent": "color-mix(in srgb, var(--primary) 55%, var(--foreground))",
   "--primary-shadow": "rgba(0,102,204,0.18)",
   "--gold": "#0066cc",
   "--gold-light": "#0071e3",
@@ -175,6 +176,7 @@ const FOCUSED_DARK: Record<string, string> = {
   "--sidebar-border-color": "#38383a",
   "--primary-bg-subtle": "rgba(41,151,255,0.16)",
   "--primary-border": "rgba(41,151,255,0.32)",
+  "--mentor-accent": "color-mix(in srgb, var(--primary) 55%, var(--foreground))",
   "--primary-shadow": "rgba(41,151,255,0.24)",
   "--gold": "#2997ff",
   "--gold-light": "#40a9ff",
@@ -743,29 +745,32 @@ export function Layout({ children }: { children: ReactNode }) {
         {/* Mobile header — layout focado */}
         {navMode === "focused" && (
           <header
-            className="md:hidden flex flex-shrink-0 items-center justify-between px-4 py-2"
+            className="md:hidden flex flex-shrink-0 items-center justify-between px-4 py-0.5"
             style={{
               background: "var(--header-bg)",
               borderBottom: "1px solid var(--card-border)",
               backdropFilter: "blur(12px)",
+              paddingTop: "max(2px, env(safe-area-inset-top, 0px))",
             }}
           >
             <Link
               href="/profile"
-              className="grid h-7 w-7 place-items-center overflow-hidden rounded-full border border-border bg-secondary"
+              className="grid h-11 w-11 shrink-0 place-items-center"
               title="Sua conta"
             >
-              {user?.settings?.profileImage ? (
-                <img
-                  src={user.settings.profileImage}
-                  alt="Perfil"
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <span className="text-[10px] font-semibold text-muted-foreground">
-                  {(user?.name || "U").slice(0, 1).toUpperCase()}
-                </span>
-              )}
+              <span className="grid h-7 w-7 place-items-center overflow-hidden rounded-full border border-border bg-secondary">
+                {user?.settings?.profileImage ? (
+                  <img
+                    src={user.settings.profileImage}
+                    alt="Perfil"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span className="text-[10px] font-semibold text-muted-foreground">
+                    {(user?.name || "U").slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+              </span>
             </Link>
             <span className="text-[14px] font-semibold tracking-[-0.02em] text-foreground">
               SOE
@@ -777,11 +782,12 @@ export function Layout({ children }: { children: ReactNode }) {
         {/* Mobile header (clássico) */}
         {navMode !== "focused" && (
           <header
-            className="md:hidden flex items-center justify-between px-4 py-3 flex-shrink-0"
+            className="md:hidden flex items-center justify-between px-4 py-2 flex-shrink-0"
             style={{
               background: "var(--header-bg)",
               borderBottom: "1px solid var(--card-border)",
               backdropFilter: "blur(12px)",
+              paddingTop: "max(0.5rem, env(safe-area-inset-top, 0px))",
             }}
           >
             <div className="flex items-center gap-2.5">
@@ -824,23 +830,25 @@ export function Layout({ children }: { children: ReactNode }) {
               </Link>
               <Link
                 href="/profile"
-                className="p-[1px] rounded-lg active:scale-95 transition-all overflow-hidden flex items-center justify-center border border-border bg-card shadow-sm"
-                style={{
-                  width: "32px",
-                  height: "32px",
-                }}
+                className="grid h-11 w-11 place-items-center rounded-lg active:scale-95 transition-all"
+                title="Sua conta"
               >
-                <div className="w-full h-full rounded-[7px] overflow-hidden bg-secondary flex items-center justify-center">
-                  {user?.settings?.profileImage ? (
-                    <img
-                      src={user.settings.profileImage}
-                      alt="Profile"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <UserCircle2 className="w-[18px] h-[18px] text-muted-foreground" />
-                  )}
-                </div>
+                <span
+                  className="overflow-hidden flex items-center justify-center border border-border bg-card shadow-sm p-[1px] rounded-lg"
+                  style={{ width: "32px", height: "32px" }}
+                >
+                  <span className="w-full h-full rounded-[7px] overflow-hidden bg-secondary flex items-center justify-center">
+                    {user?.settings?.profileImage ? (
+                      <img
+                        src={user.settings.profileImage}
+                        alt="Profile"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <UserCircle2 className="w-[18px] h-[18px] text-muted-foreground" />
+                    )}
+                  </span>
+                </span>
               </Link>
             </div>
           </header>
@@ -1010,6 +1018,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
       {/* Mobile bottom nav — 4 primary items + 1 More menu */}
       <nav
+        data-mobile-nav
         className="md:hidden fixed bottom-0 left-0 right-0 z-50"
         style={{
           background: "var(--sidebar-bg)",

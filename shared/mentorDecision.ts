@@ -24,6 +24,7 @@ export const MENTOR_DECISION_REASONS = [
   "stale",
   "budget",
   "low_confidence",
+  "nome_topico_com_digito",
   "quiet_hours",
   "repeat_ignored",
 ] as const;
@@ -119,6 +120,26 @@ function sameKeyState(
   return null;
 }
 
+/** Dispensa explícita ou automática (24 h sem ação) contam igual. */
+function isDismissal(row: MentorOpportunityRecord): boolean {
+  return row.state === "dismissed" || row.state === "ignored";
+}
+
+/** O tópico foi dispensado nos últimos 30 dias? (card da F2) */
+export function mentorTopicDismissedRecently(
+  opportunity: MentorOpportunity,
+  history: MentorOpportunityRecord[],
+  now: number,
+): boolean {
+  if (opportunity.topicId == null) return false;
+  return (history ?? []).some((row) => {
+    if (row.topicId !== opportunity.topicId) return false;
+    if (row.state !== "dismissed") return false;
+    const age = daysAgo(row.reactionAt ?? row.createdAt, now);
+    return age != null && age <= MENTOR_SAME_KEY_DISMISSED_DAYS;
+  });
+}
+
 /** Duas dispensas do mesmo tipo em 30 dias bloqueiam o tipo por 14 dias. */
 export function mentorRepeatIgnored(
   kind: MentorOpportunity["kind"],
@@ -126,7 +147,7 @@ export function mentorRepeatIgnored(
   now: number,
 ): boolean {
   const dismissals = (history ?? [])
-    .filter((row) => row.kind === kind && row.state === "dismissed")
+    .filter((row) => row.kind === kind && isDismissal(row))
     .map((row) => daysAgo(row.reactionAt ?? row.createdAt, now))
     .filter((age): age is number => age != null && age <= MENTOR_REPEAT_WINDOW_DAYS);
   if (dismissals.length < MENTOR_REPEAT_DISMISSALS) return false;
@@ -237,6 +258,10 @@ export function decideMentorOpportunity(input: {
   const previous = sameKeyState(opportunity, history, now);
   if (previous === "accepted") return skip("already_handled");
   if (previous === "dismissed") return skip("already_handled");
+  // Dispensar vale 30 dias no tópico (F2), não só na chave do dia.
+  if (mentorTopicDismissedRecently(opportunity, history, now)) {
+    return skip("already_handled");
+  }
   if (mentorRepeatIgnored(opportunity.kind, history, now)) {
     return skip("repeat_ignored");
   }

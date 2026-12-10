@@ -230,7 +230,9 @@ afterAll(async () => {
 
 describe("ciclo local: escrita zero e thread", () => {
   it("banco sem thread continua sem thread, com e sem item preparado", async () => {
-    await withDb(seedUser);
+    await withDb((db) =>
+      seedUser(db, { mentorOpportunityDelivery: false }),
+    );
     const empty = await cycle.runMentorProactiveLocalCycle({ now: noon() });
     expect(empty.prepared).toBe(0);
     expect(await count("mentorThread")).toBe(0);
@@ -340,6 +342,106 @@ describe("teto de push no ciclo local", () => {
       );
     expect(pushes.filter((row) => row.action === "send")).toHaveLength(2);
     expect(pushes.filter((row) => row.reason === "budget")).toHaveLength(2);
+  });
+});
+
+describe("card local (F2)", () => {
+  it("entrega uma mensagem e não duplica no ciclo seguinte", async () => {
+    await withDb(seedUser);
+    await withDb(seedMaterial);
+    const first = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(first.delivered).toBe(1);
+    expect(await count("mentorMessage")).toBe(1);
+    const message = await withDb((db) =>
+      db.table("mentorMessage").toArray(),
+    );
+    expect(message[0].kind).toBe("oportunidade");
+    expect(message[0].opportunity).toMatchObject({
+      id: expect.any(Number),
+      state: "offered",
+      label: expect.any(String),
+      route: expect.any(String),
+    });
+    expect(message[0].citations.length).toBeGreaterThanOrEqual(2);
+
+    const second = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(second.delivered).toBe(0);
+    expect(await count("mentorMessage")).toBe(1);
+  });
+
+  it("interruptor gravado no settings local desliga e religa o card", async () => {
+    await withDb(seedUser);
+    await withDb(seedMaterial);
+    await local.localUpdateSettings({ mentorOpportunityDelivery: false });
+
+    const off = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(off.delivered).toBe(0);
+    expect(await count("mentorMessage")).toBe(0);
+    expect(off.decided).toBeGreaterThan(0);
+    const rows = await withDb((db) => db.table("mentorOpportunity").toArray());
+    expect(rows.length).toBeGreaterThan(0);
+    expect(
+      rows.every(
+        (row: { text?: string; messageId?: number }) =>
+          row.text == null && row.messageId == null,
+      ),
+    ).toBe(true);
+
+    await local.localUpdateSettings({ mentorOpportunityDelivery: true });
+    const on = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(on.delivered).toBe(1);
+    expect(await count("mentorMessage")).toBe(1);
+  });
+
+  it("flag desligada mantém o mudo e não cria thread", async () => {
+    await withDb((db) =>
+      seedUser(db, { mentorOpportunityDelivery: false }),
+    );
+    await withDb(seedMaterial);
+    const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(result.delivered).toBe(0);
+    expect(await count("mentorMessage")).toBe(0);
+    expect(await count("mentorThread")).toBe(0);
+    const rows = await withDb((db) => db.table("mentorOpportunity").toArray());
+    expect(rows.every((row: { text?: string }) => row.text == null)).toBe(true);
+  });
+
+  it("reagir pelo localLink grava o estado no item e na mensagem", async () => {
+    await withDb(seedUser);
+    await withDb(seedMaterial);
+    await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    const rows = await withDb((db) =>
+      db.table("mentorOpportunity").toArray(),
+    );
+    const offered = rows.find(
+      (row: { state: string }) => row.state === "offered",
+    );
+    const client = createTRPCClient<AppRouter>({
+      links: [link.createLocalLink()],
+    });
+    const result = await client.mentor.reactOpportunity.mutate({
+      opportunityId: offered.id,
+      reaction: "accepted",
+    });
+    expect(result.updated).toBe(true);
+    expect(result.opportunity?.state).toBe("accepted");
+    const message = await withDb((db) =>
+      db.table("mentorMessage").toArray(),
+    );
+    expect(message[0].opportunity.state).toBe("accepted");
+  });
+
+  it("zero rede no ciclo local: fetch armadilhado não é chamado", async () => {
+    await withDb(seedUser);
+    await withDb(seedMaterial);
+    const trap = vi.fn(() => {
+      throw new Error("rede proibida na F2");
+    });
+    vi.stubGlobal("fetch", trap);
+    const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(result.delivered).toBe(1);
+    expect(trap).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });
 

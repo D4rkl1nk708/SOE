@@ -33,6 +33,7 @@ import {
 import { format, isPast, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { useMemo, useState, useEffect } from "react";
+import { useLocation, useSearch } from "wouter";
 import { RecallRatingDialog } from "@/components/RecallRatingDialog";
 import { PreExamBanner } from "@/components/PreExamBanner";
 import { SleepWarning } from "@/components/SleepWarning";
@@ -71,6 +72,16 @@ function RecallStars({ rating }: { rating?: number }) {
 
 export default function Revisions() {
   const utils = trpc.useUtils();
+  const search = useSearch();
+  const [, navigate] = useLocation();
+  // O card do Mentor abre `/revisions?topicId=<id>`. O parâmetro é só um
+  // recorte de leitura: sem ele a tela é exatamente a de sempre.
+  const requestedTopicId = useMemo(() => {
+    const raw = new URLSearchParams(search).get("topicId");
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  }, [search]);
   // v6.9.11 (A1/4.2): entrar em /revisions reaplica o intervalo de 3 dias.
   useSpacingGuard(true);
   const { data: revisions, isLoading } = trpc.revision.list.useQuery();
@@ -159,9 +170,23 @@ export default function Revisions() {
     },
   });
 
+  const focusedTopic = useMemo(() => {
+    if (requestedTopicId == null || !topicsData) return null;
+    return topicsData.topics.find((t) => t.id === requestedTopicId) ?? null;
+  }, [requestedTopicId, topicsData]);
+
+  // Tópico inexistente não esconde a lista: cai no comportamento sem filtro.
+  const visibleRevisions = useMemo(
+    () =>
+      focusedTopic
+        ? (revisions ?? []).filter((rev) => rev.topicId === focusedTopic.id)
+        : revisions,
+    [revisions, focusedTopic],
+  );
+
   const enrichedRevisions = useMemo(() => {
-    if (!revisions || !topicsData) return [];
-    return revisions.map((rev) => {
+    if (!visibleRevisions || !topicsData) return [];
+    return visibleRevisions.map((rev) => {
       const topic = topicsData.topics.find((t) => t.id === rev.topicId);
       const discipline = topicsData.disciplines.find(
         (d) => d.id === topic?.disciplineId,
@@ -173,7 +198,7 @@ export default function Revisions() {
         disciplineColor: discipline?.color || "#888888",
       };
     });
-  }, [revisions, topicsData]);
+  }, [visibleRevisions, topicsData]);
 
   const groups = useMemo(() => {
     const today = format(new Date(), "yyyy-MM-dd");
@@ -522,6 +547,30 @@ export default function Revisions() {
       )}
       <PreExamBanner />
       <SleepWarning />
+
+      {focusedTopic && (
+        <div
+          role="status"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] px-4 py-3"
+        >
+          <div className="min-w-0">
+            <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+              Filtro do Mentor
+            </p>
+            <p className="truncate text-sm font-semibold text-foreground">
+              Mostrando só {focusedTopic.name}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-11 shrink-0 px-4"
+            onClick={() => navigate("/revisions")}
+          >
+            Ver todas as revisões
+          </Button>
+        </div>
+      )}
 
       <section className="mb-2 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

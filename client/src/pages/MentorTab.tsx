@@ -1,4 +1,11 @@
-import { useState, useRef, useEffect, useMemo, Fragment } from "react";
+import {
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  Fragment,
+} from "react";
 import { trpc } from "@/lib/trpc";
 import { MENTOR_RECADO_EVENT } from "@/lib/mentorBeat";
 import { useLocation } from "wouter";
@@ -36,6 +43,11 @@ import {
   MentorMemoryList,
   MentorMemoryPanel,
 } from "@/components/MentorMemoryPanel";
+import {
+  MentorOpportunityActions,
+  type MentorOpportunityMeta,
+  type MentorOpportunityReaction,
+} from "@/components/mentor/MentorOpportunityActions";
 
 /*
  * Texto do mentor: usa os tokens do tema (antes era `prose-invert`, que no
@@ -71,6 +83,15 @@ function dayLabel(value: string) {
   if (date.toDateString() === today.toDateString()) return "Hoje";
   if (date.toDateString() === yesterday.toDateString()) return "Ontem";
   return date.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
+}
+
+/* Reação da tela vira o estado que o balão mostra depois do toque. */
+function toOpportunityState(reaction: MentorOpportunityReaction) {
+  return reaction === "start"
+    ? ("accepted" as const)
+    : reaction === "snooze"
+      ? ("snoozed" as const)
+      : ("dismissed" as const);
 }
 
 const clockLabel = (value?: string) =>
@@ -149,8 +170,11 @@ export default function MentorTab() {
   const openThread = trpc.mentor.threadOpen.useMutation();
   const createThread = trpc.mentor.threadCreate.useMutation();
   const deleteThread = trpc.mentor.threadDelete.useMutation();
+  // F2: a reação do card grava no item e na mensagem, nos dois caminhos.
+  const reactOpportunity = trpc.mentor.reactOpportunity.useMutation();
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const pendingOpenRef = useRef<string>("");
+  const screenRef = useRef<HTMLDivElement | null>(null);
   const activeThreadId = Number(activeSessionId) || undefined;
   const messagesQuery = trpc.mentor.threadMessages.useQuery(
     { threadId: activeThreadId, limit: 120 },
@@ -163,6 +187,12 @@ export default function MentorTab() {
     role: m.role,
     content: m.content,
     createdAt: m.createdAt,
+    // F2: item do motor chega como mensagem normal, com as três ações.
+    kind: m.kind,
+    opportunity:
+      m.opportunity && typeof m.opportunity === "object"
+        ? (m.opportunity as MentorOpportunityMeta)
+        : null,
     sources: Array.isArray(m.citations)
       ? m.citations.map((c: any, index: number) => ({
           id: String(index + 1),
@@ -186,6 +216,37 @@ export default function MentorTab() {
   };
   // Compatibilidade com os pontos que antes mutavam a lista local.
   const setSessions = (_value: unknown) => refreshThread();
+
+  // O cartão tem que terminar onde a barra de baixo começa, e essa barra
+  // cresce junto com a fonte do sistema (64px a 100%, 66,7px a 130%). Por isso
+  // a altura sai da medição dos dois lados, e não do 113px fixo, que só vale
+  // na fonte padrão: a 130% o formulário encostava 2,7px na barra.
+  useLayoutEffect(() => {
+    const el = screenRef.current;
+    if (!el) return;
+    const nav = document.querySelector<HTMLElement>("[data-mobile-nav]");
+    const apply = () => {
+      const navTop = nav?.getBoundingClientRect().top ?? 0;
+      const top = el.getBoundingClientRect().top;
+      const height = Math.round((navTop - top) * 10) / 10;
+      // Sem barra inferior visível (desktop) volta para a regra do CSS.
+      if (navTop > 0 && height > 0) {
+        el.style.setProperty("--mentor-height", `${height}px`);
+      } else {
+        el.style.removeProperty("--mentor-height");
+      }
+    };
+    apply();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
+    if (nav && observer) observer.observe(nav);
+    window.addEventListener("resize", apply);
+    void document.fonts?.ready.then(apply).catch(() => {});
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", apply);
+    };
+  }, [isFocus]);
 
   // Abre a conversa principal quando ainda não existe nenhuma.
   useEffect(() => {
@@ -250,6 +311,10 @@ export default function MentorTab() {
     ];
   }, [messagesQuery.data, liveProposals]);
   const [input, setInput] = useState("");
+  // F2: reação do aluno ao item do motor, por id de oportunidade.
+  const [opportunityReactions, setOpportunityReactions] = useState<
+    Record<string, MentorOpportunityReaction>
+  >({});
   // Estado "sem rede": o recado já gravado continua visível, a resposta espera.
   const [offline, setOffline] = useState(false);
   // 6.10.0: no celular a memória abre pelo cabeçalho. Mesmo conteúdo da lateral.
@@ -423,6 +488,49 @@ export default function MentorTab() {
     setMessages((prev) => prev.filter((_, i) => i !== msgIndex));
   };
 
+  // F2: a tela reage na hora e o motor grava a mesma reação. Nada de
+  // recarregar a conversa: a linha de estado vem do estado local.
+  const handleOpportunityReact = (
+    opportunity: MentorOpportunityMeta,
+    reaction: MentorOpportunityReaction,
+  ) => {
+    const id = String(opportunity.id);
+    const previous = opportunityReactions[id];
+    const state =
+      reaction === "start"
+        ? ("accepted" as const)
+        : reaction === "snooze"
+          ? ("snoozed" as const)
+          : ("dismissed" as const);
+    setOpportunityReactions((prev) => ({ ...prev, [id]: reaction }));
+    if (reaction === "start" && opportunity.route) navigate(opportunity.route);
+
+    const revert = () => {
+      setOpportunityReactions((prev) => {
+        const next = { ...prev };
+        if (previous) next[id] = previous;
+        else delete next[id];
+        return next;
+      });
+    };
+    reactOpportunity.mutate(
+      { opportunityId: opportunity.id, reaction: state },
+      {
+        onSuccess: (data: any) => {
+          // Item já encerrado (ignorado, expirado): a tela volta ao estado real.
+          if (data && data.updated === false) {
+            revert();
+            toast.error("Esse item já foi encerrado.");
+          }
+        },
+        onError: (error: any) => {
+          revert();
+          toast.error(error.message);
+        },
+      },
+    );
+  };
+
   const sendText = (raw: string) => {
     const userMsg = raw.trim();
     if (!userMsg || chatMut.isPending || !apiKey) return;
@@ -539,6 +647,7 @@ export default function MentorTab() {
         </div>
       )}
       <div
+        ref={screenRef}
         className={
           isFocus
             ? "mentor-screen -mx-3 -mb-3 -mt-3 flex flex-col overflow-hidden bg-card md:mx-auto md:mb-0 md:mt-0 md:h-[calc(100vh-12.5rem)] md:w-full md:max-w-[1160px] md:rounded-[14px] md:border md:border-border"
@@ -964,6 +1073,11 @@ export default function MentorTab() {
                               <span className="font-semibold text-foreground/75">
                                 {isUser ? "Você" : "Mentor SOE"}
                               </span>
+                              {!isUser && m.opportunity && (
+                                <span className="rounded-full border border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] px-1.5 py-px text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--mentor-accent)]">
+                                  Sugestão
+                                </span>
+                              )}
                               {clock && (
                                 <time
                                   dateTime={m.createdAt}
@@ -979,6 +1093,9 @@ export default function MentorTab() {
                                 isUser
                                   ? "rounded-tr-md border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] text-foreground"
                                   : "rounded-tl-md border-border bg-secondary text-foreground",
+                                !isUser &&
+                                  m.opportunity &&
+                                  "border-l-[3px] border-l-[var(--mentor-accent)]",
                                 isFocused && "ring-2 ring-primary/40",
                               )}
                             >
@@ -1008,6 +1125,29 @@ export default function MentorTab() {
                                     ))}
                                   </div>
                                 )}
+
+                              {!isUser && m.opportunity && (
+                                <MentorOpportunityActions
+                                  opportunity={{
+                                    ...m.opportunity,
+                                    state: opportunityReactions[
+                                      String(m.opportunity.id)
+                                    ]
+                                      ? toOpportunityState(
+                                          opportunityReactions[
+                                            String(m.opportunity.id)
+                                          ],
+                                        )
+                                      : m.opportunity.state,
+                                  }}
+                                  onReact={(reaction) =>
+                                    handleOpportunityReact(
+                                      m.opportunity,
+                                      reaction,
+                                    )
+                                  }
+                                />
+                              )}
 
                               {m.action && (
                                 <div className="mt-4 space-y-3 rounded-xl border border-[var(--primary-border)] bg-card p-4">

@@ -32,7 +32,7 @@ describe("mentorOpportunity: trabalho pronto, sem texto", () => {
     if (item.prepared.type !== "revisao") throw new Error("tipo");
     expect(item.prepared.count).toBe(item.prepared.revisionIds.length);
     expect(item.prepared.count).toBeGreaterThan(0);
-    expect(item.prepared.route).toBe("/revisions");
+    expect(item.prepared.route).toBe("/revisions?topicId=1");
   });
 
   it("erro recorrente aponta as questões erradas sem copiar enunciado", () => {

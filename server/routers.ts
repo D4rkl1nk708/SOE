@@ -1592,6 +1592,12 @@ ${input.text.substring(0, 8000)}`;
            * do aluno. A trava técnica de 8 por dia vale sempre.
            */
           mentorDailyCap: z.number().int().min(0).max(12).optional(),
+          /**
+           * F2: sugestões do Mentor dentro da conversa (chat). Padrão ligado.
+           * Sem esta linha o zod descarta a chave em silêncio e o interruptor
+           * do Perfil mentiria: parecia salvo e voltava ligado ao recarregar.
+           */
+          mentorOpportunityDelivery: z.boolean().optional(),
           activeExamId: z.string().optional(),
           /** v6.9.13: posição do leitor paginado por documento + seção. */
           readingPosition: z

@@ -45,6 +45,7 @@ import {
   DEFAULT_INTERVAL_MINUTES,
 } from "@/hooks/useDiarioOficial";
 import { toast } from "sonner";
+import { Switch } from "@/components/ui/switch";
 import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
 import Revisions from "./Revisions";
 import { motion, AnimatePresence } from "framer-motion";
@@ -189,6 +190,9 @@ function SettingsTab() {
   // 6.10.0: teto de recados proativos do Mentor por dia (1 a 8, padrão 4).
   // 0 = automático (o mentor decide entre 1 e 3 conforme a novidade).
   const [mentorCap, setMentorCap] = useState(0);
+  // F2: o card de sugestão dentro da conversa. Ligado por padrão, como no
+  // motor (`mentorOpportunityDelivery !== false`).
+  const [opportunityDelivery, setOpportunityDelivery] = useState(true);
   // v6.9.11 (B2/4.5): gabarito em bloco é o padrão; reversível aqui.
   const [feedbackMode, setFeedbackMode] = useState<"block" | "immediate">(
     "block",
@@ -234,6 +238,7 @@ function SettingsTab() {
       setFeedbackMode(s.feedbackMode === "immediate" ? "immediate" : "block");
       const cap = Number(s.mentorDailyCap);
       setMentorCap(Number.isFinite(cap) && cap >= 1 && cap <= 12 ? cap : 0);
+      setOpportunityDelivery(s.mentorOpportunityDelivery !== false);
       setScheduler(s.scheduler === "fsrs" ? "fsrs" : "classic");
       const captureMode =
         s.tecCaptureMode === "manual" || s.tecCaptureMode === "import"
@@ -253,6 +258,22 @@ function SettingsTab() {
     updateSettings.mutate({ aiApiKey: apiKey, aiProvider: provider });
   const handleSaveSync = () =>
     updateSettings.mutate({ autoBackupEnabled, autoBackupDir });
+
+  // F2: desligar é a válvula do aluno. Responde na hora e, se a gravação
+  // falhar, volta o interruptor ao estado anterior em vez de mentir.
+  const handleOpportunityDelivery = (value: boolean) => {
+    const previous = opportunityDelivery;
+    setOpportunityDelivery(value);
+    updateSettings.mutate(
+      { mentorOpportunityDelivery: value } as any,
+      {
+        onError: (e) => {
+          setOpportunityDelivery(previous);
+          toast.error("Não consegui salvar. Tente de novo. " + e.message);
+        },
+      },
+    );
+  };
 
   const isFocus = uiMode === "focused";
 
@@ -614,6 +635,37 @@ function SettingsTab() {
                   ? "Apagando..."
                   : "Apagar histórico de proatividade"}
               </button>
+            </div>
+
+            <div className="rounded-2xl border border-border/70 bg-secondary/20 p-4">
+              <label
+                htmlFor="mentor-opportunity-delivery"
+                className="flex min-h-11 w-full cursor-pointer items-start justify-between gap-3"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-bold text-foreground">
+                    Sugestões na conversa do Mentor
+                  </span>
+                  <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
+                    {opportunityDelivery
+                      ? "Ligado: de vez em quando o Mentor abre um assunto sozinho na conversa, no máximo uma vez por dia."
+                      : "Desligado: ele não abre assunto sozinho na conversa. Continua respondendo quando você fala, e nada do seu histórico é apagado."}
+                  </span>
+                </span>
+                <span className="flex shrink-0 items-center gap-2 pt-0.5">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+                    {opportunityDelivery ? "Ligado" : "Desligado"}
+                  </span>
+                  <Switch
+                    id="mentor-opportunity-delivery"
+                    aria-label="Sugestões na conversa do Mentor"
+                    checked={opportunityDelivery}
+                    onCheckedChange={handleOpportunityDelivery}
+                    disabled={updateSettings.isPending}
+                    className="h-6 w-10 [&_[data-slot=switch-thumb]]:size-5 data-[state=unchecked]:border-[var(--muted-foreground)] [&_[data-slot=switch-thumb]]:data-[state=unchecked]:bg-[var(--foreground)]"
+                  />
+                </span>
+              </label>
             </div>
 
             <div className="space-y-3">

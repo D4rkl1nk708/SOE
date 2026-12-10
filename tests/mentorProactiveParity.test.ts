@@ -51,25 +51,34 @@ describe("mentorProactiveParity: servidor e celular", () => {
     }
   });
 
-  it("nenhum dos dois escreve mensagem, agenda ou thread", () => {
-    const forbidden = [
-      "appendMentorMessage",
-      "scheduleMentorAgenda",
-      "recordMentorTurn",
-      "createMentorMessage",
-      "getOrCreateMentorThread",
-      "localMentorMessageAppend",
-      "localMentorAgendaSchedule",
-    ];
+  it("os dois entregam pela mesma regra e guardam o mesmo estado", () => {
     for (const source of [server, local]) {
-      for (const word of forbidden) {
-        expect(source).not.toContain(word);
-      }
+      expect(source).toContain("mentorOpportunityTextResult(");
+      expect(source).toContain("mentorDeliverySkipReason(");
+      expect(source).toContain("mentorOfferedToIgnore(");
+      expect(source).toContain("assertRecado(");
+      expect(source).toContain("decideMentorDelivery(");
+      expect(source).toContain("mentorOpportunityCitations(");
+      expect(source).toContain('state: "offered"');
+      expect(source).toContain("skipReason: String(reason)");
     }
+    expect(server).toContain("markMentorOpportunityOffered(");
+    expect(local).toContain("localMentorOpportunityMarkOffered(");
+    expect(server).toContain("appendMentorMessage(");
+    expect(local).toContain("localMentorMessageAppend(");
+    expect(server).toContain("recordMentorTurn(");
+    expect(local).toContain("localMentorTurnRecord(");
   });
 
   it("nada do motor aparece em componente ou página", () => {
     const forbidden = ["decisionList", "mentorOpportunity"];
+    // Exceção única e nomeada: o aluno precisa conseguir DESLIGAR o card de
+    // sugestão (chave `mentorOpportunityDelivery` do settings), e essa chave é
+    // lida/gravada na tela do Perfil. O que a regra protege continua proibido:
+    // ler registro, decisão ou fila do motor dentro de componente ou página.
+    const allowedSettingsKey = "mentorOpportunityDelivery";
+    const stripAllowed = (source: string) =>
+      source.split(allowedSettingsKey).join("chaveDeSettingsDoAluno");
     const roots = ["client/src/components", "client/src/pages"];
     const offenders: string[] = [];
     const walk = (dir: string) => {
@@ -77,7 +86,7 @@ describe("mentorProactiveParity: servidor e celular", () => {
         const full = join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
         else if (/\.(tsx|ts)$/.test(entry.name)) {
-          const source = readFileSync(full, "utf8");
+          const source = stripAllowed(readFileSync(full, "utf8"));
           if (forbidden.some((word) => source.includes(word))) {
             offenders.push(full);
           }

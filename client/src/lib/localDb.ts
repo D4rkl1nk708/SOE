@@ -5428,6 +5428,8 @@ export async function localMentorMessageAppend(input: {
   notificationId?: number;
   kind?: string;
   citations?: Array<{ field: string; label: string; value: string }>;
+  opportunityId?: number;
+  opportunity?: MentorMessage["opportunity"];
   read?: boolean;
   createdAt?: string;
 }): Promise<MentorMessage> {
@@ -5445,9 +5447,21 @@ export async function localMentorMessageAppend(input: {
   if (input.notificationId) message.notificationId = input.notificationId;
   if (input.kind) message.kind = input.kind;
   if (input.citations?.length) message.citations = input.citations;
+  if (input.opportunityId) message.opportunityId = input.opportunityId;
+  if (input.opportunity) message.opportunity = input.opportunity;
   await db.mentorMessage.put(message);
   await db.mentorThread.update(thread.id, { updatedAt: message.createdAt });
   return message;
+}
+
+/** Apaga rascunhos do recado do dia (o card ocupou o slot). */
+export async function localMentorMessagesDelete(
+  ids: number[],
+): Promise<number> {
+  const wanted = (ids ?? []).filter((id) => Number.isFinite(id));
+  if (wanted.length === 0) return 0;
+  await db.mentorMessage.bulkDelete(wanted);
+  return wanted.length;
 }
 
 export async function localMentorMessageMarkRead(input: {
@@ -5736,7 +5750,7 @@ ${messages
  * servidor: o plano da semana e o turno proativo têm que contar os mesmos
  * sinais, senão o celular agenda um assunto e escreve outro.
  */
-async function localMentorPolicyDataFor(): Promise<{
+export async function localMentorPolicyDataFor(): Promise<{
   policyData: MentorPolicyData;
   facts: MentorFactRecord[];
   agenda: MentorAgendaItem[];
@@ -6374,6 +6388,10 @@ export async function localMentorOpportunitySetState(
     decision?: MentorOpportunityDecision | null;
     pushDecision?: MentorOpportunityDecision | null;
     reactionAt?: string | null;
+    text?: string | null;
+    format?: "relatorio" | "conversa" | null;
+    messageId?: number | null;
+    offeredAt?: string | null;
   } = {},
 ): Promise<MentorOpportunityRecord | null> {
   const row = await db.mentorOpportunity.get(id);
@@ -6386,8 +6404,67 @@ export async function localMentorOpportunitySetState(
       ? { pushDecision: patch.pushDecision ?? null }
       : {}),
     ...("reactionAt" in patch ? { reactionAt: patch.reactionAt ?? null } : {}),
+    ...("text" in patch ? { text: patch.text ?? null } : {}),
+    ...("format" in patch ? { format: patch.format ?? null } : {}),
+    ...("messageId" in patch ? { messageId: patch.messageId ?? null } : {}),
+    ...("offeredAt" in patch ? { offeredAt: patch.offeredAt ?? null } : {}),
   };
   await db.mentorOpportunity.put(next);
+  return next;
+}
+
+/** F2: um único put grava offered + texto + formato + mensagem. */
+export async function localMentorOpportunityMarkOffered(
+  id: number,
+  input: {
+    text: string;
+    format: "relatorio" | "conversa";
+    messageId: number;
+    offeredAt: string;
+  },
+): Promise<MentorOpportunityRecord | null> {
+  const row = await db.mentorOpportunity.get(id);
+  if (!row || row.userId !== LOCAL_USER_ID) return null;
+  const next: MentorOpportunityRecord = {
+    ...row,
+    state: "offered",
+    text: input.text,
+    format: input.format,
+    messageId: input.messageId,
+    offeredAt: input.offeredAt,
+    reactionAt: null,
+  };
+  await db.mentorOpportunity.put(next);
+  return next;
+}
+
+/** Reação do aluno: item e mensagem, num put só para cada tabela. */
+export async function localMentorOpportunityReact(input: {
+  id: number;
+  reaction: "accepted" | "snoozed" | "dismissed";
+  at?: string;
+}): Promise<MentorOpportunityRecord | null> {
+  const row = await db.mentorOpportunity.get(input.id);
+  if (!row || row.userId !== LOCAL_USER_ID) return null;
+  if (row.state !== "offered") return null;
+  const at = input.at ?? new Date().toISOString();
+  const next: MentorOpportunityRecord = {
+    ...row,
+    state: input.reaction,
+    reactionAt: at,
+  };
+  await db.mentorOpportunity.put(next);
+  const messages = await db.mentorMessage
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  for (const message of messages) {
+    if (message.opportunityId !== input.id || !message.opportunity) continue;
+    await db.mentorMessage.put({
+      ...message,
+      opportunity: { ...message.opportunity, state: input.reaction },
+    });
+  }
   return next;
 }
 

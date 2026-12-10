@@ -36,6 +36,11 @@ const mocks = vi.hoisted(() => ({
   mockMemoryDelete: vi.fn(),
   // Simula a lista de conversas ainda sem resposta (boot frio).
   threadsPending: false,
+  // Guarda o threadId de cada consulta de mensagens: prova qual conversa abriu.
+  messageThreadIds: [] as Array<number | undefined>,
+  // F2: mensagem do motor e reação enviada ao storage.
+  opportunityMessage: false,
+  reactedWith: [] as Array<{ opportunityId: number; reaction: string }>,
 }));
 
 const {
@@ -130,24 +135,65 @@ vi.mock("@/lib/trpc", () => {
         },
         threadOpen: mockMutation(null, { thread: { id: 1 }, messages: [] }),
         threadCreate: mockMutation(null, { thread: { id: 2 } }),
+        reactOpportunity: mockMutation((d: any) => {
+          mocks.reactedWith.push(d);
+        }, {
+          updated: true,
+          opportunity: { id: 1, state: "accepted" },
+        }),
         threadDelete: mockMutation(null, { deleted: true }),
         messageAppend: mockMutation(null, { message: { id: 1 } }),
         threadMessages: {
-          useQuery: () => ({
-            data: [
-              {
-                id: 10,
-                threadId: 1,
-                role: "assistant",
-                content:
-                  "Olá! Sou a **Inteligência Central do SOE**.\n\nComo posso otimizar sua aprovação agora?",
-                createdAt: new Date("2026-07-02T10:00:00.000Z").toISOString(),
-              },
-            ],
-            isSuccess: true,
-            isPending: false,
-            refetch: vi.fn(),
-          }),
+          useQuery: (input: { threadId?: number } = {}) => {
+            mocks.messageThreadIds.push(input.threadId);
+            const isNewThread = input.threadId === 2;
+            return {
+              data: isNewThread
+                ? []
+                : mocks.opportunityMessage
+                  ? [
+                      {
+                        id: 20,
+                        threadId: 1,
+                        role: "assistant",
+                        content:
+                          "Os erros de Crase se repetem. Português está em 55% de acerto em 11 questões.",
+                        createdAt: new Date(
+                          "2026-07-02T10:00:00.000Z",
+                        ).toISOString(),
+                        kind: "oportunidade",
+                        opportunity: {
+                          id: 9,
+                          label: "Erro que se repete",
+                          route: "/question-session?topicId=2",
+                          state: "offered",
+                        },
+                        citations: [
+                          {
+                            field: "questionErrors.last30",
+                            label: "Erros recentes",
+                            value: "7 erros em 11 questões",
+                          },
+                        ],
+                      },
+                    ]
+                  : [
+                    {
+                      id: 10,
+                      threadId: 1,
+                      role: "assistant",
+                      content:
+                        "Olá! Sou a **Inteligência Central do SOE**.\n\nComo posso otimizar sua aprovação agora?",
+                      createdAt: new Date(
+                        "2026-07-02T10:00:00.000Z",
+                      ).toISOString(),
+                    },
+                  ],
+              isSuccess: true,
+              isPending: false,
+              refetch: vi.fn(),
+            };
+          },
         },
         memoryList: {
           useQuery: () => ({
@@ -403,6 +449,9 @@ describe("MentorTab Component", () => {
     vi.clearAllMocks();
     localStorage.clear();
     mocks.threadsPending = false;
+    mocks.messageThreadIds.length = 0;
+    mocks.opportunityMessage = false;
+    mocks.reactedWith.length = 0;
   });
 
   test("no boot, esqueleto no lugar do vazio até a lista de conversas resolver", () => {
@@ -416,6 +465,41 @@ describe("MentorTab Component", () => {
     expect(
       screen.getByLabelText(/carregando a conversa/i).getAttribute("aria-busy"),
     ).toBe("true");
+  });
+
+  test("Dispensar grava a reação no motor sem recarregar a conversa", async () => {
+    mocks.opportunityMessage = true;
+    render(<MentorTab />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Dispensar/ }),
+      ).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Dispensar/ }));
+
+    expect(mocks.reactedWith).toEqual([
+      { opportunityId: 9, reaction: "dismissed" },
+    ]);
+    // A mensagem continua na thread; só os botões viram a linha de estado.
+    expect(screen.getByRole("status").textContent).toMatch(/Dispensado/);
+    expect(screen.getByText(/Os erros de Crase se repetem/)).toBeTruthy();
+  });
+
+  test("Nova conversa pede as mensagens da thread criada antes de a lista trazê-la", async () => {
+    render(<MentorTab />);
+    await waitFor(() =>
+      expect(screen.getByText(/Inteligência Central/)).toBeTruthy(),
+    );
+
+    mocks.messageThreadIds.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Nova conversa" }));
+
+    // A lista ainda é a antiga ([1]); mesmo assim a conversa aberta tem de ser
+    // a recém-criada (2). Sem o pendingOpenRef o efeito volta para a primeira.
+    await waitFor(() => expect(mocks.messageThreadIds).toContain(2));
+    expect(mocks.messageThreadIds).not.toContain(1);
+    expect(screen.queryByText(/Inteligência Central/)).toBeNull();
   });
 
   test("renders MentorTab and interacts with chat and regressions", async () => {

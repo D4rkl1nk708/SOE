@@ -28,6 +28,20 @@ export interface MentorOpportunity {
   createdAt: number;
 }
 
+/** Rótulo curto do item; a tela não inventa nome nem tradução. */
+export function mentorOpportunityLabel(kind: MentorOpportunity["kind"]): string {
+  switch (kind) {
+    case "revisao_vencendo":
+      return "Revisão vencida";
+    case "erro_recorrente":
+      return "Erro que se repete";
+    case "janela_ociosa":
+      return "Janela livre";
+    default:
+      return "Oportunidade";
+  }
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -95,7 +109,9 @@ export function prepareMentorOpportunity(input: {
         revisionIds: open.map((revision) => revision.id),
         count: open.length,
         minutes: typicalMinutes(model),
-        route: "/revisions",
+        // O card leva o tópico junto: a tela de Revisões recorta a lista
+        // quando recebe `topicId`. Sem filtro, ela continua a lista inteira.
+        route: `/revisions?topicId=${event.topicId}`,
       },
     };
   }

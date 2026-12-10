@@ -27,6 +27,8 @@ beforeEach(async () => {
   userId = user.id;
   const today = localDayISO();
   await storage.updateUserSettings(userId, {
+    // F2: estes testes provam o mudo do 6.10.5 quando o dono desliga a flag.
+    mentorOpportunityDelivery: false,
     studyStreak: {
       current: 5,
       best: 9,
@@ -116,7 +118,7 @@ describe("runMentorProactiveCycle (F1)", () => {
     const before = await storage.listMentorMessages(userId, thread.id, 50);
     expect(before).toHaveLength(0);
 
-    const result = await runMentorProactiveCycle(userId, {
+    const result = await runMentorProactiveCycle(userId, { policyData: {},
       now: Date.now(),
       origem: "abertura",
     });
@@ -142,7 +144,7 @@ describe("runMentorProactiveCycle (F1)", () => {
     await storage.updateUserSettings(userId, { mentorDailyCap: 2 } as any);
     const at = new Date();
     at.setHours(12, 0, 0, 0);
-    const result = await runMentorProactiveCycle(userId, { now: at.getTime() });
+    const result = await runMentorProactiveCycle(userId, { policyData: {}, now: at.getTime() });
     expect(result.prepared).toBe(4);
     const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
     const pushes = rows.map((row) => row.pushDecision).filter(Boolean);
@@ -152,8 +154,8 @@ describe("runMentorProactiveCycle (F1)", () => {
 
   it("o mesmo estado não duplica item", async () => {
     const now = Date.now();
-    const first = await runMentorProactiveCycle(userId, { now });
-    const second = await runMentorProactiveCycle(userId, { now });
+    const first = await runMentorProactiveCycle(userId, { policyData: {}, now });
+    const second = await runMentorProactiveCycle(userId, { policyData: {}, now });
     const rows = await storage.listMentorOpportunities(userId, { limit: 100 });
     expect(rows).toHaveLength(first.prepared);
     expect(second.prepared).toBe(first.prepared);
@@ -163,7 +165,7 @@ describe("runMentorProactiveCycle (F1)", () => {
 
   it("material mudou, item antigo é cancelado na abertura seguinte", async () => {
     const now = Date.now();
-    await runMentorProactiveCycle(userId, { now });
+    await runMentorProactiveCycle(userId, { policyData: {}, now });
     const before = await storage.listMentorOpportunities(userId, { limit: 50 });
     const revisionItem = before.find(
       (row) =>
@@ -178,7 +180,7 @@ describe("runMentorProactiveCycle (F1)", () => {
       await storage.markRevisionCompleted(revision.id, userId, true);
     }
 
-    await runMentorProactiveCycle(userId, { now: now + 1_000 });
+    await runMentorProactiveCycle(userId, { policyData: {}, now: now + 1_000 });
     const after = await storage.listMentorOpportunities(userId, { limit: 50 });
     expect(after.find((row) => row.id === revisionItem.id)?.state).toBe("moot");
   });
@@ -196,7 +198,7 @@ describe("runMentorProactiveCycle (F1)", () => {
   });
 
   it("clearOpportunities apaga só o histórico do motor", async () => {
-    await runMentorProactiveCycle(userId, { now: Date.now() });
+    await runMentorProactiveCycle(userId, { policyData: {}, now: Date.now() });
     const removed = await storage.clearMentorOpportunities(userId);
     expect(removed).toBeGreaterThan(0);
     expect(await storage.listMentorOpportunities(userId, { limit: 10 })).toEqual(

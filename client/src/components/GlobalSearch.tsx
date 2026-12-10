@@ -327,7 +327,8 @@ export function SearchButton() {
     <button
       onClick={handleClick}
       title="Busca rápida (Ctrl+F)"
-      className="p-2 rounded-xl hover:opacity-70 transition-opacity flex items-center gap-1.5"
+      aria-label="Busca rápida (Ctrl+F)"
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-opacity hover:opacity-70 md:h-9 md:w-9 lg:w-auto lg:gap-1.5 lg:px-2"
       style={{ color: "var(--muted-text)" }}
     >
       <Search className="w-4 h-4" />
