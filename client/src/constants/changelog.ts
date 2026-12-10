@@ -11,6 +11,46 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.7",
+    date: "10/12/2026",
+    title:
+      "O Mentor puxa assunto com você dentro da conversa, no máximo uma vez por dia",
+    categories: [
+      {
+        title: "\u{1F4AC} Na conversa do Mentor",
+        type: "feature",
+        items: [
+          "O Mentor abre assunto sozinho na conversa, no máximo 1 vez por dia, e sempre sobre algo do seu próprio estudo: revisão vencendo, erro que se repete ou um horário em que você costuma estudar.",
+          "O texto só usa números que existem no seu histórico. Se não houver dado suficiente para dizer algo útil, ele fica quieto naquele dia em vez de inventar.",
+          "O botão Começar leva direto ao item certo, já com o filtro do tópico aplicado na lista de revisões. Um aviso na tela diz que está mostrando só aquele tópico, com o caminho de volta para todas as revisões.",
+        ],
+      },
+      {
+        title: "\u2699\u{FE0F} Como desligar",
+        type: "improvement",
+        items: [
+          "O Perfil ganhou a opção \u201CSugestões na conversa do Mentor\u201D, ligada por padrão. Para desligar, abra o Perfil e desative essa opção: nenhuma sugestão aparece na conversa e nada do seu histórico é apagado.",
+        ],
+      },
+      {
+        title: "\u{1F6AB} O que não muda",
+        type: "improvement",
+        items: [
+          "Nada de notificação, som ou badge. O assunto aparece só quando você abre a conversa do Mentor.",
+          "A mudança não pede permissão nova, não abre tela nova e não mexe no calendário, no plano nem na regra 25/50.",
+          "Quando o nome do tópico tem número, como \u201CLei 8.112/1990\u201D, a sugestão fala pela disciplina, por exemplo Raciocínio Lógico, e o nome completo continua na fonte e no botão.",
+        ],
+      },
+      {
+        title: "\u{1F4E6} Embalagem da versão",
+        type: "fix",
+        items: [
+          "Esta versão só é publicada quando os três instaladores ficam prontos: aplicativo Android, instalador Windows e AppImage do Linux. Se um deles falhar, a publicação é segurada em vez de sair uma versão pela metade.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.6",
     date: "10/12/2026",
     title:

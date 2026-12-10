@@ -184,8 +184,19 @@ jobs:
           elif build assembleDebug; then
             echo "::warning::assembleRelease falhou; publicado APK debug (mesma assinatura das versões anteriores)"
           else
-            echo "::error::Nenhum APK compilado. Últimas linhas do Gradle:"
-            tail -60 /tmp/gradle.log
+            # Anotacao e legivel sem login; o log completo nao e. Cada linha do
+            # fim do Gradle vira uma anotacao de erro, para a proxima tentativa
+            # entregar a causa em vez de "Nenhum APK compilado".
+            echo "::error::Nenhum APK compilado nas tres tentativas (release, release, debug)."
+            echo "::error::Ambiente: java=$(java -version 2>&1 | head -1) | ANDROID_HOME=${ANDROID_HOME:-<vazio>} | ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<vazio>} | gradle=$(./gradlew --version 2>/dev/null | grep -m1 '^Gradle')"
+            echo "Log do Gradle, ultimas 40 linhas:"
+            tail -40 /tmp/gradle.log | tr -d '\r' | sed 's/%/%25/g' | while IFS= read -r LINHA; do
+              if [ -n "$LINHA" ]; then
+                echo "::error::$LINHA"
+              fi
+            done
+            echo "--- fim do log ---"
+            tail -40 /tmp/gradle.log
             exit 1
           fi
 
@@ -376,7 +387,7 @@ jobs:
 
   publish-release:
     needs: [prepare, quality, build-android, build-linux, build-windows]
-    if: always() && needs.quality.result == 'success' && (needs.prepare.outputs.tag_exists == 'false' || github.event_name == 'workflow_dispatch') && (needs.build-android.result == 'success' || needs.build-linux.result == 'success' || needs.build-windows.result == 'success')
+    if: always() && needs.quality.result == 'success' && (needs.prepare.outputs.tag_exists == 'false' || github.event_name == 'workflow_dispatch') && needs.build-android.result == 'success' && needs.build-linux.result == 'success' && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -412,6 +423,35 @@ jobs:
             node scripts/generate-update-metadata.cjs linux "$VERSION" "release-assets/Linux-SOE-v${VERSION}.AppImage" "release-assets/latest-linux.yml"
           fi
           ls -la release-assets
+
+      - name: Conferir os cinco arquivos da release
+        run: |
+          set -u
+          VERSION="${{ needs.prepare.outputs.version }}"
+          ARQUIVOS=(
+            "release-assets/Android-SOE-v${VERSION}.apk"
+            "release-assets/Windows-SOE-v${VERSION}.exe"
+            "release-assets/Linux-SOE-v${VERSION}.AppImage"
+            "release-assets/latest.yml"
+            "release-assets/latest-linux.yml"
+          )
+          faltando=0
+          for f in "${ARQUIVOS[@]}"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Faltou ${f} na release ${VERSION}."
+              faltando=$((faltando + 1))
+            fi
+          done
+          echo "Arquivos encontrados:"
+          ls -la release-assets || true
+          if [ "$faltando" -ne 0 ]; then
+            echo "::error::Release ${VERSION} NAO publicada: ${faltando} de ${#ARQUIVOS[@]} arquivos obrigatorios faltando. Nenhuma tag e nenhuma release foram criadas."
+            exit 1
+          fi
+          echo "Os ${#ARQUIVOS[@]} arquivos obrigatorios estao presentes:"
+          for f in "${ARQUIVOS[@]}"; do
+            printf '  %s  %s bytes\n' "$f" "$(stat -c%s "$f")"
+          done
 
       - name: Create Git Tag
         run: |
