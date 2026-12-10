@@ -11,6 +11,21 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.8",
+    date: "10/12/2026",
+    title: "Lei no nome do tópico não deixa mais o Mentor mudo",
+    categories: [
+      {
+        title: "\u{1F4AC} Na conversa do Mentor",
+        type: "fix",
+        items: [
+          "Tópicos com número ou lei no nome, como Lei 8.112/1990, não ficam mais mudos. O Mentor fala deles pela disciplina, com até dois números reais do dia.",
+          "O nome completo continua aparecendo na fonte e no botão Começar. Nada muda no calendário, no plano nem na regra 25/50.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.7",
     date: "10/12/2026",
     title:

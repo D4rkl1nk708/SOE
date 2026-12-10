@@ -997,9 +997,77 @@ function spelledUnitMismatches(
   return mismatches;
 }
 
+/** Texto normalizado + índice de cada caractere no texto original. */
+function normalizedWithMap(text: string): { value: string; map: number[] } {
+  let value = "";
+  const map: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const piece = text[index]
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+    for (const character of piece) {
+      value += character;
+      map.push(index);
+    }
+  }
+  return { value, map };
+}
+
+/**
+ * Dígito que compõe um nome já presente no contexto (tópico, disciplina,
+ * revisão, fato) não gasta o orçamento de 2 números. Número fora desses
+ * nomes continua contando normalmente. É a mesma ideia de `findCliches`:
+ * nome próprio não é clichê, e o número dentro dele não é número novo.
+ */
+function numbersOutsideContextNames(
+  text: string,
+  ctx: MentorPolicyContext,
+): number[] {
+  const names = contextNames(ctx).filter((name) => /\d/.test(name));
+  if (names.length === 0) return extractNumbers(text);
+
+  const normalized = normalizedWithMap(text);
+  const spans: Array<[number, number]> = [];
+  for (const name of names) {
+    const needle = normalizedText(name).trim();
+    if (!needle) continue;
+    let from = 0;
+    while (from <= normalized.value.length - needle.length) {
+      const at = normalized.value.indexOf(needle, from);
+      if (at < 0) break;
+      const last = at + needle.length - 1;
+      spans.push([normalized.map[at], normalized.map[last] + 1]);
+      from = at + needle.length;
+    }
+  }
+  if (spans.length === 0) return extractNumbers(text);
+
+  const found: number[] = [];
+  for (const match of text.matchAll(/\d+(?:[.,]\d+)?/g)) {
+    const at = match.index ?? 0;
+    const insideName = spans.some(([start, end]) => at >= start && at < end);
+    if (insideName) continue;
+    const value = Number(match[0].replace(",", "."));
+    if (Number.isFinite(value)) found.push(Math.round(value));
+  }
+  return found;
+}
+
 /** Quantos números o texto cita, incluindo os escritos por extenso. */
 export function countMentorNumbers(text: string): number {
   return extractNumbers(text).length + extractSpelledNumbers(text).length;
+}
+
+/** Contagem do guard: nome do contexto não gasta orçamento. */
+function countMentorNumbersOutsideNames(
+  text: string,
+  ctx: MentorPolicyContext,
+): number {
+  return (
+    numbersOutsideContextNames(text, ctx).length +
+    extractSpelledNumbers(text).length
+  );
 }
 
 /** Primeiras 5 palavras normalizadas, para detectar abertura repetida. */
@@ -1230,13 +1298,13 @@ export function assertRecado(
     if (questions > 0) {
       return { ...base, ok: false, reason: "pergunta_em_relatorio" };
     }
-    if (countMentorNumbers(clean) > 2) {
+    if (countMentorNumbersOutsideNames(clean, ctx) > 2) {
       return { ...base, ok: false, reason: "muitos_numeros" };
     }
     return base;
   }
 
-  if (countMentorNumbers(clean) > 1) {
+  if (countMentorNumbersOutsideNames(clean, ctx) > 1) {
     return { ...base, ok: false, reason: "muitos_numeros" };
   }
   if (mentorAnchors(clean, ctx).length === 0) {

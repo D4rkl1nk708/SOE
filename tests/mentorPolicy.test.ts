@@ -657,6 +657,70 @@ describe("mentorPolicy: fila gigante no template (B1/B9)", () => {
   });
 });
 
+describe("guardião: dígito dentro de nome do contexto", () => {
+  const numericData = {
+    pendingRevisions: 4,
+    todayRevisions: [
+      {
+        discipline: "Direito Administrativo",
+        topic: "Lei 8.112/1990",
+        revisionNumber: 1,
+      },
+    ],
+    weakDisciplines: [
+      {
+        name: "Direito Administrativo",
+        accuracy: 58,
+        questionsResolved: 20,
+      },
+    ],
+    recentErrors: [],
+    daysWithoutStudy: 3,
+    daysToExam: 5,
+  };
+  const numericCtx: MentorPolicyContext = { data: numericData };
+  const text =
+    "As revisões de Lei 8.112/1990 estão abertas hoje. Direito Administrativo está em 58% de acerto em 20 questões. Comece por elas.";
+
+  it("nome numérico do contexto não gasta o orçamento de 2 números", () => {
+    const check = assertRecado(text, numericCtx, "relatorio");
+    expect(check.ok).toBe(true);
+    expect(check.reason).toBeUndefined();
+  });
+
+  it("número fora do contexto, no mesmo texto, continua barrado", () => {
+    const check = assertRecado(
+      "As revisões de Lei 8.112/1990 estão abertas hoje. 58% de acerto. Seu acerto geral é 70%.",
+      numericCtx,
+      "relatorio",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+    expect(check.unknownNumbers).toContain(70);
+  });
+
+  it("orçamento continua 2: três números reais do dia barram", () => {
+    const check = assertRecado(
+      "58% de acerto em 20 questões. 3 dias sem estudar.",
+      numericCtx,
+      "relatorio",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("muitos_numeros");
+  });
+
+  it("‘Lei 8.112/1990 com 70%’ continua recusado", () => {
+    const check = assertRecado(
+      "Lei 8.112/1990 com 70% de acerto.",
+      numericCtx,
+      "relatorio",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+    expect(check.unknownNumbers).toContain(70);
+  });
+});
+
 describe("mentorPolicy: números e formato (B4/B5)", () => {
   const ctx = mentorFixtureCtx();
 
