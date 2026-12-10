@@ -34,6 +34,8 @@ const mocks = vi.hoisted(() => ({
   mockExecuteAction: vi.fn(),
   mockChat: vi.fn(),
   mockMemoryDelete: vi.fn(),
+  // Simula a lista de conversas ainda sem resposta (boot frio).
+  threadsPending: false,
 }));
 
 const {
@@ -102,20 +104,29 @@ vi.mock("@/lib/trpc", () => {
       mentor: {
         // 6.10.0: a thread do Mentor vem do storage (mock com uma conversa).
         threadList: {
-          useQuery: () => ({
-            data: [
-              {
-                id: 1,
-                userId: 1,
-                title: "Mentor",
-                createdAt: new Date("2026-07-02T10:00:00.000Z").toISOString(),
-                updatedAt: new Date("2026-07-02T10:00:00.000Z").toISOString(),
-                messageCount: 1,
-              },
-            ],
-            isSuccess: true,
-            refetch: vi.fn(),
-          }),
+          useQuery: () => {
+            if (mocks.threadsPending)
+              return {
+                data: undefined,
+                isSuccess: false,
+                isPending: true,
+                refetch: vi.fn(),
+              };
+            return {
+              data: [
+                {
+                  id: 1,
+                  userId: 1,
+                  title: "Mentor",
+                  createdAt: new Date("2026-07-02T10:00:00.000Z").toISOString(),
+                  updatedAt: new Date("2026-07-02T10:00:00.000Z").toISOString(),
+                  messageCount: 1,
+                },
+              ],
+              isSuccess: true,
+              refetch: vi.fn(),
+            };
+          },
         },
         threadOpen: mockMutation(null, { thread: { id: 1 }, messages: [] }),
         threadCreate: mockMutation(null, { thread: { id: 2 } }),
@@ -133,6 +144,8 @@ vi.mock("@/lib/trpc", () => {
                 createdAt: new Date("2026-07-02T10:00:00.000Z").toISOString(),
               },
             ],
+            isSuccess: true,
+            isPending: false,
             refetch: vi.fn(),
           }),
         },
@@ -389,41 +402,41 @@ describe("MentorTab Component", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    mocks.threadsPending = false;
+  });
+
+  test("no boot, esqueleto no lugar do vazio até a lista de conversas resolver", () => {
+    // A queixa do dono: ao abrir o Mentor, o vazio aparecia antes das
+    // mensagens. Enquanto a lista não responde, a tela mostra carregamento.
+    mocks.threadsPending = true;
+    render(<MentorTab />);
+
+    expect(screen.queryByText(/Pergunte ao seu mentor/i)).toBeNull();
+    expect(screen.queryByText(/O que eu estudo hoje\?/i)).toBeNull();
+    expect(
+      screen.getByLabelText(/carregando a conversa/i).getAttribute("aria-busy"),
+    ).toBe("true");
   });
 
   test("renders MentorTab and interacts with chat and regressions", async () => {
     render(<MentorTab />);
 
     // Should render input since apiKey is "test-key"
-    expect(
-      screen.getByPlaceholderText(
-        "Pergunte sobre seu plano, revisões ou um assunto…",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByPlaceholderText("Pergunte ao mentor…")).toBeTruthy();
 
     // Type a message
-    fireEvent.change(
-      screen.getByPlaceholderText(
-        "Pergunte sobre seu plano, revisões ou um assunto…",
-      ),
-      {
-        target: { value: "Quero ajuda" },
-      },
-    );
+    fireEvent.change(screen.getByPlaceholderText("Pergunte ao mentor…"), {
+      target: { value: "Quero ajuda" },
+    });
 
     // Click send
     const sendBtn = screen
       .getAllByRole("button")
       .find((b) => b.innerHTML.includes("lucide")); // Hack to find send button
-    fireEvent.keyDown(
-      screen.getByPlaceholderText(
-        "Pergunte sobre seu plano, revisões ou um assunto…",
-      ),
-      {
-        key: "Enter",
-        code: "Enter",
-      },
-    );
+    fireEvent.keyDown(screen.getByPlaceholderText("Pergunte ao mentor…"), {
+      key: "Enter",
+      code: "Enter",
+    });
 
     await waitFor(() => {
       expect(mockChat).toHaveBeenCalled();

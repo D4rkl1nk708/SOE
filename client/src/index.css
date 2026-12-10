@@ -665,3 +665,22 @@ body {
     line-height: 1.6;
   }
 }
+
+/* ── Mentor no celular: altura útil e área segura ──────────────────────── */
+/*
+ * O cabeçalho do app tem 49px e a barra inferior 64px. No celular a tela do
+ * mentor ocupa exatamente o que sobra: antes ela somava título da página,
+ * cartão e barra e passava ~17px da dobra, deixando o campo de escrita sob a
+ * barra de navegação em 360x740, 390x844 e 412x915.
+ */
+@media (max-width: 767px) {
+  .mentor-screen {
+    height: calc(100vh - 113px);
+  }
+
+  @supports (height: 100dvh) {
+    .mentor-screen {
+      height: calc(100dvh - 113px);
+    }
+  }
+}

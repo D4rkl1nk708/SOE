@@ -150,6 +150,7 @@ export default function MentorTab() {
   const createThread = trpc.mentor.threadCreate.useMutation();
   const deleteThread = trpc.mentor.threadDelete.useMutation();
   const [activeSessionId, setActiveSessionId] = useState<string>("");
+  const pendingOpenRef = useRef<string>("");
   const activeThreadId = Number(activeSessionId) || undefined;
   const messagesQuery = trpc.mentor.threadMessages.useQuery(
     { threadId: activeThreadId, limit: 120 },
@@ -189,6 +190,18 @@ export default function MentorTab() {
   // Abre a conversa principal quando ainda não existe nenhuma.
   useEffect(() => {
     if (threads.length > 0) {
+      // Uma conversa recém-criada ainda não está na lista antiga: não volta
+      // para a primeira, espera a lista trazer a conversa escolhida.
+      if (pendingOpenRef.current) {
+        if (
+          threads.some((thread) => String(thread.id) === pendingOpenRef.current)
+        ) {
+          const id = pendingOpenRef.current;
+          pendingOpenRef.current = "";
+          if (activeSessionId !== id) setActiveSessionId(id);
+        }
+        return;
+      }
       if (!threads.some((thread) => String(thread.id) === activeSessionId)) {
         setActiveSessionId(String(threads[0].id));
       }
@@ -209,6 +222,16 @@ export default function MentorTab() {
     // refetch preso à thread ativa, não ao objeto de query (que muda a cada render).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeThreadId]);
+
+  // A conversa só é mostrada depois que a lista resolveu e a thread foi
+  // escolhida. Sem isso, o estado vazio pisca no lugar do esqueleto entre a
+  // resposta de threadList e a das mensagens.
+  const threadListSettled = threadsQuery.isSuccess || threadsQuery.isError;
+  const conversationSettled =
+    Boolean(activeThreadId) &&
+    (messagesQuery.isSuccess || messagesQuery.isError);
+  const bootingConversation =
+    !conversationSettled && !(threadListSettled && openThread.isError);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) || sessions[0];
@@ -291,7 +314,9 @@ export default function MentorTab() {
       { title: "Nova Conversa" },
       {
         onSuccess: (result: any) => {
-          setActiveSessionId(String(result.thread.id));
+          const id = String(result.thread.id);
+          pendingOpenRef.current = id;
+          setActiveSessionId(id);
           void threadsQuery.refetch();
         },
         onError: (error: any) => toast.error(error.message),
@@ -331,7 +356,9 @@ export default function MentorTab() {
       refreshThread();
     },
     onError: (err, vars) => {
-      toast.error(err.message);
+      // A mensagem crua da rede vem em inglês e não ajuda o aluno.
+      console.error("[Mentor] falha ao responder:", err);
+      toast.error("Não consegui responder agora. Tente de novo em instantes.");
       setInput(vars.message);
       refreshThread();
     },
@@ -503,7 +530,7 @@ export default function MentorTab() {
   return (
     <>
       {isFocus && (
-        <div className="mx-auto w-full max-w-[1160px] pb-1">
+        <div className="mx-auto hidden w-full max-w-[1160px] pb-1 md:block">
           <h1 className="apple-title text-foreground">Mentor IA</h1>
           <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
             Uma conversa com o contexto do seu plano, suas revisões e seus
@@ -514,7 +541,7 @@ export default function MentorTab() {
       <div
         className={
           isFocus
-            ? "mx-auto flex h-[calc(100vh-12.5rem)] w-full max-w-[1160px] overflow-hidden rounded-[14px] border border-border bg-card"
+            ? "mentor-screen -mx-3 -mb-3 -mt-3 flex flex-col overflow-hidden bg-card md:mx-auto md:mb-0 md:mt-0 md:h-[calc(100vh-12.5rem)] md:w-full md:max-w-[1160px] md:rounded-[14px] md:border md:border-border"
             : "flex h-[calc(100vh-8.5rem)] md:h-[calc(100vh-4rem)] -mx-4 -mb-4 overflow-hidden bg-background"
         }
       >
@@ -632,12 +659,15 @@ export default function MentorTab() {
         <div className="relative flex flex-1 flex-col overflow-hidden">
           <div className="relative px-4 md:px-6 h-14 shrink-0 border-b border-border bg-card/50 backdrop-blur-md flex items-center justify-between z-10">
             <div className="flex min-w-0 items-center gap-3">
-              <button
-                onClick={() => setIsSidebarOpen(true)}
-                className="md:hidden flex items-center gap-2 p-2 rounded-md bg-secondary/50 text-primary active:scale-95 transition-all"
-              >
-                <Menu size={18} />
-              </button>
+              {!isFocus && (
+                <button
+                  onClick={() => setIsSidebarOpen(true)}
+                  aria-label="Abrir conversas"
+                  className="md:hidden flex h-11 w-11 items-center justify-center rounded-lg bg-secondary/50 text-primary active:scale-95 transition-all"
+                >
+                  <Menu size={18} />
+                </button>
+              )}
 
               <div
                 className={
@@ -659,7 +689,7 @@ export default function MentorTab() {
                 >
                   {isFocus ? "Mentor SOE" : "Mentor Estratégico"}
                 </h2>
-                <p className="max-w-[260px] truncate text-[11.5px] text-muted-foreground">
+                <p className="hidden max-w-[260px] truncate text-[11.5px] text-muted-foreground min-[400px]:block">
                   {isFocus
                     ? "Plano, revisões e erros no contexto"
                     : activeSession?.title}
@@ -685,8 +715,9 @@ export default function MentorTab() {
                 <button
                   type="button"
                   onClick={() => setSessionsOpen(true)}
+                  aria-label="Conversas"
                   aria-haspopup="dialog"
-                  className="flex min-h-[44px] items-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-3 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 xl:hidden"
+                  className="flex h-11 min-w-[44px] items-center justify-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 xl:hidden"
                 >
                   <History size={15} className="text-primary" />
                   <span className="hidden sm:inline">Conversas</span>
@@ -697,7 +728,7 @@ export default function MentorTab() {
                 onClick={() => setMemoryOpen(true)}
                 aria-label="O que eu lembro de você"
                 aria-haspopup="dialog"
-                className="flex min-h-[44px] items-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-3 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70"
+                className="flex h-11 min-w-[44px] items-center justify-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 sm:px-3"
               >
                 <Brain size={15} className="text-primary" />
                 <span className="hidden sm:inline">Memória</span>
@@ -707,7 +738,7 @@ export default function MentorTab() {
                 onClick={createNewSession}
                 aria-label="Nova conversa"
                 disabled={createThread.isPending}
-                className="flex min-h-[44px] items-center gap-2 rounded-lg border border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] px-3 text-[12px] font-semibold text-primary transition-colors hover:bg-primary/15 disabled:opacity-50"
+                className="flex h-11 min-w-[44px] items-center justify-center gap-2 rounded-lg border border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] px-2.5 text-[12px] font-semibold text-primary transition-colors hover:bg-primary/15 disabled:opacity-50 sm:px-3"
               >
                 <MessageSquarePlus size={16} />
                 <span className="hidden md:inline">Nova</span>
@@ -785,7 +816,7 @@ export default function MentorTab() {
             aria-live="polite"
             aria-relevant="additions text"
             aria-label="Conversa com o Mentor SOE"
-            className="relative z-10 flex-1 overflow-y-auto custom-scrollbar px-4 py-6 md:px-8 md:py-8"
+            className="relative z-10 flex-1 overflow-y-auto custom-scrollbar px-3.5 py-4 md:px-8 md:py-8"
           >
             <div className="mx-auto w-full max-w-[46rem]">
               {!apiKey ? (
@@ -808,6 +839,23 @@ export default function MentorTab() {
                   >
                     Abrir configurações
                   </Button>
+                </div>
+              ) : bootingConversation ? (
+                <div
+                  className="space-y-4 py-2"
+                  aria-busy="true"
+                  aria-label="Carregando a conversa"
+                >
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="flex items-start gap-2.5">
+                      <div className="mt-6 h-7 w-7 shrink-0 animate-pulse rounded-full bg-secondary" />
+                      <div className="w-full max-w-[85%] space-y-2 rounded-2xl rounded-tl-md border border-border/70 bg-secondary/30 px-4 py-3">
+                        <div className="h-3 w-1/3 animate-pulse rounded bg-secondary" />
+                        <div className="h-3 w-full animate-pulse rounded bg-secondary" />
+                        <div className="h-3 w-4/5 animate-pulse rounded bg-secondary" />
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : messages.length === 0 && !chatMut.isPending ? (
                 <div className="flex min-h-[45vh] flex-col items-center justify-center gap-6 text-center">
@@ -930,7 +978,7 @@ export default function MentorTab() {
                                 "min-w-0 rounded-2xl border px-4 py-3",
                                 isUser
                                   ? "rounded-tr-md border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] text-foreground"
-                                  : "rounded-tl-md border-border/70 bg-secondary/30 text-foreground",
+                                  : "rounded-tl-md border-border bg-secondary text-foreground",
                                 isFocused && "ring-2 ring-primary/40",
                               )}
                             >
@@ -1060,7 +1108,10 @@ export default function MentorTab() {
                 event.preventDefault();
                 handleSend();
               }}
-              className="z-20 shrink-0 border-t border-border bg-card/80 px-3 py-3 backdrop-blur md:px-6"
+              className="z-20 shrink-0 border-t border-border bg-card/80 px-3 py-2 backdrop-blur md:px-6 md:py-3"
+              style={{
+                paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))",
+              }}
             >
               <div className="mx-auto w-full max-w-[46rem]">
                 {offline && (
@@ -1080,7 +1131,7 @@ export default function MentorTab() {
                     <button
                       type="button"
                       onClick={handleSend}
-                      className="min-h-[32px] rounded-md border border-destructive/30 bg-card px-2.5 text-[12px] font-semibold text-foreground"
+                      className="min-h-[44px] rounded-md border border-destructive/30 bg-card px-3 text-[12px] font-semibold text-foreground"
                     >
                       Tentar de novo
                     </button>
@@ -1098,15 +1149,15 @@ export default function MentorTab() {
                       }
                     }}
                     aria-label="Mensagem para o Mentor SOE"
-                    placeholder="Pergunte sobre seu plano, revisões ou um assunto…"
+                    placeholder="Pergunte ao mentor…"
                     rows={1}
-                    className="max-h-[132px] min-h-[44px] flex-1 resize-none bg-transparent px-2.5 py-2.5 text-[15px] leading-[1.5] text-foreground outline-none placeholder:text-muted-foreground/70 custom-scrollbar"
+                    className="max-h-[132px] min-h-[max(44px,calc(1lh_+_1.25rem))] flex-1 resize-none bg-transparent px-2.5 py-2 text-[16px] leading-[1.45] text-foreground outline-none placeholder:text-muted-foreground/70 custom-scrollbar sm:text-[15px]"
                   />
                   <button
                     type="submit"
                     aria-label="Enviar mensagem"
                     disabled={!input.trim() || chatMut.isPending}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
                   >
                     {chatMut.isPending ? (
                       <Loader2 size={18} className="animate-spin" />

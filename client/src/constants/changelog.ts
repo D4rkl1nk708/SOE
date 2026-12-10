@@ -11,6 +11,32 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.4",
+    date: "10/12/2026",
+    title:
+      "Chat do mentor no celular: sem vazio piscando, campo livre e nova conversa abrindo",
+    categories: [
+      {
+        title: "\u{1F4F1} Conversa no celular",
+        type: "fix",
+        items: [
+          "O campo de digitar não fica mais atrás da barra do sistema: zero pixel de sobreposição nas três larguras testadas.",
+          "O vazio da conversa não pisca mais antes das mensagens: 0 ms no boot e ao abrir o mentor, com o conteúdo aparecendo direto.",
+          "A área da conversa ganhou 22 px e chega a 474 px de altura em uma tela de 360 px de largura.",
+          "Os botões de tentar de novo, conversas e enviar têm alvo de toque de 44 px, e o field acompanha o teclado sem cobrir o texto.",
+          "Mensagens de erro e o aviso de falha agora aparecem em português, sem texto técnico em inglês na tela.",
+        ],
+      },
+      {
+        title: "\u{1F4AC} Nova conversa",
+        type: "fix",
+        items: [
+          "O botão Nova conversa cria a conversa e já abre ela; antes a conversa nascia no banco, mas a tela continuava na antiga.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.3",
     date: "10/12/2026",
     title:
