@@ -7,24 +7,22 @@ import {
   Lock,
   Send,
   User,
-  Bot,
   Loader2,
-  ChevronDown,
   TrendingDown,
-  Activity,
   Trash2,
   Plus,
   Sparkles,
   History,
   MessageSquare,
   ShieldAlert,
-  Search,
   Wand2,
-  ChevronRight,
   GraduationCap,
   X,
   Menu,
   Check,
+  ArrowDown,
+  AlertCircle,
+  MessageSquarePlus,
 } from "lucide-react";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
@@ -39,9 +37,14 @@ import {
   MentorMemoryPanel,
 } from "@/components/MentorMemoryPanel";
 
+/*
+ * Texto do mentor: usa os tokens do tema (antes era `prose-invert`, que no
+ * tema claro deixava texto claro em fundo claro). A medida de leitura e o
+ * ritmo dos parágrafos ficam em `.mentor-prose`, no index.css.
+ */
 function RenderText({ text }: { text: string }) {
   return (
-    <div className="prose prose-invert prose-sm max-w-none prose-p:leading-relaxed prose-p:mb-6 prose-pre:bg-secondary/40 prose-pre:border prose-pre:border-border prose-pre:rounded-md">
+    <div className="mentor-prose">
       <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
         {text}
       </ReactMarkdown>
@@ -57,6 +60,47 @@ function readFocusedMessageId(): string | null {
     return null;
   }
 }
+
+const dayKey = (value: string) => new Date(value).toDateString();
+
+function dayLabel(value: string) {
+  const date = new Date(value);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return "Hoje";
+  if (date.toDateString() === yesterday.toDateString()) return "Ontem";
+  return date.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
+}
+
+const clockLabel = (value?: string) =>
+  value
+    ? new Date(value).toLocaleTimeString("pt-BR", {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : null;
+
+/* Portas de entrada da conversa vazia: cada uma envia um pedido de verdade. */
+const MENTOR_STARTERS = [
+  {
+    label: "O que eu estudo hoje?",
+    prompt: "O que eu estudo hoje? Use meu plano e minhas revisões vencidas.",
+  },
+  {
+    label: "Onde estou errando mais?",
+    prompt:
+      "Onde estou errando mais? Olhe meus erros recentes e me diga o padrão.",
+  },
+  {
+    label: "Como chego pronto até a prova?",
+    prompt: "Como chego pronto até a prova? Considere o tempo que falta.",
+  },
+  {
+    label: "Explica o que eu mais erro",
+    prompt: "Me explica de um jeito simples o assunto que eu mais erro.",
+  },
+];
 
 export default function MentorTab() {
   const [, navigate] = useLocation();
@@ -187,7 +231,15 @@ export default function MentorTab() {
   const [offline, setOffline] = useState(false);
   // 6.10.0: no celular a memória abre pelo cabeçalho. Mesmo conteúdo da lateral.
   const [memoryOpen, setMemoryOpen] = useState(false);
+  // Lista de conversas: no modo focado ela não existe na lateral, então abre
+  // por um botão do cabeçalho em qualquer largura.
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  // Rolagem: só desce sozinho quando o aluno já está no fim da conversa.
+  const [atBottom, setAtBottom] = useState(true);
   const endRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const closeMemoryRef = useRef<HTMLButtonElement>(null);
   const pendingPrompt = useRef<string | null>(null);
 
   useEffect(() => {
@@ -305,9 +357,37 @@ export default function MentorTab() {
     });
   }, [apiKey]);
 
+  // Fechar a memória com Esc e levar o foco para o botão de fechar.
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    if (!memoryOpen) return;
+    closeMemoryRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMemoryOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [memoryOpen]);
+
+  // O campo cresce com o texto, até 5 linhas, sem barra interna.
+  useEffect(() => {
+    const element = inputRef.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, 132)}px`;
+  }, [input]);
+
+  useEffect(() => {
+    if (!atBottom) return;
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, atBottom, chatMut.isPending]);
+
+  const handleListScroll = () => {
+    const element = listRef.current;
+    if (!element) return;
+    setAtBottom(
+      element.scrollHeight - element.scrollTop - element.clientHeight < 96,
+    );
+  };
 
   const handleAction = (msgIndex: number, action: any, accepted: boolean) => {
     if (accepted) {
@@ -316,11 +396,12 @@ export default function MentorTab() {
     setMessages((prev) => prev.filter((_, i) => i !== msgIndex));
   };
 
-  const handleSend = () => {
-    if (!input.trim() || chatMut.isPending || !apiKey) return;
-    const userMsg = input.trim();
+  const sendText = (raw: string) => {
+    const userMsg = raw.trim();
+    if (!userMsg || chatMut.isPending || !apiKey) return;
     setInput("");
     setLiveProposals([]);
+    setAtBottom(true);
     const newHistory = [
       ...messages,
       { role: "user" as const, content: userMsg },
@@ -335,6 +416,8 @@ export default function MentorTab() {
       provider,
     });
   };
+
+  const handleSend = () => sendText(input);
 
   const SidebarContent = (
     <div className="flex flex-col h-full bg-secondary/20 border-r border-border/50">
@@ -404,15 +487,13 @@ export default function MentorTab() {
       </div>
 
       <div className="mt-auto p-6 border-t border-border/30">
-        <div className="p-4 rounded-md bg-secondary/30 border border-border/50 space-y-2">
-          <div className="flex items-center gap-2 opacity-40">
-            <Activity size={12} />
-            <span className="text-[9px] font-bold uppercase tracking-widest">
-              Motor Estratégico
-            </span>
-          </div>
-          <p className="text-[10px] font-bold text-foreground/80 uppercase">
-            {provider} v2.5.0
+        <div className="rounded-lg bg-secondary/30 border border-border/60 p-4 space-y-1.5">
+          <p className="text-[12px] font-semibold text-foreground">
+            Contexto conectado
+          </p>
+          <p className="text-[11.5px] leading-[1.5] text-muted-foreground">
+            Respostas com base no seu plano, revisões, erros e estatísticas. O
+            mentor não inventa número: ele cita de onde tirou.
           </p>
         </div>
       </div>
@@ -480,9 +561,77 @@ export default function MentorTab() {
           )}
         </AnimatePresence>
 
-        <div className="flex-1 flex flex-col relative overflow-hidden">
-          <div className="relative px-6 h-14 shrink-0 border-b border-border bg-card/50 backdrop-blur-md flex items-center justify-between z-10">
-            <div className="flex items-center gap-4">
+        {/* Conversas no modo focado: a lateral só aparece em tela muito larga. */}
+        <AnimatePresence>
+          {sessionsOpen && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSessionsOpen(false)}
+              className="fixed inset-0 z-[110] bg-background/80 backdrop-blur-sm"
+            />
+          )}
+        </AnimatePresence>
+        <AnimatePresence>
+          {sessionsOpen && (
+            <motion.div
+              role="dialog"
+              aria-label="Suas conversas"
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.98 }}
+              className="fixed left-1/2 top-1/2 z-[111] flex max-h-[80vh] w-[min(92vw,26rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-border/60 px-4 py-2">
+                <p className="flex items-center gap-2 text-[12px] font-semibold text-foreground">
+                  <History size={15} className="text-primary" /> Suas conversas
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSessionsOpen(false)}
+                  aria-label="Fechar conversas"
+                  className="flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary/60"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="overflow-y-auto p-2">
+                {sessions.map((session) => (
+                  <button
+                    key={session.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveSessionId(session.id);
+                      setSessionsOpen(false);
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                      session.id === activeSessionId
+                        ? "border-[var(--primary-border)] bg-[var(--primary-bg-subtle)]"
+                        : "border-transparent hover:bg-secondary/50",
+                    )}
+                  >
+                    <MessageSquare
+                      size={14}
+                      className="shrink-0 text-primary"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+                      {session.title}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                      {new Date(session.createdAt).toLocaleDateString("pt-BR")}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <div className="relative flex flex-1 flex-col overflow-hidden">
+          <div className="relative px-4 md:px-6 h-14 shrink-0 border-b border-border bg-card/50 backdrop-blur-md flex items-center justify-between z-10">
+            <div className="flex min-w-0 items-center gap-3">
               <button
                 onClick={() => setIsSidebarOpen(true)}
                 className="md:hidden flex items-center gap-2 p-2 rounded-md bg-secondary/50 text-primary active:scale-95 transition-all"
@@ -500,61 +649,68 @@ export default function MentorTab() {
                 <Brain size={isFocus ? 17 : 16} />
               </div>
 
-              <div className="block">
+              <div className="min-w-0">
                 <h2
                   className={
                     isFocus
                       ? "text-[14px] font-semibold tracking-[-0.01em] text-foreground"
-                      : "text-[10px] font-bold uppercase tracking-widest text-muted-foreground opacity-60"
+                      : "text-[12px] font-semibold text-foreground"
                   }
                 >
-                  {isFocus
-                    ? "Inteligência Central do SOE"
-                    : "Mentor Estratégico"}
+                  {isFocus ? "Mentor SOE" : "Mentor Estratégico"}
                 </h2>
-                <p className="max-w-[260px] truncate text-[11px] font-medium text-muted-foreground">
+                <p className="max-w-[260px] truncate text-[11.5px] text-muted-foreground">
                   {isFocus
-                    ? `${provider} · conectada ao seu contexto`
-                    : activeSession.title}
+                    ? "Plano, revisões e erros no contexto"
+                    : activeSession?.title}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2">
               {hasRegressions && (
                 <button
+                  type="button"
                   onClick={() => setShowRegressions(!showRegressions)}
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-destructive/10 border border-destructive/20 text-destructive text-[10px] font-bold uppercase tracking-wider animate-pulse"
+                  aria-expanded={showRegressions}
+                  className="flex min-h-[44px] items-center gap-2 rounded-lg border border-destructive/25 bg-destructive/10 px-3 text-[12px] font-semibold text-destructive transition-colors hover:bg-destructive/15"
                 >
-                  <ShieldAlert size={12} />
+                  <ShieldAlert size={14} />
                   <span className="hidden sm:inline">
-                    {regressions.length} Alertas de Queda
+                    {regressions.length} alertas de queda
                   </span>
                 </button>
               )}
-              <div className="h-4 w-px bg-border mx-1" />
+              {isFocus && (
+                <button
+                  type="button"
+                  onClick={() => setSessionsOpen(true)}
+                  aria-haspopup="dialog"
+                  className="flex min-h-[44px] items-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-3 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 xl:hidden"
+                >
+                  <History size={15} className="text-primary" />
+                  <span className="hidden sm:inline">Conversas</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setMemoryOpen(true)}
                 aria-label="O que eu lembro de você"
                 aria-haspopup="dialog"
-                className="flex min-h-[48px] min-w-[48px] items-center gap-2 rounded-md border border-border/70 bg-secondary/40 px-3 text-[10.5px] font-bold uppercase tracking-wider text-foreground transition-colors hover:bg-secondary/70 active:scale-95"
+                className="flex min-h-[44px] items-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-3 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70"
               >
                 <Brain size={15} className="text-primary" />
-                <span>Memória</span>
+                <span className="hidden sm:inline">Memória</span>
               </button>
-
-              <div className="h-4 w-px bg-border mx-1" />
               <button
-                onClick={() =>
-                  setMessages(() => [
-                    { role: "assistant", content: "Como posso ajudar agora?" },
-                  ])
-                }
-                className="p-2 rounded-md hover:bg-secondary text-muted-foreground transition-colors"
-                title="Limpar conversa"
+                type="button"
+                onClick={createNewSession}
+                aria-label="Nova conversa"
+                disabled={createThread.isPending}
+                className="flex min-h-[44px] items-center gap-2 rounded-lg border border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] px-3 text-[12px] font-semibold text-primary transition-colors hover:bg-primary/15 disabled:opacity-50"
               >
-                <Trash2 size={16} />
+                <MessageSquarePlus size={16} />
+                <span className="hidden md:inline">Nova</span>
               </button>
             </div>
           </div>
@@ -622,196 +778,352 @@ export default function MentorTab() {
             )}
           </AnimatePresence>
 
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-6 md:p-10 z-10 pb-32">
-            <div className="max-w-4xl mx-auto space-y-12">
+          <div
+            ref={listRef}
+            onScroll={handleListScroll}
+            role="log"
+            aria-live="polite"
+            aria-relevant="additions text"
+            aria-label="Conversa com o Mentor SOE"
+            className="relative z-10 flex-1 overflow-y-auto custom-scrollbar px-4 py-6 md:px-8 md:py-8"
+          >
+            <div className="mx-auto w-full max-w-[46rem]">
               {!apiKey ? (
-                <div className="h-full flex flex-col items-center justify-center py-20 text-center space-y-8">
-                  <div className="w-16 h-16 rounded-lg bg-secondary/50 border border-border flex items-center justify-center text-muted-foreground/30">
-                    <Lock size={32} />
+                <div className="flex min-h-[45vh] flex-col items-center justify-center gap-5 text-center">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-border bg-secondary/50 text-muted-foreground">
+                    <Lock size={26} />
                   </div>
-                  <div className="space-y-2">
-                    <h3 className="text-xl font-bold">Mentor Bloqueado</h3>
-                    <p className="text-sm text-muted-foreground max-w-xs mx-auto leading-relaxed">
-                      Configure sua chave de API nas configurações para ativar a
-                      inteligência estratégica do SOE.
+                  <div className="space-y-1.5">
+                    <h3 className="text-[17px] font-semibold text-foreground">
+                      Mentor bloqueado
+                    </h3>
+                    <p className="mx-auto max-w-[36ch] text-[13.5px] leading-[1.55] text-muted-foreground">
+                      Falta a chave de IA. Ela fica nas configurações, junto das
+                      outras opções do app.
                     </p>
                   </div>
                   <Button
                     onClick={() => navigate("/profile#settings")}
-                    className="h-12 px-10 rounded-md font-bold text-[11px] uppercase tracking-widest"
+                    className="h-11 px-6 text-[13px] font-semibold"
                   >
-                    Ir para Configurações
+                    Abrir configurações
                   </Button>
+                </div>
+              ) : messages.length === 0 && !chatMut.isPending ? (
+                <div className="flex min-h-[45vh] flex-col items-center justify-center gap-6 text-center">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] text-primary">
+                    <GraduationCap size={26} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h3 className="text-[17px] font-semibold text-foreground">
+                      Pergunte ao seu mentor
+                    </h3>
+                    <p className="mx-auto max-w-[38ch] text-[13.5px] leading-[1.55] text-muted-foreground">
+                      Ele olha seu plano, suas revisões e seus erros antes de
+                      responder. Comece por uma destas:
+                    </p>
+                  </div>
+                  <div className="grid w-full max-w-[34rem] gap-2 sm:grid-cols-2">
+                    {MENTOR_STARTERS.map((starter) => (
+                      <button
+                        key={starter.label}
+                        type="button"
+                        onClick={() => sendText(starter.prompt)}
+                        className="flex min-h-[52px] items-center gap-2.5 rounded-xl border border-border/70 bg-card px-3.5 py-3 text-left text-[13px] font-medium text-foreground transition-colors hover:border-[var(--primary-border)] hover:bg-[var(--primary-bg-subtle)]"
+                      >
+                        <Sparkles size={14} className="shrink-0 text-primary" />
+                        {starter.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ) : (
                 <>
-                  {messages.map((m, i) => (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      key={i}
-                      id={m.messageId ? `msg-${m.messageId}` : undefined}
-                      className={cn(
-                        "flex gap-4 md:gap-8",
-                        m.role === "user" ? "flex-row-reverse" : "flex-row",
-                        focusedMessageId &&
-                          String(m.messageId) === focusedMessageId &&
-                          "scroll-mt-24",
-                      )}
-                    >
-                      <div
-                        className={cn(
-                          "shrink-0 w-8 h-8 md:w-9 md:h-9 rounded-md flex items-center justify-center border transition-all",
-                          m.role === "user"
-                            ? "bg-primary border-primary text-white"
-                            : "bg-secondary/50 border-border text-primary",
-                        )}
-                      >
-                        {m.role === "user" ? (
-                          <User size={16} />
-                        ) : (
-                          <GraduationCap size={16} />
-                        )}
-                      </div>
-                      <div
-                        className={cn(
-                          "relative p-5 md:p-6 rounded-md max-w-[85%] border",
-                          m.role === "user"
-                            ? "bg-secondary/30 border-border/50"
-                            : "bg-transparent border-transparent",
-                          focusedMessageId &&
-                            String(m.messageId) === focusedMessageId &&
-                            "ring-1 ring-primary/50 bg-primary/5",
-                        )}
-                      >
-                        {m.role === "assistant" && m.content ? (
-                          <RenderText text={m.content} />
-                        ) : m.role === "user" ? (
-                          <p className="text-sm font-semibold leading-relaxed text-foreground/90">
-                            {m.content}
-                          </p>
-                        ) : null}
-
-                        {m.role === "assistant" &&
-                          Array.isArray((m as any).sources) &&
-                          (m as any).sources.length > 0 && (
-                            <div className="mt-3 flex flex-wrap gap-1.5 border-t border-border/60 pt-3">
-                              <span className="text-[8px] font-bold uppercase tracking-wider text-muted-foreground">
-                                Fontes
-                              </span>
-                              {(m as any).sources.map((source: any) => (
-                                <span
-                                  key={source.id}
-                                  title={`${source.label} — ${source.detail}`}
-                                  className="rounded border border-border bg-secondary/30 px-1.5 py-0.5 text-[8.5px] text-muted-foreground"
-                                >
-                                  [{source.id}] {source.label}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                        {(m as any).action && (
-                          <div className="mt-6 p-5 rounded-md bg-primary/5 border border-primary/20 space-y-4 animate-in fade-in slide-in-from-top-2">
-                            <div className="flex items-center gap-2 text-primary opacity-60">
-                              <Sparkles size={14} />
-                              <span className="text-[10px] font-bold uppercase tracking-widest">
-                                Ação Proposta
-                              </span>
-                            </div>
-                            <p className="text-xs font-bold leading-relaxed">
-                              {(m as any).action.description}
-                            </p>
-                            <div className="flex gap-3 pt-2">
-                              <Button
-                                onClick={() =>
-                                  handleAction(i, (m as any).action, true)
-                                }
-                                className="flex-1 h-10 rounded-md text-[10px] font-bold uppercase tracking-widest"
-                              >
-                                <Check size={14} className="mr-2" /> Aceitar
-                              </Button>
-                              <Button
-                                variant="outline"
-                                onClick={() =>
-                                  handleAction(i, (m as any).action, false)
-                                }
-                                className="h-10 px-6 rounded-md text-[10px] font-bold uppercase tracking-widest"
-                              >
-                                Recusar
-                              </Button>
-                            </div>
+                  {messages.map((m, i) => {
+                    const isUser = m.role === "user";
+                    const prev = messages[i - 1];
+                    const currentDay =
+                      typeof m.createdAt === "string"
+                        ? dayKey(m.createdAt)
+                        : null;
+                    const prevDay =
+                      prev && typeof prev.createdAt === "string"
+                        ? dayKey(prev.createdAt)
+                        : null;
+                    const showDay = Boolean(
+                      currentDay && currentDay !== prevDay,
+                    );
+                    const sameAuthor = prev?.role === m.role && !showDay;
+                    const clock = clockLabel(m.createdAt);
+                    const isFocused =
+                      focusedMessageId &&
+                      m.messageId &&
+                      String(m.messageId) === focusedMessageId;
+                    return (
+                      <Fragment key={m.messageId ?? `local-${i}`}>
+                        {showDay && (
+                          <div
+                            role="separator"
+                            aria-label={dayLabel(m.createdAt)}
+                            className="flex items-center gap-3 py-3"
+                          >
+                            <span className="h-px flex-1 bg-border" />
+                            <span className="text-[11px] font-medium text-muted-foreground">
+                              {dayLabel(m.createdAt)}
+                            </span>
+                            <span className="h-px flex-1 bg-border" />
                           </div>
                         )}
-                      </div>
-                    </motion.div>
-                  ))}
+                        <motion.div
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.18 }}
+                          id={m.messageId ? `msg-${m.messageId}` : undefined}
+                          className={cn(
+                            "flex items-start gap-2.5 scroll-mt-24",
+                            isUser ? "flex-row-reverse" : "flex-row",
+                            sameAuthor ? "mt-1.5" : "mt-5",
+                            isFocused && "rounded-2xl bg-primary/5 p-2",
+                          )}
+                        >
+                          <div
+                            aria-hidden="true"
+                            className={cn(
+                              "mt-6 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border",
+                              isUser
+                                ? "border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] text-primary"
+                                : "border-border bg-secondary/60 text-primary",
+                            )}
+                          >
+                            {isUser ? (
+                              <User size={14} />
+                            ) : (
+                              <GraduationCap size={14} />
+                            )}
+                          </div>
+                          <div
+                            className={cn(
+                              "min-w-0 max-w-[min(100%,34rem)]",
+                              isUser && "flex flex-col items-end",
+                            )}
+                          >
+                            <div
+                              className={cn(
+                                "mb-1 flex items-baseline gap-2 px-1 text-[11px]",
+                                isUser && "justify-end",
+                              )}
+                            >
+                              <span className="font-semibold text-foreground/75">
+                                {isUser ? "Você" : "Mentor SOE"}
+                              </span>
+                              {clock && (
+                                <time
+                                  dateTime={m.createdAt}
+                                  className="tabular-nums text-muted-foreground"
+                                >
+                                  {clock}
+                                </time>
+                              )}
+                            </div>
+                            <div
+                              className={cn(
+                                "min-w-0 rounded-2xl border px-4 py-3",
+                                isUser
+                                  ? "rounded-tr-md border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] text-foreground"
+                                  : "rounded-tl-md border-border/70 bg-secondary/30 text-foreground",
+                                isFocused && "ring-2 ring-primary/40",
+                              )}
+                            >
+                              {isUser ? (
+                                <p className="whitespace-pre-wrap text-[15px] leading-[1.6]">
+                                  {m.content}
+                                </p>
+                              ) : m.content ? (
+                                <RenderText text={m.content} />
+                              ) : null}
+
+                              {!isUser &&
+                                Array.isArray(m.sources) &&
+                                m.sources.length > 0 && (
+                                  <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5">
+                                    <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                                      Fontes
+                                    </span>
+                                    {m.sources.map((source: any) => (
+                                      <span
+                                        key={source.id}
+                                        title={`${source.label} — ${source.detail}`}
+                                        className="rounded-md border border-border bg-card px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                                      >
+                                        [{source.id}] {source.label}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+
+                              {m.action && (
+                                <div className="mt-4 space-y-3 rounded-xl border border-[var(--primary-border)] bg-card p-4">
+                                  <div className="flex items-center gap-2 text-primary">
+                                    <Sparkles size={14} />
+                                    <span className="text-[11px] font-semibold uppercase tracking-[0.08em]">
+                                      Ação proposta
+                                    </span>
+                                  </div>
+                                  <p className="text-[13.5px] leading-[1.55] text-foreground">
+                                    {m.action.description}
+                                  </p>
+                                  <div className="flex gap-2 pt-0.5">
+                                    <Button
+                                      onClick={() =>
+                                        handleAction(i, m.action, true)
+                                      }
+                                      className="h-10 flex-1 text-[13px] font-semibold"
+                                    >
+                                      <Check size={15} className="mr-1.5" />
+                                      Aceitar
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      onClick={() =>
+                                        handleAction(i, m.action, false)
+                                      }
+                                      className="h-10 px-5 text-[13px] font-semibold"
+                                    >
+                                      Recusar
+                                    </Button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </motion.div>
+                      </Fragment>
+                    );
+                  })}
                   {chatMut.isPending && (
-                    <div className="flex gap-8 items-center opacity-40">
-                      <div className="shrink-0 w-9 h-9 rounded-md bg-secondary/50 border border-border flex items-center justify-center text-primary">
-                        <Bot size={18} />
+                    <div
+                      role="status"
+                      className="mt-5 flex items-start gap-2.5"
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-secondary/60 text-primary"
+                      >
+                        <GraduationCap size={14} />
                       </div>
-                      <div className="flex gap-1.5">
-                        <div
-                          className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce"
-                          style={{ animationDelay: "0ms" }}
-                        />
-                        <div
-                          className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce"
-                          style={{ animationDelay: "150ms" }}
-                        />
-                        <div
-                          className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce"
-                          style={{ animationDelay: "300ms" }}
-                        />
+                      <div className="flex items-center gap-2 rounded-2xl rounded-tl-md border border-border/70 bg-secondary/30 px-3.5 py-2.5">
+                        <span className="flex gap-1" aria-hidden="true">
+                          {[0, 150, 300].map((delay) => (
+                            <span
+                              key={delay}
+                              className="h-1.5 w-1.5 animate-bounce rounded-full bg-primary"
+                              style={{ animationDelay: `${delay}ms` }}
+                            />
+                          ))}
+                        </span>
+                        <span className="text-[12px] text-muted-foreground">
+                          Mentor SOE está escrevendo…
+                        </span>
                       </div>
                     </div>
                   )}
-                  <div ref={endRef} className="h-24" />
+                  <div ref={endRef} className="h-2" />
                 </>
               )}
             </div>
           </div>
 
-          {offline && (
-            <div className="absolute bottom-28 left-6 right-6 z-20 mx-auto max-w-4xl rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-              Sem internet. Seus recados e a memória continuam aqui; eu respondo
-              quando a conexão voltar.
-            </div>
-          )}
+          <AnimatePresence>
+            {!atBottom && apiKey && messages.length > 0 && (
+              <motion.button
+                type="button"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 6 }}
+                onClick={() => {
+                  setAtBottom(true);
+                  endRef.current?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "end",
+                  });
+                }}
+                className="absolute bottom-28 left-1/2 z-20 flex min-h-[40px] -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card px-3.5 text-[12px] font-semibold text-foreground shadow-lg"
+              >
+                <ArrowDown size={14} /> Ir para o fim
+              </motion.button>
+            )}
+          </AnimatePresence>
 
           {apiKey && (
-            <div className="absolute bottom-8 left-0 right-0 px-6 z-20">
-              <div className="max-w-4xl mx-auto">
-                <div className="relative p-2 rounded-md bg-card border border-border shadow-2xl flex items-center gap-3">
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                handleSend();
+              }}
+              className="z-20 shrink-0 border-t border-border bg-card/80 px-3 py-3 backdrop-blur md:px-6"
+            >
+              <div className="mx-auto w-full max-w-[46rem]">
+                {offline && (
+                  <div className="mb-2 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] leading-[1.5] text-amber-700 dark:text-amber-300">
+                    <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                    Sem internet. Seus recados e a memória continuam aqui; eu
+                    respondo quando a conexão voltar.
+                  </div>
+                )}
+                {chatMut.isError && (
+                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
+                    <AlertCircle size={14} className="shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      Não consegui responder agora. Seu texto voltou para o
+                      campo.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleSend}
+                      className="min-h-[32px] rounded-md border border-destructive/30 bg-card px-2.5 text-[12px] font-semibold text-foreground"
+                    >
+                      Tentar de novo
+                    </button>
+                  </div>
+                )}
+                <div className="flex items-end gap-2 rounded-2xl border border-border bg-background p-1.5 focus-within:border-[var(--primary-border)] focus-within:ring-2 focus-within:ring-primary/20">
                   <textarea
+                    ref={inputRef}
                     value={input}
-                    onChange={(e) => setInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
+                    onChange={(event) => setInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
                         handleSend();
                       }
                     }}
-                    placeholder="Como posso otimizar seu estudo hoje?"
-                    disabled={chatMut.isPending}
+                    aria-label="Mensagem para o Mentor SOE"
+                    placeholder="Pergunte sobre seu plano, revisões ou um assunto…"
                     rows={1}
-                    className="flex-1 bg-transparent border-none outline-none py-3 px-4 text-sm font-bold placeholder:text-muted-foreground/30 resize-none min-h-[48px] max-h-32 custom-scrollbar"
+                    className="max-h-[132px] min-h-[44px] flex-1 resize-none bg-transparent px-2.5 py-2.5 text-[15px] leading-[1.5] text-foreground outline-none placeholder:text-muted-foreground/70 custom-scrollbar"
                   />
                   <button
-                    onClick={handleSend}
+                    type="submit"
+                    aria-label="Enviar mensagem"
                     disabled={!input.trim() || chatMut.isPending}
-                    className="w-11 h-11 shrink-0 rounded-md bg-primary text-white flex items-center justify-center hover:bg-primary/90 transition-all disabled:opacity-20"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
                   >
                     {chatMut.isPending ? (
                       <Loader2 size={18} className="animate-spin" />
                     ) : (
-                      <Send size={18} />
+                      <Send size={17} />
                     )}
                   </button>
                 </div>
+                <div className="mt-1.5 flex items-center justify-between px-1 text-[11px] text-muted-foreground">
+                  <span className="hidden sm:inline">
+                    Enter envia · Shift + Enter quebra linha
+                  </span>
+                  <span className="sm:hidden">Toque na seta para enviar</span>
+                  {chatMut.isPending && <span>Respondendo…</span>}
+                </div>
               </div>
-            </div>
+            </form>
           )}
         </div>
 
@@ -833,6 +1145,7 @@ export default function MentorTab() {
                   você
                 </p>
                 <button
+                  ref={closeMemoryRef}
                   type="button"
                   onClick={() => setMemoryOpen(false)}
                   aria-label="Fechar memória"

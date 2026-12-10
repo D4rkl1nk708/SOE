@@ -121,21 +121,29 @@ export function MentorBeatBoot() {
           if (!Number.isFinite(at) || at <= Date.now()) continue;
           attempts += 1;
           try {
-            const result = await proactive.mutateAsync({
+            const result = (await proactive.mutateAsync({
               provider: provider as "claude" | "gemini" | "openai",
               apiKey,
               dailyCap,
               at,
               intent: slot.intent,
               planDay: slot.dayOffset,
-            });
+              formato: slot.formato,
+            })) as {
+              delivered?: boolean;
+              notificationId?: number | null;
+              messageId?: number;
+              at?: string;
+              text?: string;
+              notificationBody?: string;
+            };
             if (result?.delivered && result.notificationId) {
               generated.push({
                 id: result.notificationId,
                 messageId: result.messageId ?? 0,
                 at: result.at ? Date.parse(result.at) : at,
                 title: "Mentor SOE",
-                body: result.text ?? "",
+                body: result.notificationBody ?? result.text ?? "",
               });
             }
           } catch {

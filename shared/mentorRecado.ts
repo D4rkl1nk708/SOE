@@ -47,6 +47,96 @@ export interface MentorMessageLike {
   sources?: Array<{ id: string; label: string; detail: string }>;
 }
 
+export const MENTOR_NOTIFICATION_MAX_CHARS = 180;
+
+/**
+ * Números com milhar/decimal e unidade colada. Serve para o corte nunca cair
+ * no meio de "8.970", "32%", "250 min" ou "5 dias".
+ */
+const NUMBER_SPAN =
+  /\d+(?:[.,]\d+)*\s*(?:%|min(?:utos?)?|h|horas?|dias?|semanas?|meses?|quest(?:ões|oes)?|revis(?:ões|oes)?|erros?)?/gi;
+
+/** Corta o texto sem partir número pela metade. */
+function cutSafely(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const max = Math.max(0, Math.min(limit, text.length));
+  let cut = max;
+  for (const match of text.matchAll(NUMBER_SPAN)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    if (start < cut && cut < end) {
+      cut = start;
+      break;
+    }
+  }
+  return text
+    .slice(0, cut)
+    .replace(/[\s,;:\-–—]+$/, "")
+    .trimEnd();
+}
+
+/**
+ * Corpo curto da notificação: preserva o gancho (primeira frase) e a última
+ * frase inteira (convite ou pergunta), corta o meio e nunca parte número.
+ * O chat guarda o texto completo.
+ */
+export function mentorNotificationBody(
+  text: string,
+  limit = MENTOR_NOTIFICATION_MAX_CHARS,
+): string {
+  const clean = (text ?? "").replace(/\s+/g, " ").trim();
+  const max = Math.max(40, Math.round(limit));
+  if (clean.length <= max) return clean;
+
+  // Ponto de milhar/decimal não é fim de frase: "8.970" fica inteiro.
+  const protectedText = clean.replace(/(\d)\.(\d)/g, "$1\uE000$2");
+  const sentences =
+    protectedText
+      .match(/[^.!?]+[.!?]+|[^.!?]+$/g)
+      ?.map((part) => part.replace(/\uE000/g, ".").trim()) ?? [];
+  // Uma frase só: ainda assim o fim (a pergunta) é intocável. Corta o miolo:
+  // começo seguro + reticências + fim preservado.
+  if (sentences.length <= 1) {
+    const tailTarget = Math.max(20, Math.floor((max - 3) * 0.55));
+    const spaceAt = clean.indexOf(" ", clean.length - tailTarget);
+    const tail = spaceAt > 0 ? clean.slice(spaceAt + 1) : clean;
+    if (tail.length >= max - 2) {
+      return `… ${clean.slice(-(max - 2))}`.trim();
+    }
+    const headRoom = Math.max(0, max - tail.length - 3);
+    const head = headRoom > 12 ? cutSafely(clean, headRoom) : "";
+    return `${head}${head ? " " : ""}… ${tail}`.trim();
+  }
+
+  const last = sentences[sentences.length - 1];
+  // A última frase é intocável: se nem ela cabe, entrega ela (cortada com
+  // segurança) em vez de perder a pergunta.
+  if (last.length >= max - 1) {
+    return last.length <= max ? last : `${cutSafely(last, max - 1)}…`;
+  }
+
+  const tailBudget = last.length + 1;
+  const headBudget = max - tailBudget;
+  const headParts: string[] = [];
+  if (headBudget > 0) {
+    headParts.push(sentences[0]);
+    for (let index = 1; index < sentences.length - 1; index += 1) {
+      const candidate = [...headParts, sentences[index]].join(" ");
+      if (candidate.length <= headBudget) headParts.push(sentences[index]);
+      else break;
+    }
+  }
+
+  let head = headParts.join(" ");
+  if (head.length > headBudget) {
+    const room = Math.max(1, headBudget - 1);
+    head = `${cutSafely(head, room)}…`;
+  }
+  const body = `${head} ${last}`.trim();
+  if (body.length <= max) return body;
+  return last.length <= max ? last : `${cutSafely(last, max - 1)}…`;
+}
+
 /** Chave de idempotência do recado (mensagem é a identidade real). */
 export function recadoIdentity(
   recado: Pick<MentorRecadoPayload, "recadoId" | "messageId">,

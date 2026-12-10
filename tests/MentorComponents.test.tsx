@@ -396,12 +396,16 @@ describe("MentorTab Component", () => {
 
     // Should render input since apiKey is "test-key"
     expect(
-      screen.getByPlaceholderText("Como posso otimizar seu estudo hoje?"),
+      screen.getByPlaceholderText(
+        "Pergunte sobre seu plano, revisões ou um assunto…",
+      ),
     ).toBeTruthy();
 
     // Type a message
     fireEvent.change(
-      screen.getByPlaceholderText("Como posso otimizar seu estudo hoje?"),
+      screen.getByPlaceholderText(
+        "Pergunte sobre seu plano, revisões ou um assunto…",
+      ),
       {
         target: { value: "Quero ajuda" },
       },
@@ -412,7 +416,9 @@ describe("MentorTab Component", () => {
       .getAllByRole("button")
       .find((b) => b.innerHTML.includes("lucide")); // Hack to find send button
     fireEvent.keyDown(
-      screen.getByPlaceholderText("Como posso otimizar seu estudo hoje?"),
+      screen.getByPlaceholderText(
+        "Pergunte sobre seu plano, revisões ou um assunto…",
+      ),
       {
         key: "Enter",
         code: "Enter",
@@ -478,5 +484,35 @@ describe("MentorTab Component", () => {
       screen.getByRole("button", { name: /apagar fato vou prestar PF/i }),
     );
     expect(mocks.mockMemoryDelete).toHaveBeenCalledWith({ id: 1 });
+  });
+
+  test("conversa é anunciada, tem autor, horário e texto no tema certo", () => {
+    render(<MentorTab />);
+
+    // O leitor de tela recebe a conversa como região viva.
+    const log = screen.getByRole("log", {
+      name: /conversa com o mentor soe/i,
+    });
+    expect(log.getAttribute("aria-live")).toBe("polite");
+
+    // Quem falou e quando: sem isso o histórico vira um bloco de texto solto.
+    expect(log.textContent).toMatch(/Mentor SOE/);
+    expect(log.querySelector("time")).toBeTruthy();
+
+    // O texto do mentor usa os tokens do tema, não `prose-invert` (que
+    // apagava a leitura no tema claro).
+    const prose = log.querySelector(".mentor-prose");
+    expect(prose).toBeTruthy();
+    expect(prose?.className).not.toMatch(/prose-invert/);
+
+    // Campo e envio com nome acessível, sem botão que finge limpar conversa.
+    expect(
+      screen.getByRole("textbox", { name: /mensagem para o mentor soe/i }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /enviar mensagem/i }),
+    ).toBeTruthy();
+    expect(screen.queryByTitle("Limpar conversa")).toBeNull();
+    expect(screen.getByRole("button", { name: "Nova conversa" })).toBeTruthy();
   });
 });

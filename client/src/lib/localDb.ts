@@ -65,6 +65,7 @@ import { buildContrastPairs } from "@shared/confusable";
 import { expectedGainPerMinute } from "@shared/expectedGain";
 import {
   extractDerivedFacts,
+  factFromRecadoReply,
   factsToPromptLines,
   parseModelFacts,
   upsertFact,
@@ -83,15 +84,21 @@ import {
   mentorDailyCapForDay,
   type MentorPolicyContext,
   type MentorPolicyData,
+  type MentorRecadoFormato,
 } from "@shared/mentorPolicy";
 import {
   MENTOR_WEEK_DAYS,
+  mentorConversaAllowed,
+  mentorFormatInstruction,
+  mentorHistoryBlock,
   mentorIntentFallback,
   mentorIntentPrompt,
   mentorIntentsWithData,
+  mentorQuestionsOnDay,
   planMentorWeek,
   type MentorIntent,
 } from "@shared/mentorWeek";
+import { mentorNotificationBody } from "@shared/mentorRecado";
 import type {
   AiKeyStatRecord,
   MentorAgendaItem,
@@ -3361,6 +3368,23 @@ export async function localMentorChat(input: {
     threadId: thread.id,
     limit: 20,
   });
+  // Toda resposta a um recado vira fato durável de 7 dias (sem IA).
+  // Recado é a mensagem do mentor com `kind` de recado; chat normal não tem.
+  try {
+    const previousRecado = [...threadMessages]
+      .reverse()
+      .find((message) => message.role === "assistant") as any;
+    if (previousRecado && (previousRecado.kind || previousRecado.recadoId)) {
+      await localMentorFactUpsert({
+        facts: [
+          factFromRecadoReply({
+            reply: input.message,
+            recadoMessageId: previousRecado.id,
+          }) as any,
+        ],
+      });
+    }
+  } catch {}
   const memoryLines = await localMentorFactsForPrompt();
   const transcriptSource =
     threadMessages.length > 1 ? threadMessages : input.history;
@@ -5309,6 +5333,29 @@ export async function localMentorMessageList(input: {
   return rows.slice(-limit);
 }
 
+/**
+ * Mensagens visíveis na conversa: recado agendado para o futuro não aparece
+ * antes da hora. A agenda continua dona do horário e do envio; isto é leitura.
+ */
+export async function localMentorVisibleMessages(input: {
+  threadId?: number;
+  limit?: number;
+}): Promise<MentorMessage[]> {
+  const messages = await localMentorMessageList(input);
+  const agenda = await localMentorAgendaList({ state: "pending" });
+  const scheduledAt = new Map<number, number>();
+  for (const item of agenda) {
+    const at = Date.parse(item.at);
+    if (item.messageId == null || !Number.isFinite(at)) continue;
+    scheduledAt.set(Number(item.messageId), at);
+  }
+  const now = Date.now();
+  return messages.filter((message) => {
+    const at = scheduledAt.get(Number(message.id));
+    return at == null || at <= now;
+  });
+}
+
 /** Total real de mensagens da thread (sem paginação), para a migração. */
 export async function localMentorMessageCount(input: {
   threadId?: number;
@@ -5521,7 +5568,7 @@ export async function localMentorThreadOpen(input?: {
   limit?: number;
 }): Promise<{ thread: MentorThread; messages: MentorMessage[] }> {
   const thread = await localMentorThreadEnsure({ threadId: input?.threadId });
-  const messages = await localMentorMessageList({
+  const messages = await localMentorVisibleMessages({
     threadId: thread.id,
     limit: input?.limit ?? 60,
   });
@@ -5760,6 +5807,7 @@ export async function localMentorBeatPlan(): Promise<{
     day: string;
     at: string;
     intent: MentorIntent;
+    formato: MentorRecadoFormato;
   }>;
   items: Array<{
     id: number;
@@ -5802,6 +5850,7 @@ export async function localMentorBeatPlan(): Promise<{
       day: slot.day,
       at: new Date(slot.at).toISOString(),
       intent: slot.intent,
+      formato: slot.formato,
     })),
     items: pendingToday
       .filter((item) => Date.parse(item.at) > now)
@@ -5838,6 +5887,7 @@ export async function localMentorProactiveTurn(input: {
   at?: number;
   intent?: MentorIntent;
   planDay?: number;
+  formato?: MentorRecadoFormato;
 }): Promise<{
   delivered: boolean;
   skipReason?: string;
@@ -5845,11 +5895,13 @@ export async function localMentorProactiveTurn(input: {
   notificationId?: number;
   at?: string;
   text?: string;
+  notificationBody?: string;
   citations?: Array<{ field: string; label: string; value: string }>;
   usedTemplate?: boolean;
   contextHash: string;
   intent?: MentorIntent | null;
   planDay?: number;
+  formato?: MentorRecadoFormato;
 }> {
   const { policyData, facts, agenda, capChoice } =
     await localMentorPolicyDataFor();
@@ -5875,6 +5927,64 @@ export async function localMentorProactiveTurn(input: {
   const fourteenDaysAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
   const intents = mentorIntentsWithData(policyData);
   const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
+
+  // Cadência da conversa: o plano reserva, a cadência real confere. Negar
+  // aqui REBAIXA para relatório em vez de silenciar o recado. O dia que conta
+  // é o do slot agendado: o plano gera 7 dias de uma vez, todos "agora".
+  const scheduledAtByMessage = new Map<number, number>();
+  for (const item of agenda) {
+    const parsed = Date.parse(item.at);
+    if (item.messageId == null || !Number.isFinite(parsed)) continue;
+    scheduledAtByMessage.set(Number(item.messageId), parsed);
+  }
+  const recados = recentMessages
+    .filter((message) => message.role === "assistant")
+    .map((message) => ({
+      at:
+        scheduledAtByMessage.get(Number(message.id)) ??
+        Date.parse(message.createdAt),
+      formato:
+        (message as any).kind === "conversa"
+          ? ("conversa" as const)
+          : undefined,
+      pergunta:
+        (message as any).kind === "conversa" || message.content.includes("?"),
+    }))
+    .filter((row) => Number.isFinite(row.at));
+  const requestedFormato: MentorRecadoFormato = input.formato ?? "relatorio";
+  const targetAt = at.getTime();
+  const relevantRecados = recados.filter((row) => row.at <= targetAt);
+  const cadence = mentorConversaAllowed({
+    now: targetAt,
+    recados: relevantRecados,
+  });
+  const questionsOnDay = mentorQuestionsOnDay({
+    now: targetAt,
+    recados: relevantRecados,
+  });
+  const formato: MentorRecadoFormato =
+    requestedFormato === "conversa" && (!cadence.ok || questionsOnDay > 0)
+      ? "relatorio"
+      : requestedFormato;
+
+  // Plano B determinístico do assunto, ANTES do template genérico: primeiro o
+  // formato pedido, depois o outro.
+  const fallbacks: Array<{ text: string; formato: MentorRecadoFormato }> = [];
+  if (intent) {
+    const requestedFallback = mentorIntentFallback(intent, policyData, formato);
+    if (requestedFallback) fallbacks.push({ text: requestedFallback, formato });
+    // Só desce para o relatório quando o plano pediu conversa e ela passou na
+    // cadência; slot de relatório nunca vira conversa por fallback.
+    if (requestedFormato === "conversa" && formato === "conversa") {
+      const relatorioFallback = mentorIntentFallback(
+        intent,
+        policyData,
+        "relatorio",
+      );
+      if (relatorioFallback && relatorioFallback !== requestedFallback)
+        fallbacks.push({ text: relatorioFallback, formato: "relatorio" });
+    }
+  }
 
   const policyContext: MentorPolicyContext = {
     now: Date.now(),
@@ -5904,6 +6014,8 @@ export async function localMentorProactiveTurn(input: {
       : planDay > 0
         ? `plano|${planDay}`
         : undefined,
+    formato,
+    fallbacks,
   };
 
   // Plano retomado não duplica: mesmo horário já agendado não gera de novo.
@@ -5923,6 +6035,7 @@ export async function localMentorProactiveTurn(input: {
 
   let candidate: string | null = null;
   if (input.apiKey) {
+    const historico = mentorHistoryBlock(recentMessages);
     try {
       const prompt = intent
         ? mentorIntentPrompt({
@@ -5930,9 +6043,12 @@ export async function localMentorProactiveTurn(input: {
             dayOffset: planDay,
             data: policyData,
             facts: factsToPromptLines(facts, 6),
+            historico,
+            formato,
           })
         : `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases.
 Use pelo menos um dado real abaixo, não invente, não use clichê, não repita.
+${mentorFormatInstruction(formato, Boolean(intent && historico?.trim()))}
 Responda só o texto.
 
 DADOS:
@@ -5954,22 +6070,10 @@ DADOS:
     }
   }
 
-  let verdict = decideMentorDelivery(
+  const verdict = decideMentorDelivery(
     candidate ? { text: candidate, kind: "briefing" } : null,
     policyContext,
   );
-
-  if (verdict.action === "silence" && intent) {
-    const fallback = mentorIntentFallback(intent, policyData);
-    if (fallback) {
-      const retry = decideMentorDelivery(
-        { text: fallback, kind: "briefing" },
-        policyContext,
-      );
-      if (retry.action === "deliver")
-        verdict = { ...retry, usedTemplate: true };
-    }
-  }
 
   if (verdict.action === "silence") {
     // Disjuntor (24 em 24 h): quando dispara, fica uma linha de log com o
@@ -6003,13 +6107,15 @@ DADOS:
     kind: verdict.kind ?? "briefing",
     citations: verdict.citations,
   });
+  // Corpo curto na notificação; o chat guarda o texto inteiro.
+  const notificationBody = mentorNotificationBody(verdict.text!);
   const [agendaItem] = await localMentorAgendaSchedule({
     items: [
       {
         at: at.toISOString(),
         messageId: message.id,
         title: "Mentor SOE",
-        body: verdict.text!,
+        body: notificationBody,
       },
     ],
   });
@@ -6027,11 +6133,13 @@ DADOS:
     notificationId: agendaItem?.notificationId,
     at: at.toISOString(),
     text: verdict.text,
+    notificationBody,
     citations: verdict.citations,
     usedTemplate: verdict.usedTemplate ?? false,
     contextHash: verdict.contextHash,
     intent: intent ?? null,
     planDay,
+    formato: verdict.formato ?? "relatorio",
   };
 }
 

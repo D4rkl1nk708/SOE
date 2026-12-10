@@ -549,3 +549,119 @@ body {
 }
 
 /* Modo clássico não recebe nada disto: as classes só existem sob .ui-focus. */
+
+/* ── Conversa do Mentor (MentorTab) ─────────────────────────────────────── */
+/*
+ * O texto do mentor usa os tokens do tema, nos dois modos. Antes vinha com
+ * `prose-invert` fixo: no tema claro o texto saía claro em fundo claro.
+ * Medida de leitura, ritmo de parágrafo e listas legíveis valem para os dois
+ * modos; nada aqui depende de `.ui-focus`.
+ */
+.mentor-prose {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.mentor-prose > * + * {
+  margin-top: 0.75em;
+}
+
+.mentor-prose p {
+  margin: 0;
+}
+
+.mentor-prose p + p {
+  margin-top: 0.75em;
+}
+
+.mentor-prose strong {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.mentor-prose ul,
+.mentor-prose ol {
+  margin: 0;
+  padding-left: 1.25em;
+}
+
+.mentor-prose li + li {
+  margin-top: 0.3em;
+}
+
+.mentor-prose li::marker {
+  color: var(--muted-foreground);
+}
+
+.mentor-prose a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mentor-prose code {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--secondary);
+  padding: 0.1em 0.35em;
+  font-size: 0.9em;
+}
+
+.mentor-prose pre {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--secondary);
+  padding: 0.75rem 0.9rem;
+}
+
+.mentor-prose pre code {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 13px;
+}
+
+.mentor-prose blockquote {
+  margin: 0;
+  border-left: 2px solid var(--border);
+  padding-left: 0.85em;
+  color: var(--muted-foreground);
+}
+
+.mentor-prose h1,
+.mentor-prose h2,
+.mentor-prose h3 {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.mentor-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.mentor-prose th,
+.mentor-prose td {
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+}
+
+.mentor-prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+
+@media (max-width: 639px) {
+  .mentor-prose {
+    font-size: 14.5px;
+    line-height: 1.6;
+  }
+}

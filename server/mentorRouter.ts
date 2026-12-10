@@ -22,6 +22,7 @@ import {
   factsToPolicyFacts,
   stableHash,
   type MentorPolicyContext,
+  type MentorRecadoFormato,
   MENTOR_DAILY_CAP_HARD,
   clampMentorDailyCap,
   mentorDailyCapForDay,
@@ -30,6 +31,7 @@ import {
 import {
   activeFacts,
   extractDerivedFacts,
+  factFromRecadoReply,
   factsToPromptLines,
   parseModelFacts,
 } from "../shared/mentorMemory";
@@ -41,11 +43,16 @@ import {
 import { nextMentorBeatTime } from "../shared/mentorBeat";
 import {
   MENTOR_WEEK_DAYS,
+  mentorConversaAllowed,
+  mentorFormatInstruction,
+  mentorHistoryBlock,
   mentorIntentFallback,
   mentorIntentPrompt,
   mentorIntentsWithData,
+  mentorQuestionsOnDay,
   planMentorWeek,
 } from "../shared/mentorWeek";
+import { mentorNotificationBody } from "../shared/mentorRecado";
 import { parseAiJson } from "./aiJson";
 import { aiRetryMessage } from "../shared/aiRotation";
 
@@ -206,6 +213,32 @@ async function durableMemoryLines(
   } catch {
     return [];
   }
+}
+
+/**
+ * Mensagens visíveis na conversa: recado agendado para o futuro não aparece
+ * antes da hora. A agenda continua dona do horário e do envio; isto é leitura.
+ */
+async function visibleMentorMessages(
+  userId: number,
+  threadId: number,
+  limit: number,
+) {
+  const [messages, agenda] = await Promise.all([
+    storage.listMentorMessages(userId, threadId, limit),
+    storage.listMentorAgenda(userId, { state: "pending" }),
+  ]);
+  const scheduledAt = new Map<number, number>();
+  for (const item of agenda) {
+    const at = Date.parse(item.at);
+    if (item.messageId == null || !Number.isFinite(at)) continue;
+    scheduledAt.set(Number(item.messageId), at);
+  }
+  const now = Date.now();
+  return messages.filter((message) => {
+    const at = scheduledAt.get(Number(message.id));
+    return at == null || at <= now;
+  });
 }
 
 /**
@@ -1662,6 +1695,25 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         thread.id,
         20,
       );
+      // Toda resposta a um recado vira fato durável de 7 dias (sem IA).
+      // Recado é a mensagem do mentor com `kind` de recado; resposta normal de
+      // chat não tem esse marcador.
+      try {
+        const previousRecado = [...threadMessages]
+          .reverse()
+          .find((message: any) => message.role === "assistant") as any;
+        if (
+          previousRecado &&
+          (previousRecado.kind || previousRecado.recadoId)
+        ) {
+          await storage.upsertMentorFacts(ctx.user.id, [
+            factFromRecadoReply({
+              reply: input.message,
+              recadoMessageId: previousRecado.id,
+            }) as any,
+          ]);
+        }
+      } catch {}
       const durableFacts = await storage.listMentorFacts(ctx.user.id);
       const memoryLines = factsToPromptLines(durableFacts, 12);
 
@@ -2995,7 +3047,7 @@ Retorne um JSON:
         ctx.user.id,
         input?.threadId,
       );
-      const messages = await storage.listMentorMessages(
+      const messages = await visibleMentorMessages(
         ctx.user.id,
         thread.id,
         input?.limit ?? 60,
@@ -3015,11 +3067,7 @@ Retorne um JSON:
         ctx.user.id,
         input.threadId,
       );
-      return storage.listMentorMessages(
-        ctx.user.id,
-        thread.id,
-        input.limit ?? 60,
-      );
+      return visibleMentorMessages(ctx.user.id, thread.id, input.limit ?? 60);
     }),
 
   /**
@@ -3238,6 +3286,7 @@ Retorne um JSON:
         day: slot.day,
         at: new Date(slot.at).toISOString(),
         intent: slot.intent,
+        formato: slot.formato,
       })),
       // Fila de HOJE já agendada. O futuro é substituído pelo plano novo.
       items: todayPending.map((item) => ({
@@ -3295,6 +3344,8 @@ Retorne um JSON:
           .optional(),
         /** 6.10.2: 0 = hoje, 1 = amanhã, ... 6 = daqui a seis dias */
         planDay: z.number().int().min(0).max(13).optional(),
+        /** 6.10.2: formato reservado pelo plano (padrão relatório). */
+        formato: z.enum(["relatorio", "conversa"]).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -3344,6 +3395,80 @@ Retorne um JSON:
       const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
       const activeFactsList = activeFacts(facts);
 
+      // Cadência da conversa: o plano reserva, a cadência real confere. Negar
+      // aqui REBAIXA para relatório; silêncio só se nem o relatório passar.
+      // O dia que conta é o do slot agendado, não o de criação da mensagem:
+      // o plano da semana gera 7 dias de uma vez, todos "agora".
+      const scheduledAtByMessage = new Map<number, number>();
+      for (const item of agenda) {
+        const parsed = Date.parse(item.at);
+        if (item.messageId == null || !Number.isFinite(parsed)) continue;
+        scheduledAtByMessage.set(Number(item.messageId), parsed);
+      }
+      const recados = threadMessages
+        .filter((message) => message.role === "assistant")
+        .map((message) => ({
+          at:
+            scheduledAtByMessage.get(Number(message.id)) ??
+            Date.parse(message.createdAt),
+          formato:
+            (message as any).kind === "conversa"
+              ? ("conversa" as const)
+              : undefined,
+          pergunta:
+            (message as any).kind === "conversa" ||
+            message.content.includes("?"),
+        }))
+        .filter((row) => Number.isFinite(row.at));
+      const requestedFormato: MentorRecadoFormato =
+        input.formato ?? "relatorio";
+      const targetAt = at.getTime();
+      const relevantRecados = recados.filter((row) => row.at <= targetAt);
+      const cadence = mentorConversaAllowed({
+        now: targetAt,
+        recados: relevantRecados,
+      });
+      const questionsOnDay = mentorQuestionsOnDay({
+        now: targetAt,
+        recados: relevantRecados,
+      });
+      const formato: MentorRecadoFormato =
+        requestedFormato === "conversa" && (!cadence.ok || questionsOnDay > 0)
+          ? "relatorio"
+          : requestedFormato;
+
+      // Plano B determinístico do assunto, tentado ANTES do template genérico:
+      // primeiro o formato pedido, depois o outro. Sem isso, uma conversa
+      // reprovada por 2 números cairia no "São 8970 revisões hoje".
+      const fallbacks: Array<{
+        text: string;
+        formato: MentorRecadoFormato;
+      }> = [];
+      if (intent) {
+        const requestedFallback = mentorIntentFallback(
+          intent,
+          policyData,
+          formato,
+        );
+        if (requestedFallback)
+          fallbacks.push({ text: requestedFallback, formato });
+        // Só desce para o relatório quando o plano pediu conversa e ela
+        // passou na cadência. Um slot de relatório nunca vira conversa por
+        // fallback, senão fura o dia 0 e o teto de 1 pergunta por dia.
+        if (requestedFormato === "conversa" && formato === "conversa") {
+          const relatorioFallback = mentorIntentFallback(
+            intent,
+            policyData,
+            "relatorio",
+          );
+          if (relatorioFallback && relatorioFallback !== requestedFallback)
+            fallbacks.push({
+              text: relatorioFallback,
+              formato: "relatorio",
+            });
+        }
+      }
+
       const policyContext = {
         now: Date.now(),
         data: policyData,
@@ -3370,6 +3495,8 @@ Retorne um JSON:
           : planDay > 0
             ? `plano|${planDay}`
             : undefined,
+        formato,
+        fallbacks,
       } as MentorPolicyContext;
 
       // Plano retomado não duplica: o mesmo horário já agendado não gera de novo.
@@ -3389,6 +3516,7 @@ Retorne um JSON:
 
       let candidate: string | null = null;
       if (input.apiKey) {
+        const historico = mentorHistoryBlock(threadMessages);
         try {
           const prompt = intent
             ? mentorIntentPrompt({
@@ -3396,9 +3524,12 @@ Retorne um JSON:
                 dayOffset: planDay,
                 data: policyData,
                 facts: factsToPromptLines(activeFactsList, 6),
+                historico,
+                formato,
               })
             : `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases para o aluno agora.
 Regras: use pelo menos um dado real abaixo (número, disciplina, tópico ou data), não invente nada, não use clichê ("foco", "disciplina", "não desista", "você consegue"), não repita recado anterior.
+${mentorFormatInstruction(formato, Boolean(intent && historico?.trim()))}
 Responda só o texto, sem aspas e sem JSON.
 
 DADOS:
@@ -3415,26 +3546,10 @@ DADOS:
         }
       }
 
-      let verdict = decideMentorDelivery(
+      const verdict = decideMentorDelivery(
         candidate ? { text: candidate, kind: "briefing" } : null,
         policyContext,
       );
-
-      // Plano B do assunto: texto determinístico com dado real, antes do
-      // template genérico. Sem isso, o dia planejado poderia falar de outro
-      // assunto só porque a IA respondeu genérico.
-      if (verdict.action === "silence" && intent) {
-        const fallback = mentorIntentFallback(intent, policyData);
-        if (fallback) {
-          const retry = decideMentorDelivery(
-            { text: fallback, kind: "briefing" },
-            policyContext,
-          );
-          if (retry.action === "deliver") {
-            verdict = { ...retry, usedTemplate: true };
-          }
-        }
-      }
 
       if (verdict.action === "silence") {
         // Disjuntor (24 em 24 h): nunca é meta, então quando dispara fica
@@ -3472,13 +3587,14 @@ DADOS:
         citations: verdict.citations,
       });
 
-      // 2) só depois agenda o alarme
+      // 2) só depois agenda o alarme (corpo curto; chat guarda o texto inteiro)
+      const notificationBody = mentorNotificationBody(verdict.text!);
       const [agendaItem] = await storage.scheduleMentorAgenda(ctx.user.id, [
         {
           at: at.toISOString(),
           messageId: message.id,
           title: "Mentor SOE",
-          body: verdict.text!,
+          body: notificationBody,
         },
       ]);
       // 3) auditoria do turno
@@ -3496,11 +3612,13 @@ DADOS:
         notificationId: agendaItem?.notificationId ?? null,
         at: at.toISOString(),
         text: verdict.text,
+        notificationBody,
         citations: verdict.citations,
         usedTemplate: verdict.usedTemplate ?? false,
         contextHash: verdict.contextHash,
         intent: intent ?? null,
         planDay,
+        formato: verdict.formato ?? "relatorio",
         pendingAgenda: agenda.length,
       };
     }),

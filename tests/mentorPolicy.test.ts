@@ -2,14 +2,25 @@ import { describe, expect, it } from "vitest";
 import {
   allowedNumbersFromContext,
   assertIsSpecific,
+  assertRecado,
   buildTemplate,
   computeContextHash,
+  countMentorNumbers,
+  countQuestions,
   decideMentorDelivery,
   extractNumbers,
   findCliches,
   isRecentRepeat,
+  mentorAnchors,
+  mentorFactQuoteOk,
+  mentorMentionsQueueTotal,
+  mentorOpenedLikeLast,
+  mentorTodayRecorte,
+  spelledNumberValues,
   type MentorPolicyContext,
 } from "@shared/mentorPolicy";
+import { mentorIntentFallback } from "@shared/mentorWeek";
+import { mentorFixtureCtx, mentorFixtureData } from "./mentorFixture";
 
 const baseData = {
   pendingRevisions: 4,
@@ -356,5 +367,515 @@ describe("guard: as três frestas do QA (6.10.2)", () => {
     expect(check.reason).toBe("sem_dado_verificavel");
 
     expect(assertIsSpecific("Faltam 21 dias para a prova.", ctx).ok).toBe(true);
+  });
+});
+
+describe("mentorPolicy: formato relatorio x conversa", () => {
+  const ctx = mentorFixtureCtx();
+
+  it("sem formato declarado, o comportamento é o de hoje (relatório)", () => {
+    const verdict = decideMentorDelivery(
+      { text: "São 12 revisões hoje. Comece por Raciocínio Lógico." },
+      ctx,
+    );
+    expect(verdict.action).toBe("deliver");
+    expect(verdict.formato).toBe("relatorio");
+    expect(verdict.usedTemplate).toBe(false);
+  });
+
+  it("template determinístico sempre sai como relatório", () => {
+    const verdict = decideMentorDelivery(null, { ...ctx, formato: "conversa" });
+    expect(verdict.action).toBe("deliver");
+    expect(verdict.formato).toBe("relatorio");
+    expect(verdict.usedTemplate).toBe(true);
+  });
+
+  it("aceita conversa com âncora de matéria e zero número", () => {
+    const text =
+      "Raciocínio Lógico está te derrubando. O que travou ali, a regra ou o tempo de prova?";
+    const check = assertRecado(text, ctx, "conversa");
+    expect(check.ok).toBe(true);
+
+    const verdict = decideMentorDelivery(
+      { text },
+      { ...ctx, formato: "conversa" },
+    );
+    expect(verdict.action).toBe("deliver");
+    expect(verdict.formato).toBe("conversa");
+    expect(verdict.kind).toBe("conversa");
+  });
+
+  it("aceita conversa com um número real do contexto", () => {
+    // O caso do CTO fala em "10 minutos", mas 10 não existe na fixture
+    // canônica (só 250 minutos); o número real equivalente é 12 questões.
+    const text =
+      "Terceiro dia fora e a fila não anda. Quer 12 questões de Crase agora?";
+    const verdict = decideMentorDelivery(
+      { text },
+      { ...ctx, formato: "conversa" },
+    );
+    expect(verdict.action).toBe("deliver");
+    expect(verdict.formato).toBe("conversa");
+  });
+
+  it("recusa conversa com dois números", () => {
+    const check = assertRecado(
+      "Você tem 12 questões em Raciocínio Lógico e 7 erros em Crase. Quer começar por elas?",
+      ctx,
+      "conversa",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("muitos_numeros");
+  });
+
+  it("recusa conversa sem âncora verificada", () => {
+    const check = assertRecado(
+      "Na semana passada você estudou pouco.",
+      ctx,
+      "conversa",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_ancora");
+    expect(mentorAnchors("Na semana passada você estudou pouco.", ctx)).toEqual(
+      [],
+    );
+  });
+
+  it("conversa reprovada é rebaixada para relatório, não silenciada", () => {
+    const verdict = decideMentorDelivery(
+      { text: "Na semana passada você estudou pouco." },
+      { ...ctx, formato: "conversa" },
+    );
+    expect(verdict.action).toBe("deliver");
+    expect(verdict.formato).toBe("relatorio");
+    expect(verdict.usedTemplate).toBe(true);
+  });
+
+  it("casos do CTO: aceitos e silenciados, com motivo nomeado", () => {
+    const cases: Array<{
+      text: string;
+      formato: "relatorio" | "conversa";
+      ok: boolean;
+      reason?: string;
+    }> = [
+      {
+        text: "Raciocínio Lógico está te derrubando. O que travou ali, a regra ou o tempo de prova?",
+        formato: "conversa",
+        ok: true,
+      },
+      {
+        text: "Terceiro dia fora e a fila não anda. Quer 12 questões de Crase agora?",
+        formato: "conversa",
+        ok: true,
+      },
+      {
+        text: "Na semana passada você estudou pouco.",
+        formato: "relatorio",
+        ok: false,
+        reason: "sem_dado_verificavel",
+      },
+      {
+        text: "Você acertou 87% em Crase.",
+        formato: "relatorio",
+        ok: false,
+        reason: "sem_dado_verificavel",
+      },
+      {
+        text: "Errou 7 de 9 em Crase, relaxa que a aprovação vem.",
+        formato: "relatorio",
+        ok: false,
+        reason: "promessa",
+      },
+      {
+        text: "Raciocínio Lógico 32% e Português 45%.",
+        formato: "relatorio",
+        ok: false,
+        reason: "sem_dado_verificavel",
+      },
+      {
+        text: "Você errou 7 questões em Interpretação de Texto.",
+        formato: "conversa",
+        ok: false,
+        reason: "sem_ancora",
+      },
+      {
+        text: "Foco total em Raciocínio Lógico.",
+        formato: "relatorio",
+        ok: false,
+        reason: "cliche",
+      },
+      {
+        text: "Quer começar por Crase? E depois Raciocínio Lógico?",
+        formato: "conversa",
+        ok: false,
+        reason: "duas_perguntas",
+      },
+      {
+        text: "Crase, 7 de 9. Semana que vem você fecha isso.",
+        formato: "relatorio",
+        ok: false,
+        reason: "promessa",
+      },
+      {
+        text: "Separamos três matérias para você.",
+        formato: "relatorio",
+        ok: false,
+        reason: "sem_dado_verificavel",
+      },
+      {
+        text: "Você disse que gosta de estudar de manhã cedo antes do trabalho. Quer começar por Crase?",
+        formato: "conversa",
+        ok: false,
+        reason: "fato_colado",
+      },
+    ];
+
+    for (const item of cases) {
+      const check = assertRecado(item.text, ctx, item.formato);
+      expect({ text: item.text, ok: check.ok }).toEqual({
+        text: item.text,
+        ok: item.ok,
+      });
+      if (!item.ok) {
+        expect({ text: item.text, reason: check.reason }).toEqual({
+          text: item.text,
+          reason: item.reason,
+        });
+      }
+    }
+  });
+
+  it("abertura repetida derruba o recado", () => {
+    const repeated = mentorFixtureCtx({
+      recentTexts: ["Raciocínio Lógico está te derrubando. O que travou ali?"],
+    });
+    expect(
+      mentorOpenedLikeLast(
+        "Raciocínio Lógico está te derrubando de novo. Quer começar pelas questões?",
+        repeated.recentTexts,
+      ),
+    ).toBe(true);
+    expect(
+      assertRecado(
+        "Raciocínio Lógico está te derrubando de novo. Quer começar pelas questões?",
+        repeated,
+        "conversa",
+      ).reason,
+    ).toBe("repetido_14d");
+  });
+
+  it("âncora: número sozinho não conta", () => {
+    expect(mentorAnchors("Seu acerto está em 32%.", ctx)).toEqual([]);
+    expect(mentorAnchors("Crase continua voltando.", ctx)[0]?.kind).toBe(
+      "topico",
+    );
+    expect(mentorAnchors("Faltam 5 dias para a prova.", ctx)[0]?.kind).toBe(
+      "prazo",
+    );
+  });
+
+  it("fato colado além de 6 palavras é recusado", () => {
+    expect(
+      mentorFactQuoteOk(
+        "Você disse: gosta de estudar de manhã cedo antes do trabalho.",
+        ctx,
+      ),
+    ).toBe(false);
+    expect(
+      mentorFactQuoteOk("Você prefere resolver questões antes de teoria.", ctx),
+    ).toBe(true);
+  });
+
+  it("conta perguntas por marca de interrogação", () => {
+    expect(countQuestions("Quer começar por Crase?")).toBe(1);
+    expect(countQuestions("Quer Crase? E depois Lógica?")).toBe(2);
+    expect(countQuestions("Comece por Crase.")).toBe(0);
+  });
+});
+
+// ─── Segunda rodada: furos do QA ────────────────────────────────────────────
+
+describe("mentorPolicy: fila gigante no template (B1/B9)", () => {
+  const ctx = mentorFixtureCtx();
+
+  it("template não cita 8970 e usa o recorte do dia", () => {
+    const template = buildTemplate(ctx)!;
+    expect(template.text).not.toContain("8970");
+    expect(template.text).toContain("32%");
+    expect(template.text).toContain("Análise Combinatória");
+    expect(assertRecado(template.text, ctx, "relatorio").ok).toBe(true);
+  });
+
+  it("sem recorte do dia, o template não cita o total", () => {
+    const semRecorte = mentorFixtureCtx({
+      data: {
+        pendingRevisions: 8970,
+        weakDisciplines: [
+          { name: "Raciocínio Lógico", accuracy: 32, questionsResolved: 12 },
+        ],
+        daysWithoutStudy: 3,
+      },
+    });
+    const template = buildTemplate(semRecorte);
+    expect(template?.text ?? "").not.toContain("8970");
+    if (template) expect(assertRecado(template.text, semRecorte).ok).toBe(true);
+  });
+
+  it("sonda do QA: conversa com 2 números não entrega o template antigo", () => {
+    const probe =
+      "Você tem 32% em Raciocínio Lógico e 12 questões. Quer começar?";
+    const verdict = decideMentorDelivery(
+      { text: probe },
+      { ...ctx, formato: "conversa" },
+    );
+    expect(verdict.action).toBe("deliver");
+    expect(verdict.text).not.toContain("8970");
+    expect(verdict.formato).toBe("relatorio");
+    expect(verdict.usedTemplate).toBe(true);
+  });
+
+  it("fallback do assunto no formato pedido vence o template", () => {
+    const conversa = mentorIntentFallback(
+      "revisao_vencida",
+      mentorFixtureData,
+      "conversa",
+    )!;
+    const verdict = decideMentorDelivery(
+      {
+        text: "Você tem 32% em Raciocínio Lógico e 12 questões. Quer começar?",
+      },
+      {
+        ...ctx,
+        formato: "conversa",
+        fallbacks: [{ text: conversa, formato: "conversa" }],
+      },
+    );
+    expect(verdict.action).toBe("deliver");
+    expect(verdict.formato).toBe("conversa");
+    expect(verdict.text).toBe(conversa);
+    expect(verdict.text).not.toContain("8970");
+  });
+});
+
+describe("mentorPolicy: números e formato (B4/B5)", () => {
+  const ctx = mentorFixtureCtx();
+
+  it("conta número por extenso junto com dígito", () => {
+    expect(countMentorNumbers("Três dias fora e 40 revisões.")).toBe(2);
+    expect(countMentorNumbers("Quer começar por Crase?")).toBe(0);
+  });
+
+  it("conversa com um dígito e um número por extenso é reprovada", () => {
+    const check = assertRecado(
+      "Três dias fora e 40 revisões. Quer começar por Crase?",
+      ctx,
+      "conversa",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("muitos_numeros");
+  });
+
+  it("relatório tem teto de 2 números", () => {
+    const check = assertRecado(
+      "São 40 revisões hoje, 12 de Raciocínio Lógico. Você tem 32% em 12 questões.",
+      ctx,
+      "relatorio",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("muitos_numeros");
+  });
+
+  it("relatório não termina em pergunta", () => {
+    const check = assertRecado(
+      "Você tem 40 revisões hoje. Comece por Raciocínio Lógico?",
+      ctx,
+      "relatorio",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("pergunta_em_relatorio");
+  });
+});
+
+describe("mentorPolicy: promessa por extenso (B6)", () => {
+  const ctx = mentorFixtureCtx();
+
+  it("barra prazo de aprendizado por extenso", () => {
+    expect(
+      assertRecado(
+        "Raciocínio Lógico em duas semanas você domina. Quer começar?",
+        ctx,
+        "conversa",
+      ).reason,
+    ).toBe("promessa");
+  });
+
+  it("barra promessa de nota e de futuro", () => {
+    expect(
+      assertRecado(
+        "Sua nota alta na prova vem com 40 revisões hoje.",
+        ctx,
+        "relatorio",
+      ).reason,
+    ).toBe("promessa");
+    expect(
+      assertRecado(
+        "Com 40 revisões hoje você vai bem na prova. Comece por Crase.",
+        ctx,
+        "relatorio",
+      ).reason,
+    ).toBe("promessa");
+  });
+});
+
+describe("mentorPolicy: fato colado e extenso solto (B7/B12)", () => {
+  const ctx = mentorFixtureCtx();
+
+  it("fato colado vale também em relatório", () => {
+    const check = assertRecado(
+      "Você gosta de estudar de manhã cedo antes do trabalho. São 40 revisões hoje.",
+      ctx,
+      "relatorio",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("fato_colado");
+  });
+
+  it("número por extenso solto não passa por existir em outro campo", () => {
+    const check = assertRecado(
+      "Raciocínio Lógico: três coisas para hoje. Quer ver?",
+      ctx,
+      "conversa",
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+  });
+
+  it("erro por extenso com unidade é validado", () => {
+    expect(
+      assertRecado("Você errou três erros em Crase.", ctx, "relatorio").ok,
+    ).toBe(false);
+  });
+});
+
+describe("mentorPolicy: total da fila só com recorte (B1b)", () => {
+  const ctx = mentorFixtureCtx();
+  const ownerPhrase = "São 8970 revisões hoje. Comece por Raciocínio Lógico.";
+
+  it("recusa a frase exata da queixa em relatório", () => {
+    const verdict = assertRecado(ownerPhrase, ctx, "relatorio");
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reason).toBe("total_sem_recorte");
+  });
+
+  it("recusa a mesma frase em conversa", () => {
+    const verdict = assertRecado(ownerPhrase, ctx, "conversa");
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reason).toBe("total_sem_recorte");
+  });
+
+  it("pega 8.970 com ponto de milhar", () => {
+    const verdict = assertRecado(
+      "São 8.970 revisões hoje. Comece por Raciocínio Lógico.",
+      ctx,
+      "relatorio",
+    );
+    expect(verdict.reason).toBe("total_sem_recorte");
+  });
+
+  it("pega o total por extenso", () => {
+    const spelled =
+      "São oito mil novecentos e setenta revisões hoje. Comece por Raciocínio Lógico.";
+    expect(spelledNumberValues(spelled)).toContain(8970);
+    expect(mentorMentionsQueueTotal(spelled, 8970)).toBe(true);
+    expect(assertRecado(spelled, ctx, "relatorio").reason).toBe(
+      "total_sem_recorte",
+    );
+  });
+
+  it("aceita total com recorte real do dia (tópico)", () => {
+    const text =
+      "São 8970 revisões, mas hoje entram as de Análise Combinatória. Comece por elas.";
+    expect(mentorTodayRecorte(text, ctx)).toBe(true);
+    expect(assertRecado(text, ctx, "relatorio").ok).toBe(true);
+  });
+
+  it("aceita total com a contagem honesta de hoje", () => {
+    const text = "São 8970 revisões e cabem 40 hoje. Comece pelas de hoje.";
+    expect(mentorTodayRecorte(text, ctx)).toBe(true);
+    const verdict = assertRecado(text, ctx, "relatorio");
+    expect(verdict.ok).toBe(true);
+  });
+
+  it("a matemática honesta de 3 números passa no recorte e para no teto de 2", () => {
+    const text =
+      "8.970 não cabem em 5 dias, cabem umas 40 hoje. Comece pelas de hoje.";
+    expect(mentorTodayRecorte(text, ctx)).toBe(true);
+    expect(assertRecado(text, ctx, "relatorio").reason).toBe("muitos_numeros");
+  });
+
+  it("disfarce com disciplina fraca, acerto ou prova não conta", () => {
+    expect(
+      mentorTodayRecorte(
+        "São 8970 revisões. Raciocínio Lógico está em 32% e a prova é em 5 dias.",
+        ctx,
+      ),
+    ).toBe(false);
+  });
+
+  it("fila pequena continua citando o total", () => {
+    const small = mentorFixtureCtx({
+      data: { ...mentorFixtureData, pendingRevisions: 4 },
+    });
+    expect(
+      assertRecado("São 4 revisões hoje. Comece por Raciocínio Lógico.", small)
+        .ok,
+    ).toBe(true);
+  });
+});
+
+describe("mentorPolicy: promessa de prazo em dígito sem você (B6b)", () => {
+  const ctx = mentorFixtureCtx();
+  it("barra em N semanas isso vira rotina", () => {
+    expect(
+      assertRecado(
+        "Em 3 semanas isso vira rotina. Quer começar por Crase?",
+        ctx,
+        "conversa",
+      ).reason,
+    ).toBe("promessa");
+  });
+
+  it("barra em N meses o acerto sobe", () => {
+    expect(
+      assertRecado(
+        "Em 2 meses o acerto sobe. Quer começar por Crase?",
+        ctx,
+        "conversa",
+      ).reason,
+    ).toBe("promessa");
+  });
+});
+
+describe("mentorPolicy: extenso legítimo sem unidade (B12b)", () => {
+  const ctx = mentorFixtureCtx();
+
+  it("faltam cinco fecha a frase e o 5 existe no contexto", () => {
+    expect(
+      assertRecado(
+        "Raciocínio Lógico e faltam cinco. Quer começar agora?",
+        ctx,
+        "conversa",
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("extenso solto inventado continua reprovando", () => {
+    expect(
+      assertRecado(
+        "Raciocínio Lógico: três coisas para hoje. Quer ver?",
+        ctx,
+        "conversa",
+      ).reason,
+    ).toBe("sem_dado_verificavel");
   });
 });

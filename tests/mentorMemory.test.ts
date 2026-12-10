@@ -3,12 +3,14 @@ import {
   activeFacts,
   decayFacts,
   extractDerivedFacts,
+  factFromRecadoReply,
   factsSignature,
   factsToCards,
   factsToPromptLines,
   mergeFacts,
   normalizeFactKey,
   parseModelFacts,
+  RECADO_REPLY_FACT_DAYS,
   upsertFact,
   type MentorFact,
 } from "@shared/mentorMemory";
@@ -190,5 +192,54 @@ describe("mentorMemory: fatos", () => {
     expect(normalizeFactKey("Trabalha até às 18h")).toBe(
       normalizeFactKey("trabalha ate as 18h"),
     );
+  });
+});
+
+describe("mentorMemory: resposta do recado vira fato", () => {
+  it("cria um Acontecimento com origem no chat e validade de 7 dias", () => {
+    const fact = factFromRecadoReply({
+      reply: "prefiro começar pela regra",
+      recadoMessageId: 42,
+      now: NOW,
+    });
+    expect(fact.kind).toBe("event");
+    expect(fact.key).toBe("resposta_recado_42");
+    expect(fact.value).toBe("prefiro começar pela regra");
+    expect(fact.source).toBe("chat");
+    expect(new Date(fact.expiresAt!).getTime()).toBe(
+      NOW + RECADO_REPLY_FACT_DAYS * DAY,
+    );
+  });
+
+  it("responder de novo ao mesmo recado contradiz e o mais recente vence", () => {
+    const first = factFromRecadoReply({
+      reply: "prefiro começar pela regra",
+      recadoMessageId: 42,
+      now: NOW,
+    });
+    const state = mergeFacts([], [first], NOW);
+    const second = factFromRecadoReply({
+      reply: "hoje prefiro questões",
+      recadoMessageId: 42,
+      now: NOW + 1000,
+    });
+    const after = mergeFacts(state, [second], NOW + 1000);
+    expect(after).toHaveLength(1);
+    expect(after[0].kind).toBe("event");
+    expect(after[0].value).toBe("hoje prefiro questões");
+    expect(after[0].timesSeen).toBe(1);
+  });
+
+  it("o fato sai da memória ativa depois de 7 dias", () => {
+    const fact = factFromRecadoReply({
+      reply: "prefiro questões",
+      recadoMessageId: 7,
+      now: NOW,
+    });
+    const state = mergeFacts([], [fact], NOW);
+    expect(activeFacts(state as any, NOW + 1000)).toHaveLength(1);
+    expect(
+      activeFacts(state as any, NOW + (RECADO_REPLY_FACT_DAYS + 1) * DAY),
+    ).toHaveLength(0);
   });
 });

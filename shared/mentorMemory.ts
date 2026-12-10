@@ -232,6 +232,34 @@ export function activeFacts(
   });
 }
 
+export const RECADO_REPLY_FACT_DAYS = 7;
+
+/**
+ * Resposta do aluno a um recado vira fato durável de 7 dias.
+ *
+ * Chave idempotente por recado: responder de novo ao mesmo recado contradiz e
+ * o mais recente vence. Sem tabela, coluna ou migração nova.
+ */
+export function factFromRecadoReply(input: {
+  reply: string;
+  recadoMessageId: number | string;
+  now?: number;
+}): Partial<MentorFact> & { kind: "event"; key: string; value: string } {
+  const now = input.now ?? Date.now();
+  const nowIso = new Date(now).toISOString();
+  return {
+    kind: "event",
+    key: `resposta_recado_${String(input.recadoMessageId ?? "").trim()}`,
+    value: normalizeFactValue(input.reply ?? ""),
+    confidence: 0.6,
+    source: "chat",
+    firstSeen: nowIso,
+    lastSeen: nowIso,
+    timesSeen: 1,
+    expiresAt: new Date(now + RECADO_REPLY_FACT_DAYS * DAY).toISOString(),
+  };
+}
+
 /** Assinatura da memória, para o contextHash do recado. */
 export function factsSignature(facts: MentorFact[]): string {
   return (Array.isArray(facts) ? facts : [])

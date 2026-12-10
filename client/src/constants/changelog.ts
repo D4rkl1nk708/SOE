@@ -11,6 +11,40 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.3",
+    date: "10/12/2026",
+    title:
+      "Recado com o recorte do dia, fila gigante bloqueada e tela do chat reescrita",
+    categories: [
+      {
+        title: "\u{1F6A7} Fila gigante nunca mais sozinha",
+        type: "fix",
+        items: [
+          "Total acima de 100 só aparece com um recorte real do dia, em relatório e em conversa: o mentor cita o tópico ou quantas revisões cabem hoje, não o número solto.",
+          "Se a IA escrever o total sem recorte, o texto é recusado e trocado por um recado que mostra o que dá para fazer hoje.",
+          "O número por extenso também é conferido, e disciplina fraca, acerto ou dias até a prova não valem como recorte.",
+        ],
+      },
+      {
+        title: "\u{1F4AC} Recado com a sua conversa",
+        type: "improvement",
+        items: [
+          "O mentor recebe o formato do dia (relatório ou conversa) e só retoma o que você disse quando existe histórico de verdade, sem inventar passado.",
+          "A notificação de 180 caracteres preserva a pergunta final e nunca corta número, milhar ou unidade pela metade.",
+          "Pergunta só em conversa, no máximo uma por dia; relatório termina em convite de um toque.",
+        ],
+      },
+      {
+        title: "\u{1F5A5}\u{FE0F} Tela do chat reescrita",
+        type: "feature",
+        items: [
+          "A conversa com o mentor ganhou tela nova no modo focado, que segue como padrão, com o layout clássico ainda disponível.",
+          "Tema claro e escuro acompanham o app, e o recado agendado para depois não aparece antes da hora.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.2",
     date: "08/12/2026",
     title:

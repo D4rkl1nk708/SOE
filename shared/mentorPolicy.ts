@@ -16,7 +16,21 @@ export type MentorSkipReason =
   | "sem_novidade"
   | "repetido_14d"
   | "sem_dado_verificavel"
-  | "cliche";
+  | "cliche"
+  | "sem_ancora"
+  | "duas_perguntas"
+  | "muitos_numeros"
+  | "promessa"
+  | "fato_colado"
+  | "pergunta_em_relatorio"
+  | "total_sem_recorte";
+
+/**
+ * Formato do recado. `relatorio` exige número verificado (comportamento de
+ * sempre); `conversa` exige âncora verificada e aceita no máximo um número.
+ * Quem decide é o plano da semana, nunca o texto que a IA devolveu.
+ */
+export type MentorRecadoFormato = "relatorio" | "conversa";
 
 export type MentorRecadoKind =
   | "briefing"
@@ -24,7 +38,8 @@ export type MentorRecadoKind =
   | "padrao_de_erro"
   | "platô"
   | "meta"
-  | "retomada";
+  | "retomada"
+  | "conversa";
 
 export interface MentorPolicyData {
   /** Revisões que vencem hoje (ou já venceram). */
@@ -91,6 +106,13 @@ export interface MentorPolicyContext {
    * do mesmo contexto. Sem sal, o comportamento é o de sempre.
    */
   contextSalt?: string;
+  /** Formato decidido pelo plano da semana. Padrão: relatorio. */
+  formato?: MentorRecadoFormato;
+  /**
+   * Textos determinísticos do assunto, tentados antes do template genérico.
+   * A ordem manda: primeiro o formato pedido, depois o outro.
+   */
+  fallbacks?: Array<{ text: string; formato?: MentorRecadoFormato }>;
 }
 
 export interface MentorCitation {
@@ -121,6 +143,8 @@ export interface MentorPolicyVerdict {
   contextHash: string;
   /** true quando o texto entregue é o template determinístico. */
   usedTemplate?: boolean;
+  /** Sempre preenchido quando action === "deliver". */
+  formato?: MentorRecadoFormato;
 }
 
 /** Frases de biscoito da sorte. Não passam, mesmo com número do lado. */
@@ -140,6 +164,37 @@ const CLICHE_PATTERNS: RegExp[] = [
   /\bguerreir[oa]\b/gi,
   /\bsonho\b/gi,
 ];
+
+/** Promessa de resultado, quebrada em qualquer formato (decisão do CTO). */
+const PROMISE_PATTERNS: RegExp[] = [
+  /\baprovad[oa]s?\b/gi,
+  /\baprova[cç][aã]o\b/gi,
+  /\bvai passar\b/gi,
+  /\bgarantid[oa]s?\b/gi,
+  /\bpode confiar\b/gi,
+  /\bcom esse m[ée]todo\b/gi,
+  /\b(?:semana|m[êe]s) que vem voc[êe]/gi,
+  /\bem \d+ (?:semanas?|meses?) voc[êe]\b/gi,
+  /\bem (?:[a-zà-ú]+ ){0,2}(?:semanas?|meses?) voc[êe]/gi,
+  // Prazo de resultado sem "você": "Em 3 semanas isso vira rotina".
+  /\bem (?:\d+|uma?|duas?|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez) (?:dias?|semanas?|meses?)\b[^.!?]{0,40}?\b(?:vira|viram|sobe|sobem|melhora|melhoram|domina|dominam|resolve|resolvem)\b/gi,
+  /\bvoc[êe] (?:vai )?fechar? (?:isso|essa|esse|a prova)\b/gi,
+  /\bnota (?:alta|boa|maior|excelente)\b/gi,
+  /\bvoc[êe] vai (?:bem|arrasar|dominar|passar)\b/gi,
+  /\bdomina(r)? (?:isso|essa mat[ée]ria|a mat[ée]ria)\b/gi,
+];
+
+/** Frases de promessa encontradas no texto. */
+export function findPromises(text: string): string[] {
+  if (!text) return [];
+  const hits: string[] = [];
+  for (const pattern of PROMISE_PATTERNS) {
+    const regex = new RegExp(pattern.source, pattern.flags);
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) hits.push(match[0]);
+  }
+  return Array.from(new Set(hits));
+}
 
 const FOURTEEN_DAYS = 14 * 24 * 60 * 60 * 1000;
 
@@ -434,6 +489,10 @@ export function assertNumberUnits(
   ctx: MentorPolicyContext,
 ): Array<{ number: number; unit: string }> {
   if (!text) return [];
+  // "8.970" é milhar, não decimal: sem isso a unidade casava só com "970".
+  const normalizedThousands = text.replace(/\d{1,3}(?:\.\d{3})+/g, (group) =>
+    group.replace(/\./g, ""),
+  );
   const data = ctx.data ?? {};
   const mismatches: Array<{ number: number; unit: string }> = [];
   for (const rule of MENTOR_UNIT_RULES) {
@@ -445,7 +504,7 @@ export function assertNumberUnits(
     );
     const regex = new RegExp(rule.pattern.source, rule.pattern.flags);
     let match: RegExpExecArray | null;
-    while ((match = regex.exec(text)) !== null) {
+    while ((match = regex.exec(normalizedThousands)) !== null) {
       const value = Math.round(Number(String(match[1]).replace(",", ".")));
       if (!Number.isFinite(value)) continue;
       if (!allowed.has(value))
@@ -666,6 +725,526 @@ export function assertIsSpecific(
   return { ok: true, evidence, citations, unknownNumbers: [] };
 }
 
+// ─── Âncora do recado conversacional ────────────────────────────────────────
+
+export type MentorAnchorKind = "materia" | "topico" | "fato" | "prazo";
+
+export interface MentorAnchor {
+  kind: MentorAnchorKind;
+  /** De onde veio: "weakDisciplines[0]", "recentErrors[0]", "facts[2]". */
+  field: string;
+  label: string;
+  value: string;
+}
+
+/**
+ * Âncoras verificadas no texto: matéria, tópico, fato salvo e prazo.
+ *
+ * Número **não** é âncora de propósito: "32% de acerto" sozinho não abre uma
+ * conversa, mesmo que gere citação em `assertIsSpecific` (onde o casamento é
+ * por nome **ou** por percentual). A conversa precisa de um assunto real.
+ */
+export function mentorAnchors(
+  text: string,
+  ctx: MentorPolicyContext,
+): MentorAnchor[] {
+  const clean = (text ?? "").trim();
+  if (!clean) return [];
+  const haystack = normalizedText(clean);
+  const anchors: MentorAnchor[] = [];
+  const seen = new Set<string>();
+
+  const add = (
+    kind: MentorAnchorKind,
+    field: string,
+    label: string,
+    value: string,
+  ) => {
+    if (!value) return;
+    const key = `${field}|${value}`;
+    if (seen.has(key)) return;
+    const normalized = normalizedText(value);
+    if (!normalized || !haystack.includes(normalized)) return;
+    seen.add(key);
+    anchors.push({ kind, field, label, value });
+  };
+
+  const data = ctx.data ?? {};
+  (data.weakDisciplines ?? []).forEach((discipline, index) => {
+    add(
+      "materia",
+      `weakDisciplines[${index}]`,
+      "Disciplina com acerto baixo",
+      discipline.name ?? "",
+    );
+  });
+  (data.todayRevisions ?? []).forEach((revision, index) => {
+    add(
+      "materia",
+      `todayRevisions[${index}].discipline`,
+      "Revisão de hoje",
+      revision.discipline ?? "",
+    );
+    add(
+      "topico",
+      `todayRevisions[${index}].topic`,
+      "Tópico de hoje",
+      revision.topic ?? "",
+    );
+  });
+  (data.recentErrors ?? []).forEach((error, index) => {
+    add(
+      "topico",
+      `recentErrors[${index}].topic`,
+      "Erro recente",
+      error.topic ?? "",
+    );
+    add(
+      "materia",
+      `recentErrors[${index}].discipline`,
+      "Erro recente",
+      error.discipline ?? "",
+    );
+  });
+  (data.minutesByDiscipline ?? []).forEach((row, index) => {
+    add(
+      "materia",
+      `minutesByDiscipline[${index}]`,
+      "Tempo por matéria",
+      row.name ?? "",
+    );
+  });
+  (ctx.facts ?? []).forEach((fact, index) => {
+    add("fato", `facts[${index}]`, `Memória (${fact.kind})`, fact.value ?? "");
+  });
+
+  if (data.daysToExam != null && data.daysToExam >= 0) {
+    const days = data.daysToExam;
+    const needles = [`${days} dia`, ...spelledNeedles(days)];
+    if (needles.some((needle) => haystack.includes(normalizedText(needle)))) {
+      const key = `daysToExam|${days}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        anchors.push({
+          kind: "prazo",
+          field: "daysToExam",
+          label: "Dias até a prova",
+          value: `${days} dia(s)`,
+        });
+      }
+    }
+  }
+
+  return anchors;
+}
+
+/** Palavras de fato do aluno que podem ser repetidas (decisão do CTO: 6). */
+export const MENTOR_MAX_FACT_QUOTE_WORDS = 6;
+
+/**
+ * Fato do aluno não pode ser colado além de 6 palavras seguidas.
+ * Devolve `true` quando o texto é aceitável.
+ */
+export function mentorFactQuoteOk(
+  text: string,
+  ctx: MentorPolicyContext,
+): boolean {
+  const haystack = normalizedText(text ?? "");
+  if (!haystack) return true;
+  for (const fact of ctx.facts ?? []) {
+    const words = normalizedText(fact.value ?? "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter(Boolean);
+    if (words.length <= MENTOR_MAX_FACT_QUOTE_WORDS) continue;
+    for (
+      let index = 0;
+      index + MENTOR_MAX_FACT_QUOTE_WORDS < words.length;
+      index += 1
+    ) {
+      const window = words
+        .slice(index, index + MENTOR_MAX_FACT_QUOTE_WORDS + 1)
+        .join(" ");
+      if (haystack.includes(window)) return false;
+    }
+  }
+  return true;
+}
+
+/** Perguntas no texto (marca de interrogação, no máximo 1 por recado). */
+export function countQuestions(text: string): number {
+  return (text ?? "").match(/\?/g)?.length ?? 0;
+}
+
+interface SpelledUnitRule {
+  unit: string;
+  /** Palavra logo depois do número por extenso. */
+  word: RegExp;
+  /** Números que aquele campo realmente pode ter. */
+  values: (data: MentorPolicyData) => number[];
+}
+
+/**
+ * Número por extenso tem que casar com a unidade que ele mede.
+ *
+ * Fresta fechada aqui: com `daysWithoutStudy: 3`, "separarmos três matérias"
+ * passava porque o 3 existia em outro campo. Agora "três dias" só vale se
+ * houver 3 dias, "três matérias" nunca vale (não existe contagem de matéria
+ * no contexto do recado).
+ */
+const SPELLED_UNIT_RULES: SpelledUnitRule[] = [
+  {
+    unit: "dias",
+    word: /^\s*dias?\b/i,
+    values: (data) =>
+      [data.daysWithoutStudy, data.daysToExam].filter(
+        (value): value is number => value != null,
+      ),
+  },
+  {
+    unit: "questões",
+    word: /^\s*quest(?:[õo]es|ao)\b/i,
+    values: (data) => [
+      ...(data.questionsResolved != null ? [data.questionsResolved] : []),
+      ...(data.weakDisciplines ?? []).flatMap((row) =>
+        row.questionsResolved != null ? [row.questionsResolved] : [],
+      ),
+      ...(data.recentErrors ?? []).flatMap((row) =>
+        [row.count, row.total].filter(
+          (value): value is number => value != null,
+        ),
+      ),
+    ],
+  },
+  {
+    unit: "minutos",
+    word: /^\s*(?:minutos?|min)\b/i,
+    values: (data) =>
+      (data.minutesByDiscipline ?? []).map((row) => row.minutes),
+  },
+  {
+    unit: "revisões",
+    word: /^\s*revis(?:[õo]es|ao)\b/i,
+    values: (data) => [
+      ...(data.pendingRevisions != null ? [data.pendingRevisions] : []),
+      ...(data.todayRevisions ?? []).flatMap((row) =>
+        row.revisionNumber != null ? [row.revisionNumber] : [],
+      ),
+    ],
+  },
+  {
+    unit: "erros",
+    word: /^\s*erros?\b/i,
+    values: (data) =>
+      (data.recentErrors ?? []).flatMap((row) =>
+        [row.count, row.total].filter(
+          (value): value is number => value != null,
+        ),
+      ),
+  },
+  {
+    unit: "redações",
+    word: /^\s*reda(?:[çc])(?:[õo]es|ao)\b/i,
+    values: (data) => (data.essays != null ? [data.essays] : []),
+  },
+  // Contagem de matéria não existe no contexto: "três matérias" não ancora.
+  { unit: "matérias", word: /^\s*mat[ée]rias?\b/i, values: () => [] },
+];
+
+/** Pares número por extenso + unidade que não existem nos dados do aluno. */
+function spelledUnitMismatches(
+  text: string,
+  ctx: MentorPolicyContext,
+): number[] {
+  const clean = text ?? "";
+  if (!clean) return [];
+  const data = ctx.data ?? {};
+  const mismatches: number[] = [];
+  for (const [pattern, value] of SPELLED_NUMBERS) {
+    const regex = new RegExp(pattern.source, pattern.flags);
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(clean)) !== null) {
+      const rest = clean.slice(match.index + match[0].length);
+      const rules = SPELLED_UNIT_RULES.filter((rule) => rule.word.test(rest));
+      // Número por extenso solto ("três coisas") só vale quando fecha a
+      // frase ("faltam cinco") e o número existe no contexto. Extenso colado
+      // a substantivo sem unidade conhecida continua reprovando.
+      if (rules.length === 0) {
+        const after = rest.trimStart();
+        const closes = after === "" || /^[.!?,;:]/.test(after);
+        const beforeConnector =
+          /^(?:para|pra|pro|at[eé]|e|ou|de|do|da|no|na|nos|nas|ao|aos|que)\b/i.test(
+            after,
+          );
+        const allowed = allowedNumbersFromContext(ctx);
+        if ((closes || beforeConnector) && allowed.has(Math.round(value))) {
+          continue;
+        }
+        mismatches.push(Math.round(value));
+        continue;
+      }
+      for (const rule of rules) {
+        const allowed = new Set(
+          rule
+            .values(data)
+            .filter((item) => Number.isFinite(item))
+            .map((item) => Math.round(item)),
+        );
+        if (!allowed.has(Math.round(value))) mismatches.push(Math.round(value));
+      }
+    }
+  }
+  return mismatches;
+}
+
+/** Quantos números o texto cita, incluindo os escritos por extenso. */
+export function countMentorNumbers(text: string): number {
+  return extractNumbers(text).length + extractSpelledNumbers(text).length;
+}
+
+/** Primeiras 5 palavras normalizadas, para detectar abertura repetida. */
+function openingKey(text: string): string {
+  return normalizedText(text ?? "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 5)
+    .join(" ");
+}
+
+/** A abertura repete as mesmas 5 palavras do último recado entregue? */
+export function mentorOpenedLikeLast(
+  text: string,
+  recentTexts: string[] = [],
+): boolean {
+  const key = openingKey(text);
+  if (key.split(" ").filter(Boolean).length < 5) return false;
+  const last = [...(recentTexts ?? [])].reverse().find((item) => item?.trim());
+  if (!last) return false;
+  return openingKey(last) === key;
+}
+
+/** Valores por extenso usados na leitura de numeral composto. */
+const SPELLED_VALUE: Record<string, number> = {
+  dois: 2,
+  duas: 2,
+  tres: 3,
+  quatro: 4,
+  cinco: 5,
+  seis: 6,
+  sete: 7,
+  oito: 8,
+  nove: 9,
+  dez: 10,
+  onze: 11,
+  doze: 12,
+  treze: 13,
+  quatorze: 14,
+  catorze: 14,
+  quinze: 15,
+  dezesseis: 16,
+  dezasseis: 16,
+  dezessete: 17,
+  dezassete: 17,
+  dezoito: 18,
+  dezenove: 19,
+  vinte: 20,
+  trinta: 30,
+  quarenta: 40,
+  cinquenta: 50,
+  sessenta: 60,
+  setenta: 70,
+  oitenta: 80,
+  noventa: 90,
+  cem: 100,
+  cento: 100,
+  duzentos: 200,
+  duzentas: 200,
+  trezentos: 300,
+  trezentas: 300,
+  quatrocentos: 400,
+  quatrocentas: 400,
+  quinhentos: 500,
+  quinhentas: 500,
+  seiscentos: 600,
+  seiscentas: 600,
+  setecentos: 700,
+  setecentas: 700,
+  oitocentos: 800,
+  oitocentas: 800,
+  novecentos: 900,
+  novecentas: 900,
+  mil: 1000,
+  milhao: 1_000_000,
+  milhoes: 1_000_000,
+};
+
+/**
+ * Lê numerais por extenso compostos ("oito mil novecentos e setenta" = 8970).
+ * Devolve todos os valores encontrados no texto.
+ */
+export function spelledNumberValues(text: string): number[] {
+  const tokens = normalizedText(text ?? "")
+    .replace(/[^a-z]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const values: number[] = [];
+  let total = 0;
+  let current = 0;
+  let open = false;
+  const flush = () => {
+    if (!open) return;
+    values.push(total + current);
+    total = 0;
+    current = 0;
+    open = false;
+  };
+  for (const token of tokens) {
+    if (token === "e") {
+      if (!open) flush();
+      continue;
+    }
+    const value = SPELLED_VALUE[token];
+    if (value == null) {
+      flush();
+      continue;
+    }
+    open = true;
+    if (value >= 1000) {
+      total += (current || 1) * value;
+      current = 0;
+    } else {
+      current += value;
+    }
+  }
+  flush();
+  return values;
+}
+
+/** O texto cita o total da fila (8970, 8.970 ou "oito mil novecentos e setenta")? */
+export function mentorMentionsQueueTotal(text: string, total: number): boolean {
+  if (!text || !(total > 0)) return false;
+  const wanted = Math.round(total);
+  if (extractNumbers(text).includes(wanted)) return true;
+  for (const group of text.match(/\d{1,3}(?:\.\d{3})+/g) ?? []) {
+    const plain = Number(group.replace(/\./g, ""));
+    if (Number.isFinite(plain) && Math.round(plain) === wanted) return true;
+  }
+  return spelledNumberValues(text).includes(wanted);
+}
+
+/**
+ * Recorte real do dia: tópico de `todayRevisions`, ou disciplina de hoje que
+ * não seja a disciplina fraca usada como disfarce, ou a contagem exata de
+ * revisões de hoje. Disciplina fraca, acerto e dias até a prova não contam.
+ */
+export function mentorTodayRecorte(
+  text: string,
+  ctx: MentorPolicyContext,
+): boolean {
+  const haystack = normalizedText(text ?? "");
+  if (!haystack) return false;
+  const data = ctx.data ?? {};
+  const today = (data.todayRevisions ?? []).filter(
+    (revision) => revision.discipline || revision.topic,
+  );
+  if (today.length === 0) return false;
+  const weak = new Set(
+    (data.weakDisciplines ?? [])
+      .map((row) => normalizedText(row.name ?? "").trim())
+      .filter(Boolean),
+  );
+  const names = today
+    .flatMap((revision) => [revision.topic, revision.discipline])
+    .filter((name): name is string => Boolean(name && name.trim()))
+    .filter((name) => !weak.has(normalizedText(name).trim()));
+  if (names.some((name) => haystack.includes(normalizedText(name)))) {
+    return true;
+  }
+  const count = today.length;
+  if (extractNumbers(text).includes(count)) return true;
+  return spelledNumberValues(text).includes(count);
+}
+
+/**
+ * Guard do recado, com o formato declarado pelo plano.
+ *
+ * Em `relatorio` é `assertIsSpecific` mais promessa/abertura: no máximo 2
+ * números e nunca pergunta. Em `conversa` exige âncora verificada, no máximo 1
+ * número e no máximo 1 pergunta. O limite de 6 palavras de fato colado vale nos
+ * dois formatos.
+ */
+export function assertRecado(
+  text: string,
+  ctx: MentorPolicyContext,
+  formato: MentorRecadoFormato = "relatorio",
+): MentorSpecificity {
+  const base = assertIsSpecific(text, ctx);
+  const clean = (text ?? "").trim();
+
+  if (base.reason === "vazio") return base;
+
+  if (findPromises(clean).length > 0) {
+    return { ...base, ok: false, reason: "promessa" };
+  }
+  if (mentorOpenedLikeLast(clean, ctx.recentTexts ?? [])) {
+    return { ...base, ok: false, reason: "repetido_14d" };
+  }
+
+  // B1b: total da fila acima de 100 só passa com recorte real do dia.
+  // Sem isso o guard entregava de volta a queixa do dono ("São 8970
+  // revisões hoje. Comece por Raciocínio Lógico.") escrita pela IA.
+  const pendingTotal = ctx.data?.pendingRevisions ?? 0;
+  if (
+    pendingTotal > 100 &&
+    mentorMentionsQueueTotal(clean, pendingTotal) &&
+    !mentorTodayRecorte(clean, ctx)
+  ) {
+    return { ...base, ok: false, reason: "total_sem_recorte" };
+  }
+
+  const spelledMismatches = spelledUnitMismatches(clean, ctx);
+  if (spelledMismatches.length > 0) {
+    return {
+      ...base,
+      ok: false,
+      reason: "sem_dado_verificavel",
+      unknownNumbers: [...base.unknownNumbers, ...spelledMismatches],
+    };
+  }
+
+  // Fato do aluno colado além de 6 palavras não passa em formato nenhum.
+  if (!mentorFactQuoteOk(clean, ctx)) {
+    return { ...base, ok: false, reason: "fato_colado" };
+  }
+
+  const questions = countQuestions(clean);
+  if (questions > 1) {
+    return { ...base, ok: false, reason: "duas_perguntas" };
+  }
+
+  if (formato !== "conversa") {
+    if (questions > 0) {
+      return { ...base, ok: false, reason: "pergunta_em_relatorio" };
+    }
+    if (countMentorNumbers(clean) > 2) {
+      return { ...base, ok: false, reason: "muitos_numeros" };
+    }
+    return base;
+  }
+
+  if (countMentorNumbers(clean) > 1) {
+    return { ...base, ok: false, reason: "muitos_numeros" };
+  }
+  if (mentorAnchors(clean, ctx).length === 0) {
+    return { ...base, ok: false, reason: "sem_ancora" };
+  }
+  return base;
+}
+
 /** Repetição exata nos últimos 14 dias (por hash do texto normalizado). */
 export function isRecentRepeat(
   text: string,
@@ -743,30 +1322,68 @@ export function buildTemplate(
   const weak = [...(data.weakDisciplines ?? [])]
     .filter((discipline) => discipline.name)
     .sort((a, b) => (a.accuracy ?? 100) - (b.accuracy ?? 100))[0];
+  const pendingTotal = data.pendingRevisions ?? 0;
+  const todaySlice = (data.todayRevisions ?? []).filter(
+    (revision) => revision.discipline || revision.topic,
+  );
 
-  if ((data.pendingRevisions ?? 0) > 0 && weak) {
-    const accuracy =
-      weak.accuracy != null ? `, ${weak.accuracy}% de acerto` : "";
-    const resolved =
-      weak.questionsResolved != null
-        ? ` em ${plural(weak.questionsResolved, "questão", "questões")}`
-        : "";
+  // Fila gigante: total acima de 100 nunca aparece sozinho nem com o disfarce
+  // de "hoje". Só entra com o recorte do dia; sem recorte, o total desaparece.
+  if (pendingTotal > 100) {
+    if (todaySlice.length > 0) {
+      const today = todaySlice[0];
+      const where = today.topic ?? today.discipline ?? "suas revisões de hoje";
+      const head = weak
+        ? weak.accuracy != null
+          ? `${weak.name} está em ${weak.accuracy}% de acerto.`
+          : `${weak.name} segue no topo dos seus erros.`
+        : "Suas revisões de hoje já estão separadas.";
+      const citations: MentorCitation[] = [];
+      if (weak) {
+        citations.push({
+          field: "weakDisciplines[0]",
+          label: "Disciplina com acerto baixo",
+          value:
+            weak.accuracy != null
+              ? `${weak.name}, ${weak.accuracy}% de acerto`
+              : weak.name,
+        });
+      }
+      citations.push({
+        field: "todayRevisions[0]",
+        label: "Revisão de hoje",
+        value: where,
+      });
+      return {
+        text: `${head} Hoje entram revisões de ${where}. Comece por elas.`,
+        citations,
+      };
+    }
+    // Sem recorte real: não cita o total em nenhum template abaixo.
+  } else if (pendingTotal > 0 && weak) {
+    // Relatório tem teto de 2 números: acerto ou questões, nunca os dois.
+    const detail =
+      weak.accuracy != null
+        ? `, ${weak.accuracy}% de acerto`
+        : weak.questionsResolved != null
+          ? ` em ${plural(weak.questionsResolved, "questão", "questões")}`
+          : "";
     return {
       text: `São ${plural(
-        data.pendingRevisions!,
+        pendingTotal,
         "revisão",
         "revisões",
-      )} hoje. Comece por ${weak.name}${accuracy}${resolved}.`,
+      )} hoje. Comece por ${weak.name}${detail}.`,
       citations: [
         {
           field: "pendingRevisions",
           label: "Revisões pendentes",
-          value: String(data.pendingRevisions),
+          value: String(pendingTotal),
         },
         {
           field: "weakDisciplines[0]",
           label: "Disciplina com acerto baixo",
-          value: `${weak.name}${accuracy}${resolved}`,
+          value: `${weak.name}${detail}`,
         },
       ],
     };
@@ -798,28 +1415,35 @@ export function buildTemplate(
   }
 
   if ((data.daysWithoutStudy ?? 0) >= 2) {
+    const queueSmall = pendingTotal > 0 && pendingTotal <= 100;
+    const queue = queueSmall
+      ? ` Sua fila tem ${plural(
+          pendingTotal,
+          "revisão",
+          "revisões",
+        )} esperando.`
+      : " Uma revisão curta hoje já recoloca o ritmo.";
+    const citations: MentorCitation[] = [
+      {
+        field: "daysWithoutStudy",
+        label: "Dias sem estudar",
+        value: String(data.daysWithoutStudy),
+      },
+    ];
+    if (queueSmall) {
+      citations.push({
+        field: "pendingRevisions",
+        label: "Revisões pendentes",
+        value: String(pendingTotal),
+      });
+    }
     return {
       text: `Faz ${plural(
         data.daysWithoutStudy!,
         "dia",
         "dias",
-      )} sem estudar. Sua fila tem ${plural(
-        data.pendingRevisions ?? 0,
-        "revisão",
-        "revisões",
-      )} esperando.`,
-      citations: [
-        {
-          field: "daysWithoutStudy",
-          label: "Dias sem estudar",
-          value: String(data.daysWithoutStudy),
-        },
-        {
-          field: "pendingRevisions",
-          label: "Revisões pendentes",
-          value: String(data.pendingRevisions ?? 0),
-        },
-      ],
+      )} sem estudar.${queue}`,
+      citations,
     };
   }
 
@@ -950,14 +1574,21 @@ export function decideMentorDelivery(
     text: string,
     kind: MentorRecadoKind | undefined,
     usedTemplate: boolean,
+    formatoOverride?: MentorRecadoFormato,
+    forceRelatorio = false,
   ): MentorPolicyVerdict | null => {
-    const specificity = assertIsSpecific(text, ctx);
+    // Template genérico roda sempre como relatório; fallback mantém o formato.
+    const formato: MentorRecadoFormato = forceRelatorio
+      ? "relatorio"
+      : (formatoOverride ?? ctx.formato ?? "relatorio");
+    const specificity = assertRecado(text, ctx, formato);
     if (!specificity.ok) return null;
     if (isRecentRepeat(text, recentTexts, now)) return null;
     return {
       action: "deliver",
       text: text.trim(),
-      kind,
+      kind: formato === "conversa" ? "conversa" : kind,
+      formato,
       evidence: specificity.evidence,
       citations: specificity.citations,
       textHash: stableHash(normalizedText(text).trim()),
@@ -971,15 +1602,49 @@ export function decideMentorDelivery(
     if (verdict) return verdict;
   }
 
+  // Plano B determinístico do assunto, antes do template genérico. A ordem é
+  // do chamador: formato pedido primeiro, o outro depois.
+  for (const fallback of ctx.fallbacks ?? []) {
+    if (!fallback?.text?.trim()) continue;
+    const verdict = tryText(
+      fallback.text,
+      candidate?.kind ?? "briefing",
+      true,
+      fallback.formato ?? ctx.formato ?? "relatorio",
+    );
+    if (verdict) return verdict;
+  }
+
   const template = buildTemplate(ctx);
   if (template) {
-    const verdict = tryText(template.text, candidate?.kind ?? "briefing", true);
+    const verdict = tryText(
+      template.text,
+      candidate?.kind ?? "briefing",
+      true,
+      undefined,
+      true,
+    );
     if (verdict) return verdict;
   }
 
   if (candidate?.text) {
-    const specificity = assertIsSpecific(candidate.text, ctx);
+    const specificity = assertRecado(
+      candidate.text,
+      ctx,
+      ctx.formato ?? "relatorio",
+    );
     if (specificity.reason === "cliche") return silence("cliche");
+    if (specificity.reason === "promessa") return silence("promessa");
+    if (specificity.reason === "duas_perguntas")
+      return silence("duas_perguntas");
+    if (specificity.reason === "muitos_numeros")
+      return silence("muitos_numeros");
+    if (specificity.reason === "sem_ancora") return silence("sem_ancora");
+    if (specificity.reason === "fato_colado") return silence("fato_colado");
+    if (specificity.reason === "pergunta_em_relatorio")
+      return silence("pergunta_em_relatorio");
+    if (specificity.reason === "total_sem_recorte")
+      return silence("total_sem_recorte");
     if (isRecentRepeat(candidate.text, recentTexts, now))
       return silence("repetido_14d");
     if (specificity.reason === "vazio") return silence("vazio");

@@ -415,3 +415,371 @@ describe("mentor.chat persiste a conversa", () => {
     expect(facts.filter((fact) => fact.source === "chat")).toHaveLength(0);
   });
 });
+
+// ─── 6.10.2: recado conversacional ponta a ponta ────────────────────────────
+
+describe("mentor.proactiveTurn: recado conversacional", () => {
+  it("o prompt do recado recebe o bloco de histórico do turno", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "Quer começar por Atos administrativos?",
+      kind: "conversa",
+    });
+    await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "user",
+      content: "prefiro começar pela regra",
+    });
+
+    let promptSeen = "";
+    vi.mocked(ai.callAiProvider).mockImplementation((async (
+      _provider: any,
+      _key: any,
+      prompt: string,
+    ) => {
+      promptSeen = prompt;
+      return "Faltam 5 dias para a prova. Comece por Atos administrativos.";
+    }) as any);
+
+    const result = await caller().mentor.proactiveTurn({
+      apiKey: "chave-teste",
+      intent: "prova_proxima",
+    });
+
+    expect(result.delivered).toBe(true);
+    expect(promptSeen).toContain("CONVERSA ATÉ AGORA");
+    expect(promptSeen).toContain("prefiro começar pela regra");
+    expect(promptSeen).toContain("dado citado do aluno");
+  });
+
+  it("conversa aprovada é gravada com kind conversa", async () => {
+    vi.mocked(ai.callAiProvider).mockResolvedValue(
+      "Atos administrativos está te derrubando. O que travou, a regra ou o tempo de prova?",
+    );
+
+    const result = await caller().mentor.proactiveTurn({
+      apiKey: "chave-teste",
+      intent: "erro_recorrente",
+      formato: "conversa",
+    });
+
+    expect(result.delivered).toBe(true);
+    expect(result.formato).toBe("conversa");
+    expect(result.text).not.toMatch(/\d/);
+
+    const thread = await storage.getOrCreateMentorThread(userId);
+    const messages = await storage.listMentorMessages(userId, thread.id, 20);
+    const delivered = messages.find(
+      (message) => message.id === result.messageId,
+    );
+    expect((delivered as any)?.kind).toBe("conversa");
+  });
+
+  it("cadência negada rebaixa para relatório em vez de silenciar", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "Quer começar por Atos administrativos?",
+      kind: "conversa",
+    });
+    vi.mocked(ai.callAiProvider).mockResolvedValue(
+      "Faltam 5 dias para a prova. Comece por Atos administrativos.",
+    );
+
+    const result = await caller().mentor.proactiveTurn({
+      apiKey: "chave-teste",
+      intent: "prova_proxima",
+      formato: "conversa",
+    });
+
+    expect(result.delivered).toBe(true);
+    expect(result.formato).toBe("relatorio");
+  });
+
+  it("agenda guarda corpo curto e a conversa guarda o texto inteiro", async () => {
+    const long =
+      "Faltam 5 dias para a prova e o tempo está curto para tanta matéria atrasada na sua fila de revisões. " +
+      "O começo precisa ser simples e direto para não travar de novo. ".repeat(
+        3,
+      ) +
+      "Comece por Atos administrativos.";
+    vi.mocked(ai.callAiProvider).mockResolvedValue(long);
+
+    const result = await caller().mentor.proactiveTurn({
+      apiKey: "chave-teste",
+      intent: "prova_proxima",
+    });
+
+    expect(result.delivered).toBe(true);
+    expect(result.notificationBody!.length).toBeLessThanOrEqual(180);
+
+    const thread = await storage.getOrCreateMentorThread(userId);
+    const messages = await storage.listMentorMessages(userId, thread.id, 20);
+    const delivered = messages.find(
+      (message) => message.id === result.messageId,
+    );
+    expect(delivered?.content).toBe(long.trim());
+
+    const agenda = await storage.listMentorAgenda(userId);
+    expect(agenda).toHaveLength(1);
+    expect(agenda[0].body).toBe(result.notificationBody);
+    expect((agenda[0].body ?? "").length).toBeLessThanOrEqual(180);
+  });
+
+  it("resposta do aluno a uma conversa vira fato de 7 dias", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    const recado = await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "Atos administrativos está te derrubando. O que travou?",
+      kind: "conversa",
+    });
+    vi.mocked(ai.callAiProvider).mockResolvedValue("Resposta do mentor.");
+
+    await caller().mentor.chat({
+      message: "travei no prazo do recurso",
+      history: [],
+      apiKey: "chave-teste",
+      provider: "gemini",
+    });
+
+    const facts = await storage.listMentorFacts(userId);
+    const replyFact = facts.find(
+      (fact) => fact.key === `resposta_recado_${recado.id}`,
+    );
+    expect(replyFact?.kind).toBe("event");
+    expect(replyFact?.source).toBe("chat");
+    expect(replyFact?.value).toBe("travei no prazo do recurso");
+    expect(replyFact?.expiresAt).toBeTruthy();
+  });
+});
+
+// A cadência conta o dia do slot agendado, não o de criação da mensagem:
+// o plano da semana gera 7 dias de uma vez, todos "agora".
+describe("mentor.proactiveTurn: cadência usa o dia do slot", () => {
+  it("conversa de ontem não bloqueia a conversa de amanhã", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const today = new Date();
+    const conversa = await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "Atos administrativos espera. Quer começar?",
+      kind: "conversa",
+    });
+    const relatorio = await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "Faltam 5 dias para a prova. Comece por Atos administrativos.",
+      kind: "briefing",
+    });
+    await storage.scheduleMentorAgenda(userId, [
+      {
+        at: yesterday.toISOString(),
+        messageId: conversa.id,
+        title: "Mentor SOE",
+        body: "Atos administrativos espera. Quer começar?",
+      },
+    ]);
+    await storage.scheduleMentorAgenda(userId, [
+      {
+        at: today.toISOString(),
+        messageId: relatorio.id,
+        title: "Mentor SOE",
+        body: "Faltam 5 dias para a prova. Comece por Atos administrativos.",
+      },
+    ]);
+
+    vi.mocked(ai.callAiProvider).mockResolvedValue(
+      "Atos administrativos pesa hoje. Quer atacar pelas questões?",
+    );
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    tomorrow.setHours(10, 0, 0, 0);
+    const result = await caller().mentor.proactiveTurn({
+      apiKey: "chave-teste",
+      intent: "erro_recorrente",
+      planDay: 1,
+      at: tomorrow.getTime(),
+      formato: "conversa",
+    });
+
+    expect(result.delivered).toBe(true);
+    expect(result.formato).toBe("conversa");
+  });
+});
+
+// ─── Segunda rodada: formato no prompt, pergunta/dia e futuro escondido ─────
+
+describe("mentor.proactiveTurn: segunda rodada do QA", () => {
+  it("o prompt ensina o formato, com e sem intent (B2)", async () => {
+    const prompts: string[] = [];
+    vi.mocked(ai.callAiProvider).mockImplementation((async (
+      _provider: any,
+      _key: any,
+      prompt: string,
+    ) => {
+      prompts.push(prompt);
+      return "Faltam 5 dias para a prova. Comece por Atos administrativos.";
+    }) as any);
+
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    tomorrow.setHours(10, 0, 0, 0);
+    await caller().mentor.proactiveTurn({
+      apiKey: "chave-teste",
+      intent: "prova_proxima",
+      planDay: 1,
+      at: tomorrow.getTime(),
+      formato: "conversa",
+    });
+    await caller().mentor.proactiveTurn({
+      apiKey: "chave-teste",
+      formato: "relatorio",
+    });
+
+    expect(prompts[0]).toContain("Formato deste recado: CONVERSA");
+    expect(prompts[0]).toContain("no máximo 1 número");
+    expect(prompts[1]).toContain("Formato deste recado: RELATÓRIO");
+    expect(prompts[1]).toContain("sem pergunta");
+  });
+
+  it("sonda B1 no turno: 2 números em conversa não repete o total", async () => {
+    vi.mocked(ai.callAiProvider).mockResolvedValue(
+      "Você tem 32% em Raciocínio Lógico e 12 questões. Quer começar?",
+    );
+    const result = await caller().mentor.proactiveTurn({
+      apiKey: "chave-teste",
+      intent: "revisao_vencida",
+      formato: "conversa",
+    });
+    expect(result.delivered).toBe(true);
+    expect(result.text).not.toContain("8970");
+  });
+
+  it("recado agendado para o futuro não aparece na conversa hoje (B8)", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    const todayMessage = await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "Faltam 5 dias para a prova. Comece por Atos administrativos.",
+      kind: "briefing",
+    });
+    const futureMessage = await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "Atos administrativos espera. Quer começar?",
+      kind: "conversa",
+    });
+    const futureAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    await storage.scheduleMentorAgenda(userId, [
+      {
+        at: futureAt.toISOString(),
+        messageId: futureMessage.id,
+        title: "Mentor SOE",
+        body: "Atos administrativos espera. Quer começar?",
+      },
+    ]);
+
+    const open = await caller().mentor.threadOpen({});
+    const openIds = open.messages.map((message) => message.id);
+    expect(openIds).toContain(todayMessage.id);
+    expect(openIds).not.toContain(futureMessage.id);
+
+    const list = await caller().mentor.threadMessages({});
+    expect(list.map((message) => message.id)).not.toContain(futureMessage.id);
+  });
+
+  it("resposta a relatório também vira fato (B10)", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    const recado = await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "Faltam 5 dias para a prova. Comece por Atos administrativos.",
+      kind: "briefing",
+    });
+    vi.mocked(ai.callAiProvider).mockResolvedValue("Resposta do mentor.");
+
+    await caller().mentor.chat({
+      message: "vou começar pela regra",
+      history: [],
+      apiKey: "chave-teste",
+      provider: "gemini",
+    });
+
+    const facts = await storage.listMentorFacts(userId);
+    expect(
+      facts.find((fact) => fact.key === `resposta_recado_${recado.id}`)?.value,
+    ).toBe("vou começar pela regra");
+  });
+
+  it("semana de 7 dias: 3 conversas, 4 relatórios e 1 pergunta por dia (B5)", async () => {
+    await storage.updateUserSettings(userId, { mentorDailyCap: 1 } as any);
+    const relatorios = [
+      "Faltam 5 dias para a prova. Comece por Atos administrativos.",
+      "Com 5 dias até a prova, Atos administrativos vem primeiro.",
+      "A prova é em 5 dias. Comece por Atos administrativos.",
+      "Restam 5 dias e Atos administrativos é o começo.",
+    ];
+    const conversas = [
+      "Atos administrativos está te derrubando. O que travou, a regra ou o tempo?",
+      "Voltamos a Atos administrativos. Quer atacar pelas questões?",
+      "Pensei em Atos administrativos hoje. Quer começar pela regra?",
+    ];
+    let relatorioIndex = 0;
+    let conversaIndex = 0;
+    vi.mocked(ai.callAiProvider).mockImplementation((async (
+      _provider: any,
+      _key: any,
+      prompt: string,
+    ) => {
+      if (prompt.includes("Formato deste recado: CONVERSA")) {
+        return conversas[conversaIndex++ % conversas.length];
+      }
+      return relatorios[relatorioIndex++ % relatorios.length];
+    }) as any);
+
+    const plan = await caller().mentor.beatPlan();
+    expect(plan.slots).toHaveLength(7);
+
+    const delivered: Array<{
+      day: string;
+      formato?: string;
+      pergunta: boolean;
+    }> = [];
+    for (const slot of plan.slots) {
+      const result = await caller().mentor.proactiveTurn({
+        apiKey: "chave-teste",
+        dailyCap: 1,
+        intent: slot.intent,
+        planDay: slot.dayOffset,
+        at: Date.parse(slot.at),
+        formato: slot.formato,
+      });
+      expect({ day: slot.day, delivered: result.delivered }).toEqual({
+        day: slot.day,
+        delivered: true,
+      });
+      delivered.push({
+        day: slot.day,
+        formato: result.formato,
+        pergunta: Boolean(result.text?.includes("?")),
+      });
+    }
+
+    expect(delivered.filter((row) => row.formato === "conversa")).toHaveLength(
+      3,
+    );
+    expect(delivered.filter((row) => row.formato === "relatorio")).toHaveLength(
+      4,
+    );
+    for (const day of new Set(delivered.map((row) => row.day))) {
+      const rows = delivered.filter((row) => row.day === day);
+      expect(
+        rows.filter((row) => row.formato === "conversa").length,
+      ).toBeLessThanOrEqual(1);
+      expect(rows.filter((row) => row.pergunta).length).toBeLessThanOrEqual(1);
+    }
+  });
+});
