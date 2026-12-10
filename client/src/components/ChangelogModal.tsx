@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -14,16 +14,25 @@ const LS_VERSION_KEY = "soe_last_seen_version";
 
 export function ChangelogModal() {
   const [isOpen, setIsOpen] = useState(false);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const latestVersion = CHANGELOG_DATA[0].version;
+
+  const rememberFocusAndOpen = useCallback(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) {
+      previousFocusRef.current = active;
+    }
+    setIsOpen(true);
+  }, []);
 
   useEffect(() => {
     const lastSeen = localStorage.getItem(LS_VERSION_KEY);
     if (lastSeen !== latestVersion) {
       // Pequeno delay para não sobrecarregar a entrada
-      const timer = setTimeout(() => setIsOpen(true), 1500);
+      const timer = setTimeout(rememberFocusAndOpen, 1500);
       return () => clearTimeout(timer);
     }
-  }, [latestVersion]);
+  }, [latestVersion, rememberFocusAndOpen]);
 
   const handleClose = () => {
     localStorage.setItem(LS_VERSION_KEY, latestVersion);
@@ -34,20 +43,28 @@ export function ChangelogModal() {
 
   // Adicionamos um listener global para abrir o modal via versão
   useEffect(() => {
-    const handleOpenChangelog = () => setIsOpen(true);
-    window.addEventListener("soe-open-changelog", handleOpenChangelog);
+    window.addEventListener("soe-open-changelog", rememberFocusAndOpen);
     return () =>
-      window.removeEventListener("soe-open-changelog", handleOpenChangelog);
-  }, []);
+      window.removeEventListener("soe-open-changelog", rememberFocusAndOpen);
+  }, [rememberFocusAndOpen]);
 
   return (
     <Dialog open={isOpen} onOpenChange={(o) => !o && handleClose()}>
       {/* O X nativo do DialogContent fica fora do cartão e duplicava o botão
           de fechar do cabeçalho — escondemos ele ([&>button]:hidden). */}
-      <DialogContent className="max-w-2xl bg-[#0b0f1a] border-border/70 p-0 overflow-hidden rounded-[3rem] shadow-[0_50px_100px_-20px_rgba(0,0,0,0.7)] [&>button]:hidden">
-        <div className="relative">
+      <DialogContent
+        className="flex max-h-[99dvh] max-w-2xl flex-col overflow-hidden rounded-[3rem] border-border/70 bg-[#0b0f1a] p-0 shadow-[0_50px_100px_-20px_rgba(0,0,0,0.7)] [&>button]:hidden"
+        onCloseAutoFocus={(event) => {
+          const previous = previousFocusRef.current;
+          if (previous?.isConnected) {
+            event.preventDefault();
+            previous.focus();
+          }
+        }}
+      >
+        <div className="relative flex min-h-0 flex-1 flex-col">
           {/* Header Visual */}
-          <div className="h-40 bg-gradient-to-br from-[var(--primary)]/20 to-blue-600/10 flex items-center justify-center relative overflow-hidden">
+          <div className="relative flex h-40 shrink-0 items-center justify-center overflow-hidden bg-gradient-to-br from-[var(--primary)]/20 to-blue-600/10">
             <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/carbon-fibre.png')] opacity-10" />
             <div className="relative z-10 text-center space-y-2">
               <div className="inline-flex items-center gap-2 px-4 py-1 rounded-full bg-secondary/40 border border-border backdrop-blur-md">
@@ -56,28 +73,36 @@ export function ChangelogModal() {
                   Atualização de Sistema
                 </span>
               </div>
-              <h2 className="text-4xl font-black tracking-tighter text-white">
-                Versão {latest.version}
-              </h2>
+              <DialogTitle
+                asChild
+                className="text-4xl font-black tracking-tighter text-white leading-10"
+              >
+                <h2>Versão {latest.version}</h2>
+              </DialogTitle>
             </div>
 
             <button
+              type="button"
+              aria-label="Fechar novidades"
               onClick={handleClose}
-              className="absolute top-6 right-6 w-10 h-10 rounded-full bg-secondary/30 flex items-center justify-center text-muted-foreground hover:text-foreground transition-all"
+              className="absolute top-6 right-6 z-20 h-10 w-10 rounded-full bg-secondary/30 flex items-center justify-center text-muted-foreground hover:text-foreground transition-all"
             >
+              <span aria-hidden="true" className="absolute inset-0" />
               <X size={20} />
             </button>
           </div>
 
           {/* Content */}
-          <div className="p-10 space-y-10 max-h-[60vh] overflow-y-auto custom-scrollbar">
+          <div className="custom-scrollbar min-h-0 max-h-[60vh] space-y-10 overflow-y-auto p-10">
             <div className="space-y-2">
               <h3 className="text-2xl font-bold text-white/90">
                 {latest.title}
               </h3>
-              <p className="text-sm text-muted-foreground font-medium">
-                Lançado em {latest.date}
-              </p>
+              <DialogDescription asChild>
+                <p className="text-sm text-muted-foreground font-medium">
+                  Lançado em {latest.date}
+                </p>
+              </DialogDescription>
             </div>
 
             <div className="grid gap-8">
@@ -116,7 +141,7 @@ export function ChangelogModal() {
           </div>
 
           {/* Footer Action */}
-          <div className="p-8 border-t border-border/70 bg-secondary/30 flex justify-center">
+          <div className="flex shrink-0 justify-center border-t border-border/70 bg-secondary/30 p-8">
             <button
               onClick={handleClose}
               className="px-12 h-14 rounded-2xl bg-white text-black font-black uppercase text-[10px] tracking-[0.3em] shadow-2xl hover:scale-[1.02] active:scale-95 transition-all"

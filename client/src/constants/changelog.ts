@@ -11,6 +11,29 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.9",
+    date: "10/12/2026",
+    title:
+      "Aviso de novidades mais acessível e conferência entre servidor e celular",
+    categories: [
+      {
+        title: "\u{1F4F1} Na tela de novidades",
+        type: "fix",
+        items: [
+          "O aviso de novidades agora se anuncia para quem usa leitor de tela, cabe na tela mesmo com fonte grande e o X fecha com um toque.",
+          "Quando o texto é maior que a tela, o conteúdo rola por dentro e o botão de fechar continua no lugar.",
+        ],
+      },
+      {
+        title: "\u{1F9EA} Nos testes",
+        type: "improvement",
+        items: [
+          "A conferência entre servidor e celular deixou de ser manual e virou teste: o mesmo caso passa pelos dois caminhos e o resultado é comparado.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.8",
     date: "10/12/2026",
     title: "Lei no nome do tópico não deixa mais o Mentor mudo",
