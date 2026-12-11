@@ -695,3 +695,40 @@ body {
     }
   }
 }
+
+/* ── Mentor no desktop baixo: o cabeçalho não pode comer a conversa ─────── */
+/*
+ * Em janela baixa o título da página é redundante com a migalha do topo.
+ * Esconder o bloco e usar a altura toda do main devolve ~80 px para a
+ * conversa. Abaixo de 640 px o padding do main também sai, e o compositor
+ * fica 6 px mais curto em cima e embaixo. Só o layout focado do Mentor.
+ */
+@media (min-width: 768px) and (max-height: 699px) {
+  .ui-focus .mentor-page-head {
+    display: none;
+  }
+
+  .ui-focus .mentor-screen {
+    height: calc(100dvh - 81px);
+  }
+}
+
+@media (min-width: 768px) and (max-height: 639px) {
+  .ui-focus .mentor-screen {
+    margin-top: -1.5rem;
+    height: calc(100dvh - 57px);
+  }
+
+  .ui-focus .mentor-composer {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+}
+
+/* P3: em telas bem largas o painel cresce para o lateral e a coluna caberem. */
+@media (min-width: 1600px) {
+  .ui-focus .mentor-screen,
+  .ui-focus .mentor-page-head {
+    max-width: 1360px;
+  }
+}

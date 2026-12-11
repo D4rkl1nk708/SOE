@@ -638,7 +638,7 @@ export default function MentorTab() {
   return (
     <>
       {isFocus && (
-        <div className="mx-auto hidden w-full max-w-[1160px] pb-1 md:block">
+        <div className="mentor-page-head mx-auto hidden w-full max-w-[1160px] pb-1 md:block">
           <h1 className="apple-title text-foreground">Mentor IA</h1>
           <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
             Uma conversa com o contexto do seu plano, suas revisões e seus
@@ -650,7 +650,7 @@ export default function MentorTab() {
         ref={screenRef}
         className={
           isFocus
-            ? "mentor-screen -mx-3 -mb-3 -mt-3 flex flex-col overflow-hidden bg-card md:mx-auto md:mb-0 md:mt-0 md:h-[calc(100vh-12.5rem)] md:w-full md:max-w-[1160px] md:rounded-[14px] md:border md:border-border"
+            ? "mentor-screen -mx-3 -mb-3 -mt-3 flex flex-col overflow-hidden bg-card md:mx-auto md:-mb-6 md:mt-0 md:h-[calc(100dvh-145px)] md:w-full md:max-w-[1160px] md:flex-row md:rounded-[14px] md:border md:border-border"
             : "flex h-[calc(100vh-8.5rem)] md:h-[calc(100vh-4rem)] -mx-4 -mb-4 overflow-hidden bg-background"
         }
       >
@@ -765,7 +765,7 @@ export default function MentorTab() {
           )}
         </AnimatePresence>
 
-        <div className="relative flex flex-1 flex-col overflow-hidden">
+        <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="relative px-4 md:px-6 h-14 shrink-0 border-b border-border bg-card/50 backdrop-blur-md flex items-center justify-between z-10">
             <div className="flex min-w-0 items-center gap-3">
               {!isFocus && (
@@ -1248,7 +1248,7 @@ export default function MentorTab() {
                 event.preventDefault();
                 handleSend();
               }}
-              className="z-20 shrink-0 border-t border-border bg-card/80 px-3 py-2 backdrop-blur md:px-6 md:py-3"
+              className="mentor-composer z-20 shrink-0 border-t border-border bg-card/80 px-3 py-2 backdrop-blur md:px-6 md:py-3"
               style={{
                 paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))",
               }}
@@ -1353,7 +1353,7 @@ export default function MentorTab() {
         )}
 
         {isFocus && (
-          <aside className="hidden w-72 shrink-0 flex-col gap-4 border-l border-border/60 bg-card/30 p-4 xl:flex">
+          <aside className="hidden min-h-0 w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l border-border/60 bg-card/30 p-4 custom-scrollbar xl:flex">
             <MentorMemoryPanel />
             <div className="space-y-1">
               <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">

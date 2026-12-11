@@ -13,6 +13,7 @@ import * as path from "path";
 import * as storage from "../server/jsonStorage";
 import * as engine from "../server/storage/engine";
 import { factsToPromptLines } from "@shared/mentorMemory";
+import { localDayISO } from "@shared/localDay";
 
 let dir = "";
 
@@ -248,7 +249,7 @@ describe("mentor storage: export/import", () => {
       expect(messages.some((m) => m.id === agenda[0].messageId)).toBe(true);
       const turns = await storage.getMentorTurnsForLocalDay(
         other.id,
-        new Date().toISOString().slice(0, 10),
+        localDayISO(),
       );
       expect(turns.some((t) => t.messageId === messages[0].id)).toBe(true);
     } finally {

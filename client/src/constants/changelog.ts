@@ -11,6 +11,22 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.10",
+    date: "10/12/2026",
+    title: "A conversa com o Mentor usa melhor a tela do computador",
+    categories: [
+      {
+        title: "\u{1F4BB} No computador",
+        type: "fix",
+        items: [
+          "A conversa com o Mentor parou de ficar espremida: agora ela usa a tela toda.",
+          "A lista de conversas fica ao lado, com rolagem própria, sem comer a altura da conversa.",
+          "O campo de digitar não é mais empurrado para fora da tela.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.9",
     date: "10/12/2026",
     title:
