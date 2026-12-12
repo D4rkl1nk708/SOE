@@ -4,7 +4,15 @@
  * do localLink e teto de push consumido no ciclo.
  */
 import "fake-indexeddb/auto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import Dexie from "dexie";
 import { createTRPCClient } from "@trpc/client";
 import type { AppRouter } from "../server/routers";
@@ -46,6 +54,8 @@ const STORES = {
   mentorTurn: "id, userId, at",
   aiKeyStat: "id, userId, provider, model",
   mentorOpportunity: "id, userId, key, state, validUntil",
+  studentFact: "id, userId, scope, subjectId, window, key",
+  mentorFinding: "id, userId, shapeKey, instanceKey, state, relation",
 } as const;
 
 let local: typeof import("../client/src/lib/localDb");
@@ -54,7 +64,7 @@ let link: typeof import("../client/src/lib/localLink");
 
 async function withDb<T>(fn: (db: Dexie) => Promise<T>): Promise<T> {
   const db = new Dexie(DB_NAME);
-  db.version(12).stores(STORES);
+  db.version(13).stores(STORES);
   await db.open();
   try {
     return await fn(db);
@@ -75,7 +85,12 @@ function settings(extra: Partial<UserSettings> = {}): UserSettings {
     },
     dailyGoalMinutes: 60,
     exams: [
-      { id: "pf", name: "PF Agente", date: addLocalDays(today, 5), targetScore: 70 },
+      {
+        id: "pf",
+        name: "PF Agente",
+        date: addLocalDays(today, 5),
+        targetScore: 70,
+      },
     ],
     activeExamId: "pf",
     mentorDailyCap: 2,
@@ -138,7 +153,11 @@ async function seedMaterial(db: Dexie) {
         correctCount: 4,
         errorCount: 8,
         history: [
-          { date: addLocalDays(today, -10), accuracy: accuracies[index], questionsResolved: 12 },
+          {
+            date: addLocalDays(today, -10),
+            accuracy: accuracies[index],
+            questionsResolved: 12,
+          },
         ],
       },
       createdAt: iso,
@@ -230,9 +249,7 @@ afterAll(async () => {
 
 describe("ciclo local: escrita zero e thread", () => {
   it("banco sem thread continua sem thread, com e sem item preparado", async () => {
-    await withDb((db) =>
-      seedUser(db, { mentorOpportunityDelivery: false }),
-    );
+    await withDb((db) => seedUser(db, { mentorOpportunityDelivery: false }));
     const empty = await cycle.runMentorProactiveLocalCycle({ now: noon() });
     expect(empty.prepared).toBe(0);
     expect(await count("mentorThread")).toBe(0);
@@ -244,7 +261,8 @@ describe("ciclo local: escrita zero e thread", () => {
     expect(await count("mentorThread")).toBe(0);
     expect(await count("mentorMessage")).toBe(0);
     expect(await count("mentorAgenda")).toBe(0);
-    expect(await count("mentorTurn")).toBe(0);
+    // P0 audita o silêncio: um turno por ciclo, sem mensagem e sem thread.
+    expect(await count("mentorTurn")).toBe(2);
   });
 });
 
@@ -325,23 +343,24 @@ describe("janela de erros", () => {
   });
 });
 
-describe("teto de push no ciclo local", () => {
-  it("teto 2 com 4 candidatos: 2 envios e 2 bloqueios de orçamento", async () => {
+describe("ritmo e disjuntor no ciclo local", () => {
+  it("com muitos candidatos, entrega 1 e registra o resto como ritmo/disjuntor", async () => {
     await withDb(seedUser);
     await withDb(seedMaterial);
     const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
-    expect(result.prepared).toBe(4);
+    expect(result.delivered).toBe(1);
+    expect(result.prepared).toBeGreaterThanOrEqual(4);
+    expect(result.skipped.length).toBe(result.prepared - 1);
+    expect(
+      result.skipped.some((row) =>
+        ["ritmo", "disjuntor", "sem_persistencia"].includes(row.reason),
+      ),
+    ).toBe(true);
+    expect(await count("mentorMessage")).toBe(1);
     const rows = await withDb((db) => db.table("mentorOpportunity").toArray());
-    const pushes = rows
-      .map(
-        (row: { pushDecision?: { action: string; reason: string } }) =>
-          row.pushDecision,
-      )
-      .filter(
-        (row): row is { action: string; reason: string } => row !== undefined,
-      );
-    expect(pushes.filter((row) => row.action === "send")).toHaveLength(2);
-    expect(pushes.filter((row) => row.reason === "budget")).toHaveLength(2);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].decision?.action).toBe("send");
+    expect(rows[0].pushDecision).toBeNull();
   });
 });
 
@@ -352,9 +371,7 @@ describe("card local (F2)", () => {
     const first = await cycle.runMentorProactiveLocalCycle({ now: noon() });
     expect(first.delivered).toBe(1);
     expect(await count("mentorMessage")).toBe(1);
-    const message = await withDb((db) =>
-      db.table("mentorMessage").toArray(),
-    );
+    const message = await withDb((db) => db.table("mentorMessage").toArray());
     expect(message[0].kind).toBe("oportunidade");
     expect(message[0].opportunity).toMatchObject({
       id: expect.any(Number),
@@ -394,9 +411,7 @@ describe("card local (F2)", () => {
   });
 
   it("flag desligada mantém o mudo e não cria thread", async () => {
-    await withDb((db) =>
-      seedUser(db, { mentorOpportunityDelivery: false }),
-    );
+    await withDb((db) => seedUser(db, { mentorOpportunityDelivery: false }));
     await withDb(seedMaterial);
     const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
     expect(result.delivered).toBe(0);
@@ -410,9 +425,7 @@ describe("card local (F2)", () => {
     await withDb(seedUser);
     await withDb(seedMaterial);
     await cycle.runMentorProactiveLocalCycle({ now: noon() });
-    const rows = await withDb((db) =>
-      db.table("mentorOpportunity").toArray(),
-    );
+    const rows = await withDb((db) => db.table("mentorOpportunity").toArray());
     const offered = rows.find(
       (row: { state: string }) => row.state === "offered",
     );
@@ -425,9 +438,7 @@ describe("card local (F2)", () => {
     });
     expect(result.updated).toBe(true);
     expect(result.opportunity?.state).toBe("accepted");
-    const message = await withDb((db) =>
-      db.table("mentorMessage").toArray(),
-    );
+    const message = await withDb((db) => db.table("mentorMessage").toArray());
     expect(message[0].opportunity.state).toBe("accepted");
   });
 
@@ -498,18 +509,24 @@ describe("contrato servidor e celular", () => {
     const server = appRouter.createCaller({
       user: { id: serverUser.id },
     } as never);
-    const client = createTRPCClient<AppRouter>({ links: [link.createLocalLink()] });
+    const client = createTRPCClient<AppRouter>({
+      links: [link.createLocalLink()],
+    });
 
     const serverList = await server.mentor.decisionList({ limit: 10 });
     const localList = await client.mentor.decisionList.query({ limit: 10 });
-    expect(Object.keys(localList).sort()).toEqual(Object.keys(serverList).sort());
+    expect(Object.keys(localList).sort()).toEqual(
+      Object.keys(serverList).sort(),
+    );
     expect(Array.isArray(localList.items)).toBe(true);
     expect(typeof localList.total).toBe("number");
     expect(localList.total).toBe(localList.items.length);
 
     const serverClear = await server.mentor.clearOpportunities();
     const localClear = await client.mentor.clearOpportunities.mutate();
-    expect(Object.keys(localClear).sort()).toEqual(Object.keys(serverClear).sort());
+    expect(Object.keys(localClear).sort()).toEqual(
+      Object.keys(serverClear).sort(),
+    );
     expect(typeof localClear.removed).toBe("number");
     expect(localClear.removed).toBe(1);
     expect(serverClear.removed).toBe(1);

@@ -843,6 +843,42 @@ export interface MentorFactRecord {
 }
 
 /** Alarme marcado para um recado já gravado em `mentorMessage`. */
+/**
+ * Visão derivada e descartável do que o app observou sobre o aluno.
+ *
+ * Não é fonte de verdade e não substitui `mentorFact` (o que o aluno disse).
+ * A chave é estável por sujeito e janela: `topic:42|accuracy|7d`.
+ */
+export interface StudentFactRecord {
+  id: number;
+  userId: number;
+  key: string;
+  scope: "student" | "discipline" | "topic";
+  subjectId: number | null;
+  subjectName: string | null;
+  attribute: string;
+  window: "day" | "7d" | "30d" | "90d" | "all";
+  value: number | string | boolean | null;
+  unit:
+    | "pct"
+    | "count"
+    | "minutes"
+    | "days"
+    | "seconds"
+    | "ratio"
+    | "text"
+    | "boolean";
+  samples: number;
+  confidence: number;
+  observedAt: string;
+  computedAt: string;
+  source: string;
+  provenanceIds: number[];
+  kind: "raw" | "aggregate" | "derived";
+  history: Array<{ day: string; value: number }>;
+  previous: number | null;
+}
+
 export interface MentorAgendaItem {
   id: number;
   userId: number;
@@ -930,6 +966,16 @@ export interface MentorOpportunityRecord {
   disciplineId?: number | null;
   topicName?: string | null;
   disciplineName?: string | null;
+  /** P0: id do sinal do catálogo e agrupamento que ele ocupa. */
+  signalId?: string | null;
+  groupKey?: string | null;
+  attribute?: string | null;
+  factKeys?: string[];
+  /** P0: valor que sustenta novidade e auditoria (nunca texto de aluno). */
+  materialityValue?: number | null;
+  /** Agregado: contagem de sujeitos entregue, base da novidade seguinte. */
+  signalCount?: number | null;
+  reasonCode?: string | null;
   createdAt: string;
   validUntil: string;
   urgency: number;
@@ -946,6 +992,66 @@ export interface MentorOpportunityRecord {
   reactionAt?: string | null;
   /** F2: quando o item entrou na conversa (base do "24 h sem ação"). */
   offeredAt?: string | null;
+}
+
+/** Vocabulário fechado da descoberta (P4). Forma nova é código, não dado. */
+export const MENTOR_RELATIONS = [
+  "contraste",
+  "derivada_cruzada",
+  "padrao_condicional",
+  "contradicao_multipla",
+  "defasagem",
+  "regime",
+] as const;
+
+export type MentorRelation = (typeof MENTOR_RELATIONS)[number];
+
+export type MentorSubjectKind = "student" | "discipline" | "topic";
+
+/** Um dos sujeitos citados por um achado ou por um candidato de relação. */
+export interface MentorCandidateSubject {
+  kind: MentorSubjectKind;
+  id: number | string;
+  name?: string;
+  /** Coluna lida nesse sujeito; permite duas séries do mesmo sujeito. */
+  attribute?: string;
+}
+
+export type MentorFindingState =
+  | "discovered"
+  | "delivered"
+  | "promoted"
+  | "dead";
+
+/**
+ * Achado da descoberta (P4). No P0 a coleção nasce vazia: ninguém grava,
+ * ninguém promove. O contrato existe agora para o P4 não abrir migração nova.
+ */
+export interface MentorFindingRecord {
+  id: number;
+  userId: number;
+  shapeKey: string;
+  instanceKey: string;
+  relation: MentorRelation;
+  factKeys: string[];
+  subjects: MentorCandidateSubject[];
+  group: string;
+  name: string;
+  packetHash: string;
+  declaredMateriality: { value: number; unit: string };
+  recomputedMateriality: { value: number; unit: string };
+  text: string;
+  state: MentorFindingState;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  timesSeen: number;
+  distinctDays: number;
+  timesDelivered: number;
+  timesAccepted: number;
+  timesDismissed: number;
+  promotedAt?: string | null;
+  /** Linha de catálogo promovida; só existe depois do funil do P4. */
+  spec?: import("./mentorCatalog").MentorSignalSpec | null;
 }
 
 /** Auditoria de cada tentativa de fala (por que falou ou por que calou). */
@@ -985,6 +1091,10 @@ export interface Database {
   mentorTurn?: MentorTurnRecord[];
   /** Motor de proatividade (F1): item, evidência e decisão, sem texto. */
   mentorOpportunity?: MentorOpportunityRecord[];
+  /** Tabela de fatos observados (P0): cache derivado, nunca fonte de verdade. */
+  studentFact?: StudentFactRecord[];
+  /** Funil da descoberta (P4). Vazia no P0, sem escrita e sem promoção. */
+  mentorFinding?: MentorFindingRecord[];
   /**
    * Estatística do rodízio de chaves de IA (6.10.2). SÓ fingerprint (hash),
    * nunca a chave nem pedaço dela. Fica fora do export/import porque hash de

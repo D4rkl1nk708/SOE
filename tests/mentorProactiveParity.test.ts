@@ -14,21 +14,24 @@ describe("mentorProactiveParity: servidor e celular", () => {
   it("os dois usam as mesmas funções puras, na mesma ordem", () => {
     for (const source of [server, local]) {
       expect(source).toContain("buildMentorStudentModel(");
-      expect(source).toContain("detectMentorEvents(");
-      expect(source).toContain("prepareMentorOpportunity(");
-      expect(source).toContain("decideMentorOpportunity(");
-      expect(source).toContain('channel: "card"');
-      expect(source).toContain('channel: "push"');
+      expect(source).toContain("planMentorCycle(");
+      expect(source).toContain("catalogPolicyData(");
+      expect(source).toContain("candidateFactLites(");
+      expect(source).toContain("candidateNumbers(");
+      expect(source).toContain("assertRecado(");
+      expect(source).toContain("decideMentorDelivery(");
+      expect(source).toContain("mentorDeliverySkipReason(");
     }
   });
 
-  it("os dois calculam o mesmo orçamento e a mesma janela", () => {
+  it("os dois calculam o mesmo ritmo, silêncio e janela de 15 min", () => {
     for (const source of [server, local]) {
-      expect(source).toContain("pushLeft");
-      expect(source).toContain("questionToday");
+      expect(source).toContain("cycleDelivered");
+      expect(source).toContain("15 * 60_000");
       expect(source).toContain("quietHours");
-      expect(source).toContain("mentorDailyCapForDay");
       expect(source).toContain("mentorQuietHoursEnabled !== false");
+      expect(source).not.toContain("mentorDailyCapForDay");
+      expect(source).not.toContain("pushDecision: push");
     }
   });
 
@@ -53,12 +56,12 @@ describe("mentorProactiveParity: servidor e celular", () => {
 
   it("os dois entregam pela mesma regra e guardam o mesmo estado", () => {
     for (const source of [server, local]) {
-      expect(source).toContain("mentorOpportunityTextResult(");
+      expect(source).toContain("candidate.evidence");
       expect(source).toContain("mentorDeliverySkipReason(");
       expect(source).toContain("mentorOfferedToIgnore(");
       expect(source).toContain("assertRecado(");
       expect(source).toContain("decideMentorDelivery(");
-      expect(source).toContain("mentorOpportunityCitations(");
+      expect(source).toContain("catalogActionKind(");
       expect(source).toContain('state: "offered"');
       expect(source).toContain("skipReason: String(reason)");
     }

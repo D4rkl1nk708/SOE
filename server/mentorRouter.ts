@@ -56,6 +56,10 @@ import { mentorNotificationBody } from "../shared/mentorRecado";
 import { parseAiJson } from "./aiJson";
 import { aiRetryMessage } from "../shared/aiRotation";
 import { runMentorProactiveCycle } from "./mentorProactive";
+import {
+  mentorCapabilitiesPromptBlock,
+  type MentorPlatform,
+} from "../shared/mentorCapabilities";
 
 async function callAI(
   provider: "claude" | "gemini" | "openai",
@@ -1575,9 +1579,13 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         ),
         apiKey: z.string().min(1),
         provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
+        platform: z.enum(["android", "electron", "web"]).default("web"),
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      const capabilitiesBlock = mentorCapabilitiesPromptBlock(
+        input.platform as MentorPlatform,
+      );
       const [
         stats,
         weak,
@@ -1795,7 +1803,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
           : "Nenhuma fonte registrada.";
 
       const prompt = `Você é o Mentor SOE — um professor particular de concursos e mentor de estudos focado em resultado.
-Você tem acesso completo e irrestrito ao sistema (SOE) do aluno, incluindo Calendário, Editais, Anotações, Flashcards, Estatísticas, Disciplinas, Questões, Redações (Subjetivas) e o Laboratório de Provas.
+Você recebe o resumo do SOE do aluno (Calendário, Editais, Anotações, Flashcards, Estatísticas, Disciplinas, Questões, Redações e Laboratório de Provas) e só age pelos blocos [FLASHCARD] e [RESCHEDULE], com confirmação do aluno. Não diga que tem acesso irrestrito a tudo.
 
 DADOS COMPLETOS DO ALUNO HOJE:
 - Estatísticas: ${totalResolved} questões resolvidas no total.
@@ -1818,7 +1826,7 @@ ${observations.length > 0 ? observations.join("\n") : "Sem observações prévia
 - MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
 ${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
 - COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto):
-Você não é só um chat. Ao longo do dia você procura o aluno sozinho, por notificação do celular, com um recado curto de até 2 frases. O limite é automático (de 1 a 3 recados por dia, conforme o que houver de novo), com disjuntor técnico de ${MENTOR_DAILY_CAP_HARD}; no perfil ele pode fixar de 1 a 12 se quiser. Você planeja a semana toda ao abrir o app. Sem dado novo, você cala. O toque na notificação abre exatamente esta conversa, na mensagem do recado. Se ele perguntar se você fala sozinho, a resposta é sim, por notificação, dentro desse limite e com o app fechado. Você só manda recado quando tem dado real para citar; sem dado, fica quieto em vez de inventar assunto. Nunca diga que é apenas um chat.
+${capabilitiesBlock}
 
 FONTES DISPONÍVEIS PARA CITAÇÃO:
 ${sourceBlock}

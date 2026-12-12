@@ -46,7 +46,7 @@ import {
 } from "@/hooks/useDiarioOficial";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
-import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
+import { mentorCapabilitiesUiText } from "@shared/mentorCapabilities";
 import Revisions from "./Revisions";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -187,9 +187,8 @@ function SettingsTab() {
   const [fsrsPreviewOpen, setFsrsPreviewOpen] = useState(false);
   const [layoutMode, setLayoutMode] = useState<"v2" | "classic">("v2");
   const [uiMode, setUiMode] = useState<"focused" | "complete">("focused");
-  // 6.10.0: teto de recados proativos do Mentor por dia (1 a 8, padrão 4).
-  // 0 = automático (o mentor decide entre 1 e 3 conforme a novidade).
-  const [mentorCap, setMentorCap] = useState(0);
+  // P0: o teto antigo morreu; fica só o silêncio noturno e o liga/desliga.
+  const [quietHours, setQuietHours] = useState(true);
   // F2: o card de sugestão dentro da conversa. Ligado por padrão, como no
   // motor (`mentorOpportunityDelivery !== false`).
   const [opportunityDelivery, setOpportunityDelivery] = useState(true);
@@ -236,8 +235,7 @@ function SettingsTab() {
       setLayoutMode(s.layoutMode === "classic" ? "classic" : "v2");
       setUiMode(s.uiMode === "complete" ? "complete" : "focused");
       setFeedbackMode(s.feedbackMode === "immediate" ? "immediate" : "block");
-      const cap = Number(s.mentorDailyCap);
-      setMentorCap(Number.isFinite(cap) && cap >= 1 && cap <= 12 ? cap : 0);
+      setQuietHours(s.mentorQuietHoursEnabled !== false);
       setOpportunityDelivery(s.mentorOpportunityDelivery !== false);
       setScheduler(s.scheduler === "fsrs" ? "fsrs" : "classic");
       const captureMode =
@@ -264,15 +262,23 @@ function SettingsTab() {
   const handleOpportunityDelivery = (value: boolean) => {
     const previous = opportunityDelivery;
     setOpportunityDelivery(value);
-    updateSettings.mutate(
-      { mentorOpportunityDelivery: value } as any,
-      {
-        onError: (e) => {
-          setOpportunityDelivery(previous);
-          toast.error("Não consegui salvar. Tente de novo. " + e.message);
-        },
+    updateSettings.mutate({ mentorOpportunityDelivery: value } as any, {
+      onError: (e) => {
+        setOpportunityDelivery(previous);
+        toast.error("Não consegui salvar. Tente de novo. " + e.message);
       },
-    );
+    });
+  };
+
+  const handleQuietHours = (value: boolean) => {
+    const previous = quietHours;
+    setQuietHours(value);
+    updateSettings.mutate({ mentorQuietHoursEnabled: value } as any, {
+      onError: (e) => {
+        setQuietHours(previous);
+        toast.error("Não consegui salvar. Tente de novo. " + e.message);
+      },
+    });
   };
 
   const isFocus = uiMode === "focused";
@@ -551,6 +557,9 @@ function SettingsTab() {
             <p className="text-[10px] font-bold text-muted-foreground uppercase leading-relaxed">
               Gerencie os motores que alimentam o Mentor e a Mineração.
             </p>
+            <p className="text-[10px] leading-relaxed text-muted-foreground">
+              {mentorCapabilitiesUiText(profileMentorPlatform())}
+            </p>
           </div>
           <div className="lg:col-span-2 space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -581,40 +590,41 @@ function SettingsTab() {
               </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between ml-1">
-                <label className="text-[9px] font-black uppercase tracking-widest opacity-30">
-                  Recados do Mentor por dia
-                </label>
-                <span className="text-[10px] font-bold text-primary">
-                  {mentorCap === 0 ? "automático" : mentorCap}
-                </span>
-              </div>
-              <select
-                aria-label="Teto de recados proativos por dia"
-                value={mentorCap}
-                onChange={(e) => {
-                  const value = Number(e.target.value);
-                  setMentorCap(value);
-                  updateSettings.mutate({ mentorDailyCap: value } as any);
-                }}
-                className="w-full px-5 py-4 rounded-2xl bg-secondary/40 border border-border/70 text-xs font-bold outline-none focus:border-primary transition-all"
-              >
-                <option value={0}>
-                  Automático (1 a 3, conforme a novidade)
-                </option>
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((value) => (
-                  <option key={value} value={value}>
-                    Até {value} recado{value > 1 ? "s" : ""} por dia
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-3">
               <p className="ml-1 text-[10px] leading-relaxed text-muted-foreground">
-                O limite de verdade é a novidade: sem dado novo, ele cala. O
-                automático usa de 1 a 3 recados por dia, e nenhum dia passa de{" "}
-                {MENTOR_DAILY_CAP_HARD} (disjuntor técnico). Não existe horário
-                proibido: quem segura o barulho é o Não Perturbe do aparelho.
+                O Mentor não tem teto diário: ele fala quando há novidade de
+                verdade, uma vez por agrupamento e no máximo uma vez por ciclo.
+                Sem dado novo, cala.
               </p>
+              <div className="rounded-2xl border border-border/70 bg-secondary/20 p-4">
+                <label
+                  htmlFor="mentor-quiet-hours"
+                  className="flex min-h-11 w-full cursor-pointer items-start justify-between gap-3"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-xs font-bold text-foreground">
+                      Silêncio entre 22h e 7h
+                    </span>
+                    <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
+                      Ligado por padrão. Desligar permite recado nesse horário;
+                      a novidade e o guardião continuam valendo.
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2 pt-0.5">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+                      {quietHours ? "Ligado" : "Desligado"}
+                    </span>
+                    <Switch
+                      id="mentor-quiet-hours"
+                      aria-label="Silêncio noturno do Mentor entre 22h e 7h"
+                      checked={quietHours}
+                      onCheckedChange={handleQuietHours}
+                      disabled={updateSettings.isPending}
+                      className="h-6 w-10 [&_[data-slot=switch-thumb]]:size-5 data-[state=unchecked]:border-[var(--muted-foreground)] [&_[data-slot=switch-thumb]]:data-[state=unchecked]:bg-[var(--foreground)]"
+                    />
+                  </span>
+                </label>
+              </div>
               <button
                 type="button"
                 aria-label="Apagar histórico de proatividade do mentor"
@@ -648,7 +658,7 @@ function SettingsTab() {
                   </span>
                   <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
                     {opportunityDelivery
-                      ? "Ligado: de vez em quando o Mentor abre um assunto sozinho na conversa, no máximo uma vez por dia."
+                      ? "Ligado: quando há novidade de verdade, o Mentor abre um assunto sozinho na conversa."
                       : "Desligado: ele não abre assunto sozinho na conversa. Continua respondendo quando você fala, e nada do seu histórico é apagado."}
                   </span>
                 </span>
@@ -1209,6 +1219,12 @@ function DiarioOficialTab() {
       )}
     </div>
   );
+}
+
+function profileMentorPlatform(): "android" | "electron" | "web" {
+  if (typeof window === "undefined") return "web";
+  if ((window as any).electron) return "electron";
+  return /android/i.test(navigator.userAgent) ? "android" : "web";
 }
 
 export default function Profile() {

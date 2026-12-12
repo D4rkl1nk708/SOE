@@ -241,9 +241,6 @@ export function mentorDeliverySkipReason(input: {
   daysToExam?: number;
   hour: number;
   quietHours: MentorQuietHours;
-  deliveredToday: number;
-  dailyCap: number;
-  cardDeliveredToday: boolean;
 }): string | null {
   if (!input.enabled) return "preferences";
   if (input.daysToExam === 0) return "not_useful_now";
@@ -251,8 +248,6 @@ export function mentorDeliverySkipReason(input: {
   if (input.record.state !== "prepared") return "already_handled";
   if (Date.parse(input.record.validUntil) <= input.now) return "stale";
   if (inQuietHours(input.hour, input.quietHours)) return "quiet_hours";
-  if (input.cardDeliveredToday) return "budget";
-  if (input.deliveredToday >= input.dailyCap) return "budget";
   if (input.decision.action !== "send") return input.decision.reason;
   return null;
 }

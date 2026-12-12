@@ -4,7 +4,10 @@
  */
 import { describe, expect, it } from "vitest";
 import type { MentorOpportunity } from "@shared/mentorOpportunity";
-import type { MentorPolicyContext, MentorPolicyData } from "@shared/mentorPolicy";
+import type {
+  MentorPolicyContext,
+  MentorPolicyData,
+} from "@shared/mentorPolicy";
 import { assertRecado, extractNumbers } from "@shared/mentorPolicy";
 import {
   MENTOR_OFFERED_IGNORE_MS,
@@ -170,9 +173,9 @@ describe("texto do card", () => {
     expect(text).toContain("Direito 1");
     expect(extractNumbers(text).sort()).toEqual([1, 40]);
     expect(extractNumbers(text)).not.toContain(9);
-    expect(assertRecado(text, { ...ctx, data: withDigit }, "relatorio").ok).toBe(
-      true,
-    );
+    expect(
+      assertRecado(text, { ...ctx, data: withDigit }, "relatorio").ok,
+    ).toBe(true);
   });
 
   it("nome fora do texto continua nas fontes do card", () => {
@@ -227,16 +230,13 @@ describe("portões na hora de mostrar", () => {
     daysToExam: 5,
     hour: 12,
     quietHours: { enabled: true, fromHour: 22, toHour: 7 },
-    deliveredToday: 0,
-    dailyCap: 3,
-    cardDeliveredToday: false,
   };
 
   it("deixa passar quando tudo está limpo", () => {
     expect(mentorDeliverySkipReason(base)).toBeNull();
   });
 
-  it("bloqueia flag, validade, prova, janela, teto e item já mostrado", () => {
+  it("bloqueia flag, validade, prova, janela e item já mostrado", () => {
     expect(mentorDeliverySkipReason({ ...base, enabled: false })).toBe(
       "preferences",
     );
@@ -249,15 +249,7 @@ describe("portões na hora de mostrar", () => {
     expect(mentorDeliverySkipReason({ ...base, daysToExam: 0 })).toBe(
       "not_useful_now",
     );
-    expect(mentorDeliverySkipReason({ ...base, hour: 23 })).toBe(
-      "quiet_hours",
-    );
-    expect(
-      mentorDeliverySkipReason({ ...base, cardDeliveredToday: true }),
-    ).toBe("budget");
-    expect(
-      mentorDeliverySkipReason({ ...base, deliveredToday: 3 }),
-    ).toBe("budget");
+    expect(mentorDeliverySkipReason({ ...base, hour: 23 })).toBe("quiet_hours");
     expect(
       mentorDeliverySkipReason({
         ...base,
@@ -297,8 +289,14 @@ describe("24 h sem reação", () => {
   }
 
   it("marca ignored só depois de 24 h", () => {
-    const old = row(1, new Date(now - MENTOR_OFFERED_IGNORE_MS - 1).toISOString());
-    const fresh = row(2, new Date(now - MENTOR_OFFERED_IGNORE_MS + 60_000).toISOString());
+    const old = row(
+      1,
+      new Date(now - MENTOR_OFFERED_IGNORE_MS - 1).toISOString(),
+    );
+    const fresh = row(
+      2,
+      new Date(now - MENTOR_OFFERED_IGNORE_MS + 60_000).toISOString(),
+    );
     expect(mentorOfferedToIgnore([old, fresh], now)).toEqual([1]);
   });
 });

@@ -22,7 +22,7 @@ export const MENTOR_DECISION_REASONS = [
   "not_useful_now",
   "preferences",
   "stale",
-  "budget",
+  "ritmo",
   "low_confidence",
   "nome_topico_com_digito",
   "quiet_hours",
@@ -55,8 +55,8 @@ export interface MentorQuietHours {
   toHour: number;
 }
 
-export interface MentorBudget {
-  pushLeft: number;
+export interface MentorPushRhythm {
+  pushesLeft: number;
   questionToday: boolean;
   lastPushAt: number | null;
 }
@@ -149,15 +149,15 @@ export function mentorRepeatIgnored(
   const dismissals = (history ?? [])
     .filter((row) => row.kind === kind && isDismissal(row))
     .map((row) => daysAgo(row.reactionAt ?? row.createdAt, now))
-    .filter((age): age is number => age != null && age <= MENTOR_REPEAT_WINDOW_DAYS);
+    .filter(
+      (age): age is number => age != null && age <= MENTOR_REPEAT_WINDOW_DAYS,
+    );
   if (dismissals.length < MENTOR_REPEAT_DISMISSALS) return false;
   const last = Math.min(...dismissals);
   return last <= MENTOR_REPEAT_BLOCK_DAYS;
 }
 
-function numericEvidence(
-  opportunity: MentorOpportunity,
-): number {
+function numericEvidence(opportunity: MentorOpportunity): number {
   return (opportunity.evidence ?? []).filter((row) =>
     /\d/.test(String(row.value ?? "")),
   ).length;
@@ -189,7 +189,9 @@ function scoreOpportunity(input: {
     hour < model.studyWindow.toHour;
   const timing = inWindow ? 1 : model.studyWindow == null ? 0.6 : 0.2;
 
-  const confidence = clamp01(numericEvidence(opportunity) / MENTOR_MIN_EVIDENCE);
+  const confidence = clamp01(
+    numericEvidence(opportunity) / MENTOR_MIN_EVIDENCE,
+  );
   const penalty = mentorRepeatIgnored(opportunity.kind, history, now) ? 0.3 : 0;
 
   return { value, urgency, novelty, timing, confidence, penalty };
@@ -236,18 +238,11 @@ export function decideMentorOpportunity(input: {
   now: number;
   channel: "card" | "push";
   history: MentorOpportunityRecord[];
-  budget: MentorBudget;
+  rhythm: MentorPushRhythm;
   quietHours?: MentorQuietHours;
   dailyCap?: number;
 }): MentorDecision {
-  const {
-    opportunity,
-    model,
-    now,
-    channel,
-    history = [],
-    budget,
-  } = input;
+  const { opportunity, model, now, channel, history = [], rhythm } = input;
   const breakdown = scoreOpportunity({ opportunity, model, now, history });
   const skip = (reason: MentorDecisionReason) =>
     decision({ action: "skip", reason, channel, now }, breakdown);
@@ -272,16 +267,19 @@ export function decideMentorOpportunity(input: {
   if (channel === "push") {
     const hour = new Date(now).getHours();
     if (
-      inQuietHours(hour, input.quietHours ?? {
-        enabled: true,
-        fromHour: MENTOR_QUIET_FROM_HOUR,
-        toHour: MENTOR_QUIET_TO_HOUR,
-      })
+      inQuietHours(
+        hour,
+        input.quietHours ?? {
+          enabled: true,
+          fromHour: MENTOR_QUIET_FROM_HOUR,
+          toHour: MENTOR_QUIET_TO_HOUR,
+        },
+      )
     ) {
       return skip("quiet_hours");
     }
-    if (budget.pushLeft <= 0) return skip("budget");
-    if (budget.questionToday) return skip("budget");
+    if (rhythm.pushesLeft <= 0) return skip("ritmo");
+    if (rhythm.questionToday) return skip("ritmo");
   }
 
   if (numericEvidence(opportunity) < MENTOR_MIN_EVIDENCE) {

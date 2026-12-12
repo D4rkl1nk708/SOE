@@ -39,7 +39,7 @@ describe("número do disjuntor não é escrito à mão", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("o texto que cita o teto lê a constante, não um literal", () => {
+  it("o texto do prompt nasce do registro de capacidades, sem teto de produto", () => {
     const localDb = fs.readFileSync(
       path.join(root, "client/src/lib/localDb.ts"),
       "utf8",
@@ -53,9 +53,14 @@ describe("número do disjuntor não é escrito à mão", () => {
       "utf8",
     );
 
-    expect(localDb).toContain("disjuntor técnico de ${MENTOR_DAILY_CAP_HARD}");
-    expect(server).toContain("disjuntor técnico de ${MENTOR_DAILY_CAP_HARD}");
-    expect(profile).toContain("{MENTOR_DAILY_CAP_HARD}");
+    expect(localDb).toContain('mentorCapabilitiesPromptBlock("android")');
+    expect(server).toContain("mentorCapabilitiesPromptBlock(");
+    expect(profile).not.toContain("Recados do Mentor por dia");
+    expect(profile).not.toContain("mentorDailyCap");
+    for (const source of [localDb, server]) {
+      expect(source).not.toContain("1 a 12");
+      expect(source).not.toContain("1 a 3 recados");
+    }
   });
 
   it("o log do disjuntor fala em dia local", () => {

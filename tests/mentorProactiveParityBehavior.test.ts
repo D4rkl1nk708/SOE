@@ -58,6 +58,8 @@ const STORES = {
   mentorTurn: "id, userId, at",
   aiKeyStat: "id, userId, provider, model",
   mentorOpportunity: "id, userId, key, state, validUntil",
+  studentFact: "id, userId, scope, subjectId, window, key",
+  mentorFinding: "id, userId, shapeKey, instanceKey, state, relation",
 } as const;
 
 let local: typeof import("../client/src/lib/localDb");
@@ -110,7 +112,7 @@ const fixture = {
 
 async function withDb<T>(fn: (db: Dexie) => Promise<T>): Promise<T> {
   const db = new Dexie(DB_NAME);
-  db.version(12).stores(STORES);
+  db.version(13).stores(STORES);
   await db.open();
   try {
     return await fn(db);
@@ -153,7 +155,7 @@ async function seedServer() {
         userId,
         topicId,
         revisionNumber: 1,
-        scheduledDate: today,
+        scheduledDate: addLocalDays(today, -1),
         type: "revision",
       } as any,
     ]);
@@ -170,6 +172,7 @@ async function seedServer() {
         { letter: "B", text: "à" },
       ],
       correctAnswer: "B",
+      cause: "conceito",
     } as any);
   }
 }
@@ -225,7 +228,7 @@ async function seedLocal() {
         id: 100 + id,
         userId: 1,
         topicId: id,
-        scheduledDate: today,
+        scheduledDate: addLocalDays(today, -1),
         type: "revision",
         revisionNumber: 1,
         completed: false,
@@ -328,5 +331,32 @@ describe("paridade executada do card", () => {
       serverMessage!.opportunity?.label,
     );
     expect(localResult.deliveredKeys).toEqual(serverResult.deliveredKeys);
+
+    const project = (rows: any[]) =>
+      rows
+        .map((row) => ({
+          key: row.key,
+          scope: row.scope,
+          subjectId: row.subjectId,
+          attribute: row.attribute,
+          window: row.window,
+          value: row.value,
+          samples: row.samples,
+          confidence: row.confidence,
+          source: row.source,
+        }))
+        .sort((a, b) => a.key.localeCompare(b.key));
+    const serverFacts = project(await storage.listStudentFacts(userId));
+    const localFacts = project(await local.localStudentFactList());
+    expect(serverFacts.length).toBeGreaterThan(20);
+    expect(localFacts).toEqual(serverFacts);
+
+    // Apagar o cache e deixar o ciclo reconstruir tem de devolver as mesmas
+    // linhas: studentFacts não é fonte de verdade.
+    const removed = await storage.deleteStudentFacts(userId);
+    expect(removed).toBe(serverFacts.length);
+    await caller.mentor.proactiveCycle({ now });
+    const rebuilt = project(await storage.listStudentFacts(userId));
+    expect(rebuilt).toEqual(serverFacts);
   });
 });

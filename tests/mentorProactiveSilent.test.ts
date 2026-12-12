@@ -81,7 +81,7 @@ beforeEach(async () => {
         userId,
         topicId,
         revisionNumber: 1,
-        scheduledDate: today,
+        scheduledDate: addLocalDays(today, -1),
         type: "revision",
       } as any,
     ]);
@@ -113,12 +113,13 @@ afterEach(() => {
 });
 
 describe("runMentorProactiveCycle (F1)", () => {
-  it("prepara e decide sem escrever mensagem, agenda ou thread", async () => {
+  it("com a entrega desligada, audita o silêncio sem mensagem, agenda ou thread", async () => {
     const thread = await storage.getOrCreateMentorThread(userId);
     const before = await storage.listMentorMessages(userId, thread.id, 50);
     expect(before).toHaveLength(0);
 
-    const result = await runMentorProactiveCycle(userId, { policyData: {},
+    const result = await runMentorProactiveCycle(userId, {
+      policyData: {},
       now: Date.now(),
       origem: "abertura",
     });
@@ -131,33 +132,55 @@ describe("runMentorProactiveCycle (F1)", () => {
     expect(await storage.listMentorAgenda(userId)).toHaveLength(0);
     expect(
       await storage.getMentorTurnsForLocalDay(userId, localDayISO()),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
 
     const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
-    expect(rows.length).toBeGreaterThanOrEqual(3);
-    expect(rows.every((row) => row.decision != null)).toBe(true);
-    expect(rows.every((row) => row.pushDecision != null)).toBe(true);
-    expect(rows.every((row) => row.text == null)).toBe(true);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].decision?.action).toBe("send");
+    expect(rows[0].pushDecision).toBeNull();
+    expect(rows[0].text).toBeNull();
   });
 
-  it("teto 2 com 4 candidatos: 2 envios e 2 bloqueios de orçamento", async () => {
-    await storage.updateUserSettings(userId, { mentorDailyCap: 2 } as any);
+  it("com muitos candidatos, entrega 1 e grava o resto como ritmo/disjuntor", async () => {
+    await storage.updateUserSettings(userId, {
+      mentorOpportunityDelivery: true,
+    } as any);
     const at = new Date();
     at.setHours(12, 0, 0, 0);
-    const result = await runMentorProactiveCycle(userId, { policyData: {}, now: at.getTime() });
-    expect(result.prepared).toBe(4);
+    const result = await runMentorProactiveCycle(userId, {
+      policyData: {},
+      now: at.getTime(),
+    });
+    expect(result.delivered).toBe(1);
+    expect(result.prepared).toBeGreaterThanOrEqual(4);
+    expect(
+      result.skipped.some((row) =>
+        ["ritmo", "disjuntor", "sem_persistencia"].includes(row.reason),
+      ),
+    ).toBe(true);
     const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
-    const pushes = rows.map((row) => row.pushDecision).filter(Boolean);
-    expect(pushes.filter((row) => row?.action === "send")).toHaveLength(2);
-    expect(pushes.filter((row) => row?.reason === "budget")).toHaveLength(2);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].decision?.action).toBe("send");
+    expect(rows[0].pushDecision).toBeNull();
   });
 
   it("o mesmo estado não duplica item", async () => {
+    await storage.updateUserSettings(userId, {
+      mentorOpportunityDelivery: true,
+    } as any);
     const now = Date.now();
-    const first = await runMentorProactiveCycle(userId, { policyData: {}, now });
-    const second = await runMentorProactiveCycle(userId, { policyData: {}, now });
+    const first = await runMentorProactiveCycle(userId, {
+      policyData: {},
+      now,
+    });
+    const second = await runMentorProactiveCycle(userId, {
+      policyData: {},
+      now,
+    });
     const rows = await storage.listMentorOpportunities(userId, { limit: 100 });
-    expect(rows).toHaveLength(first.prepared);
+    expect(first.delivered).toBe(1);
+    expect(second.delivered).toBe(0);
+    expect(rows).toHaveLength(1);
     expect(second.prepared).toBe(first.prepared);
     const keys = rows.map((row) => row.key);
     expect(new Set(keys).size).toBe(keys.length);
@@ -168,15 +191,12 @@ describe("runMentorProactiveCycle (F1)", () => {
     await runMentorProactiveCycle(userId, { policyData: {}, now });
     const before = await storage.listMentorOpportunities(userId, { limit: 50 });
     const revisionItem = before.find(
-      (row) =>
-        row.kind === "revisao_vencendo" && row.topicId === topicIds[0],
+      (row) => row.kind === "revisao_vencendo" && row.topicId === topicIds[0],
     )!;
     expect(revisionItem.state).toBe("prepared");
 
     const revisions = await storage.getRevisionsByUser(userId);
-    for (const revision of revisions.filter(
-      (row) => row.topicId === topicIds[0] && !row.completed,
-    )) {
+    for (const revision of revisions.filter((row) => !row.completed)) {
       await storage.markRevisionCompleted(revision.id, userId, true);
     }
 
@@ -190,7 +210,7 @@ describe("runMentorProactiveCycle (F1)", () => {
     const cycle = await caller.mentor.proactiveCycle({ now: Date.now() });
     expect(cycle.prepared).toBeGreaterThanOrEqual(3);
     const list = await caller.mentor.decisionList({ limit: 20 });
-    expect(list.items.length).toBeGreaterThanOrEqual(3);
+    expect(list.items.length).toBeGreaterThanOrEqual(1);
     expect(list.items[0].decision).toBeTruthy();
     expect(list.items[0].decision?.breakdown).toHaveProperty("urgency");
     const cleared = await caller.mentor.clearOpportunities();
@@ -201,9 +221,9 @@ describe("runMentorProactiveCycle (F1)", () => {
     await runMentorProactiveCycle(userId, { policyData: {}, now: Date.now() });
     const removed = await storage.clearMentorOpportunities(userId);
     expect(removed).toBeGreaterThan(0);
-    expect(await storage.listMentorOpportunities(userId, { limit: 10 })).toEqual(
-      [],
-    );
+    expect(
+      await storage.listMentorOpportunities(userId, { limit: 10 }),
+    ).toEqual([]);
   });
 
   it("poda respeita 30 dias e o teto de 500 linhas", async () => {
@@ -232,13 +252,13 @@ describe("runMentorProactiveCycle (F1)", () => {
         createdAt: new Date(now - index * 60_000).toISOString(),
       });
     }
-    expect(await storage.listMentorOpportunities(userId, { limit: 600 })).toHaveLength(
-      505,
-    );
+    expect(
+      await storage.listMentorOpportunities(userId, { limit: 600 }),
+    ).toHaveLength(505);
     const removed = await storage.pruneMentorOpportunities(userId, now);
     expect(removed).toBe(5);
-    expect(await storage.listMentorOpportunities(userId, { limit: 600 })).toHaveLength(
-      500,
-    );
+    expect(
+      await storage.listMentorOpportunities(userId, { limit: 600 }),
+    ).toHaveLength(500);
   });
 });

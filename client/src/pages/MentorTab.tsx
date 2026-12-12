@@ -123,6 +123,12 @@ const MENTOR_STARTERS = [
   },
 ];
 
+function mentorChatPlatform(): "android" | "electron" | "web" {
+  if (typeof window === "undefined") return "web";
+  if ((window as any).electron) return "electron";
+  return /android/i.test(navigator.userAgent) ? "android" : "web";
+}
+
 export default function MentorTab() {
   const [, navigate] = useLocation();
   // Toque na notificação: /mentor?m=<messageId> rola até o recado.
@@ -446,6 +452,7 @@ export default function MentorTab() {
       ),
       apiKey,
       provider,
+      platform: mentorChatPlatform(),
     });
   }, [apiKey]);
 
@@ -549,6 +556,7 @@ export default function MentorTab() {
       ),
       apiKey,
       provider,
+      platform: mentorChatPlatform(),
     });
   };
 
@@ -896,6 +904,7 @@ export default function MentorTab() {
                               history: [],
                               apiKey,
                               provider,
+                              platform: mentorChatPlatform(),
                             });
                             setShowRegressions(false);
                           }}

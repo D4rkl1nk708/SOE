@@ -32,7 +32,7 @@ const opportunity = prepareMentorOpportunity({
   now: mentorProactiveNow,
 })!;
 
-const budget = { pushLeft: 3, questionToday: false, lastPushAt: null };
+const rhythm = { pushesLeft: 3, questionToday: false, lastPushAt: null };
 
 function decide(
   channel: "card" | "push",
@@ -45,13 +45,15 @@ function decide(
     now,
     channel,
     history: [],
-    budget,
+    rhythm,
     quietHours: { enabled: true, fromHour: 22, toHour: 7 },
     ...extra,
   });
 }
 
-function record(overrides: Partial<MentorOpportunityRecord>): MentorOpportunityRecord {
+function record(
+  overrides: Partial<MentorOpportunityRecord>,
+): MentorOpportunityRecord {
   return {
     id: 1,
     userId: 1,
@@ -94,7 +96,7 @@ describe("mentorDecision: gates, score e motivo", () => {
       now: mentorProactiveNow,
       channel: "card",
       history: [],
-      budget,
+      rhythm,
     });
     expect(result.reason).toBe("stale");
   });
@@ -115,23 +117,23 @@ describe("mentorDecision: gates, score e motivo", () => {
       now: mentorProactiveNow,
       channel: "card",
       history: [],
-      budget,
+      rhythm,
     });
     expect(result.reason).toBe("not_useful_now");
   });
 
-  it("orçamento de push zerado vira budget", () => {
+  it("ritmo de push zerado vira ritmo", () => {
     const result = decide("push", mentorProactiveNow, {
-      budget: { pushLeft: 0, questionToday: false, lastPushAt: null },
+      rhythm: { pushesLeft: 0, questionToday: false, lastPushAt: null },
     });
-    expect(result.reason).toBe("budget");
+    expect(result.reason).toBe("ritmo");
   });
 
   it("pergunta já feita hoje consome o orçamento de push", () => {
     const result = decide("push", mentorProactiveNow, {
-      budget: { pushLeft: 3, questionToday: true, lastPushAt: null },
+      rhythm: { pushesLeft: 3, questionToday: true, lastPushAt: null },
     });
-    expect(result.reason).toBe("budget");
+    expect(result.reason).toBe("ritmo");
   });
 
   it("mesma key aceita nos últimos 7 dias não volta", () => {
@@ -139,7 +141,9 @@ describe("mentorDecision: gates, score e motivo", () => {
       history: [
         record({
           state: "accepted",
-          reactionAt: new Date(mentorProactiveNow - 3 * 86_400_000).toISOString(),
+          reactionAt: new Date(
+            mentorProactiveNow - 3 * 86_400_000,
+          ).toISOString(),
         }),
       ],
     });
@@ -161,9 +165,9 @@ describe("mentorDecision: gates, score e motivo", () => {
         reactionAt: new Date(mentorProactiveNow - 9 * 86_400_000).toISOString(),
       }),
     ];
-    expect(mentorRepeatIgnored(opportunity.kind, history, mentorProactiveNow)).toBe(
-      true,
-    );
+    expect(
+      mentorRepeatIgnored(opportunity.kind, history, mentorProactiveNow),
+    ).toBe(true);
     expect(decide("card", mentorProactiveNow, { history }).reason).toBe(
       "repeat_ignored",
     );
@@ -177,14 +181,16 @@ describe("mentorDecision: gates, score e motivo", () => {
       now: mentorProactiveNow,
       channel: "card",
       history: [],
-      budget,
+      rhythm,
     });
     expect(result.reason).toBe("low_confidence");
   });
 
   it("horizonte de push é de no máximo 3 horas", () => {
     const end = mentorPushHorizonEnd(opportunity, mentorProactiveNow);
-    expect(end - mentorProactiveNow).toBeLessThanOrEqual(MENTOR_PUSH_HORIZON_MS);
+    expect(end - mentorProactiveNow).toBeLessThanOrEqual(
+      MENTOR_PUSH_HORIZON_MS,
+    );
     expect(MENTOR_PUSH_HORIZON_MS).toBe(3 * 60 * 60 * 1000);
   });
 });

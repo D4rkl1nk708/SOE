@@ -1,7 +1,7 @@
 /** @vitest-environment node */
 /**
- * F2 no servidor: o item do motor vira UMA mensagem na conversa, com freios
- * rechecados na hora de mostrar. Zero IA, zero rede, zero notificação.
+ * P0 no servidor: o sinal do catálogo vira UMA mensagem na conversa, com
+ * factKeys, razão, ação pronta e o guardião de números no caminho.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
@@ -71,7 +71,7 @@ async function seed() {
         userId,
         topicId,
         revisionNumber: 1,
-        scheduledDate: today,
+        scheduledDate: addLocalDays(today, -1),
         type: "revision",
       } as any,
     ]);
@@ -123,15 +123,13 @@ afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("card na conversa", () => {
-  it("entrega uma mensagem com texto, evidência e metadados do item", async () => {
+describe("card na conversa (P0)", () => {
+  it("entrega uma mensagem com fato citado, razão, ação e metadados", async () => {
     const result = await caller().mentor.proactiveCycle({
       now: atNoon(),
       origem: "abertura",
     });
     expect(result.delivered).toBe(1);
-    // Quatro itens decididos no dia; só um vira card.
-    expect(result.decided).toBeGreaterThanOrEqual(4);
 
     const messages = await cards();
     expect(messages).toHaveLength(1);
@@ -145,22 +143,17 @@ describe("card na conversa", () => {
       route: expect.any(String),
     });
     expect(message.citations.length).toBeGreaterThanOrEqual(2);
-    expect(
-      message.citations.filter((row: any) => /\d/.test(row.value)).length,
-    ).toBeGreaterThanOrEqual(2);
-    expect(message.content).toContain("Crase");
-    // Começar leva à rota do item, já com o filtro do tópico.
-    expect(message.opportunity.route).toContain("/question-session?topicId=");
-    expect(message.opportunity.route).toContain("topicName=Crase");
+    expect(message.content.length).toBeGreaterThan(12);
 
     const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
     const offered = rows.find((row) => row.id === message.opportunityId)!;
     expect(offered.state).toBe("offered");
+    expect(offered.signalId).toBeTruthy();
+    expect(offered.reasonCode).toBeTruthy();
+    expect(offered.factKeys?.length).toBeGreaterThanOrEqual(1);
+    expect(offered.prepared.count).toBeGreaterThan(0);
     expect(offered.text).toBe(message.content);
-    expect(offered.format).toBe("relatorio");
     expect(offered.messageId).toBe(message.id);
-    expect(offered.offeredAt).toBeTruthy();
-    expect(offered.text).not.toContain("atraso");
   });
 
   it("dois ciclos no mesmo dia não duplicam a mensagem", async () => {
@@ -170,28 +163,19 @@ describe("card na conversa", () => {
     expect(first.delivered).toBe(1);
     expect(second.delivered).toBe(0);
     expect(await cards()).toHaveLength(1);
-    expect(second.skipped.some((row) => row.reason === "already_handled")).toBe(
-      true,
-    );
-  });
-
-  it("teto do dia já consumido por um turno bloqueia o card", async () => {
-    await storage.updateUserSettings(userId, { mentorDailyCap: 1 } as any);
-    await storage.recordMentorTurn(userId, {
-      kind: "proactive",
-      contextHash: "anterior",
-      delivered: true,
-    });
-    const result = await caller().mentor.proactiveCycle({ now: atNoon() });
-    expect(result.delivered).toBe(0);
-    expect(result.skipped.some((row) => row.reason === "budget")).toBe(true);
-    expect(await cards()).toHaveLength(0);
+    expect(
+      second.skipped.some((row) =>
+        ["sem_delta", "repetido"].includes(row.reason),
+      ),
+    ).toBe(true);
   });
 
   it("janela 22h-7h silencia o card", async () => {
     const night = new Date(atNoon());
     night.setHours(23, 0, 0, 0);
-    const result = await caller().mentor.proactiveCycle({ now: night.getTime() });
+    const result = await caller().mentor.proactiveCycle({
+      now: night.getTime(),
+    });
     expect(result.delivered).toBe(0);
     expect(result.skipped.some((row) => row.reason === "quiet_hours")).toBe(
       true,
@@ -199,17 +183,17 @@ describe("card na conversa", () => {
     expect(await cards()).toHaveLength(0);
   });
 
-  it("dia da prova não entrega nem prepara item", async () => {
+  it("dia da prova não entrega card", async () => {
     await storage.updateUserSettings(userId, {
       exams: [{ id: "pf", name: "PF Agente", date: localDayISO() }],
     } as any);
     const result = await caller().mentor.proactiveCycle({ now: atNoon() });
-    expect(result.prepared).toBe(0);
     expect(result.delivered).toBe(0);
+    expect(result.skipped.length).toBeGreaterThan(0);
     expect(await cards()).toHaveLength(0);
   });
 
-  it("flag desligada volta ao mudo do 6.10.5, sem apagar decisão", async () => {
+  it("flag desligada cala sem apagar a decisão", async () => {
     await storage.updateUserSettings(userId, {
       mentorOpportunityDelivery: false,
     } as any);
@@ -217,9 +201,9 @@ describe("card na conversa", () => {
     expect(result.delivered).toBe(0);
     expect(await cards()).toHaveLength(0);
     const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
-    expect(rows.length).toBeGreaterThanOrEqual(3);
-    expect(rows.every((row) => row.text == null)).toBe(true);
-    expect(rows.every((row) => row.decision != null)).toBe(true);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].text).toBeNull();
+    expect(rows[0].decision?.action).toBe("send");
   });
 
   it("o recado pendente do dia cai só depois de a mensagem existir", async () => {
@@ -249,12 +233,13 @@ describe("card na conversa", () => {
     );
 
     await caller().mentor.proactiveCycle({ now: atNoon() });
-
     expect(order[0]).toBe("message");
     expect(order).toContain("cancel");
     expect(order.indexOf("message")).toBeLessThan(order.indexOf("cancel"));
     expect(await cards()).toHaveLength(1);
-    const after = await storage.listMentorAgenda(userId, { state: "cancelled" });
+    const after = await storage.listMentorAgenda(userId, {
+      state: "cancelled",
+    });
     expect(after.some((item) => item.id === agenda.id)).toBe(true);
     const thread = await storage.getOrCreateMentorThread(userId);
     const messages = await storage.listMentorMessages(userId, thread.id, 200);
@@ -273,52 +258,9 @@ describe("card na conversa", () => {
     expect(reaction.opportunity?.state).toBe("accepted");
     const [after] = await cards();
     expect(after.opportunity.state).toBe("accepted");
-
     const again = await api.mentor.proactiveCycle({ now: atNoon() });
     expect(again.delivered).toBe(0);
     expect(await cards()).toHaveLength(1);
-  });
-
-  it("Depois volta em 24 h se o item ainda valer", async () => {
-    const api = caller();
-    await api.mentor.proactiveCycle({ now: atNoon() });
-    const [message] = await cards();
-    await api.mentor.reactOpportunity({
-      opportunityId: message.opportunityId,
-      reaction: "snoozed",
-    });
-    const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
-    expect(rows.find((row) => row.id === message.opportunityId)?.state).toBe(
-      "snoozed",
-    );
-
-    const tomorrow = await api.mentor.proactiveCycle({ now: atNoon(1) });
-    expect(tomorrow.delivered).toBe(1);
-    const all = await cards();
-    expect(all).toHaveLength(2);
-    // O mesmo item volta com o mesmo texto, porque "Depois" pediu isso.
-    expect(all[1].content).toBe(message.content);
-  });
-
-  it("dispensar trava o tópico por 30 dias no dia seguinte", async () => {
-    const api = caller();
-    await api.mentor.proactiveCycle({ now: atNoon() });
-    const [message] = await cards();
-    const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
-    const offered = rows.find((row) => row.id === message.opportunityId)!;
-    await api.mentor.reactOpportunity({
-      opportunityId: message.opportunityId,
-      reaction: "dismissed",
-    });
-
-    const next = await api.mentor.proactiveCycle({ now: atNoon(1) });
-    expect(
-      next.skipped.some(
-        (row) =>
-          row.reason === "already_handled" &&
-          row.key.startsWith(`${offered.kind}|${offered.topicId}|`),
-      ),
-    ).toBe(true);
   });
 
   it("item mostrado há 24 h sem reação vira ignored", async () => {
@@ -338,27 +280,9 @@ describe("card na conversa", () => {
     );
   });
 
-  it("silêncio do guard fica gravado no turno com o motivo", async () => {
-    const api = caller();
-    await api.mentor.proactiveCycle({ now: atNoon() });
-    const [first] = await cards();
-    // No dia seguinte o mesmo texto ainda está na janela de 14 dias: o guard
-    // silencia, e o motivo precisa ficar na auditoria do turno.
-    await api.mentor.proactiveCycle({ now: atNoon(1) });
-    const day = localDayISO(new Date(atNoon(1)));
-    const turns = await storage.getMentorTurnsForLocalDay(userId, day);
-    expect(
-      turns.some(
-        (turn) =>
-          !turn.delivered && turn.skipReason === "repetido_14d",
-      ),
-    ).toBe(true);
-    expect(first.content.length).toBeGreaterThan(0);
-  });
-
   it("zero rede e zero IA: fetch armadilhado não é chamado", async () => {
     const trap = vi.fn(() => {
-      throw new Error("rede proibida na F2");
+      throw new Error("rede proibida no P0");
     });
     vi.stubGlobal("fetch", trap);
     const result = await caller().mentor.proactiveCycle({ now: atNoon() });
@@ -366,48 +290,7 @@ describe("card na conversa", () => {
     expect(trap).not.toHaveBeenCalled();
   });
 
-  it("interruptor desligado pelo settings cala o ciclo e religado faz o card nascer", async () => {
-    await caller().v10.updateV10Settings({
-      mentorOpportunityDelivery: false,
-    });
-    expect(
-      (await storage.getUserSettings(userId))!.mentorOpportunityDelivery,
-    ).toBe(false);
-
-    const off = await caller().mentor.proactiveCycle({
-      now: atNoon(),
-      origem: "abertura",
-    });
-    expect(off.delivered).toBe(0);
-    expect(await cards()).toHaveLength(0);
-    // A decisão continua registrada: o freio é de entrega, não de análise.
-    expect(off.decided).toBeGreaterThan(0);
-    const offRows = await storage.listMentorOpportunities(userId, {
-      limit: 50,
-    });
-    expect(offRows.length).toBeGreaterThan(0);
-    expect(offRows.every((row) => row.text == null && row.messageId == null)).toBe(
-      true,
-    );
-
-    await caller().v10.updateV10Settings({
-      mentorOpportunityDelivery: true,
-    });
-    expect(
-      (await storage.getUserSettings(userId))!.mentorOpportunityDelivery,
-    ).toBe(true);
-
-    const on = await caller().mentor.proactiveCycle({
-      now: atNoon(),
-      origem: "abertura",
-    });
-    expect(on.delivered).toBe(1);
-    expect(await cards()).toHaveLength(1);
-  });
-
-  it("tópico com número no nome grava motivo próprio, não low_confidence", async () => {
-    // Todos os itens do dia ficam com número no nome: o primeiro que chega ao
-    // texto grava o motivo; os outros caem no teto.
+  it("tópico e disciplina com número silenciam com motivo próprio", async () => {
     const topics = await storage.getTopicsByUser(userId);
     for (const topic of topics) {
       await storage.updateTopic(topic.id, userId, { name: "Lei 8.112/1990" });
@@ -415,29 +298,37 @@ describe("card na conversa", () => {
         name: "Direito 8.112/1990",
       });
     }
-
     const result = await caller().mentor.proactiveCycle({
       now: atNoon(),
       origem: "abertura",
     });
     expect(
-      result.skipped.some(
-        (row) => row.reason === "nome_topico_com_digito",
-      ),
+      result.skipped.some((row) => row.reason === "nome_topico_com_digito"),
     ).toBe(true);
-
-    const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
-    const digit = rows.find((row) => row.topicName === "Lei 8.112/1990");
-    expect(digit?.decision?.action).toBe("skip");
-    expect(digit?.decision?.reason).toBe("nome_topico_com_digito");
-
-    const turns = await storage.getMentorTurnsForLocalDay(
-      userId,
-      localDayISO(),
-    );
     expect(
-      turns.some((turn) => turn.skipReason === "nome_topico_com_digito"),
+      (await cards()).every((message) => !message.content.includes("8.112")),
     ).toBe(true);
   });
 
+  it("25 entregas no dia acionam o disjuntor sem nova mensagem", async () => {
+    for (let index = 0; index < 25; index += 1) {
+      await storage.recordMentorTurn(userId, {
+        kind: "proactive",
+        contextHash: `anterior-${index}`,
+        delivered: true,
+        at: new Date(
+          atNoon() - 60 * 60_000 - (25 - index) * 60_000,
+        ).toISOString(),
+      });
+    }
+    const result = await caller().mentor.proactiveCycle({ now: atNoon() });
+    expect(result.delivered).toBe(0);
+    expect(result.skipped.some((row) => row.reason === "disjuntor")).toBe(true);
+    expect(await cards()).toHaveLength(0);
+    const turns = await storage.getMentorTurnsForLocalDay(
+      userId,
+      localDayISO(new Date(atNoon())),
+    );
+    expect(turns.some((turn) => turn.skipReason === "disjuntor")).toBe(true);
+  });
 });

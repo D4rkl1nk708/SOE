@@ -26,6 +26,7 @@ import type {
   MentorTurnRecord,
   MentorOpportunityRecord,
   MentorOpportunityState,
+  StudentFactRecord,
   MentorOpportunityDecision,
 } from "../shared/types";
 
@@ -3948,6 +3949,8 @@ const MENTOR_COLLECTIONS = [
   "mentorAgenda",
   "mentorTurn",
   "mentorOpportunity",
+  "studentFact",
+  "mentorFinding",
 ] as const;
 
 /** Garante os arrays e contadores (banco antigo não tem essas coleções). */
@@ -4352,6 +4355,141 @@ export async function migrateMentorObservationsToFacts(
   return { migrated: persisted.length, cleared: true };
 }
 
+export interface StudentFactFilter {
+  scope?: StudentFactRecord["scope"];
+  subjectId?: number | null;
+  attribute?: string[];
+  window?: StudentFactRecord["window"];
+  minConfidence?: number;
+}
+
+/** Fatos observados do aluno, mais recentes primeiro. */
+export async function listStudentFacts(
+  userId: number,
+  filter: StudentFactFilter = {},
+): Promise<StudentFactRecord[]> {
+  const db = mentorDb(readDatabase());
+  return db
+    .studentFact!.filter(
+      (fact) =>
+        fact.userId === userId &&
+        (filter.scope ? fact.scope === filter.scope : true) &&
+        (filter.subjectId !== undefined
+          ? fact.subjectId === filter.subjectId
+          : true) &&
+        (filter.window ? fact.window === filter.window : true) &&
+        (filter.attribute?.length
+          ? filter.attribute.includes(fact.attribute)
+          : true) &&
+        (filter.minConfidence != null
+          ? fact.confidence >= filter.minConfidence
+          : true),
+    )
+    .sort((a, b) => b.observedAt.localeCompare(a.observedAt));
+}
+
+function mergeFactHistory(
+  previous: StudentFactRecord | undefined,
+  next: Omit<StudentFactRecord, "id" | "userId">,
+): Array<{ day: string; value: number }> {
+  const history = [...(previous?.history ?? []), ...(next.history ?? [])];
+  const byDay = new Map<string, number>();
+  for (const point of history) {
+    if (!point?.day || !Number.isFinite(Number(point.value))) continue;
+    byDay.set(point.day, Number(point.value));
+  }
+  const current = Number(next.value);
+  if (Number.isFinite(current) && next.value != null) {
+    byDay.set(localDayISO(new Date(next.computedAt)), current);
+  }
+  return [...byDay.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-90)
+    .map(([day, value]) => ({ day, value }));
+}
+
+/**
+ * Grava só a linha que mudou. `previous` e `history` são preservados da linha
+ * antiga; a chave estável evita duplicata a cada ciclo.
+ */
+export async function upsertStudentFacts(
+  userId: number,
+  incoming: Array<Omit<StudentFactRecord, "id" | "userId">>,
+): Promise<number> {
+  const db = mentorDb(readDatabase());
+  const rows = db.studentFact!;
+  let nextId = Math.max(
+    db.counters.studentFact || 0,
+    ...rows.map((row) => row.id),
+  );
+  let changed = 0;
+  for (const draft of incoming ?? []) {
+    if (!draft?.key || !draft.source) continue;
+    const index = rows.findIndex(
+      (row) => row.userId === userId && row.key === draft.key,
+    );
+    if (index < 0) {
+      nextId += 1;
+      rows.push({
+        ...draft,
+        id: nextId,
+        userId,
+        history: mergeFactHistory(undefined, draft),
+        previous: null,
+      });
+      changed += 1;
+      continue;
+    }
+    const previous = rows[index];
+    const sameValue =
+      previous.value === draft.value &&
+      previous.samples === draft.samples &&
+      previous.confidence === draft.confidence;
+    if (sameValue) continue;
+    const numericPrevious = Number(previous.value);
+    rows[index] = {
+      ...previous,
+      ...draft,
+      id: previous.id,
+      userId,
+      previous: Number.isFinite(numericPrevious) ? numericPrevious : null,
+      history: mergeFactHistory(previous, draft),
+    };
+    changed += 1;
+  }
+  if (changed > 0) {
+    db.counters.studentFact = Math.max(nextId, rows.length);
+    writeDatabase(db);
+  }
+  return changed;
+}
+
+/** Apaga a visão derivada por filtro; nunca toca no evento bruto. */
+export async function deleteStudentFacts(
+  userId: number,
+  filter: StudentFactFilter = {},
+): Promise<number> {
+  const db = mentorDb(readDatabase());
+  const before = db.studentFact!.length;
+  db.studentFact = db.studentFact!.filter(
+    (fact) =>
+      !(
+        fact.userId === userId &&
+        (filter.scope ? fact.scope === filter.scope : true) &&
+        (filter.subjectId !== undefined
+          ? fact.subjectId === filter.subjectId
+          : true) &&
+        (filter.window ? fact.window === filter.window : true) &&
+        (filter.attribute?.length
+          ? filter.attribute.includes(fact.attribute)
+          : true)
+      ),
+  );
+  const removed = before - db.studentFact.length;
+  if (removed > 0) writeDatabase(db);
+  return removed;
+}
+
 export async function deleteMentorFact(
   userId: number,
   factId: number,
@@ -4499,12 +4637,16 @@ export async function upsertMentorOpportunity(
   const existing = db.mentorOpportunity!.find(
     (row) => row.userId === userId && row.key === draft.key,
   );
-  if (existing && (existing.state === "prepared" || existing.state === "offered")) {
+  if (
+    existing &&
+    (existing.state === "prepared" || existing.state === "offered")
+  ) {
     existing.kind = draft.kind;
     existing.topicId = draft.topicId ?? null;
     existing.disciplineId = draft.disciplineId ?? null;
     existing.topicName = draft.topicName ?? null;
     existing.disciplineName = draft.disciplineName ?? null;
+    existing.signalCount = draft.signalCount ?? null;
     existing.validUntil = draft.validUntil;
     existing.urgency = draft.urgency;
     existing.evidence = draft.evidence;
@@ -4571,6 +4713,7 @@ export async function markMentorOpportunityOffered(
     format: "relatorio" | "conversa";
     messageId: number;
     offeredAt: string;
+    signalCount?: number | null;
   },
 ): Promise<MentorOpportunityRecord | null> {
   const db = mentorDb(readDatabase());
@@ -4583,6 +4726,7 @@ export async function markMentorOpportunityOffered(
   row.format = input.format;
   row.messageId = input.messageId;
   row.offeredAt = input.offeredAt;
+  row.signalCount = input.signalCount ?? null;
   row.reactionAt = null;
   writeDatabase(db);
   return row;
@@ -4641,7 +4785,9 @@ export async function pruneMentorOpportunities(
 }
 
 /** Apagar histórico de proatividade (direito do aluno, nasce na F1). */
-export async function clearMentorOpportunities(userId: number): Promise<number> {
+export async function clearMentorOpportunities(
+  userId: number,
+): Promise<number> {
   const db = mentorDb(readDatabase());
   const before = db.mentorOpportunity!.length;
   db.mentorOpportunity = db.mentorOpportunity!.filter(

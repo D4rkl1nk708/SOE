@@ -99,6 +99,7 @@ import {
   type MentorIntent,
 } from "@shared/mentorWeek";
 import { mentorNotificationBody } from "@shared/mentorRecado";
+import { mentorCapabilitiesPromptBlock } from "@shared/mentorCapabilities";
 import type {
   AiKeyStatRecord,
   MentorAgendaItem,
@@ -108,6 +109,8 @@ import type {
   MentorTurnRecord,
   MentorOpportunityRecord,
   MentorOpportunityState,
+  MentorFindingRecord,
+  StudentFactRecord,
   MentorOpportunityDecision,
   UserSettings,
 } from "@shared/types";
@@ -364,6 +367,10 @@ class LocalDb extends Dexie {
   mentorTurn!: Table<MentorTurnRecord & { id: number }>;
   /** Motor de proatividade (F1): auditoria silenciosa, sem texto. */
   mentorOpportunity!: Table<MentorOpportunityRecord>;
+  /** P0: fatos observados, cache derivado e reconstruível. */
+  studentFact!: Table<StudentFactRecord>;
+  /** P4: funil da descoberta; vazia e sem escrita no P0. */
+  mentorFinding!: Table<MentorFindingRecord>;
   /** 6.10.2: estatística do rodízio de chaves (só fingerprint, nunca a chave). */
   aiKeyStat!: Table<AiKeyStatRecord & { id: string }>;
   learningDocs!: Table<{
@@ -571,6 +578,35 @@ class LocalDb extends Dexie {
       mentorTurn: "id, userId, at",
       aiKeyStat: "id, userId, provider, model",
       mentorOpportunity: "id, userId, key, state, validUntil",
+    });
+
+    // v13 (P0): tabela de fatos observados. Sem backfill: nasce vazia e o
+    // primeiro ciclo recalcula tudo a partir das coleções que já existem.
+    this.version(13).stores({
+      users: "id, openId",
+      disciplines: "id, userId",
+      topics: "id, userId, disciplineId, [userId+disciplineId]",
+      revisions: "id, userId, topicId, scheduledDate",
+      mockExams: "id, userId",
+      notes: "id, userId, disciplineId, topicId",
+      questionErrors: "id, userId, topicId, disciplineId",
+      flashcards: "id, userId, disciplineId, topicId",
+      tecSnapshots: "id, userId, importedAt",
+      extraCollections: "key",
+      counters: "key",
+      subjectiveAnswers: "++id, userId, revisionId, topicId, banca, createdAt",
+      conceptConfusions: "id, userId, disciplineId, lastDetectedAt",
+      essays: "++id, userId, disciplineId, topicId, status, createdAt",
+      learningDocs: "id, userId",
+      mentorThread: "id, userId",
+      mentorMessage: "id, userId, threadId",
+      mentorFact: "id, userId, kind, key",
+      mentorAgenda: "id, userId, messageId, at",
+      mentorTurn: "id, userId, at",
+      aiKeyStat: "id, userId, provider, model",
+      mentorOpportunity: "id, userId, key, state, validUntil",
+      studentFact: "id, userId, scope, subjectId, window, key",
+      mentorFinding: "id, userId, shapeKey, instanceKey, state, relation",
     });
   }
 }
@@ -3427,7 +3463,7 @@ export async function localMentorChat(input: {
   const prompt = `Você é o Mentor SOE — professor particular de concursos. Responda ao aluno baseado no contexto:
 MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
 ${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
-COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto): você não é só um chat; ao longo do dia você procura o aluno sozinho por notificação do celular, até ${mentorDailyCapForDay(((stats as any)?.settings ?? {}).mentorDailyCap, 3)} recados por dia (o teto é automático, com disjuntor técnico de ${MENTOR_DAILY_CAP_HARD}; o perfil ajusta de 1 a 12), e o toque na notificação abre esta conversa, na mensagem do recado. Só manda recado com dado real para citar; sem dado, fica quieto em vez de inventar assunto. Se ele perguntar se você fala sozinho, responda que sim, por notificação. Nunca diga que é apenas um chat.
+COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto): ${mentorCapabilitiesPromptBlock("android")}
 DADOS:
 - Resolvidas: ${totalResolved}
 - Pontos fracos: ${weakStr}
@@ -4513,7 +4549,9 @@ export async function localStudyRecordSession(input: {
   // Fim de sessão é um dos três ganchos do motor (F1 silenciosa). Import
   // dinâmico para não criar ciclo entre o storage e o orquestrador.
   void import("./mentorProactiveLocal")
-    .then((motor) => motor.runMentorProactiveLocalCycle({ origem: "fim_de_sessao" }))
+    .then((motor) =>
+      motor.runMentorProactiveLocalCycle({ origem: "fim_de_sessao" }),
+    )
     .catch(() => {});
   return { success: true };
 }
@@ -5538,6 +5576,140 @@ export async function localMentorFactDelete(input: {
   return true;
 }
 
+export interface LocalStudentFactFilter {
+  scope?: StudentFactRecord["scope"];
+  subjectId?: number | null;
+  attribute?: string[];
+  window?: StudentFactRecord["window"];
+  minConfidence?: number;
+}
+
+export async function localStudentFactList(
+  filter: LocalStudentFactFilter = {},
+): Promise<StudentFactRecord[]> {
+  const rows = await db.studentFact
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return rows
+    .filter(
+      (fact) =>
+        (filter.scope ? fact.scope === filter.scope : true) &&
+        (filter.subjectId !== undefined
+          ? fact.subjectId === filter.subjectId
+          : true) &&
+        (filter.window ? fact.window === filter.window : true) &&
+        (filter.attribute?.length
+          ? filter.attribute.includes(fact.attribute)
+          : true) &&
+        (filter.minConfidence != null
+          ? fact.confidence >= filter.minConfidence
+          : true),
+    )
+    .sort((a, b) => b.observedAt.localeCompare(a.observedAt));
+}
+
+function mergeLocalFactHistory(
+  previous: StudentFactRecord | undefined,
+  next: Omit<StudentFactRecord, "id" | "userId">,
+): Array<{ day: string; value: number }> {
+  const byDay = new Map<string, number>();
+  for (const point of [...(previous?.history ?? []), ...(next.history ?? [])]) {
+    if (!point?.day || !Number.isFinite(Number(point.value))) continue;
+    byDay.set(point.day, Number(point.value));
+  }
+  const current = Number(next.value);
+  if (Number.isFinite(current) && next.value != null) {
+    byDay.set(localDayISO(new Date(next.computedAt)), current);
+  }
+  return [...byDay.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-90)
+    .map(([day, value]) => ({ day, value }));
+}
+
+/** Mesmo contrato do servidor: grava só a linha que mudou. */
+export async function localStudentFactUpsert(
+  incoming: Array<Omit<StudentFactRecord, "id" | "userId">>,
+): Promise<number> {
+  const rows = await db.studentFact
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  let nextId = Math.max(
+    await currentCounter("studentFact"),
+    ...rows.map((row) => row.id),
+  );
+  let changed = 0;
+  for (const draft of incoming ?? []) {
+    if (!draft?.key || !draft.source) continue;
+    const previous = rows.find((row) => row.key === draft.key);
+    if (!previous) {
+      nextId += 1;
+      const record: StudentFactRecord = {
+        ...draft,
+        id: nextId,
+        userId: LOCAL_USER_ID,
+        history: mergeLocalFactHistory(undefined, draft),
+        previous: null,
+      };
+      rows.push(record);
+      await db.studentFact.put(record);
+      changed += 1;
+      continue;
+    }
+    if (
+      previous.value === draft.value &&
+      previous.samples === draft.samples &&
+      previous.confidence === draft.confidence
+    ) {
+      continue;
+    }
+    const numericPrevious = Number(previous.value);
+    const record: StudentFactRecord = {
+      ...previous,
+      ...draft,
+      id: previous.id,
+      userId: LOCAL_USER_ID,
+      previous: Number.isFinite(numericPrevious) ? numericPrevious : null,
+      history: mergeLocalFactHistory(previous, draft),
+    };
+    await db.studentFact.put(record);
+    changed += 1;
+  }
+  if (changed > 0) {
+    await db.counters.put({
+      key: "studentFact",
+      value: Math.max(nextId, rows.length),
+    });
+  }
+  return changed;
+}
+
+export async function localStudentFactDelete(
+  filter: LocalStudentFactFilter = {},
+): Promise<number> {
+  const rows = await db.studentFact
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  const remove = rows
+    .filter(
+      (fact) =>
+        (filter.scope ? fact.scope === filter.scope : true) &&
+        (filter.subjectId !== undefined
+          ? fact.subjectId === filter.subjectId
+          : true) &&
+        (filter.window ? fact.window === filter.window : true) &&
+        (filter.attribute?.length
+          ? filter.attribute.includes(fact.attribute)
+          : true),
+    )
+    .map((fact) => fact.id);
+  if (remove.length > 0) await db.studentFact.bulkDelete(remove);
+  return remove.length;
+}
+
 export async function localMentorAgendaList(input?: {
   state?: MentorAgendaItem["state"];
 }): Promise<MentorAgendaItem[]> {
@@ -6362,6 +6534,7 @@ export async function localMentorOpportunityUpsert(
       disciplineId: draft.disciplineId ?? null,
       topicName: draft.topicName ?? null,
       disciplineName: draft.disciplineName ?? null,
+      signalCount: draft.signalCount ?? null,
       validUntil: draft.validUntil,
       urgency: draft.urgency,
       evidence: draft.evidence,
@@ -6421,6 +6594,7 @@ export async function localMentorOpportunityMarkOffered(
     format: "relatorio" | "conversa";
     messageId: number;
     offeredAt: string;
+    signalCount?: number | null;
   },
 ): Promise<MentorOpportunityRecord | null> {
   const row = await db.mentorOpportunity.get(id);
@@ -6432,6 +6606,7 @@ export async function localMentorOpportunityMarkOffered(
     format: input.format,
     messageId: input.messageId,
     offeredAt: input.offeredAt,
+    signalCount: input.signalCount ?? null,
     reactionAt: null,
   };
   await db.mentorOpportunity.put(next);
@@ -6513,33 +6688,47 @@ export async function localMentorProactiveInputs(): Promise<{
   errors: QuestionError[];
   settings: UserSettings;
   facts: MentorFactRecord[];
+  flashcards: Flashcard[];
+  essays: Essay[];
 }> {
-  const [topics, disciplines, revisions, errors, user, facts] =
-    await Promise.all([
-      db.topics.where("userId").equals(LOCAL_USER_ID).toArray(),
-      db.disciplines.where("userId").equals(LOCAL_USER_ID).toArray(),
-      db.revisions.where("userId").equals(LOCAL_USER_ID).toArray(),
-      db.questionErrors
-        .where("userId")
-        .equals(LOCAL_USER_ID)
-        .toArray()
-        .then((rows) =>
-          rows
-            .sort((a, b) =>
-              String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")),
-            )
-            .slice(0, 200),
-        ),
-      db.users.get(LOCAL_USER_ID),
-      localMentorFactList(),
-    ]);
+  const [
+    topics,
+    disciplines,
+    revisions,
+    errors,
+    user,
+    facts,
+    flashcards,
+    essays,
+  ] = await Promise.all([
+    db.topics.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.disciplines.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.revisions.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.questionErrors
+      .where("userId")
+      .equals(LOCAL_USER_ID)
+      .toArray()
+      .then((rows) =>
+        rows
+          .sort((a, b) =>
+            String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")),
+          )
+          .slice(0, 200),
+      ),
+    db.users.get(LOCAL_USER_ID),
+    localMentorFactList(),
+    db.flashcards.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.essays.where("userId").equals(LOCAL_USER_ID).toArray(),
+  ]);
   return {
     topics,
     disciplines,
     revisions,
     errors,
-    settings: ((user?.settings ?? {}) as unknown) as UserSettings,
+    settings: (user?.settings ?? {}) as unknown as UserSettings,
     facts,
+    flashcards,
+    essays,
   };
 }
 

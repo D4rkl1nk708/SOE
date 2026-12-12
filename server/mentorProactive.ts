@@ -1,38 +1,35 @@
 /**
- * Orquestrador do motor de proatividade no servidor (F1 + F2).
+ * Orquestrador do motor de proatividade no servidor (P0).
  *
- * Mesma sequência do espelho local: lê o storage, monta o retrato, detecta os
- * três gatilhos, prepara o trabalho e grava a decisão. Na F2 o melhor item,
- * se passar nos freios de novo, vira UMA mensagem na conversa. Zero IA, zero
- * rede: o texto é montado de regra.
+ * Mesma sequência do espelho local: lê o storage, reconstrói a tabela de fatos,
+ * avalia o catálogo, chama o veredito puro e entrega no máximo UMA mensagem por
+ * ciclo. Zero IA, zero rede: o texto é o molde do sinal, sempre pelo guardião.
  */
 import type {
   MentorMessage,
   MentorOpportunityDecision,
   MentorOpportunityRecord,
 } from "../shared/types";
-import type { MentorPolicyContext, MentorPolicyData } from "../shared/mentorPolicy";
-import {
-  assertRecado,
-  decideMentorDelivery,
-  mentorDailyCapForDay,
+import type {
+  MentorPolicyContext,
+  MentorPolicyData,
 } from "../shared/mentorPolicy";
+import { assertRecado, decideMentorDelivery } from "../shared/mentorPolicy";
 import { buildMentorStudentModel } from "../shared/mentorModel";
-import { detectMentorEvents } from "../shared/mentorEvents";
-import {
-  mentorOpportunityLabel,
-  prepareMentorOpportunity,
-} from "../shared/mentorOpportunity";
-import {
-  decideMentorOpportunity,
-} from "../shared/mentorDecision";
 import {
   MENTOR_OPPORTUNITY_KIND,
   mentorDeliverySkipReason,
   mentorOfferedToIgnore,
-  mentorOpportunityCitations,
-  mentorOpportunityTextResult,
 } from "../shared/mentorDelivery";
+import { mentorOpportunityLabel } from "../shared/mentorOpportunity";
+import {
+  candidateFactLites,
+  candidateNumbers,
+  catalogPolicyData,
+  catalogActionKind,
+  planMentorCycle,
+} from "../shared/mentorCycle";
+import type { MentorCatalogCandidate } from "../shared/mentorCatalog";
 import { localDayFrom, localDayISO } from "../shared/localDay";
 import * as storage from "./jsonStorage";
 
@@ -72,17 +69,29 @@ export async function runMentorProactiveCycle(
   },
 ): Promise<MentorProactiveCycleResult> {
   const now = input.now ?? Date.now();
-  const [topics, disciplines, revisions, errors, settings, facts] =
-    await Promise.all([
-      storage.getTopicsByUser(userId),
-      storage.getDisciplinesByUser(userId),
-      storage.getRevisionsByUser(userId),
-      storage.getQuestionErrorsByUser(userId, { limit: 200 }).then(
-        (page) => page.items,
-      ),
-      storage.getUserSettings(userId),
-      storage.listMentorFacts(userId),
-    ]);
+  const [
+    topics,
+    disciplines,
+    revisions,
+    errors,
+    settings,
+    facts,
+    flashcards,
+    essays,
+    attempts,
+  ] = await Promise.all([
+    storage.getTopicsByUser(userId),
+    storage.getDisciplinesByUser(userId),
+    storage.getRevisionsByUser(userId),
+    storage
+      .getQuestionErrorsByUser(userId, { limit: 200 })
+      .then((page) => page.items),
+    storage.getUserSettings(userId),
+    storage.listMentorFacts(userId),
+    storage.getFlashcardsByUser(userId),
+    storage.getEssaysByUser(userId),
+    storage.getQuestionAttempts(userId, 500),
+  ]);
   const userSettings = settings ?? ({} as NonNullable<typeof settings>);
   const model = buildMentorStudentModel({
     topics,
@@ -106,23 +115,20 @@ export async function runMentorProactiveCycle(
   const messages = await storage.listMentorMessagesForUser(userId, 200);
   const history: MentorOpportunityRecord[] =
     await storage.listMentorOpportunities(userId, { limit: 500 });
-  const dailyCap = mentorDailyCapForDay(userSettings.mentorDailyCap, 3);
-  let deliveredToday = turns.filter((turn) => turn.delivered).length;
-  let pushLeft = Math.max(0, dailyCap - deliveredToday);
-  const questionToday = questionsToday(messages);
+  const deliveredToday = turns.filter((turn) => turn.delivered).length;
+  const lastDeliveredAt = turns
+    .filter((turn) => turn.delivered)
+    .map((turn) => Date.parse(turn.at))
+    .filter(Number.isFinite)
+    .sort((a, b) => b - a)[0];
+  const cycleDelivered =
+    lastDeliveredAt != null && now - lastDeliveredAt < 15 * 60_000 ? 1 : 0;
   const quietHours = {
     enabled: userSettings.mentorQuietHoursEnabled !== false,
     fromHour: userSettings.mentorQuietFromHour ?? 22,
     toHour: userSettings.mentorQuietToHour ?? 7,
   };
   const deliveryEnabled = userSettings.mentorOpportunityDelivery !== false;
-  // "1 card por dia" olha o que foi mostrado, não o que foi decidido.
-  let cardDeliveredToday = history.some(
-    (row) =>
-      row.messageId != null &&
-      row.offeredAt != null &&
-      localDayFrom(row.offeredAt) === today,
-  );
 
   // 24 h sem reação: o item mostrado vira dispensa automática.
   for (const id of mentorOfferedToIgnore(history, now)) {
@@ -131,16 +137,7 @@ export async function runMentorProactiveCycle(
     });
   }
 
-  const events = detectMentorEvents(model, now).slice(0, 12);
-  const factsLite = facts.map((fact) => ({
-    kind: fact.kind,
-    key: fact.key,
-    value: fact.value,
-    confidence: fact.confidence,
-  }));
   const fourteenDaysAgo = now - 14 * 86_400_000;
-  // "Depois" é um pedido explícito de voltar em 24 h: o texto daquele item
-  // não conta como repetição, senão o guard mataria a própria promessa.
   const snoozedMessageIds = new Set(
     history
       .filter((row) => row.state === "snoozed" && row.messageId != null)
@@ -155,9 +152,27 @@ export async function runMentorProactiveCycle(
     )
     .map((message) => message.content);
 
-  // Reavaliação na abertura: item que não é mais gerado (material mudou,
-  // revisão concluída, janela fechou) é cancelado, não fica pendurado.
-  const freshKeys = new Set(events.map((event) => event.key));
+  const previousFacts = await storage.listStudentFacts(userId);
+  const plan = planMentorCycle({
+    topics,
+    disciplines,
+    revisions,
+    errors,
+    settings: userSettings,
+    declaredFacts: facts,
+    attempts,
+    flashcards,
+    essays,
+    model,
+    history,
+    previousFacts,
+    now,
+    quietHours,
+    deliveriesToday: deliveredToday,
+    cycleDelivered,
+  });
+  await storage.upsertStudentFacts(userId, plan.facts);
+  const freshKeys = new Set(plan.candidates.map((row) => row.key));
   for (const row of history) {
     if (row.state === "prepared" && !freshKeys.has(row.key)) {
       await storage.setMentorOpportunityState(userId, row.id, "moot");
@@ -165,29 +180,54 @@ export async function runMentorProactiveCycle(
   }
 
   const result: MentorProactiveCycleResult = {
-    prepared: 0,
-    decided: 0,
+    prepared: plan.candidates.length,
+    decided: plan.candidates.length,
     delivered: 0,
-    skipped: [],
+    skipped: plan.verdict.rejected.map((row) => ({
+      key: row.candidateKey,
+      reason: row.reason,
+    })),
     deliveredKeys: [],
   };
 
-  for (const event of events) {
-    const opportunity = prepareMentorOpportunity({
-      event,
-      model,
-      revisions,
-      errors,
-      now,
+  if (!plan.verdict.chosen) {
+    await storage.recordMentorTurn(userId, {
+      kind: "proactive",
+      contextHash: plan.verdict.contextHash,
+      skipReason:
+        result.skipped.find((row) => row.reason === "disjuntor")?.reason ??
+        result.skipped[0]?.reason ??
+        "sem_fato",
+      delivered: false,
+      at: new Date(now).toISOString(),
     });
-    if (!opportunity) continue;
-    result.prepared += 1;
+    return result;
+  }
 
-    const record = await storage.upsertMentorOpportunity(userId, {
-      ...opportunity,
-      createdAt: new Date(opportunity.createdAt).toISOString(),
-      validUntil: new Date(opportunity.validUntil).toISOString(),
+  const chosen = plan.verdict.chosen;
+  const candidate = chosen.candidate;
+  const opportunity: MentorOpportunityRecord =
+    await storage.upsertMentorOpportunity(userId, {
+      key: candidate.key,
+      kind: catalogActionKind(candidate),
       state: "prepared",
+      topicId: candidate.topicId ?? null,
+      disciplineId: candidate.disciplineId ?? null,
+      topicName: candidate.topicName ?? null,
+      disciplineName: candidate.disciplineName ?? null,
+      signalId: candidate.signalId,
+      groupKey: candidate.group,
+      attribute: candidate.attribute,
+      factKeys: candidate.factKeys,
+      materialityValue: candidate.materialityValue,
+      signalCount:
+        candidate.form === "aggregated" ? candidate.numberValue : null,
+      reasonCode: candidate.reason,
+      createdAt: new Date(now).toISOString(),
+      validUntil: new Date(candidate.validUntil).toISOString(),
+      urgency: candidate.urgency,
+      evidence: candidate.evidence,
+      prepared: candidate.prepared,
       text: null,
       notificationBody: null,
       format: null,
@@ -198,168 +238,132 @@ export async function runMentorProactiveCycle(
       offeredAt: null,
     });
 
-    const card: MentorOpportunityDecision = decideMentorOpportunity({
-      opportunity,
-      model,
-      now,
-      channel: "card",
-      history,
-      budget: { pushLeft, questionToday, lastPushAt: null },
-      quietHours,
-    });
-    const push: MentorOpportunityDecision = decideMentorOpportunity({
-      opportunity,
-      model,
-      now,
-      channel: "push",
-      history,
-      budget: { pushLeft, questionToday, lastPushAt: null },
-      quietHours,
-    });
+  const decision: MentorOpportunityDecision = {
+    action: "send",
+    reason: chosen.reason,
+    channel: "card",
+    score: chosen.score,
+    breakdown: {
+      value: 1,
+      urgency: candidate.urgency,
+      novelty: 1,
+      timing: 1,
+      confidence: 1,
+      penalty: 0,
+    },
+    at: now,
+  };
+  await storage.setMentorOpportunityState(
+    userId,
+    opportunity.id,
+    opportunity.state,
+    {
+      decision,
+      pushDecision: null,
+    },
+  );
 
-    await storage.setMentorOpportunityState(userId, record.id, record.state, {
-      decision: card,
-      pushDecision: push,
-    });
-    // O teto é do dia e do ciclo: cada push enviado desconta do próximo item.
-    if (push.action === "send") pushLeft = Math.max(0, pushLeft - 1);
-    result.decided += 1;
-
-    if (card.action === "skip") {
-      result.skipped.push({ key: opportunity.key, reason: card.reason });
-      continue;
-    }
-
-    const skip = mentorDeliverySkipReason({
-      enabled: deliveryEnabled,
-      record,
-      decision: card,
-      now,
-      daysToExam: model.daysToExam,
-      hour: new Date(now).getHours(),
-      quietHours,
-      deliveredToday,
-      dailyCap,
-      cardDeliveredToday,
-    });
-    if (skip) {
-      result.skipped.push({ key: opportunity.key, reason: skip });
-      continue;
-    }
-
-    const textResult = mentorOpportunityTextResult({
-      opportunity,
-      data: input.policyData,
-    });
-    const text = textResult.text;
-    if (!text) {
-      // Tópico com número no nome tem motivo próprio, nunca low_confidence:
-      // é esse número que o F3 vai medir para decidir o conserto do guardião.
-      const reason = textResult.reason ?? "low_confidence";
-      result.skipped.push({ key: opportunity.key, reason });
-      await storage.setMentorOpportunityState(userId, record.id, record.state, {
-        decision: { ...card, action: "skip", reason },
-        pushDecision: push,
-      });
-      await storage.recordMentorTurn(userId, {
-        kind: "proactive",
-        contextHash: `motor|${opportunity.key}`,
-        skipReason: reason,
-        delivered: false,
-        at: new Date(now).toISOString(),
-      });
-      continue;
-    }
-
-    const ctx: MentorPolicyContext = {
-      now,
-      data: input.policyData,
-      facts: factsLite,
-      dailyCap,
-      deliveredToday,
-      recentTexts,
-      contextSalt: `motor|${opportunity.key}`,
-      formato: "relatorio",
-    };
-    // O guard roda no texto do card. O template genérico NÃO entra: se o texto
-    // do item não passar, o card silencia em vez de voltar ao número solto.
-    const specificity = assertRecado(text, ctx, "relatorio");
-    const verdict = specificity.ok
-      ? decideMentorDelivery({ text }, ctx)
-      : null;
-    if (
-      !verdict ||
-      verdict.action !== "deliver" ||
-      verdict.usedTemplate ||
-      verdict.text !== text.trim()
-    ) {
-      const reason =
-        verdict && verdict.action !== "deliver"
-          ? verdict.skipReason
-          : (specificity.reason ?? "sem_dado_verificavel");
-      result.skipped.push({ key: opportunity.key, reason: String(reason) });
-      await storage.recordMentorTurn(userId, {
-        kind: "proactive",
-        contextHash: `motor|${opportunity.key}`,
-        skipReason: String(reason),
-        delivered: false,
-        at: new Date(now).toISOString(),
-      });
-      continue;
-    }
-
-    const iso = new Date(now).toISOString();
-    const message: MentorMessage = await storage.appendMentorMessage(userId, {
-      role: "assistant",
-      content: verdict.text,
-      kind: MENTOR_OPPORTUNITY_KIND,
-      citations: mentorOpportunityCitations(opportunity),
-      opportunityId: record.id,
-      opportunity: {
-        id: record.id,
-        // Nome exato no botão; o rótulo genérico é só o último recurso.
-        label: opportunity.topicName?.trim() || mentorOpportunityLabel(opportunity.kind),
-        route: opportunity.prepared.route,
-        state: "offered",
-      },
-      createdAt: iso,
-    });
-    // Depois de a mensagem existir: um write marca offered + texto + formato
-    // + messageId. É essa marca que impede o próximo ciclo de duplicar.
-    await storage.markMentorOpportunityOffered(userId, record.id, {
-      text: verdict.text,
-      format: "relatorio",
-      messageId: message.id,
-      offeredAt: iso,
-    });
+  const skip = mentorDeliverySkipReason({
+    enabled: deliveryEnabled,
+    record: opportunity,
+    decision,
+    now,
+    daysToExam: model.daysToExam,
+    hour: new Date(now).getHours(),
+    quietHours,
+  });
+  if (skip) {
+    result.skipped.push({ key: candidate.key, reason: skip });
     await storage.recordMentorTurn(userId, {
       kind: "proactive",
-      contextHash: verdict.contextHash,
-      delivered: true,
-      messageId: message.id,
-      at: iso,
+      contextHash: chosen.candidateKey,
+      skipReason: skip,
+      delivered: false,
+      at: new Date(now).toISOString(),
     });
-
-    // O card ocupa o slot do dia: o recado pendente só cai agora.
-    const pending = await storage.listMentorAgenda(userId, { state: "pending" });
-    const todayAgenda = pending.filter(
-      (item) => localDayFrom(item.at) === today,
-    );
-    for (const item of todayAgenda) {
-      await storage.updateMentorAgendaState(userId, item.id, "cancelled");
-    }
-    await storage.deleteMentorMessages(
-      userId,
-      todayAgenda.map((item) => item.messageId),
-    );
-
-    result.delivered += 1;
-    deliveredToday += 1;
-    cardDeliveredToday = true;
-    result.deliveredKeys.push(opportunity.key);
-    // Sem break: os outros itens continuam preparados e decididos para a
-    // auditoria; o portão de 1 card por dia os barra em seguida.
+    return result;
   }
 
+  const ctx: MentorPolicyContext = {
+    now,
+    data: catalogPolicyData(input.policyData, candidate),
+    facts: candidateFactLites(candidate),
+    dailyCap: 24,
+    deliveredToday,
+    recentTexts,
+    contextSalt: chosen.candidateKey,
+    formato: "relatorio",
+    allowedNumbers: candidateNumbers(candidate),
+  };
+  const specificity = assertRecado(chosen.text, ctx, "relatorio");
+  const verdict = specificity.ok
+    ? decideMentorDelivery({ text: chosen.text }, ctx)
+    : null;
+  if (
+    !verdict ||
+    verdict.action !== "deliver" ||
+    verdict.usedTemplate ||
+    verdict.text !== chosen.text.trim()
+  ) {
+    const reason =
+      verdict && verdict.action !== "deliver"
+        ? verdict.skipReason
+        : (specificity.reason ?? "sem_dado_verificavel");
+    result.skipped.push({ key: candidate.key, reason: String(reason) });
+    await storage.recordMentorTurn(userId, {
+      kind: "proactive",
+      contextHash: chosen.candidateKey,
+      skipReason: String(reason),
+      delivered: false,
+      at: new Date(now).toISOString(),
+    });
+    return result;
+  }
+
+  const iso = new Date(now).toISOString();
+  const message: MentorMessage = await storage.appendMentorMessage(userId, {
+    role: "assistant",
+    content: verdict.text,
+    kind: MENTOR_OPPORTUNITY_KIND,
+    citations: candidate.evidence,
+    opportunityId: opportunity.id,
+    opportunity: {
+      id: opportunity.id,
+      label:
+        candidate.topicName?.trim() ||
+        mentorOpportunityLabel(catalogActionKind(candidate)),
+      route: candidate.prepared.route,
+      state: "offered",
+    },
+    createdAt: iso,
+  });
+  await storage.markMentorOpportunityOffered(userId, opportunity.id, {
+    text: verdict.text,
+    format: "relatorio",
+    messageId: message.id,
+    offeredAt: iso,
+    signalCount: candidate.form === "aggregated" ? candidate.numberValue : null,
+  });
+  await storage.recordMentorTurn(userId, {
+    kind: "proactive",
+    contextHash: verdict.contextHash,
+    delivered: true,
+    messageId: message.id,
+    at: iso,
+  });
+
+  // P0 mantém o comportamento do card que ocupa o dia: só o P1 muda isso.
+  const pending = await storage.listMentorAgenda(userId, { state: "pending" });
+  const todayAgenda = pending.filter((item) => localDayFrom(item.at) === today);
+  for (const item of todayAgenda) {
+    await storage.updateMentorAgendaState(userId, item.id, "cancelled");
+  }
+  await storage.deleteMentorMessages(
+    userId,
+    todayAgenda.map((item) => item.messageId),
+  );
+
+  result.delivered = 1;
+  result.deliveredKeys.push(candidate.key);
   return result;
 }

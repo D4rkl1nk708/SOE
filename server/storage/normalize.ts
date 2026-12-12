@@ -245,6 +245,10 @@ export function normalizeDatabase(raw: unknown): {
   if (!Array.isArray(db.mentorTurn)) db.mentorTurn = [];
   // Motor de proatividade (F1): auditoria silenciosa, vazia em banco antigo.
   if (!Array.isArray(db.mentorOpportunity)) db.mentorOpportunity = [];
+  // P0: tabela de fatos observados. Cache derivado, vazia em banco antigo.
+  if (!Array.isArray(db.studentFact)) db.studentFact = [];
+  // P4: funil da descoberta. No P0 nasce vazia e ninguém grava nela.
+  if (!Array.isArray(db.mentorFinding)) db.mentorFinding = [];
   // 6.10.2: estatística do rodízio de chaves (só fingerprint).
   if (!Array.isArray(db.aiKeyStat)) db.aiKeyStat = [];
   for (const key of [
@@ -254,6 +258,8 @@ export function normalizeDatabase(raw: unknown): {
     "mentorAgenda",
     "mentorTurn",
     "mentorOpportunity",
+    "studentFact",
+    "mentorFinding",
   ]) {
     if (!db.counters[key]) db.counters[key] = 0;
   }

@@ -11,6 +11,40 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.11",
+    date: "12/12/2026",
+    title:
+      "O Mentor passou a julgar o seu estudo por fatos, sem teto de mensagens",
+    categories: [
+      {
+        title: "💬 Na conversa do Mentor",
+        type: "feature",
+        items: [
+          "Acabou o limite de mensagens por dia. Ele fala quando tem algo que julga importante, não quando o contador deixa.",
+          "Ele passou a julgar 15 sinais em vez de 3, em cinco famílias: prazo, padrão de erro, lacuna, janela boa para estudar e o que você mesmo combinou.",
+          "Quando o mesmo problema aparece em muitos tópicos, ele fala uma vez sobre o conjunto, com a contagem e até três exemplos, em vez de uma mensagem por tópico.",
+        ],
+      },
+      {
+        title: "🤫 O que o segura",
+        type: "improvement",
+        items: [
+          "Um assunto não volta antes de 14 dias, e só volta se algo piorou de verdade.",
+          "O fato precisa aparecer em dias diferentes. Um dia ruim isolado não vira mensagem.",
+          "O silêncio entre 22h e 7h continua, e agora é o único controle que sobrou no Perfil.",
+        ],
+      },
+      {
+        title: "🧾 De onde vem o que ele diz",
+        type: "improvement",
+        items: [
+          "Ele deixou de ler o histórico solto e passou a ler uma tabela de fatos do seu estudo: matéria, tópico, período, quantas amostras e a origem de cada número.",
+          "Se o dado não existe, ele cala em vez de completar com outro número parecido.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.10",
     date: "10/12/2026",
     title: "A conversa com o Mentor usa melhor a tela do computador",
@@ -90,7 +124,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "\u{1F6AB} O que não muda",
         type: "improvement",
         items: [
-          "Nada de notificação, som ou badge. O assunto aparece só quando você abre a conversa do Mentor.",
+          "No computador e no navegador, nada de notificação, som ou badge. No Android, o aviso fora do app existe desde 6.10.2 e continua condicionado ao app nativo, à chave de IA, à permissão de notificação e a pelo menos um sinal com dado. O assunto aparece dentro da conversa do Mentor.",
           "A mudança não pede permissão nova, não abre tela nova e não mexe no calendário, no plano nem na regra 25/50.",
           "Quando o nome do tópico tem número, como \u201CLei 8.112/1990\u201D, a sugestão fala pela disciplina, por exemplo Raciocínio Lógico, e o nome completo continua na fonte e no botão.",
         ],
@@ -130,7 +164,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "\u{1F6AB} O que não muda",
         type: "improvement",
         items: [
-          "Neste release não tem notificação, som nem badge. O assunto aparece só quando você abre a conversa do Mentor.",
+          "No computador e no navegador, este release não tem notificação, som nem badge. No Android, o aviso fora do app continua condicionado ao app nativo, à chave de IA, à permissão e a um sinal com dado. O assunto aparece dentro da conversa do Mentor.",
           "A mudança não pede permissão nova, não abre tela nova e não mexe no calendário, no plano nem na regra 25/50.",
           "Quando o nome do tópico tem número, como \u201CLei 8.112/1990\u201D, a sugestão fala pela disciplina, por exemplo Raciocínio Lógico, para não soltar número solto. O nome completo continua na fonte e no botão, e se o nome do tópico for o único caminho possível o Mentor prefere ficar quieto naquele dia.",
         ],
@@ -147,7 +181,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "\u{1F4CA} Fase de medição",
         type: "improvement",
         items: [
-          "Esta versão não entrega nada visível: nenhum card, notificação, mensagem ou linha na conversa. O motor apenas prepara, decide e registra para medir antes de qualquer entrega.",
+          "No computador e no navegador, esta versão não entrega nada visível: nenhum card, mensagem ou linha na conversa. O motor apenas prepara, decide e registra para medir antes de qualquer entrega.",
           "Três gatilhos com piso de dado: revisão vencendo com recorte do dia, erro recorrente e janela ociosa só com sessões suficientes no mesmo horário. Sem dado, não inventa.",
           "Freios testados: dia da prova bloqueia, janela das 22h às 7h bloqueia push, item é reavaliado ao abrir o app, e o teto de interrupção é consumido a cada envio.",
           "Retenção de 30 dias e teto de 500 linhas por aluno, guardando as mais novas; o aluno pode apagar o histórico de proatividade nas configurações.",
@@ -236,7 +270,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         type: "improvement",
         items: [
           "Espaçamento mínimo de 30 minutos entre recados e disjuntor de 24 por dia (no dia local, virando à meia-noite).",
-          "Teto automático de 1 a 3 recados por dia conforme os seus sinais, com o perfil podendo ir de 1 a 12.",
+          "Na versão 6.10.2, o teto automático era de 1 a 3 recados por dia conforme os seus sinais, com o perfil podendo ir de 1 a 12. O teto de produto foi removido depois.",
           "Nenhum horário vencido no plano: perto da meia-noite ele empurra para os próximos 5 minutos em vez de marcar no passado.",
         ],
       },
@@ -279,7 +313,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         type: "fix",
         items: [
           "O recado proativo estava construído inteiro (memória, guarda, alarme, canal silencioso) e sem gatilho: nada chamava a geração do recado nem agendava o alarme. Ao abrir o app, ele passa a fazer a conta do dia e agendar.",
-          "Sem chave de IA ou sem permissão de notificação, o app sai calado e não gasta nada.",
+          "No Android, sem chave de IA ou sem permissão de notificação, o app sai calado e não gasta nada.",
           "O recado só é gerado se houver dado real do aluno e respeitando o teto do dia (padrão 4, ajustável de 1 a 8 no perfil).",
         ],
       },
@@ -296,7 +330,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "\u{1F4AC} O mentor conta a verdade sobre si mesmo",
         type: "fix",
         items: [
-          "O prompt do chat (servidor e celular) agora diz que ele manda recados por notificação, quantos por dia e que o toque abre a conversa. Antes ele respondia como se fosse só um chat, e dava a impressão de que a memória era tudo.",
+          "No Android, o prompt do chat agora diz que ele pode avisar por notificação e que o toque abre a conversa. No computador e no navegador, ele diz que o recado aparece só dentro da conversa. Antes ele respondia como se fosse só um chat, e dava a impressão de que a memória era tudo.",
         ],
       },
     ],
@@ -322,7 +356,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         type: "feature",
         items: [
           "Os recados são entregues por alarme do próprio Android, sem depender do app aberto, e sobrevivem ao reinício do aparelho.",
-          "Tocar na notificação abre a aba Mentor com o recado já dentro da conversa, com o app aberto, em segundo plano ou morto.",
+          "No Android, tocar na notificação abre a aba Mentor com o recado já dentro da conversa, com o app aberto, em segundo plano ou morto.",
           "Canal silencioso: o recado não toca nem vibra, e a prévia na tela de bloqueio fica escondida.",
           "Sem janela de horário: quem segura barulho é o Não Perturbe do celular.",
         ],
