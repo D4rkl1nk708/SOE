@@ -33,6 +33,12 @@ function caller() {
   return appRouter.createCaller({ user: { id: userId } } as any);
 }
 
+/** Meio-dia local: o teste não depende da hora em que a suíte roda. */
+function atNoon(): number {
+  const [year, month, day] = localDayISO().split("-").map(Number);
+  return new Date(year, month - 1, day, 12, 0, 0, 0).getTime();
+}
+
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-proactive-"));
   storage.setDataDir(dir);
@@ -239,13 +245,20 @@ describe("mentor.chat persiste a conversa", () => {
   });
 
   it("o plano da semana alterna o assunto e nunca repete em dias seguidos", async () => {
-    const plan = await caller().mentor.beatPlan();
-    expect(plan.slots.length).toBeGreaterThan(1);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(atNoon());
+    try {
+      const plan = await caller().mentor.beatPlan();
+      expect(plan.slots.length).toBeGreaterThan(1);
 
-    for (let index = 1; index < plan.slots.length; index += 1) {
-      if (plan.slots[index].dayOffset !== plan.slots[index - 1].dayOffset) {
-        expect(plan.slots[index].intent).not.toBe(plan.slots[index - 1].intent);
+      for (let index = 1; index < plan.slots.length; index += 1) {
+        if (plan.slots[index].dayOffset !== plan.slots[index - 1].dayOffset) {
+          expect(plan.slots[index].intent).not.toBe(
+            plan.slots[index - 1].intent,
+          );
+        }
       }
+    } finally {
+      clock.mockRestore();
     }
   });
 

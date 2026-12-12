@@ -17,6 +17,12 @@ let userId = 0;
 let topicIds: number[] = [];
 let disciplineIds: number[] = [];
 
+/** Meio-dia local: fora da janela silenciosa e com o mesmo dia dos fixtures. */
+function atNoon(): number {
+  const [year, month, day] = localDayISO().split("-").map(Number);
+  return new Date(year, month - 1, day, 12, 0, 0, 0).getTime();
+}
+
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-f1-"));
   storage.setDataDir(dir);
@@ -120,7 +126,7 @@ describe("runMentorProactiveCycle (F1)", () => {
 
     const result = await runMentorProactiveCycle(userId, {
       policyData: {},
-      now: Date.now(),
+      now: atNoon(),
       origem: "abertura",
     });
     expect(result.prepared).toBeGreaterThanOrEqual(3);
@@ -168,7 +174,7 @@ describe("runMentorProactiveCycle (F1)", () => {
     await storage.updateUserSettings(userId, {
       mentorOpportunityDelivery: true,
     } as any);
-    const now = Date.now();
+    const now = atNoon();
     const first = await runMentorProactiveCycle(userId, {
       policyData: {},
       now,
@@ -187,7 +193,7 @@ describe("runMentorProactiveCycle (F1)", () => {
   });
 
   it("material mudou, item antigo é cancelado na abertura seguinte", async () => {
-    const now = Date.now();
+    const now = atNoon();
     await runMentorProactiveCycle(userId, { policyData: {}, now });
     const before = await storage.listMentorOpportunities(userId, { limit: 50 });
     const revisionItem = before.find(
@@ -207,7 +213,7 @@ describe("runMentorProactiveCycle (F1)", () => {
 
   it("a rota decisionList lê a decisão e clearOpportunities apaga", async () => {
     const caller = appRouter.createCaller({ user: { id: userId } } as any);
-    const cycle = await caller.mentor.proactiveCycle({ now: Date.now() });
+    const cycle = await caller.mentor.proactiveCycle({ now: atNoon() });
     expect(cycle.prepared).toBeGreaterThanOrEqual(3);
     const list = await caller.mentor.decisionList({ limit: 20 });
     expect(list.items.length).toBeGreaterThanOrEqual(1);
@@ -218,7 +224,7 @@ describe("runMentorProactiveCycle (F1)", () => {
   });
 
   it("clearOpportunities apaga só o histórico do motor", async () => {
-    await runMentorProactiveCycle(userId, { policyData: {}, now: Date.now() });
+    await runMentorProactiveCycle(userId, { policyData: {}, now: atNoon() });
     const removed = await storage.clearMentorOpportunities(userId);
     expect(removed).toBeGreaterThan(0);
     expect(
@@ -227,7 +233,7 @@ describe("runMentorProactiveCycle (F1)", () => {
   });
 
   it("poda respeita 30 dias e o teto de 500 linhas", async () => {
-    const now = Date.now();
+    const now = atNoon();
     const base = {
       kind: "revisao_vencendo" as const,
       state: "prepared" as const,
