@@ -69,7 +69,16 @@ vi.mock("@/lib/trpc", () => {
           };
         if (path === "topic")
           return {
-            list: { useQuery: () => query({ topics: TOPICS }) },
+            list: {
+              useQuery: (input: any) =>
+                query({
+                  topics: input?.disciplineId
+                    ? TOPICS.filter(
+                        (topic) => topic.disciplineId === input.disciplineId,
+                      )
+                    : TOPICS,
+                }),
+            },
             setPerformance: {
               useMutation: () => ({ mutate: vi.fn(), isPending: false }),
             },
@@ -196,6 +205,49 @@ describe("primeiro clique do card na sessão de questões", () => {
         behavior: "auto",
       });
     });
+  });
+
+  it("retentativa de foco não rola nem rouba o cursor de um campo", async () => {
+    state.search = "?topicId=7";
+    render(<QuestionSession />);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: /INICIAR/i }),
+      ),
+    );
+    const scrollCalls = (Element.prototype.scrollIntoView as any).mock.calls
+      .length;
+
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.focus();
+    window.dispatchEvent(new Event("focus"));
+
+    expect(document.activeElement).toBe(input);
+    expect((Element.prototype.scrollIntoView as any).mock.calls.length).toBe(
+      scrollCalls,
+    );
+    input.remove();
+  });
+
+  it("retentativa de foco age no BODY e não rola a página", async () => {
+    state.search = "?topicId=7";
+    render(<QuestionSession />);
+    const iniciar = screen.getByRole("button", {
+      name: /INICIAR/i,
+    }) as HTMLButtonElement;
+    await waitFor(() => expect(document.activeElement).toBe(iniciar));
+    const scrollCalls = (Element.prototype.scrollIntoView as any).mock.calls
+      .length;
+
+    iniciar.blur();
+    expect(document.activeElement).toBe(document.body);
+    window.dispatchEvent(new Event("focus"));
+
+    await waitFor(() => expect(document.activeElement).toBe(iniciar));
+    expect((Element.prototype.scrollIntoView as any).mock.calls.length).toBe(
+      scrollCalls,
+    );
   });
 
   it("tema morto mostra a frase e mantém o INICIAR travado", async () => {

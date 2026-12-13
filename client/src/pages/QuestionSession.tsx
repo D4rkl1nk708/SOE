@@ -356,16 +356,21 @@ export default function QuestionSession() {
       });
       iniciarRef.current?.focus({ preventScroll: true });
     };
+    // Carga fria pode montar antes de a janela ter foco. A retentativa só
+    // age quando nada tem foco (o sintoma do BODY) e não rola a página, para
+    // não roubar cursor nem arrastar o formulário ao voltar de outra janela.
+    const retryFocus = () => {
+      if (document.activeElement !== document.body) return;
+      iniciarRef.current?.focus({ preventScroll: true });
+    };
     // rAF chega antes do botão habilitado em alguns renders; o timer cobre.
     const frame = requestAnimationFrame(focus);
     const timer = window.setTimeout(focus, 50);
-    // Carga fria pode montar antes de a janela ter foco: uma tentativa quando
-    // o foco chega resolve sem laço e sem roubar foco de quem já está usando.
-    window.addEventListener("focus", focus, { once: true });
+    window.addEventListener("focus", retryFocus, { once: true });
     return () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
-      window.removeEventListener("focus", focus);
+      window.removeEventListener("focus", retryFocus);
       // StrictMode monta o efeito duas vezes: sem devolver o marco, a segunda
       // montagem acha que já focou e o foco nunca acontece.
       urlBootRef.current = false;
