@@ -302,9 +302,20 @@ export default function QuestionSession() {
   const { data: disciplines } = trpc.discipline.list.useQuery();
   const { data: topicsData } = trpc.topic.list.useQuery(
     { disciplineId: selectedDisc ?? undefined },
-    { enabled: !!selectedDisc },
+    {
+      enabled: !!selectedDisc || (urlTopicId != null && prefillDiscId == null),
+    },
   );
   const topics = (topicsData as any)?.topics ?? [];
+  // O card do Mentor chega com `?topicId=` e sem disciplina. Sem esta ponte o
+  // tema fica selecionado, mas o select de disciplina vazio trava o INICIAR.
+  useEffect(() => {
+    if (prefillDiscId || selectedDisc || urlTopicId == null) return;
+    const found = (((topicsData as any)?.topics ?? []) as any[]).find(
+      (item: any) => item.id === urlTopicId,
+    );
+    if (found?.disciplineId) setSelectedDisc(found.disciplineId);
+  }, [prefillDiscId, selectedDisc, urlTopicId, topicsData]);
   const { data: revisionsData } = trpc.revision.list.useQuery(
     { completed: false },
     { enabled: !!selectedTopic },

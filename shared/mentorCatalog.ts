@@ -10,6 +10,7 @@ import {
   type MentorCandidateSubject,
   type MentorPreparedAction,
   type MentorRelation,
+  type QuestionAttempt,
   type QuestionError,
   type Revision,
   type StudentFactRecord,
@@ -566,6 +567,7 @@ function candidateFor(
   raw: {
     revisions: Revision[];
     errors: QuestionError[];
+    attempts?: QuestionAttempt[];
     topics?: Topic[];
     now: number;
   },
@@ -643,6 +645,8 @@ function candidateFor(
         : undefined,
     revisions: raw.revisions,
     errors: raw.errors,
+    attempts: raw.attempts,
+    window: spec.window,
     now: raw.now,
     today,
   });
@@ -915,6 +919,7 @@ function aggregateCandidateFor(
   raw: {
     revisions: Revision[];
     errors: QuestionError[];
+    attempts?: QuestionAttempt[];
     topics?: Topic[];
     now: number;
   },
@@ -1012,6 +1017,9 @@ function prepareAction(input: {
   topicIds?: number[];
   revisions: Revision[];
   errors: QuestionError[];
+  attempts?: QuestionAttempt[];
+  /** Janela do próprio sinal; a ação não pode oferecer material de 30 num sinal de 7. */
+  window: StudentFactRecord["window"];
   now: number;
   today: string;
 }): MentorPreparedAction | null {
@@ -1054,15 +1062,40 @@ function prepareAction(input: {
     };
   }
   if (input.action === "questoes") {
-    if (errors.length === 0) return null;
+    const route =
+      input.topicId != null
+        ? `/question-session?topicId=${input.topicId}`
+        : "/question-session";
+    // Caderno primeiro: erro daquele assunto mantém o comportamento de sempre.
+    if (errors.length > 0) {
+      return {
+        type: "questoes",
+        questionErrorIds: errors.map((error) => error.id),
+        count: errors.length,
+        route,
+      };
+    }
+    // Sem linha de caderno no assunto, as tentativas viram o material. Sem id
+    // de questão não há o que separar, e `pretest` é diagnóstico, não acurácia.
+    const days = input.window === "7d" ? 7 : input.window === "day" ? 1 : 30; // "30d" e "all" usam o teto do caderno
+    const windowStart = new Date(input.now - days * 86_400_000).toISOString();
+    const wrong = (input.attempts ?? []).filter(
+      (attempt) =>
+        attempt.answered === true &&
+        attempt.correct === false &&
+        attempt.context !== "pretest" &&
+        typeof attempt.questionId === "string" &&
+        attempt.questionId.trim() !== "" &&
+        (input.topicId == null || attempt.topicId === input.topicId) &&
+        (!input.topicIds || input.topicIds.includes(attempt.topicId ?? -1)) &&
+        (!attempt.createdAt || attempt.createdAt >= windowStart),
+    );
+    if (wrong.length === 0) return null;
     return {
       type: "questoes",
-      questionErrorIds: errors.map((error) => error.id),
-      count: errors.length,
-      route:
-        input.topicId != null
-          ? `/question-session?topicId=${input.topicId}`
-          : "/question-session",
+      questionErrorIds: [],
+      count: wrong.length,
+      route,
     };
   }
   if (open.length === 0) return null;
@@ -1081,6 +1114,7 @@ export function buildCatalogCandidates(input: {
   model: MentorStudentModel;
   revisions: Revision[];
   errors: QuestionError[];
+  attempts?: QuestionAttempt[];
   topics?: Topic[];
   now: number;
   /** Fatos declarados vivos; nenhum vira fato observado. */
