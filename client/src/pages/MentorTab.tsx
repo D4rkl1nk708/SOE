@@ -8,6 +8,7 @@ import {
 } from "react";
 import { trpc } from "@/lib/trpc";
 import { MENTOR_RECADO_EVENT } from "@/lib/mentorBeat";
+import { mentorScreenHeight } from "@/lib/mentorHeight";
 import { useLocation } from "wouter";
 import {
   Brain,
@@ -223,34 +224,45 @@ export default function MentorTab() {
   // Compatibilidade com os pontos que antes mutavam a lista local.
   const setSessions = (_value: unknown) => refreshThread();
 
-  // O cartão tem que terminar onde a barra de baixo começa, e essa barra
-  // cresce junto com a fonte do sistema (64px a 100%, 66,7px a 130%). Por isso
-  // a altura sai da medição dos dois lados, e não do 113px fixo, que só vale
-  // na fonte padrão: a 130% o formulário encostava 2,7px na barra.
+  // Altura do painel é medida, nunca calculada: no celular termina na barra
+  // inferior; no desktop termina 1px antes do fim da janela. O 145px fixo
+  // assumia um cabeçalho de 81px e cortava o campo quando o real era maior.
   useLayoutEffect(() => {
     const el = screenRef.current;
     if (!el) return;
     const nav = document.querySelector<HTMLElement>("[data-mobile-nav]");
-    const apply = () => {
+    const measure = () => {
       const navTop = nav?.getBoundingClientRect().top ?? 0;
       const top = el.getBoundingClientRect().top;
-      const height = Math.round((navTop - top) * 10) / 10;
-      // Sem barra inferior visível (desktop) volta para a regra do CSS.
-      if (navTop > 0 && height > 0) {
+      const height = mentorScreenHeight({
+        viewportHeight: window.innerHeight,
+        panelTop: top,
+        navTop,
+      });
+      if (height > 0) {
         el.style.setProperty("--mentor-height", `${height}px`);
       } else {
         el.style.removeProperty("--mentor-height");
       }
     };
-    apply();
+    let frame = 0;
+    // A virada 699/700px muda o topo do painel; só medir depois do layout.
+    const apply = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    };
+    measure();
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
     if (nav && observer) observer.observe(nav);
     window.addEventListener("resize", apply);
+    window.addEventListener("load", apply);
     void document.fonts?.ready.then(apply).catch(() => {});
     return () => {
+      cancelAnimationFrame(frame);
       observer?.disconnect();
       window.removeEventListener("resize", apply);
+      window.removeEventListener("load", apply);
     };
   }, [isFocus]);
 
@@ -658,7 +670,7 @@ export default function MentorTab() {
         ref={screenRef}
         className={
           isFocus
-            ? "mentor-screen -mx-3 -mb-3 -mt-3 flex flex-col overflow-hidden bg-card md:mx-auto md:-mb-6 md:mt-0 md:h-[calc(100dvh-145px)] md:w-full md:max-w-[1160px] md:flex-row md:rounded-[14px] md:border md:border-border"
+            ? "mentor-screen -mx-3 -mb-3 -mt-3 flex flex-col overflow-hidden bg-card md:mx-auto md:-mb-6 md:mt-0 md:w-full md:max-w-[1160px] md:flex-row md:rounded-[14px] md:border md:border-border"
             : "flex h-[calc(100vh-8.5rem)] md:h-[calc(100vh-4rem)] -mx-4 -mb-4 overflow-hidden bg-background"
         }
       >
