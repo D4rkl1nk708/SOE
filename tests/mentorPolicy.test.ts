@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   allowedNumbersFromContext,
   assertIsSpecific,
+  assertNumberUnits,
   assertRecado,
   buildTemplate,
   computeContextHash,
@@ -375,12 +376,24 @@ describe("mentorPolicy: formato relatorio x conversa", () => {
 
   it("sem formato declarado, o comportamento é o de hoje (relatório)", () => {
     const verdict = decideMentorDelivery(
-      { text: "São 12 revisões hoje. Comece por Raciocínio Lógico." },
+      { text: "São 40 revisões hoje. Comece por Análise Combinatória." },
       ctx,
     );
     expect(verdict.action).toBe("deliver");
     expect(verdict.formato).toBe("relatorio");
     expect(verdict.usedTemplate).toBe(false);
+  });
+
+  // CTO 6.10.13, R3: cobertura do total de fila fica aqui, sem a palavra
+  // "hoje", porque este bloco é de roteamento de formato e a régua não tem
+  // campo de janela temporal para julgar "hoje".
+  it("total de fila sem recorte do dia cai para o template", () => {
+    const verdict = decideMentorDelivery(
+      { text: "Você tem 8970 revisões vencidas. Comece por elas." },
+      ctx,
+    );
+    expect(verdict.usedTemplate).toBe(true);
+    expect(verdict.text).not.toContain("8970");
   });
 
   it("template determinístico sempre sai como relatório", () => {
@@ -409,7 +422,7 @@ describe("mentorPolicy: formato relatorio x conversa", () => {
     // O caso do CTO fala em "10 minutos", mas 10 não existe na fixture
     // canônica (só 250 minutos); o número real equivalente é 12 questões.
     const text =
-      "Terceiro dia fora e a fila não anda. Quer 12 questões de Crase agora?";
+      "Terceiro dia fora e a fila não anda. Quer 12 questões de Raciocínio Lógico agora?";
     const verdict = decideMentorDelivery(
       { text },
       { ...ctx, formato: "conversa" },
@@ -464,7 +477,7 @@ describe("mentorPolicy: formato relatorio x conversa", () => {
         ok: true,
       },
       {
-        text: "Terceiro dia fora e a fila não anda. Quer 12 questões de Crase agora?",
+        text: "Terceiro dia fora e a fila não anda. Quer 12 questões de Raciocínio Lógico agora?",
         formato: "conversa",
         ok: true,
       },
@@ -709,6 +722,225 @@ describe("guardião: dígito dentro de nome do contexto", () => {
     expect(check.reason).toBe("muitos_numeros");
   });
 
+  it("nome com dígito em minutesByDiscipline continua passando", () => {
+    const check = assertIsSpecific("Direito 2, 40 minutos de estudo.", {
+      data: {
+        minutesByDiscipline: [{ name: "Direito 2", minutes: 40 }],
+      },
+    });
+    expect(check.ok).toBe(true);
+    expect(check.unknownNumbers).toEqual([]);
+  });
+
+  it("nome aninhado com dígito também é mascarado", () => {
+    const ctx = {
+      data: {
+        todayRevisions: [
+          {
+            discipline: "Direito",
+            topic: "Lei 8.112/1990",
+            meta: { topic: "Artigo 5º" },
+          },
+        ],
+      },
+    } as unknown as MentorPolicyContext;
+    const check = assertIsSpecific("Direito, Artigo 5º está aberto hoje.", ctx);
+    expect(check.ok).toBe(true);
+    expect(check.unknownNumbers).toEqual([]);
+  });
+
+  const todayCtx = (count: number): MentorPolicyContext => ({
+    data: {
+      todayRevisions: Array.from({ length: count }, () => ({
+        discipline: "Direito",
+        topic: "Lei 8.112/1990",
+        revisionNumber: 1,
+      })),
+    },
+  });
+
+  it("a contagem de hoje não autoriza 'errou 8' sem falar de revisões", () => {
+    const ctx = todayCtx(8);
+    const check = assertIsSpecific("Você errou 8 hoje.", ctx);
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+    expect(check.unknownNumbers).toContain(8);
+    expect(assertRecado("Você errou 8 hoje.", ctx, "relatorio").ok).toBe(false);
+  });
+
+  it("a contagem de hoje autoriza 'São 8 revisões hoje'", () => {
+    const ctx = todayCtx(8);
+    expect(assertIsSpecific("São 8 revisões hoje.", ctx).ok).toBe(true);
+    expect(assertRecado("São 8 revisões hoje.", ctx, "relatorio").ok).toBe(
+      true,
+    );
+  });
+
+  it("a contagem de hoje autoriza 'cabem 40 hoje'", () => {
+    const ctx = todayCtx(40);
+    expect(assertIsSpecific("cabem 40 hoje.", ctx).ok).toBe(true);
+    expect(assertRecado("cabem 40 hoje.", ctx, "relatorio").ok).toBe(true);
+  });
+
+  it("nome numérico citado continua passando", () => {
+    const check = assertIsSpecific(
+      "As revisões de Lei 8.112/1990 estão abertas hoje.",
+      numericCtx,
+    );
+    expect(check.ok).toBe(true);
+    expect(check.reason).toBeUndefined();
+  });
+
+  it("número que é dado do aluno continua passando, inclusive na unidade", () => {
+    expect(
+      assertIsSpecific(
+        "Você acertou 20 questões em Direito Administrativo.",
+        numericCtx,
+      ).ok,
+    ).toBe(true);
+    expect(assertNumberUnits("Você acertou 20 questões.", numericCtx)).toEqual(
+      [],
+    );
+    expect(assertIsSpecific("Faz 3 dias sem estudar.", numericCtx).ok).toBe(
+      true,
+    );
+  });
+
+  it("os quatro campos falsos não autorizam 'errou 8'", () => {
+    const text =
+      "As revisões de Lei 8.112/1990 estão abertas hoje. Você errou 8 na última sessão.";
+    const cases: MentorPolicyContext[] = [
+      {
+        data: {
+          todayRevisions: [
+            {
+              discipline: "Direito",
+              topic: "Lei 8.112/1990",
+              revisionNumber: 8,
+            },
+          ],
+        },
+      },
+      {
+        data: {
+          todayRevisions: [
+            {
+              discipline: "Direito",
+              topic: "Lei 8.112/1990",
+              revisionNumber: 1,
+            },
+          ],
+          pendingRevisions: 8,
+        },
+      },
+      {
+        data: {
+          todayRevisions: [
+            {
+              discipline: "Direito",
+              topic: "Lei 8.112/1990",
+              revisionNumber: 1,
+            },
+          ],
+          daysWithoutStudy: 8,
+        },
+      },
+      {
+        data: {
+          todayRevisions: [
+            {
+              discipline: "Direito",
+              topic: "Lei 8.112/1990",
+              revisionNumber: 1,
+            },
+          ],
+          accuracy: 8,
+        },
+      },
+    ];
+    for (const ctx of cases) {
+      const check = assertIsSpecific(text, ctx);
+      expect(check.ok).toBe(false);
+      expect(check.reason).toBe("sem_dado_verificavel");
+      expect(check.unknownNumbers).toContain(8);
+    }
+  });
+
+  it("fato só com dígito não cita nada, nem a si mesmo", () => {
+    const ctx: MentorPolicyContext = {
+      data: {},
+      facts: [{ kind: "preference", key: "x", value: "8", confidence: 0.8 }],
+    };
+    const check = assertIsSpecific("Você errou 8 na última sessão.", ctx);
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+    expect(check.unknownNumbers).toContain(8);
+  });
+
+  it("fato 'Lei 8' cita por palavra inteira; 'Lei 80' não", () => {
+    const ctx: MentorPolicyContext = {
+      data: {},
+      facts: [
+        { kind: "preference", key: "lei", value: "Lei 8", confidence: 0.8 },
+      ],
+    };
+    expect(assertIsSpecific("A Lei 8 está aberta.", ctx).ok).toBe(true);
+    expect(assertIsSpecific("A Lei 80 está aberta.", ctx).ok).toBe(false);
+  });
+
+  it("'entram' com 8 pessoas não cita a contagem de hoje", () => {
+    const check = assertIsSpecific(
+      "Hoje entram 8 pessoas na sala.",
+      todayCtx(8),
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+    expect(check.unknownNumbers).toContain(8);
+  });
+
+  it("'entram' com disciplina do dia cita a contagem de hoje", () => {
+    const ctx: MentorPolicyContext = {
+      data: {
+        todayRevisions: Array.from({ length: 40 }, () => ({
+          discipline: "Análise Combinatória",
+        })),
+      },
+    };
+    expect(
+      assertIsSpecific("Hoje entram 40 de Análise Combinatória.", ctx).ok,
+    ).toBe(true);
+  });
+
+  it("fato citado autoriza número; fato não citado não autoriza", () => {
+    const ctx: MentorPolicyContext = {
+      data: {},
+      facts: [
+        {
+          kind: "preference",
+          key: "ritmo",
+          value: "40 questões por dia",
+          confidence: 0.8,
+        },
+      ],
+    };
+    expect(assertIsSpecific("Você disse 40 questões por dia.", ctx).ok).toBe(
+      true,
+    );
+    expect(assertIsSpecific("Você disse 50 questões por dia.", ctx).ok).toBe(
+      false,
+    );
+  });
+
+  it("número 8 fora do nome não pode ser autorizado pelo nome do tópico", () => {
+    const check = assertIsSpecific(
+      "As revisões de Lei 8.112/1990 estão abertas hoje. Você errou 8 na última sessão.",
+      numericCtx,
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+    expect(check.unknownNumbers).toContain(8);
+  });
+
   it("‘Lei 8.112/1990 com 70%’ continua recusado", () => {
     const check = assertRecado(
       "Lei 8.112/1990 com 70% de acerto.",
@@ -863,6 +1095,12 @@ describe("mentorPolicy: total da fila só com recorte (B1b)", () => {
     expect(assertRecado(text, ctx, "relatorio").ok).toBe(true);
   });
 
+  it("aceita total com recorte de hoje nomeado", () => {
+    const text = "São 8970 revisões hoje. Comece por Análise Combinatória.";
+    expect(mentorTodayRecorte(text, ctx)).toBe(true);
+    expect(assertRecado(text, ctx, "relatorio").ok).toBe(true);
+  });
+
   it("aceita total com a contagem honesta de hoje", () => {
     const text = "São 8970 revisões e cabem 40 hoje. Comece pelas de hoje.";
     expect(mentorTodayRecorte(text, ctx)).toBe(true);
@@ -941,5 +1179,226 @@ describe("mentorPolicy: extenso legítimo sem unidade (B12b)", () => {
         "conversa",
       ).reason,
     ).toBe("sem_dado_verificavel");
+  });
+});
+
+describe("guardião 6.10.13: R1 extenso sem unidade não cita redação", () => {
+  it("'Ainda faltam seis.' não cita 6 redações", () => {
+    const check = assertIsSpecific("Ainda faltam seis.", {
+      data: { essays: 6 },
+    });
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+    expect(check.citations.map((c) => c.field)).not.toContain("essays");
+  });
+
+  it("'Você entregou seis redações até agora.' cita, porque traz a unidade", () => {
+    const check = assertIsSpecific("Você entregou seis redações até agora.", {
+      data: { essays: 6 },
+    });
+    expect(check.ok).toBe(true);
+    expect(check.citations.map((c) => c.field)).toContain("essays");
+  });
+
+  it("o card legitimo do QA continua passando", () => {
+    const check = assertRecado(
+      "São 6 redações entregues e faltam 6 dias. Comece pela próxima.",
+      { data: { essays: 6, daysToExam: 6 } },
+    );
+    expect(check.ok).toBe(true);
+  });
+
+  it("'seis dias' por extenso continua citando os dias até a prova", () => {
+    const check = assertIsSpecific("Faltam seis dias para a prova.", {
+      data: { daysToExam: 6 },
+    });
+    expect(check.ok).toBe(true);
+    expect(check.citations.map((c) => c.field)).toContain("daysToExam");
+  });
+});
+
+describe("guardião 6.10.13: R2 acerto nu não cita a linha inteira", () => {
+  const duasLinhas: MentorPolicyContext = {
+    data: {
+      weakDisciplines: [
+        { name: "Atos", accuracy: 30, questionsResolved: 7 },
+        { name: "Português", accuracy: 30, questionsResolved: 12 },
+      ],
+    },
+  };
+
+  it("30% nas duas linhas não autoriza as 12 questões da linha não citada", () => {
+    const check = assertIsSpecific(
+      "Atos está em 30% e são 12 questões no total.",
+      duasLinhas,
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+    expect(check.unknownNumbers).toContain(12);
+  });
+
+  it("as 7 questões da linha citada continuam autorizadas", () => {
+    const check = assertIsSpecific(
+      "Atos está em 30% e são 7 questões no total.",
+      duasLinhas,
+    );
+    expect(check.ok).toBe(true);
+  });
+});
+
+describe("guardião 6.10.13: R5 número de erro repetido entre linhas", () => {
+  const colidindo: MentorPolicyContext = {
+    data: {
+      recentErrors: [
+        { discipline: "Português", topic: "Crase", count: 12, total: 20 },
+        { topic: "Atos", count: 12, total: 18 },
+      ],
+    },
+  };
+
+  it("sem nomear a linha, o 12 repetido não cita ninguém", () => {
+    const check = assertIsSpecific("Você errou 12 erros.", colidindo);
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("sem_dado_verificavel");
+    expect(check.unknownNumbers).toContain(12);
+  });
+
+  it("nomear a linha libera o número repetido daquela linha", () => {
+    const check = assertIsSpecific("Em Crase você errou 12 erros.", colidindo);
+    expect(check.ok).toBe(true);
+    expect(check.citations.map((c) => c.field)).toContain("recentErrors[0]");
+  });
+
+  it("sem colisão, 'errou 7 de 9' sem tópico continua valendo", () => {
+    const check = assertIsSpecific("Você errou 7 de 9 na última sessão.", {
+      data: { recentErrors: [{ topic: "Crase", count: 7, total: 9 }] },
+    });
+    expect(check.ok).toBe(true);
+  });
+
+  it("na entrega, colisão sem nome cai para o template", () => {
+    const ctx: MentorPolicyContext = {
+      data: { ...mentorFixtureData, recentErrors: colidindo.data.recentErrors },
+      formato: "relatorio",
+    };
+    const verdict = decideMentorDelivery({ text: "Você errou 12 erros." }, ctx);
+    expect(verdict.usedTemplate).toBe(true);
+    expect(verdict.text).not.toBe("Você errou 12 erros.");
+  });
+});
+
+describe("guardião 6.10.13: R6 número grande não fabrica citação", () => {
+  const ctx: MentorPolicyContext = {
+    data: {
+      pendingRevisions: 8970,
+      todayRevisions: Array.from({ length: 40 }, (_, index) => ({
+        discipline: "Análise Combinatória",
+        topic: "Análise Combinatória",
+        revisionNumber: index + 1,
+      })),
+      recentErrors: [
+        { discipline: "Português", topic: "Crase", count: 7, total: 9 },
+      ],
+    },
+  };
+
+  it("8970 não cita os 7 e 9 de Crase", () => {
+    const check = assertIsSpecific(
+      "Você tem 8970 revisões vencidas e hoje entram 40 de Análise Combinatória.",
+      ctx,
+    );
+    expect(check.ok).toBe(true);
+    expect(check.citations.map((c) => c.field)).not.toContain(
+      "recentErrors[0].count",
+    );
+    expect(check.citations.map((c) => c.field)).not.toContain(
+      "recentErrors[0].total",
+    );
+  });
+
+  it("8970 em questões também não cita 7 nem 9", () => {
+    const check = assertIsSpecific(
+      "Você tem 8970 questões vencidas e hoje entram 40 de Análise Combinatória.",
+      ctx,
+    );
+    expect(check.ok).toBe(false);
+    expect(check.citations.map((c) => c.field)).not.toContain(
+      "recentErrors[0].count",
+    );
+  });
+
+  it("o número inteiro citado de verdade continua citando", () => {
+    const semNome = assertIsSpecific("Você errou 7 de 9 na sessão.", ctx);
+    expect(semNome.ok).toBe(true);
+    expect(semNome.citations.map((c) => c.field)).toEqual(
+      expect.arrayContaining([
+        "recentErrors[0].count",
+        "recentErrors[0].total",
+      ]),
+    );
+    // Com nome, a linha inteira é citada e o número real segue valendo.
+    const comNome = assertIsSpecific("Em Crase você errou 7 de 9.", ctx);
+    expect(comNome.ok).toBe(true);
+    expect(comNome.citations.map((c) => c.field)).toContain("recentErrors[0]");
+  });
+
+  it("8970 sozinho não abre o total de 20 de outra linha", () => {
+    const duas: MentorPolicyContext = {
+      data: {
+        pendingRevisions: 8970,
+        recentErrors: [
+          { topic: "Crase", count: 20, total: 20 },
+          { topic: "Atos", count: 7, total: 9 },
+        ],
+      },
+    };
+    const check = assertIsSpecific("Você tem 8970 revisões vencidas.", duas);
+    expect(check.ok).toBe(true);
+    expect(check.citations.map((c) => c.field)).toEqual(["pendingRevisions"]);
+  });
+});
+
+describe("guardião 6.10.13: R6b milhar e decimal na extração", () => {
+  it("ponto de milhar vira inteiro e vírgula vira decimal", () => {
+    expect(extractNumbers("8.112")).toEqual([8112]);
+    expect(extractNumbers("Lei 8.112/1990")).toEqual([8112, 1990]);
+    expect(extractNumbers("1.234.567")).toEqual([1234567]);
+    expect(extractNumbers("1.234,56")).toEqual([1234.56]);
+    expect(extractNumbers("8,5")).toEqual([8.5]);
+  });
+
+  it("8.112 não cita o 8 de uma linha de erros", () => {
+    const check = assertIsSpecific("Você tem 8.112 revisões vencidas.", {
+      data: {
+        pendingRevisions: 8112,
+        recentErrors: [{ topic: "Crase", count: 8, total: 9 }],
+      },
+    });
+    expect(check.citations.map((c) => c.field)).not.toContain(
+      "recentErrors[0].count",
+    );
+    // Consequência conhecida do escopo travado: os needles de unidade são
+    // literais ("8112 revis"), então "8.112 revisões" não cita o campo e a
+    // frase cai com o número certo. Anotado para o QA decidir se é débito.
+    expect(check.ok).toBe(false);
+    expect(check.unknownNumbers).toEqual([8112]);
+  });
+
+  it("decimal 8,5 não cita o total 9 de outra linha", () => {
+    const check = assertIsSpecific("Sua média foi 8,5 no simulado.", {
+      data: {
+        pendingRevisions: 8970,
+        recentErrors: [{ topic: "Crase", count: 7, total: 9 }],
+      },
+    });
+    expect(check.citations.map((c) => c.field)).not.toContain(
+      "recentErrors[0].total",
+    );
+  });
+
+  it("8.970 continua sendo o total da fila", () => {
+    expect(mentorMentionsQueueTotal("São 8.970 revisões hoje.", 8970)).toBe(
+      true,
+    );
   });
 });

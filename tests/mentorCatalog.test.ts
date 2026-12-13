@@ -360,21 +360,68 @@ describe("catálogo P0", () => {
         expect(factKeys.has(key)).toBe(true);
       expect(candidate.prepared.count).toBeGreaterThan(0);
       expect(candidate.evidence.length).toBeGreaterThanOrEqual(1);
+      const candidateFacts = candidateFactLites(candidate);
       const guard = assertRecado(
         renderCatalogTemplate(candidate),
         {
           now: mentorProactiveNow,
           data: catalogPolicyData({}, candidate),
-          facts: candidateFactLites(candidate),
+          facts: candidateFacts,
           dailyCap: 24,
           deliveredToday: 0,
           allowedNumbers: candidateNumbers(candidate),
         },
         "relatorio",
       );
+      if (
+        candidate.signalId === "limiar.streak.student.day" &&
+        !candidateFacts.some((fact) => /\p{L}/u.test(fact.value))
+      ) {
+        // CTO 14/12: fato só-dígito não prova nada. O card cala.
+        expect(
+          guard.ok,
+          `${candidate.signalId}: ${JSON.stringify(guard)}`,
+        ).toBe(false);
+        expect(guard.reason).toBe("sem_dado_verificavel");
+        continue;
+      }
       expect(guard.ok, `${candidate.signalId}: ${JSON.stringify(guard)}`).toBe(
         true,
       );
     }
+  });
+
+  it("limiar.streak entrega quando o fato citável tem palavra", () => {
+    const { model, facts } = fixture();
+    const candidates = buildCatalogCandidates({
+      facts,
+      model,
+      revisions: mentorProactiveRevisions,
+      errors: mentorProactiveErrors,
+      now: mentorProactiveNow,
+    });
+    const candidate = candidates.find(
+      (row) => row.signalId === "limiar.streak.student.day",
+    );
+    expect(candidate).toBeDefined();
+    const guard = assertRecado(
+      renderCatalogTemplate(candidate!),
+      {
+        now: mentorProactiveNow,
+        data: catalogPolicyData({}, candidate!),
+        facts: [
+          {
+            kind: "student_fact",
+            key: "streak|phrase",
+            value: `está em ${candidate!.numberValue}`,
+          },
+        ],
+        dailyCap: 24,
+        deliveredToday: 0,
+        allowedNumbers: candidateNumbers(candidate!),
+      },
+      "relatorio",
+    );
+    expect(guard.ok, JSON.stringify(guard)).toBe(true);
   });
 });

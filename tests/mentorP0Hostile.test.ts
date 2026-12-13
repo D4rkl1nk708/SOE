@@ -240,8 +240,6 @@ function measure(raw: ReturnType<typeof hostile>): Map<number, DayMeasure> {
       for (const example of chosen.candidate.examples ?? []) {
         expect(example.attribute).toBe(chosen.candidate.numberAttribute);
       }
-      expect(groups).not.toContain(chosen.group);
-      groups.push(chosen.group);
       const data = catalogPolicyData({}, chosen.candidate);
       if (chosen.candidate.unit === "pct") {
         for (const example of chosen.candidate.examples ?? []) {
@@ -253,23 +251,41 @@ function measure(raw: ReturnType<typeof hostile>): Map<number, DayMeasure> {
           );
         }
       }
+      const candidateFacts = candidateFactLites(chosen.candidate);
       const guard = assertRecado(
         chosen.text,
         {
           now,
           data,
-          facts: candidateFactLites(chosen.candidate),
+          facts: candidateFacts,
           dailyCap: 24,
           deliveredToday,
           allowedNumbers: candidateNumbers(chosen.candidate),
         },
         "relatorio",
       );
+      if (
+        chosen.candidate.signalId === "limiar.streak.student.day" &&
+        !candidateFacts.some((fact) => /\p{L}/u.test(fact.value))
+      ) {
+        // CTO 14/12: fato só-dígito não prova nada; o card cala.
+        expect(guard.ok, `${chosen.text} :: ${JSON.stringify(guard)}`).toBe(
+          false,
+        );
+        expect(guard.reason).toBe("sem_dado_verificavel");
+        reasons.set(
+          "sem_dado_verificavel",
+          (reasons.get("sem_dado_verificavel") ?? 0) + 1,
+        );
+        continue;
+      }
       expect(
         guard.ok,
         `${chosen.text} :: ${JSON.stringify(guard)} :: ${JSON.stringify(candidateNumbers(chosen.candidate))} :: ${chosen.candidate.numberValue}`,
       ).toBe(true);
       expect(guard.unknownNumbers).toEqual([]);
+      expect(groups).not.toContain(chosen.group);
+      groups.push(chosen.group);
       messages += 1;
       deliveredToday += 1;
       texts.push(chosen.text);

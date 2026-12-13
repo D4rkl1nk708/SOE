@@ -218,31 +218,141 @@ function isIdentifierField(field: string): boolean {
   return /(^|_)ids?$/i.test(snake);
 }
 
-function collectNumbers(value: unknown, into: Set<number>, field = ""): void {
-  if (value == null) return;
-  // `topicId: 777` não pode autorizar "você errou 777 questões".
-  if (isIdentifierField(field)) return;
-  if (typeof value === "number" && Number.isFinite(value)) {
-    into.add(Math.abs(Math.round(value)));
-    return;
+export type MentorContextClass = "nome" | "dado" | "metadata";
+
+export interface MentorContextNumber {
+  /** Caminho completo, ex.: `weakDisciplines[0].accuracy`. */
+  path: string;
+  /** Chave da folha, ex.: `accuracy`. */
+  key: string;
+  value: number;
+}
+
+export interface MentorContextClassification {
+  /** Nomes do aluno, usados para mascarar texto e citação. */
+  nomes: string[];
+  /** Números que são dado do aluno, com o caminho de onde vieram. */
+  numerosDeDado: MentorContextNumber[];
+  /** Caminhos de metadata/ordinal: nunca autorizam número. */
+  chavesDeMetadata: string[];
+}
+
+const MENTOR_NAME_KEYS = [
+  "name",
+  "topic",
+  "discipline",
+  "title",
+  "label",
+  "subject",
+];
+
+function normalizedKey(key: string): string {
+  return key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+}
+
+function classifyMentorKey(key: string): MentorContextClass {
+  if (!key) return "dado";
+  const snake = normalizedKey(key);
+  if (MENTOR_NAME_KEYS.includes(snake) || snake.endsWith("_name")) {
+    return "nome";
   }
-  if (typeof value === "string") {
-    for (const match of value.match(/\d+/g) ?? []) {
-      into.add(Number(match));
+  // Ordinal/identificador não é resultado do aluno: `revisionNumber: 8`
+  // não pode autorizar "você errou 8", nem "8 revisões".
+  if (snake === "revision_number" || isIdentifierField(key)) {
+    return "metadata";
+  }
+  return "dado";
+}
+
+/**
+ * Uma travessia só, três classes. Substitui as listas separadas de nome,
+ * permissão e máscara: quem adicionar um container novo no contexto não
+ * precisa lembrar de dois lugares.
+ */
+function classifyMentorContext(
+  ctx: MentorPolicyContext,
+): MentorContextClassification {
+  const nomes: string[] = [];
+  const numerosDeDado: MentorContextNumber[] = [];
+  const chavesDeMetadata: string[] = [];
+
+  const collectNameStrings = (value: unknown): void => {
+    if (typeof value === "string") {
+      if (value.trim()) nomes.push(value);
+      return;
     }
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) collectNumbers(item, into, field);
-    return;
-  }
-  if (typeof value === "object") {
-    for (const [key, item] of Object.entries(
-      value as Record<string, unknown>,
-    )) {
-      collectNumbers(item, into, key);
+    if (Array.isArray(value)) {
+      for (const item of value) collectNameStrings(item);
+      return;
     }
+    if (typeof value === "object" && value !== null) {
+      for (const item of Object.values(value as Record<string, unknown>)) {
+        collectNameStrings(item);
+      }
+    }
+  };
+
+  const walk = (value: unknown, path: string, key: string): void => {
+    if (value == null) return;
+    const kind = classifyMentorKey(key);
+
+    if (kind === "metadata") {
+      if (path) chavesDeMetadata.push(path);
+      return;
+    }
+    if (kind === "nome") {
+      collectNameStrings(value);
+      return;
+    }
+
+    if (typeof value === "number" && Number.isFinite(value)) {
+      numerosDeDado.push({
+        path,
+        key,
+        value: Math.abs(Math.round(value)),
+      });
+      return;
+    }
+    if (typeof value === "string") {
+      for (const number of extractNumbers(value)) {
+        numerosDeDado.push({ path, key, value: number });
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => {
+        walk(item, `${path}[${index}]`, key);
+      });
+      return;
+    }
+    if (typeof value === "object") {
+      for (const [childKey, item] of Object.entries(
+        value as Record<string, unknown>,
+      )) {
+        walk(item, path ? `${path}.${childKey}` : childKey, childKey);
+      }
+    }
+  };
+
+  walk(ctx.data ?? {}, "", "");
+
+  // A contagem de revisões de hoje é dado (o ordinal `revisionNumber` não é).
+  const todayCount = ctx.data.todayRevisions?.length ?? 0;
+  if (todayCount > 0) {
+    numerosDeDado.push({
+      path: "todayRevisions.length",
+      key: "length",
+      value: todayCount,
+    });
   }
+
+  // Fato é a palavra do aluno: entra como nome para máscara, mas só autoriza
+  // número quando a frase cita o fato (tratado em `assertIsSpecific`).
+  for (const fact of ctx.facts ?? []) {
+    if (fact.value?.trim()) nomes.push(fact.value);
+  }
+
+  return { nomes, numerosDeDado, chavesDeMetadata };
 }
 
 /** Números que o recado pode citar: só os que existem nos dados do aluno. */
@@ -250,7 +360,9 @@ export function allowedNumbersFromContext(
   ctx: MentorPolicyContext,
 ): Set<number> {
   const allowed = new Set<number>();
-  collectNumbers(ctx.data ?? {}, allowed);
+  for (const entry of classifyMentorContext(ctx).numerosDeDado) {
+    allowed.add(entry.value);
+  }
 
   // Dia, mês e ano correntes NÃO são dado do aluno: antes, "faltam 8 dias" no
   // dia 8 passava como verificado mesmo com a prova a 21 dias.
@@ -265,33 +377,78 @@ export function allowedNumbersFromContext(
 }
 
 /** Números citados no texto (inclui % e decimais arredondados). */
+/**
+ * Lê um token numérico do texto. Ponto separa milhar ("8.112" -> 8112) e
+ * vírgula separa decimal ("8,5" -> 8.5). Antes tudo passava por
+ * `Number` + `Math.round`, então "8.112" virava 8 e "8,5" virava 9, e os dois
+ * fabricavam citação (QA 6.10.13, R6b; CTO 6.10.13: nome de norma com ponto é
+ * caminho quente no SOE).
+ */
+function parseNumberToken(token: string): number | null {
+  const isThousands = /^\d{1,3}(?:\.\d{3})+$/.test(token);
+  let normalized = token;
+  if (isThousands) {
+    normalized = token.replace(/\./g, "");
+  } else if (token.includes(",") && token.includes(".")) {
+    // "1.234,56": ponto é milhar, vírgula é decimal.
+    normalized = token.replace(/\./g, "").replace(",", ".");
+  } else {
+    normalized = token.replace(",", ".");
+  }
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : null;
+}
+
 export function extractNumbers(text: string): number[] {
   if (!text) return [];
   const found: number[] = [];
-  for (const match of text.match(/\d+(?:[.,]\d+)?/g) ?? []) {
-    const value = Number(match.replace(",", "."));
-    if (Number.isFinite(value)) found.push(Math.round(value));
+  for (const match of text.match(/\d+(?:[.,]\d+)*/g) ?? []) {
+    const value = parseNumberToken(match);
+    if (value != null) found.push(value);
   }
   return found;
 }
 
 function contextNames(ctx: MentorPolicyContext): string[] {
-  const names: string[] = [];
-  for (const revision of ctx.data.todayRevisions ?? []) {
-    if (revision.discipline) names.push(revision.discipline);
-    if (revision.topic) names.push(revision.topic);
+  return classifyMentorContext(ctx).nomes.filter(
+    (name) => name.trim().length > 2,
+  );
+}
+
+/**
+ * Permissão por proveniência: só entram os números de dado dos campos que a
+ * frase realmente citou. `accuracy: 8` autoriza "8% de acerto", nunca
+ * "você errou 8". Metadata e nome ficam de fora em qualquer profundidade.
+ */
+function allowedNumbersForCitations(
+  citations: MentorCitation[],
+  ctx: MentorPolicyContext,
+  classification: MentorContextClassification,
+): Set<number> {
+  const allowed = new Set<number>();
+  for (const citation of citations) {
+    for (const entry of classification.numerosDeDado) {
+      if (
+        entry.path === citation.field ||
+        entry.path.startsWith(`${citation.field}.`)
+      ) {
+        allowed.add(entry.value);
+      }
+    }
+    const factIndex = /^facts\[(\d+)\]$/.exec(citation.field);
+    if (factIndex) {
+      const fact = ctx.facts?.[Number(factIndex[1])];
+      if (fact?.value) {
+        for (const number of extractNumbers(fact.value)) allowed.add(number);
+      }
+    }
   }
-  for (const discipline of ctx.data.weakDisciplines ?? []) {
-    if (discipline.name) names.push(discipline.name);
+  if (ctx.dailyCap != null) allowed.add(Math.round(ctx.dailyCap));
+  if (ctx.deliveredToday != null) allowed.add(Math.round(ctx.deliveredToday));
+  for (const extra of ctx.allowedNumbers ?? []) {
+    if (Number.isFinite(extra)) allowed.add(Math.abs(Math.round(extra)));
   }
-  for (const error of ctx.data.recentErrors ?? []) {
-    if (error.discipline) names.push(error.discipline);
-    if (error.topic) names.push(error.topic);
-  }
-  for (const fact of ctx.facts ?? []) {
-    if (fact.value) names.push(fact.value);
-  }
-  return names.filter((name) => name.trim().length > 2);
+  return allowed;
 }
 
 /** Normaliza para comparar nome citado com nome do contexto. */
@@ -410,6 +567,79 @@ function spelledNeedles(value: number): string[] {
   return SPELLED_WORDS[Math.round(value)] ?? [];
 }
 
+/**
+ * Extenso preso à unidade: "seis" sozinho não cita "6 redação(ões)".
+ * Só vale quando a palavra vem junto da unidade ("seis redações").
+ * QA 6.10.13, R1: "Ainda faltam seis." citava redação sem citar redação.
+ */
+function spelledUnitNeedles(value: number, unitNeedle: string): string[] {
+  return spelledNeedles(value).map((word) => `${word} ${unitNeedle}`);
+}
+
+/**
+ * A contagem de revisões de hoje só é citável quando a frase liga o número a
+ * revisões. "Hoje" sozinho não basta: "Você errou 8 hoje" não fala de revisão.
+ * `entram` é genérico; só vale com revisão ou disciplina do dia na mesma frase.
+ */
+function citesRevisionCountToday(
+  text: string,
+  count: number,
+  ctx: MentorPolicyContext,
+): boolean {
+  const haystack = normalizedText(text ?? "").replace(
+    /\d{1,3}(?:\.\d{3})+/g,
+    (group) => group.replace(/\./g, ""),
+  );
+  const words = [String(Math.round(count)), ...spelledNeedles(count)]
+    .map(normalizedText)
+    .filter(Boolean);
+  if (words.length === 0) return false;
+  const numberPattern = words.join("|");
+  const revision = "revis(?:ao|oes)";
+  const filler = "(?:(?:umas?|uns?|cerca de|aproximadamente)\\s+)?";
+  const direct = new RegExp(`\\b(?:${numberPattern})\\s+${revision}\\b`, "i");
+  const reverse = new RegExp(
+    `\\b${revision}\\b\\s*(?:de hoje\\s*)?[:=-]\\s*(?:${numberPattern})\\b`,
+    "i",
+  );
+  const verb = new RegExp(
+    `\\b(?:cabem|restam|faltam)\\s+${filler}(?:${numberPattern})\\s+(?:${revision}\\s+)?hoje\\b`,
+    "i",
+  );
+  const verbAfterToday = new RegExp(
+    `\\bhoje\\b[^.!?]{0,25}?\\b(?:cabem|restam|faltam)\\b\\s+${filler}(?:${numberPattern})\\b`,
+    "i",
+  );
+  if (
+    direct.test(haystack) ||
+    reverse.test(haystack) ||
+    verb.test(haystack) ||
+    verbAfterToday.test(haystack)
+  ) {
+    return true;
+  }
+
+  const entram = new RegExp(
+    `\\bentram\\s+${filler}(?:${numberPattern})\\b`,
+    "i",
+  );
+  const entramAfterToday = new RegExp(
+    `\\bhoje\\b[^.!?]{0,25}?\\bentram\\b\\s+${filler}(?:${numberPattern})\\b`,
+    "i",
+  );
+  const todayNames = (ctx.data?.todayRevisions ?? [])
+    .flatMap((revision) => [revision.discipline, revision.topic])
+    .filter((name): name is string => Boolean(name && name.trim()))
+    .map((name) => normalizedText(name));
+  return haystack.split(/[.!?]+/).some((sentence) => {
+    if (!entram.test(sentence) && !entramAfterToday.test(sentence))
+      return false;
+    return /\brevis(?:ao|oes)\b/.test(sentence)
+      ? true
+      : todayNames.some((name) => sentence.includes(name));
+  });
+}
+
 interface MentorUnitRule {
   unit: string;
   /** Número imediatamente antes da unidade ("8 dias", "40 %"). */
@@ -462,9 +692,7 @@ const MENTOR_UNIT_RULES: MentorUnitRule[] = [
     pattern: /(\d+)\s*revis(?:õ|o)es?\b/gi,
     values: (data) => [
       ...(data.pendingRevisions != null ? [data.pendingRevisions] : []),
-      ...(data.todayRevisions ?? []).flatMap((r) =>
-        r.revisionNumber != null ? [r.revisionNumber] : [],
-      ),
+      ...(data.todayRevisions?.length ? [data.todayRevisions.length] : []),
     ],
   },
   {
@@ -476,6 +704,41 @@ const MENTOR_UNIT_RULES: MentorUnitRule[] = [
       ),
   },
 ];
+
+/** Fato só com dígito não é frase e não prova nada, nem a si mesmo. */
+function factValueHasLetter(value: string): boolean {
+  return /\p{L}/u.test(value);
+}
+
+/** Citação de fato por palavra inteira: "Lei 8" não casa dentro de "Lei 80". */
+function factValueCitedInText(value: string, text: string): boolean {
+  if (!factValueHasLetter(value)) return false;
+  const haystack = normalizedText(text ?? "");
+  const needle = normalizedText(value).trim();
+  if (!haystack || !needle) return false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?=[^a-z0-9]|$)`).test(haystack);
+}
+
+/** Números de fatos que a frase cita, opcionalmente presos a uma unidade. */
+function citedFactNumbers(
+  ctx: MentorPolicyContext,
+  text: string,
+  unit?: string,
+): number[] {
+  if (!text) return [];
+  const wantedUnit = unit ? normalizedText(unit) : null;
+  const numbers: number[] = [];
+  for (const fact of ctx.facts ?? []) {
+    const value = fact.value?.trim();
+    if (!value) continue;
+    if (!factValueCitedInText(value, text)) continue;
+    const normalized = normalizedText(value);
+    if (wantedUnit && !normalized.includes(wantedUnit)) continue;
+    numbers.push(...extractNumbers(value));
+  }
+  return numbers;
+}
 
 /**
  * Valida número **por campo** quando o texto associa número a unidade.
@@ -496,12 +759,13 @@ export function assertNumberUnits(
   const data = ctx.data ?? {};
   const mismatches: Array<{ number: number; unit: string }> = [];
   for (const rule of MENTOR_UNIT_RULES) {
-    const allowed = new Set(
-      rule
+    const allowed = new Set([
+      ...rule
         .values(data)
         .filter((value) => Number.isFinite(value))
         .map((value) => Math.round(value)),
-    );
+      ...citedFactNumbers(ctx, text, rule.unit),
+    ]);
     const regex = new RegExp(rule.pattern.source, rule.pattern.flags);
     let match: RegExpExecArray | null;
     while ((match = regex.exec(normalizedThousands)) !== null) {
@@ -537,6 +801,10 @@ export function assertIsSpecific(
   const haystack = normalizedText(clean);
   const data = ctx.data ?? {};
 
+  // R6 (CTO 6.10.13): needle formado só por dígitos casa por igualdade
+  // inteira contra os números do texto. Antes `includes` deixava "8970" citar
+  // o "7" e o "9" de uma linha de erros, inventando origem.
+  const textNumbers = new Set(extractNumbers(clean));
   const push = (
     field: string,
     label: string,
@@ -545,6 +813,7 @@ export function assertIsSpecific(
   ) => {
     if (!value) return;
     const hit = needles.some((needle) => {
+      if (/^\d+$/.test(needle)) return textNumbers.has(Number(needle));
       const normalized = normalizedText(needle);
       return normalized.length > 0 && haystack.includes(normalized);
     });
@@ -559,29 +828,77 @@ export function assertIsSpecific(
     if (discipline.accuracy != null) parts.push(`${discipline.accuracy}%`);
     if (discipline.questionsResolved != null)
       parts.push(`${discipline.questionsResolved} questões`);
-    push(
-      `weakDisciplines[${index}]`,
-      "Disciplina com acerto baixo",
-      parts.join(", "),
-      [
-        discipline.name ?? "",
-        discipline.accuracy != null ? `${discipline.accuracy}%` : "",
-        discipline.accuracy != null ? `${discipline.accuracy}` : "",
-      ],
-    );
+    const label = "Disciplina com acerto baixo";
+    const value = parts.join(", ");
+    const nameCited = discipline.name
+      ? haystack.includes(normalizedText(discipline.name))
+      : false;
+    // Proveniência fina: nome cita a linha, acerto cita só o acerto, questões
+    // só as questões. Antes "30%" citava a linha inteira e duas linhas com o
+    // mesmo acerto se autorizavam (QA 6.10.13, R2).
+    if (discipline.name) {
+      push(`weakDisciplines[${index}]`, label, value, [discipline.name]);
+    }
+    if (discipline.accuracy != null) {
+      push(`weakDisciplines[${index}].accuracy`, label, value, [
+        `${discipline.accuracy}%`,
+        `${discipline.accuracy} %`,
+      ]);
+    }
+    if (
+      discipline.questionsResolved != null &&
+      (!discipline.name || nameCited)
+    ) {
+      push(`weakDisciplines[${index}].questionsResolved`, label, value, [
+        `${discipline.questionsResolved} quest`,
+        ...spelledUnitNeedles(discipline.questionsResolved, "quest"),
+      ]);
+    }
   });
 
-  (data.recentErrors ?? []).forEach((error, index) => {
+  const errorRows = data.recentErrors ?? [];
+  // Colisão: o mesmo número em mais de uma linha de erros. Sem nome da linha na
+  // frase, número repetido não cita ninguém (CTO 6.10.13, R5): antes "Você
+  // errou 12." citava as duas linhas e abria o total da outra.
+  const errorNumberOwners = new Map<number, Set<number>>();
+  errorRows.forEach((row, index) => {
+    for (const value of [row.count, row.total]) {
+      if (value == null || !Number.isFinite(value)) continue;
+      const key = Math.abs(Math.round(value));
+      const owners = errorNumberOwners.get(key) ?? new Set<number>();
+      owners.add(index);
+      errorNumberOwners.set(key, owners);
+    }
+  });
+  const errorNumberCollides = (value: number): boolean =>
+    (errorNumberOwners.get(Math.abs(Math.round(value)))?.size ?? 0) > 1;
+
+  errorRows.forEach((error, index) => {
     const parts: string[] = [];
     if (error.topic) parts.push(error.topic);
     if (error.count != null) parts.push(`${error.count} erro(s)`);
     if (error.total != null) parts.push(`de ${error.total}`);
-    push(`recentErrors[${index}]`, "Erros recentes", parts.join(", "), [
-      error.topic ?? "",
-      error.discipline ?? "",
-      error.count != null ? `${error.count}` : "",
-      error.total != null ? `${error.total}` : "",
-    ]);
+    const label = "Erros recentes";
+    const value = parts.join(", ");
+    const nameNeedles = [error.topic, error.discipline].filter(
+      (name): name is string => !!name && name.trim().length > 0,
+    );
+    const nameCited = nameNeedles.some((name) =>
+      haystack.includes(normalizedText(name)),
+    );
+    if (nameCited) {
+      push(`recentErrors[${index}]`, label, value, nameNeedles);
+      return;
+    }
+    if (error.count != null && !errorNumberCollides(error.count)) {
+      push(`recentErrors[${index}].count`, label, value, [
+        `${error.count}`,
+        `${error.count} erro`,
+      ]);
+    }
+    if (error.total != null && !errorNumberCollides(error.total)) {
+      push(`recentErrors[${index}].total`, label, value, [`${error.total}`]);
+    }
   });
 
   (data.todayRevisions ?? []).forEach((revision, index) => {
@@ -596,6 +913,16 @@ export function assertIsSpecific(
     ]);
   });
 
+  const todayCount = data.todayRevisions?.length ?? 0;
+  if (todayCount > 0 && citesRevisionCountToday(clean, todayCount, ctx)) {
+    evidence.push(`${todayCount} revisão(ões) hoje`);
+    citations.push({
+      field: "todayRevisions.length",
+      label: "Revisões de hoje",
+      value: `${todayCount} revisão(ões) hoje`,
+    });
+  }
+
   if (data.pendingRevisions != null && data.pendingRevisions > 0) {
     push(
       "pendingRevisions",
@@ -603,7 +930,7 @@ export function assertIsSpecific(
       `${data.pendingRevisions} revisão(ões)`,
       [
         `${data.pendingRevisions} revis`,
-        ...spelledNeedles(data.pendingRevisions),
+        ...spelledUnitNeedles(data.pendingRevisions, "revis"),
       ],
     );
   }
@@ -614,7 +941,7 @@ export function assertIsSpecific(
       `${data.daysWithoutStudy} dia(s)`,
       [
         `${data.daysWithoutStudy} dia`,
-        ...spelledNeedles(data.daysWithoutStudy),
+        ...spelledUnitNeedles(data.daysWithoutStudy, "dia"),
       ],
     );
   }
@@ -631,13 +958,21 @@ export function assertIsSpecific(
       `${data.questionsResolved} questões`,
       [
         `${data.questionsResolved} quest`,
-        ...spelledNeedles(data.questionsResolved),
+        ...spelledUnitNeedles(data.questionsResolved, "quest"),
       ],
     );
+  }
+  if (data.essays != null && data.essays > 0) {
+    push("essays", "Redações entregues", `${data.essays} redação(ões)`, [
+      `${data.essays} reda`,
+      ...spelledUnitNeedles(data.essays, "reda"),
+    ]);
   }
   if (data.daysToExam != null && data.daysToExam >= 0) {
     push("daysToExam", "Dias até a prova", `${data.daysToExam} dia(s)`, [
       `${data.daysToExam} dia`,
+      // Aqui o extenso solto vale: "faltam cinco" só pode ser dias até a prova
+      // (B12b). Nas demais unidades o extenso precisa vir colado na unidade.
       ...spelledNeedles(data.daysToExam),
     ]);
   }
@@ -654,7 +989,7 @@ export function assertIsSpecific(
 
   (ctx.facts ?? []).forEach((fact, index) => {
     if (!fact.value) return;
-    if (haystack.includes(normalizedText(fact.value))) {
+    if (factValueCitedInText(fact.value, clean)) {
       evidence.push(fact.value);
       citations.push({
         field: `facts[${index}]`,
@@ -664,8 +999,11 @@ export function assertIsSpecific(
     }
   });
 
-  const allowed = allowedNumbersFromContext(ctx);
-  const unknownNumbers = extractNumbers(clean).filter(
+  const classification = classifyMentorContext(ctx);
+  const allowed = allowedNumbersForCitations(citations, ctx, classification);
+  // Guardião e orçamento usam a mesma régua: dígito dentro de nome já
+  // presente no contexto não é número novo. Citar o nome continua passando.
+  const unknownNumbers = numbersOutsideContextNames(clean, ctx).filter(
     (number) => !allowed.has(number),
   );
   // 6.10.2: número por extenso também conta ("oitocentas questões" não passa).
@@ -815,6 +1153,7 @@ export function mentorAnchors(
     );
   });
   (ctx.facts ?? []).forEach((fact, index) => {
+    if (!factValueHasLetter(fact.value ?? "")) return;
     add("fato", `facts[${index}]`, `Memória (${fact.kind})`, fact.value ?? "");
   });
 
@@ -927,9 +1266,7 @@ const SPELLED_UNIT_RULES: SpelledUnitRule[] = [
     word: /^\s*revis(?:[õo]es|ao)\b/i,
     values: (data) => [
       ...(data.pendingRevisions != null ? [data.pendingRevisions] : []),
-      ...(data.todayRevisions ?? []).flatMap((row) =>
-        row.revisionNumber != null ? [row.revisionNumber] : [],
-      ),
+      ...(data.todayRevisions?.length ? [data.todayRevisions.length] : []),
     ],
   },
   {
@@ -977,6 +1314,9 @@ function spelledUnitMismatches(
             after,
           );
         const allowed = allowedNumbersFromContext(ctx);
+        for (const number of citedFactNumbers(ctx, clean)) {
+          allowed.add(number);
+        }
         if ((closes || beforeConnector) && allowed.has(Math.round(value))) {
           continue;
         }
@@ -984,12 +1324,13 @@ function spelledUnitMismatches(
         continue;
       }
       for (const rule of rules) {
-        const allowed = new Set(
-          rule
+        const allowed = new Set([
+          ...rule
             .values(data)
             .filter((item) => Number.isFinite(item))
             .map((item) => Math.round(item)),
-        );
+          ...citedFactNumbers(ctx, clean, rule.unit),
+        ]);
         if (!allowed.has(Math.round(value))) mismatches.push(Math.round(value));
       }
     }
