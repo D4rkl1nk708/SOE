@@ -218,17 +218,32 @@ export default function QuestionSession() {
   const [, navigate] = useLocation();
   const search = useSearch();
   const urlParams = new URLSearchParams(search);
-  const urlTopicId = urlParams.get("topicId")
+  const parsedUrlTopic = urlParams.get("topicId")
     ? Number(urlParams.get("topicId"))
     : null;
+  // `?topicId=abc` conta como ausente: NaN não pode virar seleção.
+  const urlTopicId =
+    parsedUrlTopic != null &&
+    Number.isFinite(parsedUrlTopic) &&
+    parsedUrlTopic > 0
+      ? parsedUrlTopic
+      : null;
+  const hasUrlTopic = urlTopicId != null;
 
   const [activeTab, setActiveTab] = useState<
     "session" | "errors" | "browser" | "subjetivas" | "essays"
-  >("browser");
+  >(() => (hasUrlTopic ? "session" : "browser"));
   const [showTimer, setShowTimer] = useState(false);
+
+  useEffect(() => {
+    if (hasUrlTopic) sessionStorage.removeItem("qs_prefill");
+  }, [hasUrlTopic]);
 
   const { data: pushTokenData } = trpc.import.getICalUrl.useQuery();
   const pushTokenRef = useRef<string>("");
+  const iniciarRef = useRef<HTMLButtonElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+  const urlBootRef = useRef(false);
   useEffect(() => {
     if (pushTokenData?.token) pushTokenRef.current = pushTokenData.token;
     initTecBrowserListener(pushTokenData?.token || "");
@@ -241,14 +256,21 @@ export default function QuestionSession() {
       return null;
     }
   })();
-  const prefillTopicId = prefill?.topicId
-    ? Number(prefill.topicId)
-    : urlTopicId;
-  const prefillDiscId = prefill?.disciplineId
-    ? Number(prefill.disciplineId)
-    : null;
-  const prefillTopicName = prefill?.topicName ?? urlParams.get("topicName");
-  const shouldAutoStart = !!prefill?.autoStart;
+  // A URL manda: prefill velho não fornece tema, disciplina nem banner.
+  const prefillTopicId = hasUrlTopic
+    ? urlTopicId
+    : prefill?.topicId
+      ? Number(prefill.topicId)
+      : null;
+  const prefillDiscId = hasUrlTopic
+    ? null
+    : prefill?.disciplineId
+      ? Number(prefill.disciplineId)
+      : null;
+  const prefillTopicName = hasUrlTopic
+    ? (urlParams.get("topicName") ?? null)
+    : (prefill?.topicName ?? urlParams.get("topicName"));
+  const shouldAutoStart = hasUrlTopic ? false : !!prefill?.autoStart;
 
   const [phase, setPhase] = useState<Phase>("setup");
   const [selectedDisc, setSelectedDisc] = useState<number | null>(
@@ -302,9 +324,58 @@ export default function QuestionSession() {
   const { data: disciplines } = trpc.discipline.list.useQuery();
   const { data: topicsData } = trpc.topic.list.useQuery(
     { disciplineId: selectedDisc ?? undefined },
-    { enabled: !!selectedDisc },
+    {
+      enabled: !!selectedDisc || (urlTopicId != null && prefillDiscId == null),
+    },
   );
   const topics = (topicsData as any)?.topics ?? [];
+  // O card do Mentor chega com `?topicId=` e sem disciplina. Sem esta ponte o
+  // tema fica selecionado, mas o select de disciplina vazio trava o INICIAR.
+  useEffect(() => {
+    if (prefillDiscId || selectedDisc || urlTopicId == null) return;
+    const found = (((topicsData as any)?.topics ?? []) as any[]).find(
+      (item: any) => item.id === urlTopicId,
+    );
+    if (found?.disciplineId) setSelectedDisc(found.disciplineId);
+  }, [prefillDiscId, selectedDisc, urlTopicId, topicsData]);
+  // Só no caminho da URL: leva o card à vista e o foco ao INICIAR. No celular
+  // o formulário começa abaixo da dobra; no leitor de tela, o foco era o body.
+  useEffect(() => {
+    if (!hasUrlTopic || urlBootRef.current || !selectedDisc || !selectedTopic)
+      return;
+    if (selectedTopic !== urlTopicId) return;
+    urlBootRef.current = true;
+    const focus = () => {
+      // Estreito: ancora o topo do cartão, para o assunto aparecer antes do
+      // botão. Largo: `nearest` mantém disciplina e INICIAR na mesma tela.
+      const narrow = window.innerWidth < 640;
+      const target = narrow ? formRef.current : iniciarRef.current;
+      target?.scrollIntoView({
+        block: narrow ? "start" : "nearest",
+        behavior: "auto",
+      });
+      iniciarRef.current?.focus({ preventScroll: true });
+    };
+    // Carga fria pode montar antes de a janela ter foco. A retentativa só
+    // age quando nada tem foco (o sintoma do BODY) e não rola a página, para
+    // não roubar cursor nem arrastar o formulário ao voltar de outra janela.
+    const retryFocus = () => {
+      if (document.activeElement !== document.body) return;
+      iniciarRef.current?.focus({ preventScroll: true });
+    };
+    // rAF chega antes do botão habilitado em alguns renders; o timer cobre.
+    const frame = requestAnimationFrame(focus);
+    const timer = window.setTimeout(focus, 50);
+    window.addEventListener("focus", retryFocus, { once: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", retryFocus);
+      // StrictMode monta o efeito duas vezes: sem devolver o marco, a segunda
+      // montagem acha que já focou e o foco nunca acontece.
+      urlBootRef.current = false;
+    };
+  }, [hasUrlTopic, selectedDisc, selectedTopic, urlTopicId]);
   const { data: revisionsData } = trpc.revision.list.useQuery(
     { completed: false },
     { enabled: !!selectedTopic },
@@ -941,13 +1012,22 @@ export default function QuestionSession() {
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               <div className="lg:col-span-7 space-y-6">
-                <div className="soe-card p-6 space-y-6">
+                <div ref={formRef} className="soe-card p-6 space-y-6">
                   <div className="flex items-center gap-3 border-b border-border/60 pb-4">
                     <Play className="w-5 h-5 text-[var(--primary)]" />
                     <h3 className="font-black text-sm uppercase tracking-widest">
                       Registro manual (opcional)
                     </h3>
                   </div>
+
+                  {hasUrlTopic &&
+                    selectedDisc == null &&
+                    topicsData != null &&
+                    !topics.some((item: any) => item.id === urlTopicId) && (
+                      <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-[12px] leading-[1.5] text-amber-700 dark:text-amber-300">
+                        Esse assunto não existe mais. Escolha disciplina e tema.
+                      </div>
+                    )}
 
                   {prefillTopicName && selectedTopic && (
                     <div className="p-4 rounded-2xl bg-[var(--primary-bg-subtle)] border border-[var(--primary-border)] flex items-center justify-between">
@@ -1143,6 +1223,7 @@ export default function QuestionSession() {
 
                   <button
                     className="w-full h-14 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-black text-xs uppercase tracking-widest shadow-xl shadow-[var(--primary-shadow)] active:scale-[0.98] transition-all flex items-center justify-center gap-2 disabled:opacity-20 disabled:grayscale"
+                    ref={iniciarRef}
                     disabled={!selectedDisc || !selectedTopic}
                     onClick={beginSession}
                   >

@@ -143,6 +143,7 @@ export function planMentorCycle(input: {
     model: input.model,
     revisions: input.revisions,
     errors: input.errors,
+    attempts: input.attempts ?? input.settings.questionAttempts ?? [],
     topics: input.topics,
     now: input.now,
     declaredAbsences,
