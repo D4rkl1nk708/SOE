@@ -3344,7 +3344,6 @@ Retorne um JSON:
       z.object({
         signalId: z.string().min(1),
         topicId: z.number().int().positive().optional(),
-        disciplineId: z.number().int().positive().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -3353,7 +3352,7 @@ Retorne um JSON:
       }
       const nowMs = Date.now();
       let subject: {
-        kind: "topic" | "discipline" | "student";
+        kind: "topic" | "student";
         id: number | string;
         name?: string;
       } | null = { kind: "student", id: "student" };
@@ -3362,19 +3361,6 @@ Retorne um JSON:
         if (!topic)
           return { saved: false, reason: "assunto_inexistente" as const };
         subject = { kind: "topic", id: topic.id, name: topic.name };
-      } else if (input.disciplineId != null) {
-        const discipline = await storage.getDisciplineById(
-          input.disciplineId,
-          ctx.user.id,
-        );
-        if (!discipline) {
-          return { saved: false, reason: "assunto_inexistente" as const };
-        }
-        subject = {
-          kind: "discipline",
-          id: discipline.id,
-          name: discipline.name,
-        };
       }
       const factInput = buildDeclaredAbsenceFact({
         signalId: input.signalId,

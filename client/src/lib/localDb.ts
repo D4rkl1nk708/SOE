@@ -5575,7 +5575,6 @@ export async function localMentorFactUpsert(input: {
 export async function localMentorDeclareStudyOutside(input: {
   signalId: string;
   topicId?: number;
-  disciplineId?: number;
   now?: number;
 }): Promise<{
   saved: boolean;
@@ -5587,7 +5586,7 @@ export async function localMentorDeclareStudyOutside(input: {
     return { saved: false, reason: "sinal_nao_declaravel" };
   }
   let subject: {
-    kind: "topic" | "discipline" | "student";
+    kind: "topic" | "student";
     id: number | string;
     name?: string;
   } | null = { kind: "student", id: "student" };
@@ -5596,15 +5595,6 @@ export async function localMentorDeclareStudyOutside(input: {
     const topic = topics.find((row) => row.id === input.topicId);
     if (!topic) return { saved: false, reason: "assunto_inexistente" };
     subject = { kind: "topic", id: topic.id, name: topic.name };
-  } else if (input.disciplineId != null) {
-    const disciplines = await localDisciplineList();
-    const discipline = disciplines.find((row) => row.id === input.disciplineId);
-    if (!discipline) return { saved: false, reason: "assunto_inexistente" };
-    subject = {
-      kind: "discipline",
-      id: discipline.id,
-      name: discipline.name,
-    };
   }
   const nowMs = input.now ?? Date.now();
   const factInput = buildDeclaredAbsenceFact({
@@ -5832,6 +5822,7 @@ export async function localMentorTurnRecord(input: {
   kind: "reactive" | "proactive";
   contextHash: string;
   skipReason?: string | null;
+  breakerTripped?: boolean;
   delivered: boolean;
   messageId?: number | null;
   at?: string;
@@ -5843,6 +5834,7 @@ export async function localMentorTurnRecord(input: {
     at: input.at || new Date().toISOString(),
     contextHash: input.contextHash,
     skipReason: input.skipReason ?? null,
+    breakerTripped: input.breakerTripped ?? false,
     delivered: input.delivered,
     messageId: input.messageId ?? null,
   };

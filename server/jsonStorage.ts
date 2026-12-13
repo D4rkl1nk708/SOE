@@ -4575,6 +4575,7 @@ export async function recordMentorTurn(
     kind: "reactive" | "proactive";
     contextHash: string;
     skipReason?: string | null;
+    breakerTripped?: boolean;
     delivered: boolean;
     messageId?: number | null;
     at?: string;
@@ -4588,6 +4589,7 @@ export async function recordMentorTurn(
     at: turn.at ?? new Date().toISOString(),
     contextHash: turn.contextHash,
     skipReason: turn.skipReason ?? null,
+    breakerTripped: turn.breakerTripped ?? false,
     delivered: turn.delivered,
     messageId: turn.messageId ?? null,
   };

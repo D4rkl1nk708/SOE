@@ -14,7 +14,11 @@ import type {
   MentorPolicyContext,
   MentorPolicyData,
 } from "../shared/mentorPolicy";
-import { assertRecado, decideMentorDelivery } from "../shared/mentorPolicy";
+import {
+  MENTOR_DAILY_CAP_HARD,
+  assertRecado,
+  decideMentorDelivery,
+} from "../shared/mentorPolicy";
 import { buildMentorStudentModel } from "../shared/mentorModel";
 import {
   MENTOR_OPPORTUNITY_KIND,
@@ -116,6 +120,7 @@ export async function runMentorProactiveCycle(
   const history: MentorOpportunityRecord[] =
     await storage.listMentorOpportunities(userId, { limit: 500 });
   const deliveredToday = turns.filter((turn) => turn.delivered).length;
+  const breakerTripped = deliveredToday >= MENTOR_DAILY_CAP_HARD;
   const lastDeliveredAt = turns
     .filter((turn) => turn.delivered)
     .map((turn) => Date.parse(turn.at))
@@ -189,17 +194,25 @@ export async function runMentorProactiveCycle(
     })),
     deliveredKeys: [],
   };
+  const declaredSkip = result.skipped.find(
+    (row) => row.reason === "ausencia_declarada",
+  )?.reason;
+  const breakerSkip = result.skipped.find(
+    (row) => row.reason === "disjuntor",
+  )?.reason;
+  const skipReason =
+    breakerSkip ??
+    (breakerTripped && declaredSkip ? "disjuntor" : undefined) ??
+    declaredSkip ??
+    result.skipped[0]?.reason ??
+    "sem_fato";
 
   if (!plan.verdict.chosen) {
     await storage.recordMentorTurn(userId, {
       kind: "proactive",
       contextHash: plan.verdict.contextHash,
-      skipReason:
-        result.skipped.find((row) => row.reason === "ausencia_declarada")
-          ?.reason ??
-        result.skipped.find((row) => row.reason === "disjuntor")?.reason ??
-        result.skipped[0]?.reason ??
-        "sem_fato",
+      skipReason,
+      breakerTripped,
       delivered: false,
       at: new Date(now).toISOString(),
     });
@@ -280,6 +293,7 @@ export async function runMentorProactiveCycle(
       kind: "proactive",
       contextHash: chosen.candidateKey,
       skipReason: skip,
+      breakerTripped,
       delivered: false,
       at: new Date(now).toISOString(),
     });
@@ -316,6 +330,7 @@ export async function runMentorProactiveCycle(
       kind: "proactive",
       contextHash: chosen.candidateKey,
       skipReason: String(reason),
+      breakerTripped,
       delivered: false,
       at: new Date(now).toISOString(),
     });
@@ -349,6 +364,7 @@ export async function runMentorProactiveCycle(
   await storage.recordMentorTurn(userId, {
     kind: "proactive",
     contextHash: verdict.contextHash,
+    breakerTripped,
     delivered: true,
     messageId: message.id,
     at: iso,

@@ -1,0 +1,123 @@
+/** @vitest-environment node */
+/**
+ * O disjuntor tem campo próprio no turno: ele não divide o `skipReason` com a
+ * razão de produto "ausencia_declarada". Dia local fixo ao meio-dia.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import * as storage from "../server/jsonStorage";
+import { runMentorProactiveCycle } from "../server/mentorProactive";
+import { addLocalDays, localDayISO } from "@shared/localDay";
+import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
+import { buildDeclaredAbsenceFact } from "@shared/mentorDeclaredAbsence";
+
+let dir = "";
+let userId = 0;
+const ABSENCE_SIGNAL = "limiar.days_without_study.student.day";
+
+function atNoon(): number {
+  const [year, month, day] = localDayISO().split("-").map(Number);
+  return new Date(year, month - 1, day, 12, 0, 0, 0).getTime();
+}
+
+async function declareAbsence(now: number) {
+  await storage.upsertMentorFacts(
+    userId,
+    [
+      buildDeclaredAbsenceFact({
+        signalId: ABSENCE_SIGNAL,
+        subject: { kind: "student", id: "student" },
+        now,
+      }),
+    ],
+    now,
+  );
+}
+
+async function lastTurn() {
+  const turns = await storage.getMentorTurnsForLocalDay(userId, localDayISO());
+  return turns[turns.length - 1];
+}
+
+beforeEach(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-breaker-turn-"));
+  storage.setDataDir(dir);
+  storage.resetCache();
+  await storage.upsertUser({ openId: "aluno-breaker", name: "Aluno" });
+  const user = (await storage.getUserByOpenId("aluno-breaker"))!;
+  userId = user.id;
+  const today = localDayISO();
+  await storage.updateUserSettings(userId, {
+    mentorOpportunityDelivery: false,
+    studyStreak: {
+      current: 0,
+      best: 3,
+      lastStudyDate: addLocalDays(today, -4),
+    },
+  } as any);
+  const { id: disciplineId } = await storage.createDiscipline({
+    userId,
+    name: "Direito",
+    color: "#111111",
+    weight: 1,
+  });
+  const { id: topicId } = await storage.createTopic({
+    userId,
+    disciplineId,
+    name: "Atos administrativos",
+    studyDate: addLocalDays(today, -10),
+    notes: null,
+  });
+  await storage.createRevisions([
+    {
+      userId,
+      topicId,
+      revisionNumber: 1,
+      scheduledDate: today,
+    } as any,
+  ]);
+});
+
+afterEach(() => {
+  if (dir && fs.existsSync(dir))
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("disjuntor no turno", () => {
+  it("declaração viva sem disjuntor grava a razão própria e campo falso", async () => {
+    const now = atNoon();
+    await declareAbsence(now);
+    const result = await runMentorProactiveCycle(userId, {
+      policyData: {},
+      now,
+    });
+    expect(result.prepared).toBeGreaterThan(0);
+    const turn = await lastTurn();
+    expect(turn.breakerTripped).toBe(false);
+    expect(turn.skipReason).toBe("ausencia_declarada");
+  });
+
+  it("disjuntor batido com declaração viva grava campo verdadeiro e não esconde o alarme", async () => {
+    const now = atNoon();
+    await declareAbsence(now);
+    for (let index = 0; index < MENTOR_DAILY_CAP_HARD; index += 1) {
+      await storage.recordMentorTurn(userId, {
+        kind: "proactive",
+        contextHash: `hash-${index}`,
+        delivered: true,
+        at: new Date(now - 30 * 60_000).toISOString(),
+      });
+    }
+
+    const result = await runMentorProactiveCycle(userId, {
+      policyData: {},
+      now,
+    });
+    expect(result.prepared).toBeGreaterThan(0);
+    const turn = await lastTurn();
+    expect(turn.breakerTripped).toBe(true);
+    expect(turn.skipReason).toBe("disjuntor");
+  });
+});

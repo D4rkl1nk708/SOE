@@ -1079,6 +1079,8 @@ export interface MentorTurnRecord {
   at: string;
   contextHash: string;
   skipReason?: string | null;
+  /** O disjuntor técnico de 24 entregas/dia bateu neste turno. */
+  breakerTripped?: boolean;
   delivered: boolean;
   messageId?: number | null;
 }
