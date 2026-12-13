@@ -17,6 +17,10 @@ import {
 } from "./types";
 import type { StudentFactDraft } from "./mentorFacts";
 import type { MentorStudentModel } from "./mentorModel";
+import {
+  catalogSkipDemand,
+  type MentorMeasureDemand,
+} from "./mentorMeasurement";
 import { addLocalDays, localDayISO } from "./localDay";
 
 export type MentorPattern =
@@ -1080,10 +1084,23 @@ export function buildCatalogCandidates(input: {
   errors: QuestionError[];
   topics?: Topic[];
   now: number;
+  /** Trilha de "medir a seguir": linhas puladas por falta de campo. */
+  measurements?: MentorMeasureDemand[];
 }): MentorCatalogCandidate[] {
   const candidates: MentorCatalogCandidate[] = [];
   for (const spec of MENTOR_SIGNAL_CATALOG) {
-    if (!spec.enabled || spec.needsField) continue;
+    if (!spec.enabled || spec.needsField) {
+      if (spec.needsField) {
+        input.measurements?.push(
+          catalogSkipDemand(
+            spec,
+            spec.needsField,
+            localDayISO(new Date(input.now)),
+          ),
+        );
+      }
+      continue;
+    }
     if (spec.form === "aggregated") {
       const aggregate = aggregateCandidateFor(
         spec,

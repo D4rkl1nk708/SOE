@@ -9,6 +9,7 @@
 import type { StudentFactRecord } from "./types";
 import type { MentorCatalogCandidate, MentorReasonCode } from "./mentorCatalog";
 import { MENTOR_REASONS, renderCatalogTemplate } from "./mentorCatalog";
+import { rejectionDemand, type MentorMeasureDemand } from "./mentorMeasurement";
 import { localDayISO } from "./localDay";
 
 export const MENTOR_REFUSALS = [
@@ -97,10 +98,17 @@ export interface MentorVerdictChoice {
   candidate: MentorCatalogCandidate;
 }
 
+export interface MentorVerdictRejection {
+  candidateKey: string;
+  reason: MentorRefusal;
+  /** Trilha de "medir a seguir"; só sem_fato e sem_acao carregam. */
+  measurement?: MentorMeasureDemand;
+}
+
 export interface MentorVerdict {
   action: "speak" | "silence";
   chosen?: MentorVerdictChoice;
-  rejected: Array<{ candidateKey: string; reason: MentorRefusal }>;
+  rejected: MentorVerdictRejection[];
   contextHash: string;
   cycleId: string;
 }
@@ -280,14 +288,22 @@ function contextHash(
  * sem_delta, repetido, quiet_hours, silencioso, ritmo, disjuntor.
  */
 export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
-  const rejected: Array<{ candidateKey: string; reason: MentorRefusal }> = [];
+  const rejected: MentorVerdictRejection[] = [];
   const valid: Array<{ candidate: MentorCatalogCandidate; score: number }> = [];
   const knownFacts = new Set(input.facts.map((fact) => fact.key));
   const factsByKey = new Map(input.facts.map((fact) => [fact.key, fact]));
+  const day = localDayISO(new Date(input.now));
 
   for (const candidate of input.candidates) {
-    const reject = (reason: MentorRefusal) => {
-      rejected.push({ candidateKey: candidate.key, reason });
+    const reject = (
+      reason: MentorRefusal,
+      measurement?: MentorMeasureDemand,
+    ) => {
+      rejected.push(
+        measurement
+          ? { candidateKey: candidate.key, reason, measurement }
+          : { candidateKey: candidate.key, reason },
+      );
     };
     if (candidate.precheckRefusal) {
       reject(candidate.precheckRefusal);
@@ -297,11 +313,11 @@ export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
       candidate.factKeys.length === 0 ||
       candidate.factKeys.some((key) => !knownFacts.has(key))
     ) {
-      reject("sem_fato");
+      reject("sem_fato", rejectionDemand(candidate, "sem_fato", day));
       continue;
     }
     if (!candidate.prepared || candidate.prepared.count <= 0) {
-      reject("sem_acao");
+      reject("sem_acao", rejectionDemand(candidate, "sem_acao", day));
       continue;
     }
     if (!MENTOR_REASONS.includes(candidate.reason)) {
@@ -330,7 +346,7 @@ export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
         return !fact || fact.value == null;
       })
     ) {
-      reject("sem_fato");
+      reject("sem_fato", rejectionDemand(candidate, "sem_fato", day));
       continue;
     }
     const previous = lastDelivery(candidate, input.deliveries);

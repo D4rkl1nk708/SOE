@@ -1062,6 +1062,11 @@ export interface MentorTurnRecord {
   at: string;
   contextHash: string;
   skipReason?: string | null;
+  /**
+   * P1 "medir a seguir": descartes do ciclo, mínimos e sem texto de aluno.
+   * Duas listas (sem_fato, sem_acao) que só auditam; nunca viram mensagem.
+   */
+  measurements?: import("./mentorMeasurement").MentorMeasureDemand[] | null;
   delivered: boolean;
   messageId?: number | null;
 }
