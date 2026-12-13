@@ -234,6 +234,21 @@ describe("primeiro clique do card na sessão de questões", () => {
     );
   });
 
+  it("os dois campos têm anel de foco visível, não só outline-none", async () => {
+    state.search = "?topicId=7";
+    render(<QuestionSession />);
+    await waitFor(() =>
+      expect(screen.getByTestId("discipline-select")).toBeTruthy(),
+    );
+
+    for (const id of ["discipline-select", "topic-select"]) {
+      const className = screen.getByTestId(id).className;
+      // `outline-none` sozinho foi o defeito: o anel tem de existir junto.
+      expect(className).toContain("focus:ring-2");
+      expect(className).toContain("focus:ring-[var(--primary)]");
+    }
+  });
+
   it("retentativa de foco não rola nem rouba o cursor de um campo", async () => {
     state.search = "?topicId=7";
     render(<QuestionSession />);

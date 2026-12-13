@@ -371,6 +371,7 @@ export default function QuestionSession() {
     // não roubar cursor nem arrastar o formulário ao voltar de outra janela.
     const retryFocus = () => {
       if (document.activeElement !== document.body) return;
+      if (!document.hasFocus()) return;
       const narrow = window.innerWidth < 640;
       (narrow ? discRef.current : iniciarRef.current)?.focus({
         preventScroll: true,
@@ -379,10 +380,22 @@ export default function QuestionSession() {
     // rAF chega antes do botão habilitado em alguns renders; o timer cobre.
     const frame = requestAnimationFrame(focus);
     const timer = window.setTimeout(focus, 50);
+    // Aba já ativa na montagem: o evento `focus` não vem. Se nada tem foco,
+    // entra aqui; a guarda é a mesma (BODY, preventScroll, sem rolar).
+    if (document.hasFocus()) retryFocus();
+    // A aba pode ganhar foco depois da montagem sem disparar evento. A guarda
+    // impede qualquer ação se o aluno já estiver em um campo.
+    const retryInterval = window.setInterval(retryFocus, 300);
+    const stopRetry = window.setTimeout(
+      () => window.clearInterval(retryInterval),
+      4000,
+    );
     window.addEventListener("focus", retryFocus, { once: true });
     return () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
+      window.clearInterval(retryInterval);
+      window.clearTimeout(stopRetry);
       window.removeEventListener("focus", retryFocus);
       // StrictMode monta o efeito duas vezes: sem devolver o marco, a segunda
       // montagem acha que já focou e o foco nunca acontece.
@@ -1087,7 +1100,7 @@ export default function QuestionSession() {
                         id="discipline-select"
                         ref={discRef}
                         data-testid="discipline-select"
-                        className="w-full px-4 py-3 rounded-2xl bg-secondary/40 border border-border font-bold text-sm focus:outline-none"
+                        className="w-full px-4 py-3 rounded-2xl bg-secondary/40 border border-border font-bold text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)] focus:ring-offset-2 focus:ring-offset-background"
                         value={selectedDisc ?? ""}
                         onChange={(e) => {
                           setSelectedDisc(
@@ -1120,7 +1133,7 @@ export default function QuestionSession() {
                       <select
                         id="topic-select"
                         data-testid="topic-select"
-                        className="w-full px-4 py-3 rounded-2xl bg-secondary/40 border border-border font-bold text-sm focus:outline-none disabled:opacity-20"
+                        className="w-full px-4 py-3 rounded-2xl bg-secondary/40 border border-border font-bold text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)] focus:ring-offset-2 focus:ring-offset-background disabled:opacity-20"
                         value={selectedTopic ?? ""}
                         onChange={(e) =>
                           setSelectedTopic(
