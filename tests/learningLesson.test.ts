@@ -183,7 +183,7 @@ describe("learningStore — aulas persistidas", () => {
       1,
       "Paginação de memória",
       undefined,
-      "2026-11-21T10:00:00.000Z",
+      "2026-11-21T12:00:00.000Z",
     );
     expect(first).toEqual({ date: "2026-11-21", recorded: true });
 
@@ -191,7 +191,7 @@ describe("learningStore — aulas persistidas", () => {
       1,
       "Paginação de memória",
       undefined,
-      "2026-11-21T22:30:00.000Z",
+      "2026-11-21T12:30:00.000Z",
     );
     expect(second.recorded).toBe(false);
 
@@ -207,7 +207,7 @@ describe("learningStore — aulas persistidas", () => {
       1,
       "Paginação de memória",
       undefined,
-      "2026-11-22T09:00:00.000Z",
+      "2026-11-22T12:00:00.000Z",
     );
     expect(nextDay.recorded).toBe(true);
   });

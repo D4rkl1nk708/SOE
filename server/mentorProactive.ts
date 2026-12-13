@@ -113,6 +113,7 @@ export async function runMentorProactiveCycle(
   });
 
   await storage.pruneMentorOpportunities(userId, now);
+  await storage.pruneMentorTurns(userId, now);
 
   const today = localDayISO(new Date(now));
   const turns = await storage.getMentorTurnsForLocalDay(userId, today);

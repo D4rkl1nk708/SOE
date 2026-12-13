@@ -4790,6 +4790,27 @@ export async function pruneMentorOpportunities(
   return removed;
 }
 
+/**
+ * Poda de turnos de auditoria: 14 dias, na mesma camada e no mesmo desenho da
+ * poda de oportunidades. Turno é linha de auditoria, não memória do aluno.
+ */
+export async function pruneMentorTurns(
+  userId: number,
+  now: number = Date.now(),
+): Promise<number> {
+  const db = mentorDb(readDatabase());
+  const cutoff = now - 14 * 86_400_000;
+  const before = db.mentorTurn!.length;
+  db.mentorTurn = db.mentorTurn!.filter((row) => {
+    if (row.userId !== userId) return true;
+    const at = Date.parse(String(row.at));
+    return Number.isFinite(at) && at >= cutoff;
+  });
+  const removed = before - db.mentorTurn.length;
+  if (removed > 0) writeDatabase(db);
+  return removed;
+}
+
 /** Apagar histórico de proatividade (direito do aluno, nasce na F1). */
 export async function clearMentorOpportunities(
   userId: number,

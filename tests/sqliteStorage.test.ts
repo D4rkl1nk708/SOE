@@ -23,6 +23,7 @@ const TEST_DATA_DIR = path.join(
 );
 
 let storage: typeof import("../server/jsonStorage");
+let loadMentorAuditBase: typeof import("../server/mentorAuditSource").loadMentorAuditBase;
 let sqliteEngine: typeof import("../server/storage/sqliteEngine");
 
 beforeAll(async () => {
@@ -30,6 +31,8 @@ beforeAll(async () => {
   process.env.SOE_STORAGE = "sqlite";
   sqliteEngine = await import("../server/storage/sqliteEngine");
   storage = await import("../server/jsonStorage");
+  loadMentorAuditBase = (await import("../server/mentorAuditSource"))
+    .loadMentorAuditBase;
 });
 
 describe.skipIf(!hasSqlite)("Motor SQLite (node:sqlite)", () => {
@@ -216,5 +219,71 @@ describe.skipIf(!hasSqlite)("Motor SQLite (node:sqlite)", () => {
     const turns = await storage.listMentorTurns(user.id);
     expect(turns).toHaveLength(1);
     expect(turns[0].measurements).toEqual(measurements);
+  });
+
+  it("poda turnos mais velhos que 14 dias, mantém a borda exata e os recentes", async () => {
+    await storage.upsertUser({ openId: "u-turnos", name: "Turnos" });
+    const user = (await storage.getUserByOpenId("u-turnos"))!;
+    const now = new Date(2026, 11, 10, 12, 0, 0).getTime();
+    const day = 86_400_000;
+    for (const [hash, daysAgo] of [
+      ["antigo", 15],
+      ["recente", 13],
+      ["hoje", 0],
+    ] as const) {
+      await storage.recordMentorTurn(user.id, {
+        kind: "proactive",
+        contextHash: hash,
+        skipReason: "sem_oportunidade",
+        delivered: false,
+        at: new Date(now - daysAgo * day).toISOString(),
+      });
+    }
+
+    await storage.recordMentorTurn(user.id, {
+      kind: "proactive",
+      contextHash: "borda-14",
+      skipReason: "sem_oportunidade",
+      delivered: false,
+      at: new Date(now - 14 * day).toISOString(),
+    });
+    await storage.recordMentorTurn(user.id, {
+      kind: "proactive",
+      contextHash: "borda-14-menos-1ms",
+      skipReason: "sem_oportunidade",
+      delivered: false,
+      at: new Date(now - 14 * day - 1).toISOString(),
+    });
+
+    expect(await storage.pruneMentorTurns(user.id, now)).toBe(2);
+    const turns = await storage.listMentorTurns(user.id);
+    expect(turns.map((turn) => turn.contextHash).sort()).toEqual([
+      "borda-14",
+      "hoje",
+      "recente",
+    ]);
+  });
+
+  it("auditoria lê SQLite em modo somente-leitura e não cria uploads", async () => {
+    await storage.upsertUser({ openId: "u-readonly", name: "Readonly" });
+    const user = (await storage.getUserByOpenId("u-readonly"))!;
+    await storage.recordMentorTurn(user.id, {
+      kind: "proactive",
+      contextHash: "readonly",
+      skipReason: "sem_oportunidade",
+      delivered: false,
+      at: new Date(2026, 11, 10, 12, 0, 0).toISOString(),
+    });
+    storage.closeDatabase();
+    fs.rmSync(path.join(dataDir, "uploads"), { recursive: true, force: true });
+    const before = fs.readdirSync(dataDir).sort();
+
+    const { db, driver } = loadMentorAuditBase(dataDir, "sqlite");
+
+    expect(driver).toBe("sqlite");
+    expect(db.users).toHaveLength(1);
+    expect(db.mentorTurn).toHaveLength(1);
+    expect(fs.existsSync(path.join(dataDir, "uploads"))).toBe(false);
+    expect(fs.readdirSync(dataDir).sort()).toEqual(before);
   });
 });

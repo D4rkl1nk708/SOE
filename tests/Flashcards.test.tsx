@@ -98,9 +98,7 @@ describe("Flashcards Component", () => {
         topicId: 10,
         front: "Front question",
         back: "Back answer",
-        nextReviewDate: new Date(Date.now() - 86400000)
-          .toISOString()
-          .split("T")[0], // Past date (due)
+        nextReviewDate: "2020-01-01", // vencido em qualquer fuso
         interval: 1,
         repetitions: 0,
       },
@@ -110,9 +108,7 @@ describe("Flashcards Component", () => {
         topicId: 10,
         front: "Not due",
         back: "Not due answer",
-        nextReviewDate: new Date(Date.now() + 86400000)
-          .toISOString()
-          .split("T")[0], // Future date
+        nextReviewDate: "2099-12-31", // futuro em qualquer fuso
         interval: 22,
         repetitions: 5,
       },

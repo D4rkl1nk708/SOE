@@ -267,6 +267,41 @@ describe("ciclo local: escrita zero e thread", () => {
 });
 
 describe("poda local", () => {
+  it("poda turnos mais velhos que 14 dias e mantém a borda exata", async () => {
+    const now = new Date(2026, 11, 10, 12, 0, 0).getTime();
+    const day = 86_400_000;
+    await withDb(async (db) => {
+      await db.table("mentorTurn").bulkPut(
+        [
+          ["antigo", now - 15 * day],
+          ["borda-14", now - 14 * day],
+          ["borda-14-menos-1ms", now - 14 * day - 1],
+          ["recente", now - 13 * day],
+          ["hoje", now],
+        ].map(([contextHash, at], index) => ({
+          id: index + 1,
+          userId: 1,
+          kind: "proactive",
+          at: new Date(Number(at)).toISOString(),
+          contextHash,
+          skipReason: "sem_oportunidade",
+          breakerTripped: false,
+          measurements: null,
+          delivered: false,
+          messageId: null,
+        })),
+      );
+    });
+
+    expect(await local.localMentorTurnPrune(now)).toBe(2);
+    const rows = await withDb((db) => db.table("mentorTurn").toArray());
+    expect(rows.map((row) => row.contextHash).sort()).toEqual([
+      "borda-14",
+      "hoje",
+      "recente",
+    ]);
+  });
+
   it("aplica 30 dias e corta em 500 lendo todas as linhas", async () => {
     await withDb(seedUser);
     await withDb(async (db) => {

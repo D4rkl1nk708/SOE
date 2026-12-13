@@ -28,7 +28,8 @@
     "ios:build": "npm run build:clean && npx cap sync ios && npx cap open ios",
     "android:build:nosync": "npm run build:clean && cd android && gradlew assembleDebug",
     "prepare": "husky",
-    "test:sqlite": "cross-env SOE_STORAGE=sqlite NODE_OPTIONS=--experimental-sqlite vitest run tests/sqliteStorage.test.ts"
+    "test:sqlite": "cross-env SOE_STORAGE=sqlite NODE_OPTIONS=--experimental-sqlite vitest run tests/sqliteStorage.test.ts",
+    "audit:mentor": "tsx scripts/mentor-audit.ts"
   },
   "dependencies": {
     "@capacitor/filesystem": "^8.0.0",

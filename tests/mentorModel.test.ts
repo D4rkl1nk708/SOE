@@ -38,10 +38,10 @@ describe("mentorModel: retrato do aluno", () => {
     const state = model();
     const crase = state.topics.find((topic) => topic.topicId === 2)!;
     expect(crase.errorsLast30).toBe(7);
-    expect(crase.lastErrorAt).toBe("2026-12-05T20:05:00.000Z");
+    expect(crase.lastErrorAt).toBe("2026-12-05T12:05:00.000Z");
     expect(crase.lastRevisionAt).toBeUndefined();
     const dc = state.topics.find((topic) => topic.topicId === 3)!;
-    expect(dc.lastRevisionAt).toBe("2026-12-05T21:00:00.000Z");
+    expect(dc.lastRevisionAt).toBe("2026-12-05T12:00:00.000Z");
   });
 
   it("prova, dias parado, janela e mediana saem de settings", () => {
@@ -65,7 +65,10 @@ describe("mentorModel: retrato do aluno", () => {
       disciplines: [],
       revisions: [],
       errors: [],
-      settings: { theme: "dark", studyStreak: { current: 0, best: 0, lastStudyDate: null } },
+      settings: {
+        theme: "dark",
+        studyStreak: { current: 0, best: 0, lastStudyDate: null },
+      },
       facts: [],
       now: mentorProactiveNow,
     });

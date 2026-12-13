@@ -9,16 +9,18 @@ import * as os from "os";
 import * as path from "path";
 import * as storage from "../server/jsonStorage";
 import { runMentorProactiveCycle } from "../server/mentorProactive";
-import { addLocalDays, localDayISO } from "@shared/localDay";
+import { addLocalDays } from "@shared/localDay";
 import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
 import { buildDeclaredAbsenceFact } from "@shared/mentorDeclaredAbsence";
 
 let dir = "";
 let userId = 0;
 const ABSENCE_SIGNAL = "limiar.days_without_study.student.day";
+/** Dia local fixo: o turno não pode depender de quando a suíte roda. */
+const TODAY = "2026-12-08";
 
 function atNoon(): number {
-  const [year, month, day] = localDayISO().split("-").map(Number);
+  const [year, month, day] = TODAY.split("-").map(Number);
   return new Date(year, month - 1, day, 12, 0, 0, 0).getTime();
 }
 
@@ -37,7 +39,7 @@ async function declareAbsence(now: number) {
 }
 
 async function lastTurn() {
-  const turns = await storage.getMentorTurnsForLocalDay(userId, localDayISO());
+  const turns = await storage.getMentorTurnsForLocalDay(userId, TODAY);
   return turns[turns.length - 1];
 }
 
@@ -48,7 +50,7 @@ beforeEach(async () => {
   await storage.upsertUser({ openId: "aluno-breaker", name: "Aluno" });
   const user = (await storage.getUserByOpenId("aluno-breaker"))!;
   userId = user.id;
-  const today = localDayISO();
+  const today = TODAY;
   await storage.updateUserSettings(userId, {
     mentorOpportunityDelivery: false,
     studyStreak: {

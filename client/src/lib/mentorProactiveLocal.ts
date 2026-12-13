@@ -45,6 +45,7 @@ import {
   localMentorPolicyDataFor,
   localMentorProactiveInputs,
   localMentorTurnList,
+  localMentorTurnPrune,
   localMentorTurnRecord,
   localStudentFactList,
   localStudentFactUpsert,
@@ -71,6 +72,7 @@ export async function runMentorProactiveLocalCycle(input?: {
   const { policyData, facts } = await localMentorPolicyDataFor();
 
   await localMentorOpportunityPrune(now);
+  await localMentorTurnPrune(now);
 
   const today = localDayISO(new Date(now));
   const turns = await localMentorTurnList({ limit: 200 });

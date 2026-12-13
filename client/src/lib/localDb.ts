@@ -6739,6 +6739,25 @@ export async function localMentorOpportunityPrune(
   return remove.length;
 }
 
+/** Poda local dos turnos: 14 dias, mesma regra do servidor. */
+export async function localMentorTurnPrune(
+  at: number = Date.now(),
+): Promise<number> {
+  const rows = await db.mentorTurn
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  const cutoff = at - 14 * 86_400_000;
+  const remove = rows
+    .filter((row) => {
+      const turnAt = Date.parse(String(row.at));
+      return !Number.isFinite(turnAt) || turnAt < cutoff;
+    })
+    .map((row) => row.id);
+  if (remove.length > 0) await db.mentorTurn.bulkDelete(remove);
+  return remove.length;
+}
+
 export async function localMentorClearOpportunities(): Promise<number> {
   const rows = await db.mentorOpportunity
     .where("userId")

@@ -94,7 +94,8 @@ describe("plano do recado proativo", () => {
   });
 
   test("de madrugada o dia do agendador é o que vem, e os recados se espalham", () => {
-    const dawn = new Date("2026-12-09T03:30:00.000Z").getTime(); // 00h30 BRT
+    // 00h30 local: o dia do agendador é o que vem em qualquer fuso.
+    const dawn = new Date(2026, 11, 9, 0, 30, 0).getTime();
     const times = planMentorBeatTimes({
       now: dawn,
       dailyCap: 4,

@@ -140,18 +140,14 @@ function revision(
 /** 40 revisões hoje: 12 de Raciocínio Lógico, o resto entre Português e DC. */
 export const mentorProactiveRevisions: Revision[] = [
   ...Array.from({ length: 6 }, (_, index) =>
-    revision(
-      100 + index,
-      1,
-      `2026-12-0${1 + index}`,
-    ),
+    revision(100 + index, 1, `2026-12-0${1 + index}`),
   ),
   ...Array.from({ length: 2 }, (_, index) =>
     revision(200 + index, 2, `2026-12-0${6 + index}`),
   ),
   revision(300, 3, "2026-12-08"),
   // Revisão concluída 3 dias atrás: âncora do "dias sem estudar".
-  revision(301, 3, "2026-12-05", true, "2026-12-05T21:00:00.000Z"),
+  revision(301, 3, "2026-12-05", true, "2026-12-05T12:00:00.000Z"),
   ...Array.from({ length: 31 }, (_, index) =>
     revision(400 + index, index < 12 ? 1 : index < 26 ? 2 : 3, "2026-12-08"),
   ),
@@ -171,7 +167,7 @@ export const mentorProactiveErrors: QuestionError[] = Array.from(
     ],
     correctAnswer: "B",
     cause: index < 4 ? ("conceito" as const) : ("leitura" as const),
-    createdAt: `2026-12-0${3 + (index % 3)}T20:${String(index).padStart(2, "0")}:00.000Z`,
+    createdAt: `2026-12-0${3 + (index % 3)}T12:${String(index).padStart(2, "0")}:00.000Z`,
   }),
 );
 
@@ -192,9 +188,7 @@ export const mentorProactiveSettings: UserSettings = {
     lastStudyDate: "2026-12-05",
   },
   dailyGoalMinutes: 60,
-  exams: [
-    { id: "pf", name: "PF Agente", date: "2026-12-13", targetScore: 70 },
-  ],
+  exams: [{ id: "pf", name: "PF Agente", date: "2026-12-13", targetScore: 70 }],
   activeExamId: "pf",
   mentorDailyCap: 3,
   studySessionLog: Array.from({ length: 6 }, (_, index) => ({
