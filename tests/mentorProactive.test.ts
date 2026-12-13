@@ -264,9 +264,10 @@ describe("mentor.chat persiste a conversa", () => {
 
   it("substitui só o futuro não entregue, mantendo hoje e o histórico", async () => {
     // Um recado de hoje (fica) e um de daqui a dois dias (sai).
-    const todayBeat = await caller().mentor.proactiveTurn({});
+    const now = atNoon();
+    const todayBeat = await caller().mentor.proactiveTurn({ at: now });
     expect(todayBeat.delivered).toBe(true);
-    const futureAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    const futureAt = new Date(now + 2 * 24 * 60 * 60 * 1000);
     futureAt.setHours(10, 0, 0, 0);
     const futureBeat = await caller().mentor.proactiveTurn({
       intent: "dias_parado",
@@ -310,12 +311,12 @@ describe("mentor.chat persiste a conversa", () => {
       const beat = await caller().mentor.proactiveTurn({
         intent: "revisao_vencida",
         planDay: 1,
-        at: Date.now() + 24 * 60 * 60 * 1000,
+        at: atNoon() + 24 * 60 * 60 * 1000,
       });
       // Dia futuro não consome o teto de hoje, então ainda entrega.
       expect(beat.delivered).toBe(true);
 
-      const todayBeat = await caller().mentor.proactiveTurn({});
+      const todayBeat = await caller().mentor.proactiveTurn({ at: atNoon() });
       expect(todayBeat.delivered).toBe(false);
       expect(todayBeat.skipReason).toBe("teto_atingido");
 

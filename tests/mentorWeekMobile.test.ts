@@ -20,6 +20,13 @@ vi.mock("@capacitor/preferences", () => ({
   },
 }));
 
+/** Meio-dia local: o teste não depende da hora em que a suíte roda. */
+function atNoon(): number {
+  const now = new Date();
+  now.setHours(12, 0, 0, 0);
+  return now.getTime();
+}
+
 async function seed(localDb: any) {
   await localDb.localAuthMe();
   const { id: disciplineId } = await localDb.localDisciplineCreate({
@@ -106,9 +113,10 @@ describe("plano da semana no celular", () => {
     const localDb = await import("../client/src/lib/localDb");
     await seed(localDb);
 
-    const todayBeat = await localDb.localMentorProactiveTurn({});
+    const now = atNoon();
+    const todayBeat = await localDb.localMentorProactiveTurn({ at: now });
     expect(todayBeat.delivered).toBe(true);
-    const futureAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+    const futureAt = new Date(now + 3 * 24 * 60 * 60 * 1000);
     futureAt.setHours(10, 0, 0, 0);
     const futureBeat = await localDb.localMentorProactiveTurn({
       intent: "dias_parado",
