@@ -3,7 +3,13 @@
  * do primeiro render: sessão aberta, disciplina e tema preenchidos, INICIAR
  * habilitado, e a URL vencendo qualquer prefill velho de sessionStorage.
  */
-import { render, screen, waitFor, cleanup } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  cleanup,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ search: "", uiMode: "focused" }));
@@ -144,6 +150,52 @@ describe("primeiro clique do card na sessão de questões", () => {
       name: /INICIAR/i,
     }) as HTMLButtonElement;
     expect(iniciar.disabled).toBe(false);
+  });
+
+  it("trocar de disciplina não faz a frase de tema morto mentir", async () => {
+    state.search = "?topicId=7";
+
+    render(<QuestionSession />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("discipline-select")).toBeTruthy(),
+    );
+    fireEvent.change(screen.getByTestId("discipline-select"), {
+      target: { value: "2" },
+    });
+
+    await waitFor(() =>
+      expect(
+        (screen.getByTestId("discipline-select") as HTMLSelectElement).value,
+      ).toBe("2"),
+    );
+    expect(
+      screen.queryByText(
+        "Esse assunto não existe mais. Escolha disciplina e tema.",
+      ),
+    ).toBeNull();
+  });
+
+  it("no celular ancora o topo do cartão, não o botão", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 360,
+      configurable: true,
+    });
+    state.search = "?topicId=7";
+
+    render(<QuestionSession />);
+
+    await waitFor(() =>
+      expect(screen.getByText("Registro manual (opcional)")).toBeTruthy(),
+    );
+    await waitFor(() => {
+      const calls = (Element.prototype.scrollIntoView as any).mock.calls;
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls[0][0]).toMatchObject({
+        block: "start",
+        behavior: "auto",
+      });
+    });
   });
 
   it("tema morto mostra a frase e mantém o INICIAR travado", async () => {

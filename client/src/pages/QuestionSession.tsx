@@ -242,6 +242,7 @@ export default function QuestionSession() {
   const { data: pushTokenData } = trpc.import.getICalUrl.useQuery();
   const pushTokenRef = useRef<string>("");
   const iniciarRef = useRef<HTMLButtonElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
   const urlBootRef = useRef(false);
   useEffect(() => {
     if (pushTokenData?.token) pushTokenRef.current = pushTokenData.token;
@@ -345,18 +346,26 @@ export default function QuestionSession() {
     if (selectedTopic !== urlTopicId) return;
     urlBootRef.current = true;
     const focus = () => {
-      iniciarRef.current?.scrollIntoView({
-        block: "center",
-        behavior: "smooth",
+      // Estreito: ancora o topo do cartão, para o assunto aparecer antes do
+      // botão. Largo: `nearest` mantém disciplina e INICIAR na mesma tela.
+      const narrow = window.innerWidth < 640;
+      const target = narrow ? formRef.current : iniciarRef.current;
+      target?.scrollIntoView({
+        block: narrow ? "start" : "nearest",
+        behavior: "auto",
       });
       iniciarRef.current?.focus({ preventScroll: true });
     };
     // rAF chega antes do botão habilitado em alguns renders; o timer cobre.
     const frame = requestAnimationFrame(focus);
     const timer = window.setTimeout(focus, 50);
+    // Carga fria pode montar antes de a janela ter foco: uma tentativa quando
+    // o foco chega resolve sem laço e sem roubar foco de quem já está usando.
+    window.addEventListener("focus", focus, { once: true });
     return () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
+      window.removeEventListener("focus", focus);
       // StrictMode monta o efeito duas vezes: sem devolver o marco, a segunda
       // montagem acha que já focou e o foco nunca acontece.
       urlBootRef.current = false;
@@ -998,7 +1007,7 @@ export default function QuestionSession() {
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               <div className="lg:col-span-7 space-y-6">
-                <div className="soe-card p-6 space-y-6">
+                <div ref={formRef} className="soe-card p-6 space-y-6">
                   <div className="flex items-center gap-3 border-b border-border/60 pb-4">
                     <Play className="w-5 h-5 text-[var(--primary)]" />
                     <h3 className="font-black text-sm uppercase tracking-widest">
@@ -1007,6 +1016,7 @@ export default function QuestionSession() {
                   </div>
 
                   {hasUrlTopic &&
+                    selectedDisc == null &&
                     topicsData != null &&
                     !topics.some((item: any) => item.id === urlTopicId) && (
                       <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-[12px] leading-[1.5] text-amber-700 dark:text-amber-300">
