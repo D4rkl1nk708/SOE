@@ -29,6 +29,10 @@ import {
   type MentorCatalogCandidate,
 } from "./mentorCatalog";
 import {
+  dedupeMeasureDemands,
+  type MentorMeasureDemand,
+} from "./mentorMeasurement";
+import {
   decideMentorVerdict,
   type MentorDeliveryHistory,
   type MentorQuietWindow,
@@ -44,6 +48,8 @@ export interface MentorCyclePlan {
   facts: StudentFactDraft[];
   candidates: MentorCatalogCandidate[];
   verdict: MentorVerdict;
+  /** P1 "medir a seguir": descartes do ciclo, mínimos e sem texto. */
+  measurements: MentorMeasureDemand[];
 }
 
 export function recordGroup(record: MentorOpportunityRecord): string {
@@ -138,6 +144,7 @@ export function planMentorCycle(input: {
     input.previousFacts ?? [],
     input.now,
   );
+  const measurements: MentorMeasureDemand[] = [];
   const candidates = buildCatalogCandidates({
     facts,
     model: input.model,
@@ -147,6 +154,7 @@ export function planMentorCycle(input: {
     topics: input.topics,
     now: input.now,
     declaredAbsences,
+    measurements,
   });
   const verdict = decideMentorVerdict({
     cycleId: `cycle:${new Date(input.now).toISOString()}`,
@@ -167,7 +175,13 @@ export function planMentorCycle(input: {
     disjuntor: { deliveriesToday: input.deliveriesToday, maxPerDay: 24 },
     cycleDelivered: input.cycleDelivered ?? 0,
   });
-  return { facts, candidates, verdict };
+  const turnMeasurements = dedupeMeasureDemands([
+    ...measurements,
+    ...verdict.rejected.flatMap((row) =>
+      row.measurement ? [row.measurement] : [],
+    ),
+  ]);
+  return { facts, candidates, verdict, measurements: turnMeasurements };
 }
 
 /** Mapeia a decisão da P0 para o formato de auditoria que a tela já lê. */

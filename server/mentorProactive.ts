@@ -177,6 +177,7 @@ export async function runMentorProactiveCycle(
     cycleDelivered,
   });
   await storage.upsertStudentFacts(userId, plan.facts);
+  const measurements = plan.measurements.length ? plan.measurements : null;
   const freshKeys = new Set(plan.candidates.map((row) => row.key));
   for (const row of history) {
     if (row.state === "prepared" && !freshKeys.has(row.key)) {
@@ -213,6 +214,7 @@ export async function runMentorProactiveCycle(
       contextHash: plan.verdict.contextHash,
       skipReason,
       breakerTripped,
+      measurements,
       delivered: false,
       at: new Date(now).toISOString(),
     });
@@ -294,6 +296,7 @@ export async function runMentorProactiveCycle(
       contextHash: chosen.candidateKey,
       skipReason: skip,
       breakerTripped,
+      measurements,
       delivered: false,
       at: new Date(now).toISOString(),
     });
@@ -331,6 +334,7 @@ export async function runMentorProactiveCycle(
       contextHash: chosen.candidateKey,
       skipReason: String(reason),
       breakerTripped,
+      measurements,
       delivered: false,
       at: new Date(now).toISOString(),
     });
@@ -365,6 +369,7 @@ export async function runMentorProactiveCycle(
     kind: "proactive",
     contextHash: verdict.contextHash,
     breakerTripped,
+    measurements,
     delivered: true,
     messageId: message.id,
     at: iso,

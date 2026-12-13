@@ -5823,6 +5823,8 @@ export async function localMentorTurnRecord(input: {
   contextHash: string;
   skipReason?: string | null;
   breakerTripped?: boolean;
+  /** P1 "medir a seguir": descartes do ciclo, mínimos e sem texto. */
+  measurements?: MentorTurnRecord["measurements"];
   delivered: boolean;
   messageId?: number | null;
   at?: string;
@@ -5835,6 +5837,7 @@ export async function localMentorTurnRecord(input: {
     contextHash: input.contextHash,
     skipReason: input.skipReason ?? null,
     breakerTripped: input.breakerTripped ?? false,
+    measurements: input.measurements ?? null,
     delivered: input.delivered,
     messageId: input.messageId ?? null,
   };
@@ -6479,6 +6482,19 @@ export async function localMentorTurnList(input?: { limit?: number }): Promise<{
     deliveredToday: turns.filter((turn) => turn.delivered).length,
     turns: turns.slice(-(input?.limit ?? 20)),
   };
+}
+
+/** Histórico de turnos do aluno, mais novos por último (paridade com servidor). */
+export async function localMentorTurnHistory(input?: {
+  limit?: number;
+}): Promise<MentorTurnRecord[]> {
+  const rows = await db.mentorTurn
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return rows
+    .sort((a, b) => (a.at < b.at ? -1 : 1))
+    .slice(-(input?.limit ?? 400));
 }
 
 export async function localMentorThreadList(): Promise<

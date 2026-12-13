@@ -29,6 +29,7 @@ import type {
   StudentFactRecord,
   MentorOpportunityDecision,
 } from "../shared/types";
+import type { MentorMeasureDemand } from "../shared/mentorMeasurement";
 
 export type {
   Discipline,
@@ -4576,6 +4577,8 @@ export async function recordMentorTurn(
     contextHash: string;
     skipReason?: string | null;
     breakerTripped?: boolean;
+    /** P1 "medir a seguir": descartes do ciclo, mínimos e sem texto. */
+    measurements?: MentorMeasureDemand[] | null;
     delivered: boolean;
     messageId?: number | null;
     at?: string;
@@ -4590,6 +4593,7 @@ export async function recordMentorTurn(
     contextHash: turn.contextHash,
     skipReason: turn.skipReason ?? null,
     breakerTripped: turn.breakerTripped ?? false,
+    measurements: turn.measurements ?? null,
     delivered: turn.delivered,
     messageId: turn.messageId ?? null,
   };
@@ -4809,6 +4813,20 @@ export async function getMentorTurnsForLocalDay(
   return db.mentorTurn!.filter(
     (turn) => turn.userId === userId && localDayFrom(turn.at) === dayISO,
   );
+}
+
+/**
+ * Histórico de turnos do aluno, mais novos por último.
+ * A trilha de "medir a seguir" conta dias distintos crossando vários dias:
+ * sem esta leitura a deduplicação por dia não teria de onde sair.
+ */
+export async function listMentorTurns(
+  userId: number,
+  options: { limit?: number } = {},
+): Promise<MentorTurnRecord[]> {
+  const db = mentorDb(readDatabase());
+  const mine = db.mentorTurn!.filter((turn) => turn.userId === userId);
+  return mine.slice(-(options.limit ?? 400));
 }
 
 /** v6.9.12 (A2): guarda só os últimos turnos; a métrica não precisa do histórico inteiro. */

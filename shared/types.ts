@@ -1081,6 +1081,11 @@ export interface MentorTurnRecord {
   skipReason?: string | null;
   /** O disjuntor técnico de 24 entregas/dia bateu neste turno. */
   breakerTripped?: boolean;
+  /**
+   * P1 "medir a seguir": descartes do ciclo, mínimos e sem texto de aluno.
+   * Duas listas (sem_fato, sem_acao) que só auditam; nunca viram mensagem.
+   */
+  measurements?: import("./mentorMeasurement").MentorMeasureDemand[] | null;
   delivered: boolean;
   messageId?: number | null;
 }

@@ -185,4 +185,36 @@ describe.skipIf(!hasSqlite)("Motor SQLite (node:sqlite)", () => {
     // o arquivo original continua lá para recuperação manual
     expect(fs.existsSync(path.join(dataDir, "database.json"))).toBe(true);
   });
+
+  it("guarda a trilha de medir a seguir e devolve igual depois de reabrir", async () => {
+    await storage.upsertUser({ openId: "u-medir", name: "Medir" });
+    const user = (await storage.getUserByOpenId("u-medir"))!;
+    const measurements = [
+      {
+        list: "sem_fato" as const,
+        signalId: "limiar.errors_30d.topic.30d",
+        family: "B",
+        relation: null,
+        subjectKey: "topic:2",
+        subjectName: "Crase",
+        missingField: "errors_30d",
+        benefit: "Com o campo medido, dá para puxar treino.",
+        day: "2026-12-08",
+      },
+    ];
+    await storage.recordMentorTurn(user.id, {
+      kind: "proactive",
+      contextHash: "medir-1",
+      skipReason: "sem_fato",
+      measurements,
+      delivered: false,
+      at: new Date(2026, 11, 8, 12, 0, 0).toISOString(),
+    });
+
+    // Reabre o arquivo sqlite: o campo novo não depende do cache da sessão.
+    storage.setDataDir(dataDir);
+    const turns = await storage.listMentorTurns(user.id);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].measurements).toEqual(measurements);
+  });
 });
