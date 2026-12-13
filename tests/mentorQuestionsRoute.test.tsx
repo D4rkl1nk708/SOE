@@ -107,6 +107,10 @@ import QuestionSession from "@/pages/QuestionSession";
 beforeEach(() => {
   state.search = "";
   state.uiMode = "focused";
+  Object.defineProperty(window, "innerWidth", {
+    value: 1024,
+    configurable: true,
+  });
   sessionStorage.clear();
   Element.prototype.scrollIntoView = vi.fn();
 });
@@ -205,6 +209,29 @@ describe("primeiro clique do card na sessão de questões", () => {
         behavior: "auto",
       });
     });
+    // O INICIAR fica fora da dobra: o anel tem de aparecer no primeiro campo.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId("discipline-select"),
+      ),
+    );
+  });
+
+  it("anuncia o assunto preenchido e nomeia os dois campos", async () => {
+    state.search = "?topicId=7";
+    render(<QuestionSession />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("status", { hidden: true }).textContent).toBe(
+        "Assunto Análise Combinatória preenchido. Já dá para iniciar.",
+      ),
+    );
+    expect(screen.getByLabelText(/Disciplina/i)).toBe(
+      screen.getByTestId("discipline-select"),
+    );
+    expect(screen.getByLabelText(/Tema \/ Assunto/i)).toBe(
+      screen.getByTestId("topic-select"),
+    );
   });
 
   it("retentativa de foco não rola nem rouba o cursor de um campo", async () => {

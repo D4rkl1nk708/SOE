@@ -242,6 +242,7 @@ export default function QuestionSession() {
   const { data: pushTokenData } = trpc.import.getICalUrl.useQuery();
   const pushTokenRef = useRef<string>("");
   const iniciarRef = useRef<HTMLButtonElement>(null);
+  const discRef = useRef<HTMLSelectElement>(null);
   const formRef = useRef<HTMLDivElement>(null);
   const urlBootRef = useRef(false);
   useEffect(() => {
@@ -329,6 +330,11 @@ export default function QuestionSession() {
     },
   );
   const topics = (topicsData as any)?.topics ?? [];
+  const selectedTopicName =
+    selectedTopic == null
+      ? null
+      : ((topics.find((t: any) => t.id === selectedTopic) as any)?.name ??
+        null);
   // O card do Mentor chega com `?topicId=` e sem disciplina. Sem esta ponte o
   // tema fica selecionado, mas o select de disciplina vazio trava o INICIAR.
   useEffect(() => {
@@ -354,14 +360,21 @@ export default function QuestionSession() {
         block: narrow ? "start" : "nearest",
         behavior: "auto",
       });
-      iniciarRef.current?.focus({ preventScroll: true });
+      // Em tela estreita o INICIAR fica fora da dobra: o foco vai para o
+      // primeiro controle visível, a disciplina, para o anel aparecer.
+      (narrow ? discRef.current : iniciarRef.current)?.focus({
+        preventScroll: true,
+      });
     };
     // Carga fria pode montar antes de a janela ter foco. A retentativa só
     // age quando nada tem foco (o sintoma do BODY) e não rola a página, para
     // não roubar cursor nem arrastar o formulário ao voltar de outra janela.
     const retryFocus = () => {
       if (document.activeElement !== document.body) return;
-      iniciarRef.current?.focus({ preventScroll: true });
+      const narrow = window.innerWidth < 640;
+      (narrow ? discRef.current : iniciarRef.current)?.focus({
+        preventScroll: true,
+      });
     };
     // rAF chega antes do botão habilitado em alguns renders; o timer cobre.
     const frame = requestAnimationFrame(focus);
@@ -1056,12 +1069,23 @@ export default function QuestionSession() {
                     </div>
                   )}
 
+                  <div role="status" aria-live="polite" className="sr-only">
+                    {hasUrlTopic && selectedDisc != null && selectedTopicName
+                      ? `Assunto ${selectedTopicName} preenchido. Já dá para iniciar.`
+                      : ""}
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <label className="text-[10px] font-black uppercase tracking-widest opacity-40 ml-2">
+                      <label
+                        htmlFor="discipline-select"
+                        className="text-[10px] font-black uppercase tracking-widest opacity-40 ml-2"
+                      >
                         Disciplina
                       </label>
                       <select
+                        id="discipline-select"
+                        ref={discRef}
                         data-testid="discipline-select"
                         className="w-full px-4 py-3 rounded-2xl bg-secondary/40 border border-border font-bold text-sm focus:outline-none"
                         value={selectedDisc ?? ""}
@@ -1087,10 +1111,14 @@ export default function QuestionSession() {
                       </select>
                     </div>
                     <div className="space-y-2">
-                      <label className="text-[10px] font-black uppercase tracking-widest opacity-40 ml-2">
+                      <label
+                        htmlFor="topic-select"
+                        className="text-[10px] font-black uppercase tracking-widest opacity-40 ml-2"
+                      >
                         Tema / Assunto
                       </label>
                       <select
+                        id="topic-select"
                         data-testid="topic-select"
                         className="w-full px-4 py-3 rounded-2xl bg-secondary/40 border border-border font-bold text-sm focus:outline-none disabled:opacity-20"
                         value={selectedTopic ?? ""}
