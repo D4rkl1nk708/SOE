@@ -11,6 +11,31 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.12",
+    date: "13/12/2026",
+    title:
+      "O campo do Mentor parou de cortar no desktop, e agora você pode avisar que estudou por fora",
+    categories: [
+      {
+        title: "🖖 No desktop",
+        type: "fix",
+        items: [
+          "O campo de escrever do Mentor não fica mais cortado. O painel mede a altura real da janela, então o chat e a linha de digitação aparecem inteiros mesmo com o cabeçalho grande ou a janela pequena.",
+          "A conversa mantém um espaço mínimo na tela, e o painel sempre termina no fim da janela, em qualquer tamanho.",
+        ],
+      },
+      {
+        title: "🙋 Já fiz por fora",
+        type: "feature",
+        items: [
+          "Quando você estuda por outro meio, avise no Mentor: ele para de tratar aquilo como tempo sem estudo.",
+          "A declaração só evita o alerta. Não conta como estudo feito no app, não mexe no seu calendário e não vira número no relatório.",
+          "O aviso vale por 14 dias e fica registrado no histórico.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.11",
     date: "12/12/2026",
     title:
