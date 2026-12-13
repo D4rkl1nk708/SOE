@@ -11,6 +11,32 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.13",
+    date: "13/12/2026",
+    title:
+      "O card do Mentor abre a sessão de questões certo no primeiro clique, e a tela ficou navegável pelo teclado",
+    categories: [
+      {
+        title: "🎯 Treinar o que o Mentor aponta",
+        type: "fix",
+        items: [
+          "Quando o Mentor oferece treinar questões de um assunto, o card agora abre a sessão desse assunto no primeiro clique. Antes ele parava numa aba intermediária e você tinha de clicar de novo.",
+          "Com uma sessão antiga guardada, o card respeita o assunto que veio do Mentor, em vez de abrir a matéria anterior.",
+          "A oferta só aparece quando existe questão de verdade para treinar. Se o assunto não tem nenhuma, ele diz isso em vez de mandar você para uma tela vazia.",
+        ],
+      },
+      {
+        title: "⌨️ Teclado e leitor de tela",
+        type: "fix",
+        items: [
+          "Os campos de disciplina e assunto mostram um anel visível quando o teclado está neles, no tema claro e no escuro.",
+          "O leitor de tela anuncia o nome dos dois campos e avisa quando o assunto foi preenchido.",
+          "Ao abrir a tela direto por um link no celular, o teclado já começa na disciplina, sem arrastar a página e sem roubar o cursor de quem está digitando em outro campo.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.12",
     date: "13/12/2026",
     title:
