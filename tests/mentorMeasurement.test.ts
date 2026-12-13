@@ -13,6 +13,7 @@ import {
   buildCatalogCandidates,
   MENTOR_SIGNAL_CATALOG,
   renderCatalogTemplate,
+  skippedFieldDemand,
 } from "@shared/mentorCatalog";
 import { buildStudentFacts } from "@shared/mentorFacts";
 import { buildMentorStudentModel } from "@shared/mentorModel";
@@ -219,6 +220,87 @@ describe("medir a seguir: dias distintos e deduplicação", () => {
   });
 });
 
+describe("medir a seguir: sem_acao vem do catálogo", () => {
+  it("achado descartado por falta de ação pronta entra com o tipo que faltou", () => {
+    const { model, facts } = fixture();
+    const measurements: MentorMeasureDemand[] = [];
+    // Acerto baixo com matéria sem erro registrado: o dado existe, a ação não.
+    const built = buildCatalogCandidates({
+      facts,
+      model,
+      revisions: mentorProactiveRevisions,
+      errors: [],
+      now: mentorProactiveNow,
+      measurements,
+    });
+    // O achado continua descartado: nada muda para o aluno.
+    expect(
+      built.some((row) => row.signalId === "limiar.accuracy.topic.7d"),
+    ).toBe(false);
+    const row = measurements.find(
+      (demand) => demand.signalId === "limiar.accuracy.topic.7d",
+    );
+    expect(row).toBeDefined();
+    expect(row?.list).toBe("sem_acao");
+    expect(row?.missingField).toBe("acao:questoes");
+    expect(row?.subjectKey).toBe("topic:1");
+    expect(row?.subjectName).toBe("Análise Combinatória");
+    expect(row?.family).toBe("D");
+    expect(row?.day).toBe(DAY);
+
+    const trail = rankMentorMeasureDemands([{ measurements }]);
+    expect(trail.sem_acao.length).toBeGreaterThan(0);
+    expect(
+      trail.sem_acao.every((item) => item.missingField.startsWith("acao:")),
+    ).toBe(true);
+  });
+
+  it("com a fixture real a lista sem_acao deixa de sair vazia", () => {
+    const { model, facts } = fixture();
+    const measurements: MentorMeasureDemand[] = [];
+    buildCatalogCandidates({
+      facts,
+      model,
+      revisions: mentorProactiveRevisions,
+      errors: mentorProactiveErrors,
+      now: mentorProactiveNow,
+      measurements,
+    });
+    const trail = rankMentorMeasureDemands([{ measurements }]);
+    expect(trail.sem_acao.length).toBeGreaterThan(0);
+    expect(trail.sem_acao[0].missingField).toBe("acao:questoes");
+    expect(trail.sem_acao[0].days).toEqual([DAY]);
+  });
+
+  it("linha desligada com needsField não gera demanda", () => {
+    const spec = MENTOR_SIGNAL_CATALOG[0];
+    expect(
+      skippedFieldDemand(
+        { ...spec, enabled: true, needsField: "nota_de_corte" },
+        mentorProactiveNow,
+      )?.missingField,
+    ).toBe("nota_de_corte");
+    expect(
+      skippedFieldDemand(
+        { ...spec, enabled: false, needsField: "nota_de_corte" },
+        mentorProactiveNow,
+      ),
+    ).toBeNull();
+    expect(
+      skippedFieldDemand(
+        { ...spec, needsField: undefined },
+        mentorProactiveNow,
+      ),
+    ).toBeNull();
+    expect(
+      skippedFieldDemand(
+        { ...spec, enabled: false, needsField: undefined },
+        mentorProactiveNow,
+      ),
+    ).toBeNull();
+  });
+});
+
 describe("medir a seguir: nada muda para o aluno", () => {
   it("registrar a trilha não altera candidatos, veredito, texto nem silêncio", () => {
     const { model, facts, candidates } = fixture();
@@ -232,8 +314,10 @@ describe("medir a seguir: nada muda para o aluno", () => {
       measurements: withSink,
     });
     expect(again).toEqual(candidates);
-    // Nenhuma linha viva pede campo novo hoje: o pulo fica dormante.
-    expect(withSink).toEqual([]);
+    // Nenhuma linha viva pede campo novo hoje: o pulo segue dormante.
+    expect(withSink.filter((row) => row.list === "sem_fato")).toEqual([]);
+    // O produtor novo coleta a falta de ação no mesmo laço do catálogo.
+    expect(withSink.some((row) => row.list === "sem_acao")).toBe(true);
 
     const good = candidates[0];
     const broken = {

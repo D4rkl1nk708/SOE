@@ -140,6 +140,30 @@ export function rejectionDemand(
   };
 }
 
+/**
+ * O catálogo descartou o achado por não haver ação pronta. O candidato continua
+ * fora; só o motivo passa a ficar gravado, com o mesmo `missingField` que o
+ * veredito usaria (`acao:<tipo>`) e a matéria do item descartado.
+ */
+export function catalogMissingActionDemand(
+  spec: MentorSignalSpec,
+  subjects: MentorCandidateSubject[] | undefined,
+  day: string,
+): MentorMeasureDemand {
+  const subject = measureSubject(subjects);
+  return {
+    list: "sem_acao",
+    signalId: spec.id,
+    family: spec.family,
+    relation: null,
+    subjectKey: subject.key,
+    subjectName: subject.name,
+    missingField: `acao:${spec.action}`,
+    benefit: measureBenefit("sem_acao", spec.action),
+    day,
+  };
+}
+
 /** Chave de deduplicação: relação, matéria e campo que faltou. */
 export function measureKey(demand: MentorMeasureDemand): string {
   return [

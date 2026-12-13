@@ -18,6 +18,7 @@ import {
 import type { StudentFactDraft } from "./mentorFacts";
 import type { MentorStudentModel } from "./mentorModel";
 import {
+  catalogMissingActionDemand,
   catalogSkipDemand,
   type MentorMeasureDemand,
 } from "./mentorMeasurement";
@@ -569,6 +570,7 @@ function candidateFor(
     errors: QuestionError[];
     topics?: Topic[];
     now: number;
+    measurements?: MentorMeasureDemand[];
   },
 ): MentorCatalogCandidate | null {
   const numberFact = spec.numberAttribute
@@ -633,6 +635,23 @@ function candidateFor(
       : spec.group === "discipline" && discipline
         ? `discipline:${discipline.disciplineId}`
         : "student";
+  const subjects: MentorCandidateSubject[] = [
+    topic
+      ? {
+          kind: "topic",
+          id: topic.topicId,
+          name: topic.topicName,
+          attribute: spec.attribute,
+        }
+      : discipline
+        ? {
+            kind: "discipline",
+            id: discipline.disciplineId,
+            name: discipline.disciplineName,
+            attribute: spec.attribute,
+          }
+        : { kind: "student", id: "student", attribute: spec.attribute },
+  ];
   const prepared = prepareAction({
     action: spec.action,
     topicId: topic?.topicId,
@@ -647,7 +666,11 @@ function candidateFor(
     now: raw.now,
     today,
   });
-  if (!prepared) return null;
+  if (!prepared) {
+    // O achado morre aqui, antes de virar candidato: registra a falta de ação.
+    raw.measurements?.push(catalogMissingActionDemand(spec, subjects, today));
+    return null;
+  }
 
   let numberValue = spec.numberAttribute
     ? numberFact
@@ -807,23 +830,7 @@ function candidateFor(
     precheckRefusal,
     source: "catalog",
     form: spec.form,
-    subjects: [
-      topic
-        ? {
-            kind: "topic",
-            id: topic.topicId,
-            name: topic.topicName,
-            attribute: spec.attribute,
-          }
-        : discipline
-          ? {
-              kind: "discipline",
-              id: discipline.disciplineId,
-              name: discipline.disciplineName,
-              attribute: spec.attribute,
-            }
-          : { kind: "student", id: "student", attribute: spec.attribute },
-    ],
+    subjects,
     attribute: spec.attribute,
     window: spec.window,
     value: Math.abs(numberValue),
@@ -918,6 +925,7 @@ function aggregateCandidateFor(
     errors: QuestionError[];
     topics?: Topic[];
     now: number;
+    measurements?: MentorMeasureDemand[];
   },
 ): MentorCatalogCandidate | null {
   const built = facts
@@ -1076,6 +1084,18 @@ function prepareAction(input: {
   };
 }
 
+/**
+ * Demanda de campo no pulo do catálogo: só linha viva que pede campo novo.
+ * Linha desligada (`enabled: false`) não vira demanda, mesmo com `needsField`.
+ */
+export function skippedFieldDemand(
+  spec: MentorSignalSpec,
+  now: number,
+): MentorMeasureDemand | null {
+  if (!spec.enabled || !spec.needsField) return null;
+  return catalogSkipDemand(spec, spec.needsField, localDayISO(new Date(now)));
+}
+
 /** Avalia o catálogo inteiro. A ordem é determinística. */
 export function buildCatalogCandidates(input: {
   facts: StudentFactDraft[];
@@ -1084,21 +1104,14 @@ export function buildCatalogCandidates(input: {
   errors: QuestionError[];
   topics?: Topic[];
   now: number;
-  /** Trilha de "medir a seguir": linhas puladas por falta de campo. */
+  /** Trilha de "medir a seguir": descartes do ciclo (sem campo, sem ação). */
   measurements?: MentorMeasureDemand[];
 }): MentorCatalogCandidate[] {
   const candidates: MentorCatalogCandidate[] = [];
   for (const spec of MENTOR_SIGNAL_CATALOG) {
     if (!spec.enabled || spec.needsField) {
-      if (spec.needsField) {
-        input.measurements?.push(
-          catalogSkipDemand(
-            spec,
-            spec.needsField,
-            localDayISO(new Date(input.now)),
-          ),
-        );
-      }
+      const demand = skippedFieldDemand(spec, input.now);
+      if (demand) input.measurements?.push(demand);
       continue;
     }
     if (spec.form === "aggregated") {
