@@ -1077,8 +1077,18 @@ function prepareAction(input: {
     }
     // Sem linha de caderno no assunto, as tentativas viram o material. Sem id
     // de questão não há o que separar, e `pretest` é diagnóstico, não acurácia.
-    const days = input.window === "7d" ? 7 : input.window === "day" ? 1 : 30; // "30d" e "all" usam o teto do caderno
-    const windowStart = new Date(input.now - days * 86_400_000).toISOString();
+    // Janela do próprio sinal. `all` não tem corte; `14d`, `90d` e afins
+    // valem o número que carregam, nunca um 30 fixo.
+    const windowDays =
+      input.window === "all"
+        ? null
+        : input.window === "day"
+          ? 1
+          : Number(String(input.window).replace("d", "")) || 30;
+    const windowStart =
+      windowDays == null
+        ? null
+        : new Date(input.now - windowDays * 86_400_000).toISOString();
     const wrong = (input.attempts ?? []).filter(
       (attempt) =>
         attempt.answered === true &&
@@ -1088,7 +1098,9 @@ function prepareAction(input: {
         attempt.questionId.trim() !== "" &&
         (input.topicId == null || attempt.topicId === input.topicId) &&
         (!input.topicIds || input.topicIds.includes(attempt.topicId ?? -1)) &&
-        (!attempt.createdAt || attempt.createdAt >= windowStart),
+        (windowStart == null ||
+          !attempt.createdAt ||
+          attempt.createdAt >= windowStart),
     );
     if (wrong.length === 0) return null;
     return {

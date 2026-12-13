@@ -58,6 +58,7 @@ const topic = (id: number, disciplineId: number, name: string): Topic => ({
   performance: {
     questionsResolved: 5,
     accuracy: 40,
+    incidencia: 0.6,
     correctCount: 2,
     errorCount: 3,
     history: [
@@ -221,6 +222,25 @@ describe("ação de questões com caderno vazio", () => {
       String(candidate.key).startsWith("limiar.accuracy"),
     );
     expect(accuracy?.prepared?.count).toBe(3);
+  });
+
+  it("sinal de janela all não tem corte: tentativa de 40 dias conta", () => {
+    const candidates = build({
+      attempts: [
+        attempt("velha", {
+          createdAt: new Date(NOW - 40 * DAY).toISOString(),
+        }),
+        attempt("nova1"),
+        attempt("nova2"),
+      ],
+    });
+    const incidencia = questionActions(candidates).find((candidate) =>
+      String(candidate.key).startsWith("limiar.incidencia"),
+    );
+    if (incidencia?.prepared?.type !== "questoes") {
+      throw new Error("esperava ação de questões para incidência");
+    }
+    expect(incidencia.prepared.count).toBe(3);
   });
 
   it("sinal de 7 dias não conta tentativa de 30 dias atrás", () => {

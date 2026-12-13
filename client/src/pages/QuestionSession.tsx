@@ -218,17 +218,31 @@ export default function QuestionSession() {
   const [, navigate] = useLocation();
   const search = useSearch();
   const urlParams = new URLSearchParams(search);
-  const urlTopicId = urlParams.get("topicId")
+  const parsedUrlTopic = urlParams.get("topicId")
     ? Number(urlParams.get("topicId"))
     : null;
+  // `?topicId=abc` conta como ausente: NaN não pode virar seleção.
+  const urlTopicId =
+    parsedUrlTopic != null &&
+    Number.isFinite(parsedUrlTopic) &&
+    parsedUrlTopic > 0
+      ? parsedUrlTopic
+      : null;
+  const hasUrlTopic = urlTopicId != null;
 
   const [activeTab, setActiveTab] = useState<
     "session" | "errors" | "browser" | "subjetivas" | "essays"
-  >("browser");
+  >(() => (hasUrlTopic ? "session" : "browser"));
   const [showTimer, setShowTimer] = useState(false);
+
+  useEffect(() => {
+    if (hasUrlTopic) sessionStorage.removeItem("qs_prefill");
+  }, [hasUrlTopic]);
 
   const { data: pushTokenData } = trpc.import.getICalUrl.useQuery();
   const pushTokenRef = useRef<string>("");
+  const iniciarRef = useRef<HTMLButtonElement>(null);
+  const urlBootRef = useRef(false);
   useEffect(() => {
     if (pushTokenData?.token) pushTokenRef.current = pushTokenData.token;
     initTecBrowserListener(pushTokenData?.token || "");
@@ -241,14 +255,21 @@ export default function QuestionSession() {
       return null;
     }
   })();
-  const prefillTopicId = prefill?.topicId
-    ? Number(prefill.topicId)
-    : urlTopicId;
-  const prefillDiscId = prefill?.disciplineId
-    ? Number(prefill.disciplineId)
-    : null;
-  const prefillTopicName = prefill?.topicName ?? urlParams.get("topicName");
-  const shouldAutoStart = !!prefill?.autoStart;
+  // A URL manda: prefill velho não fornece tema, disciplina nem banner.
+  const prefillTopicId = hasUrlTopic
+    ? urlTopicId
+    : prefill?.topicId
+      ? Number(prefill.topicId)
+      : null;
+  const prefillDiscId = hasUrlTopic
+    ? null
+    : prefill?.disciplineId
+      ? Number(prefill.disciplineId)
+      : null;
+  const prefillTopicName = hasUrlTopic
+    ? (urlParams.get("topicName") ?? null)
+    : (prefill?.topicName ?? urlParams.get("topicName"));
+  const shouldAutoStart = hasUrlTopic ? false : !!prefill?.autoStart;
 
   const [phase, setPhase] = useState<Phase>("setup");
   const [selectedDisc, setSelectedDisc] = useState<number | null>(
@@ -316,6 +337,31 @@ export default function QuestionSession() {
     );
     if (found?.disciplineId) setSelectedDisc(found.disciplineId);
   }, [prefillDiscId, selectedDisc, urlTopicId, topicsData]);
+  // Só no caminho da URL: leva o card à vista e o foco ao INICIAR. No celular
+  // o formulário começa abaixo da dobra; no leitor de tela, o foco era o body.
+  useEffect(() => {
+    if (!hasUrlTopic || urlBootRef.current || !selectedDisc || !selectedTopic)
+      return;
+    if (selectedTopic !== urlTopicId) return;
+    urlBootRef.current = true;
+    const focus = () => {
+      iniciarRef.current?.scrollIntoView({
+        block: "center",
+        behavior: "smooth",
+      });
+      iniciarRef.current?.focus({ preventScroll: true });
+    };
+    // rAF chega antes do botão habilitado em alguns renders; o timer cobre.
+    const frame = requestAnimationFrame(focus);
+    const timer = window.setTimeout(focus, 50);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      // StrictMode monta o efeito duas vezes: sem devolver o marco, a segunda
+      // montagem acha que já focou e o foco nunca acontece.
+      urlBootRef.current = false;
+    };
+  }, [hasUrlTopic, selectedDisc, selectedTopic, urlTopicId]);
   const { data: revisionsData } = trpc.revision.list.useQuery(
     { completed: false },
     { enabled: !!selectedTopic },
@@ -960,6 +1006,14 @@ export default function QuestionSession() {
                     </h3>
                   </div>
 
+                  {hasUrlTopic &&
+                    topicsData != null &&
+                    !topics.some((item: any) => item.id === urlTopicId) && (
+                      <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-[12px] leading-[1.5] text-amber-700 dark:text-amber-300">
+                        Esse assunto não existe mais. Escolha disciplina e tema.
+                      </div>
+                    )}
+
                   {prefillTopicName && selectedTopic && (
                     <div className="p-4 rounded-2xl bg-[var(--primary-bg-subtle)] border border-[var(--primary-border)] flex items-center justify-between">
                       <div className="flex items-center gap-3">
@@ -1154,6 +1208,7 @@ export default function QuestionSession() {
 
                   <button
                     className="w-full h-14 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-black text-xs uppercase tracking-widest shadow-xl shadow-[var(--primary-shadow)] active:scale-[0.98] transition-all flex items-center justify-center gap-2 disabled:opacity-20 disabled:grayscale"
+                    ref={iniciarRef}
                     disabled={!selectedDisc || !selectedTopic}
                     onClick={beginSession}
                   >
