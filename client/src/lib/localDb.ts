@@ -77,6 +77,10 @@ import {
 } from "@shared/aiRotation";
 import { keepLocalSecrets, withoutSecrets } from "@shared/backupSecrets";
 import {
+  buildDeclaredAbsenceFact,
+  isDeclaredAbsenceSignal,
+} from "@shared/mentorDeclaredAbsence";
+import {
   MENTOR_DAILY_CAP_HARD,
   computeContextHash,
   decideMentorDelivery,
@@ -5565,6 +5569,68 @@ export async function localMentorFactUpsert(input: {
     await db.counters.put({ key: "mentorFact", value: nextId });
   }
   return { facts: state, changed };
+}
+
+/** "Já fiz por fora" no aparelho: grava o fato declarado, não a medição. */
+export async function localMentorDeclareStudyOutside(input: {
+  signalId: string;
+  topicId?: number;
+  disciplineId?: number;
+  now?: number;
+}): Promise<{
+  saved: boolean;
+  reason?: string;
+  fact?: MentorFactRecord;
+  expiresAt?: string | null;
+}> {
+  if (!isDeclaredAbsenceSignal(input?.signalId)) {
+    return { saved: false, reason: "sinal_nao_declaravel" };
+  }
+  let subject: {
+    kind: "topic" | "discipline" | "student";
+    id: number | string;
+    name?: string;
+  } | null = { kind: "student", id: "student" };
+  if (input.topicId != null) {
+    const { topics } = await localTopicList();
+    const topic = topics.find((row) => row.id === input.topicId);
+    if (!topic) return { saved: false, reason: "assunto_inexistente" };
+    subject = { kind: "topic", id: topic.id, name: topic.name };
+  } else if (input.disciplineId != null) {
+    const disciplines = await localDisciplineList();
+    const discipline = disciplines.find((row) => row.id === input.disciplineId);
+    if (!discipline) return { saved: false, reason: "assunto_inexistente" };
+    subject = {
+      kind: "discipline",
+      id: discipline.id,
+      name: discipline.name,
+    };
+  }
+  if (
+    input.signalId === "ausencia.revisions.topic.all" &&
+    subject.kind !== "topic"
+  ) {
+    return { saved: false, reason: "assunto_obrigatorio" };
+  }
+  const nowMs = input.now ?? Date.now();
+  const factInput = buildDeclaredAbsenceFact({
+    signalId: input.signalId,
+    subject,
+    now: nowMs,
+  });
+  const { facts } = await localMentorFactUpsert({ facts: [factInput] });
+  const fact =
+    facts.find(
+      (row) =>
+        row.declaredAbsence?.signalId === input.signalId &&
+        row.declaredAbsence?.subject.kind === subject.kind &&
+        String(row.declaredAbsence?.subject.id) === String(subject.id),
+    ) ?? undefined;
+  return {
+    saved: fact != null,
+    fact,
+    expiresAt: fact?.expiresAt ?? null,
+  };
 }
 
 export async function localMentorFactDelete(input: {

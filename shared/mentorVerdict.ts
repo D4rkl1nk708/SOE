@@ -26,6 +26,7 @@ export const MENTOR_REFUSALS = [
   "nome_topico_com_digito",
   "topico_recente",
   "atributo_ausente",
+  "ausencia_declarada",
 ] as const;
 
 export type MentorRefusal = (typeof MENTOR_REFUSALS)[number];

@@ -195,6 +195,8 @@ export async function runMentorProactiveCycle(
       kind: "proactive",
       contextHash: plan.verdict.contextHash,
       skipReason:
+        result.skipped.find((row) => row.reason === "ausencia_declarada")
+          ?.reason ??
         result.skipped.find((row) => row.reason === "disjuntor")?.reason ??
         result.skipped[0]?.reason ??
         "sem_fato",

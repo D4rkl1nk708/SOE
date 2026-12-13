@@ -827,6 +827,21 @@ export interface MentorMessage {
   read?: boolean;
 }
 
+/**
+ * "Já fiz por fora": um fato declarado pelo aluno que só suprime o sinal de
+ * ausência, nunca mede. O assunto é o sujeito exato do card.
+ */
+export interface MentorDeclaredAbsenceSubject {
+  kind: "topic" | "discipline" | "student";
+  id: number | string;
+  name?: string;
+}
+
+export interface MentorDeclaredAbsence {
+  signalId: string;
+  subject: MentorDeclaredAbsenceSubject;
+}
+
 /** Fato durável sobre o aluno. Só o fato, nunca a transcrição da conversa. */
 export interface MentorFactRecord {
   id: number;
@@ -840,6 +855,8 @@ export interface MentorFactRecord {
   lastSeen: string;
   timesSeen: number;
   expiresAt?: string | null;
+  /** Presente só no fato de "já fiz por fora"; identifica sinal e assunto. */
+  declaredAbsence?: MentorDeclaredAbsence | null;
 }
 
 /** Alarme marcado para um recado já gravado em `mentorMessage`. */

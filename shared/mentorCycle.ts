@@ -35,6 +35,10 @@ import {
   type MentorReactionHistory,
   type MentorVerdict,
 } from "./mentorVerdict";
+import {
+  activeDeclaredAbsences,
+  isDeclaredAbsenceFact,
+} from "./mentorDeclaredAbsence";
 
 export interface MentorCyclePlan {
   facts: StudentFactDraft[];
@@ -108,13 +112,21 @@ export function planMentorCycle(input: {
   deliveriesToday: number;
   cycleDelivered?: number;
 }): MentorCyclePlan {
+  const declaredAbsences = activeDeclaredAbsences(
+    input.declaredFacts,
+    input.now,
+  );
+  // O fato declarado só suprime: nunca entra na tabela de fatos observados.
+  const observedDeclaredFacts = input.declaredFacts.filter(
+    (fact) => !isDeclaredAbsenceFact(fact),
+  );
   const builtFacts = buildStudentFacts({
     topics: input.topics,
     disciplines: input.disciplines,
     revisions: input.revisions,
     errors: input.errors,
     settings: input.settings,
-    declaredFacts: input.declaredFacts,
+    declaredFacts: observedDeclaredFacts,
     attempts: input.attempts ?? input.settings.questionAttempts ?? [],
     flashcards: input.flashcards ?? [],
     essays: input.essays ?? [],
@@ -133,6 +145,7 @@ export function planMentorCycle(input: {
     errors: input.errors,
     topics: input.topics,
     now: input.now,
+    declaredAbsences,
   });
   const verdict = decideMentorVerdict({
     cycleId: `cycle:${new Date(input.now).toISOString()}`,

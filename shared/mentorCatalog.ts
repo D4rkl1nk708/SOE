@@ -18,6 +18,8 @@ import {
 import type { StudentFactDraft } from "./mentorFacts";
 import type { MentorStudentModel } from "./mentorModel";
 import { addLocalDays, localDayISO } from "./localDay";
+import { suppressesAbsenceCandidate } from "./mentorDeclaredAbsence";
+import type { MentorDeclaredAbsence } from "./types";
 
 export type MentorPattern =
   | "limiar"
@@ -126,7 +128,8 @@ export interface MentorCatalogCandidate {
   precheckRefusal?:
     | "nome_topico_com_digito"
     | "topico_recente"
-    | "atributo_ausente";
+    | "atributo_ausente"
+    | "ausencia_declarada";
   /** Procedência da linha: catálogo curado ou achado promovido (P4). */
   source?: "catalog" | "discovery";
   form: MentorSignalSpec["form"];
@@ -915,6 +918,7 @@ function aggregateCandidateFor(
     topics?: Topic[];
     now: number;
   },
+  declaredAbsences: MentorDeclaredAbsence[] = [],
 ): MentorCatalogCandidate | null {
   const built = facts
     .filter(
@@ -930,17 +934,33 @@ function aggregateCandidateFor(
   const missing = built.filter(
     (candidate) => candidate.precheckRefusal === "atributo_ausente",
   );
-  const items = built
+  const allItems = built
     .filter((candidate) => !candidate.precheckRefusal)
     .sort((a, b) => worstFirst(spec, a, b));
+  const suppressed = allItems.filter((candidate) =>
+    suppressesAbsenceCandidate(candidate, declaredAbsences),
+  );
+  const items = allItems.filter(
+    (candidate) => !suppressesAbsenceCandidate(candidate, declaredAbsences),
+  );
   if (items.length === 0) {
-    if (missing.length === 0) return null;
-    return {
-      ...missing[0],
-      key: `${spec.id}#signal:${spec.id}`,
-      group: `signal:${spec.id}`,
-      precheckRefusal: "atributo_ausente",
-    };
+    if (suppressed.length > 0) {
+      return {
+        ...suppressed[0],
+        key: `${spec.id}#signal:${spec.id}`,
+        group: `signal:${spec.id}`,
+        precheckRefusal: "ausencia_declarada",
+      };
+    }
+    if (missing.length > 0) {
+      return {
+        ...missing[0],
+        key: `${spec.id}#signal:${spec.id}`,
+        group: `signal:${spec.id}`,
+        precheckRefusal: "atributo_ausente",
+      };
+    }
+    return null;
   }
 
   const worst = items[0];
@@ -1080,6 +1100,8 @@ export function buildCatalogCandidates(input: {
   errors: QuestionError[];
   topics?: Topic[];
   now: number;
+  /** Fatos declarados vivos; nenhum vira fato observado. */
+  declaredAbsences?: MentorDeclaredAbsence[];
 }): MentorCatalogCandidate[] {
   const candidates: MentorCatalogCandidate[] = [];
   for (const spec of MENTOR_SIGNAL_CATALOG) {
@@ -1090,6 +1112,7 @@ export function buildCatalogCandidates(input: {
         input.facts,
         input.model,
         input,
+        input.declaredAbsences ?? [],
       );
       if (aggregate) candidates.push(aggregate);
       continue;
@@ -1101,13 +1124,13 @@ export function buildCatalogCandidates(input: {
       if (spec.scope !== fact.scope) continue;
       if (subjects.has(fact.key)) continue;
       subjects.add(fact.key);
-      const candidate = candidateFor(
-        spec,
-        fact,
-        input.facts,
-        input.model,
-        input,
-      );
+      let candidate = candidateFor(spec, fact, input.facts, input.model, input);
+      if (
+        candidate &&
+        suppressesAbsenceCandidate(candidate, input.declaredAbsences ?? [])
+      ) {
+        candidate = { ...candidate, precheckRefusal: "ausencia_declarada" };
+      }
       if (candidate) candidates.push(candidate);
     }
   }

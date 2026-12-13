@@ -53,6 +53,10 @@ import {
   planMentorWeek,
 } from "../shared/mentorWeek";
 import { mentorNotificationBody } from "../shared/mentorRecado";
+import {
+  buildDeclaredAbsenceFact,
+  isDeclaredAbsenceSignal,
+} from "../shared/mentorDeclaredAbsence";
 import { parseAiJson } from "./aiJson";
 import { aiRetryMessage } from "../shared/aiRotation";
 import { runMentorProactiveCycle } from "./mentorProactive";
@@ -3331,6 +3335,77 @@ Retorne um JSON:
     return { cancelled: future.length, messages };
   }),
 
+  /**
+   * "Já fiz por fora": grava o fato declarado e suprime um sinal de ausência
+   * naquele assunto por 14 dias. Nunca mede e nunca conta ação concluída.
+   */
+  declareStudyOutside: protectedProcedure
+    .input(
+      z.object({
+        signalId: z.string().min(1),
+        topicId: z.number().int().positive().optional(),
+        disciplineId: z.number().int().positive().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (!isDeclaredAbsenceSignal(input.signalId)) {
+        return { saved: false, reason: "sinal_nao_declaravel" as const };
+      }
+      const nowMs = Date.now();
+      let subject: {
+        kind: "topic" | "discipline" | "student";
+        id: number | string;
+        name?: string;
+      } | null = { kind: "student", id: "student" };
+      if (input.topicId != null) {
+        const topic = await storage.getTopicById(input.topicId, ctx.user.id);
+        if (!topic)
+          return { saved: false, reason: "assunto_inexistente" as const };
+        subject = { kind: "topic", id: topic.id, name: topic.name };
+      } else if (input.disciplineId != null) {
+        const discipline = await storage.getDisciplineById(
+          input.disciplineId,
+          ctx.user.id,
+        );
+        if (!discipline) {
+          return { saved: false, reason: "assunto_inexistente" as const };
+        }
+        subject = {
+          kind: "discipline",
+          id: discipline.id,
+          name: discipline.name,
+        };
+      }
+      if (
+        input.signalId === "ausencia.revisions.topic.all" &&
+        subject.kind !== "topic"
+      ) {
+        return { saved: false, reason: "assunto_obrigatorio" as const };
+      }
+      const factInput = buildDeclaredAbsenceFact({
+        signalId: input.signalId,
+        subject,
+        now: nowMs,
+      });
+      const result = await storage.upsertMentorFacts(
+        ctx.user.id,
+        [factInput],
+        nowMs,
+      );
+      const fact =
+        result.facts.find(
+          (row) =>
+            row.declaredAbsence?.signalId === input.signalId &&
+            row.declaredAbsence?.subject.kind === subject.kind &&
+            String(row.declaredAbsence?.subject.id) === String(subject.id),
+        ) ?? null;
+      return {
+        saved: fact != null,
+        fact,
+        expiresAt: fact?.expiresAt ?? null,
+      };
+    }),
+
   proactiveTurn: protectedProcedure
     .input(
       z.object({
@@ -3682,11 +3757,10 @@ DADOS:
     }),
 
   /** Apagar histórico de proatividade: direito do aluno, nasce na F1. */
-  clearOpportunities: protectedProcedure
-    .mutation(async ({ ctx }) => {
-      const removed = await storage.clearMentorOpportunities(ctx.user.id);
-      return { removed };
-    }),
+  clearOpportunities: protectedProcedure.mutation(async ({ ctx }) => {
+    const removed = await storage.clearMentorOpportunities(ctx.user.id);
+    return { removed };
+  }),
 
   /**
    * F2: reação do aluno ao card (Começar, Depois, Dispensar).
