@@ -696,6 +696,19 @@ body {
   }
 }
 
+/* ── Mentor no desktop: a altura do painel é medida, não calculada ──────── */
+/*
+ * O `calc(100dvh - 145px)` supunha cabeçalho de 81px. Quando o bloco do
+ * título mediu 208/218px, o painel ficou 63/73px mais alto que a janela e o
+ * campo foi cortado. O valor real vem de `--mentor-height` (medido no efeito
+ * do MentorTab); o calc fica só como partida antes da primeira medição.
+ */
+@media (min-width: 768px) {
+  .ui-focus .mentor-screen {
+    height: var(--mentor-height, calc(100dvh - 145px));
+  }
+}
+
 /* ── Mentor no desktop baixo: o cabeçalho não pode comer a conversa ─────── */
 /*
  * Em janela baixa o título da página é redundante com a migalha do topo.
@@ -709,14 +722,14 @@ body {
   }
 
   .ui-focus .mentor-screen {
-    height: calc(100dvh - 81px);
+    height: var(--mentor-height, calc(100dvh - 81px));
   }
 }
 
 @media (min-width: 768px) and (max-height: 639px) {
   .ui-focus .mentor-screen {
     margin-top: -1.5rem;
-    height: calc(100dvh - 57px);
+    height: var(--mentor-height, calc(100dvh - 57px));
   }
 
   .ui-focus .mentor-composer {
