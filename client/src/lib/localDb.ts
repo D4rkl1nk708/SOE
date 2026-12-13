@@ -5606,12 +5606,6 @@ export async function localMentorDeclareStudyOutside(input: {
       name: discipline.name,
     };
   }
-  if (
-    input.signalId === "ausencia.revisions.topic.all" &&
-    subject.kind !== "topic"
-  ) {
-    return { saved: false, reason: "assunto_obrigatorio" };
-  }
   const nowMs = input.now ?? Date.now();
   const factInput = buildDeclaredAbsenceFact({
     signalId: input.signalId,

@@ -918,7 +918,6 @@ function aggregateCandidateFor(
     topics?: Topic[];
     now: number;
   },
-  declaredAbsences: MentorDeclaredAbsence[] = [],
 ): MentorCatalogCandidate | null {
   const built = facts
     .filter(
@@ -934,33 +933,17 @@ function aggregateCandidateFor(
   const missing = built.filter(
     (candidate) => candidate.precheckRefusal === "atributo_ausente",
   );
-  const allItems = built
+  const items = built
     .filter((candidate) => !candidate.precheckRefusal)
     .sort((a, b) => worstFirst(spec, a, b));
-  const suppressed = allItems.filter((candidate) =>
-    suppressesAbsenceCandidate(candidate, declaredAbsences),
-  );
-  const items = allItems.filter(
-    (candidate) => !suppressesAbsenceCandidate(candidate, declaredAbsences),
-  );
   if (items.length === 0) {
-    if (suppressed.length > 0) {
-      return {
-        ...suppressed[0],
-        key: `${spec.id}#signal:${spec.id}`,
-        group: `signal:${spec.id}`,
-        precheckRefusal: "ausencia_declarada",
-      };
-    }
-    if (missing.length > 0) {
-      return {
-        ...missing[0],
-        key: `${spec.id}#signal:${spec.id}`,
-        group: `signal:${spec.id}`,
-        precheckRefusal: "atributo_ausente",
-      };
-    }
-    return null;
+    if (missing.length === 0) return null;
+    return {
+      ...missing[0],
+      key: `${spec.id}#signal:${spec.id}`,
+      group: `signal:${spec.id}`,
+      precheckRefusal: "atributo_ausente",
+    };
   }
 
   const worst = items[0];
@@ -1112,7 +1095,6 @@ export function buildCatalogCandidates(input: {
         input.facts,
         input.model,
         input,
-        input.declaredAbsences ?? [],
       );
       if (aggregate) candidates.push(aggregate);
       continue;

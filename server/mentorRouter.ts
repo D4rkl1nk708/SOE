@@ -3336,8 +3336,8 @@ Retorne um JSON:
   }),
 
   /**
-   * "Já fiz por fora": grava o fato declarado e suprime um sinal de ausência
-   * naquele assunto por 14 dias. Nunca mede e nunca conta ação concluída.
+   * "Já fiz por fora": grava o fato declarado e suprime o sinal de dias sem
+   * estudo por 14 dias. Nunca mede e nunca conta ação concluída.
    */
   declareStudyOutside: protectedProcedure
     .input(
@@ -3375,12 +3375,6 @@ Retorne um JSON:
           id: discipline.id,
           name: discipline.name,
         };
-      }
-      if (
-        input.signalId === "ausencia.revisions.topic.all" &&
-        subject.kind !== "topic"
-      ) {
-        return { saved: false, reason: "assunto_obrigatorio" as const };
       }
       const factInput = buildDeclaredAbsenceFact({
         signalId: input.signalId,

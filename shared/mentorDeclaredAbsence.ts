@@ -2,8 +2,11 @@
  * Fato declarado de "já fiz por fora".
  *
  * O aluno corrige uma acusação de ausência. O fato só suprime o sinal de
- * ausência naquele assunto, por no máximo 14 dias. Ele não mede nada, não vira
- * `studentFact`, não conta ação concluída e não alimenta número exibido.
+ * dias sem estudo, por no máximo 14 dias. Esse sinal é do aluno, então a
+ * declaração derruba o sinal inteiro: "N dias sem estudar" fica falso se ele
+ * estudou qualquer coisa fora do app. Nenhum outro sinal cai. O fato não mede
+ * nada, não vira `studentFact`, não conta ação concluída e não alimenta número
+ * exibido.
  */
 import type { MentorCatalogCandidate } from "./mentorCatalog";
 import type {
@@ -14,10 +17,13 @@ import type {
 
 const DAY = 86_400_000;
 
-/** Lista branca: só sinais que acusam ausência de estudo. */
+/**
+ * Lista branca com um item só: o sinal de dias sem estudo, que é do aluno.
+ * "Estudou e não voltou" fica de fora porque "já fiz por fora" não significa
+ * "eu voltei por fora".
+ */
 export const DECLARED_ABSENCE_SIGNALS = [
   "limiar.days_without_study.student.day",
-  "ausencia.revisions.topic.all",
 ] as const;
 
 export type DeclaredAbsenceSignal = (typeof DECLARED_ABSENCE_SIGNALS)[number];
@@ -144,6 +150,32 @@ export function activeDeclaredAbsences(
   return [...byKey.values()];
 }
 
+/**
+ * Casamento puro de assunto para um sinal futuro por matéria. Hoje não há
+ * sinal por matéria na lista branca, então o catálogo não chama esta função
+ * em produção; ela fica pronta e testada com candidato sintético para quando
+ * existir um sinal de ausência por matéria.
+ */
+export function matchesDeclaredAbsenceSubject(
+  signalId: string,
+  subjects: ReadonlyArray<
+    Pick<MentorDeclaredAbsenceSubject, "kind" | "id" | "name">
+  >,
+  absences: MentorDeclaredAbsence[],
+): boolean {
+  return absences.some(
+    (absence) =>
+      absence.signalId === signalId &&
+      subjects.some((subject) =>
+        sameSubject(absence.subject, {
+          kind: subject.kind,
+          id: subject.id,
+          name: subject.name,
+        }),
+      ),
+  );
+}
+
 /** O sinal global ("N dias sem estudar") cai com qualquer declaração viva. */
 export function suppressesAbsenceCandidate(
   candidate: Pick<MentorCatalogCandidate, "signalId" | "subjects">,
@@ -153,15 +185,9 @@ export function suppressesAbsenceCandidate(
   if (candidate.signalId === "limiar.days_without_study.student.day") {
     return absences.length > 0;
   }
-  return absences.some(
-    (absence) =>
-      absence.signalId === candidate.signalId &&
-      (candidate.subjects ?? []).some((subject) =>
-        sameSubject(absence.subject, {
-          kind: subject.kind,
-          id: subject.id,
-          name: subject.name,
-        }),
-      ),
+  return matchesDeclaredAbsenceSubject(
+    candidate.signalId,
+    candidate.subjects ?? [],
+    absences,
   );
 }

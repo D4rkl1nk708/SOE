@@ -1,12 +1,15 @@
 /** @vitest-environment node */
 /**
- * "Já fiz por fora": o fato declarado suprime só o sinal de ausência no
- * assunto, por 14 dias, e nunca vira medição. Dia local e relógio fixos.
+ * "Já fiz por fora": o fato declarado suprime só o sinal de dias sem estudo,
+ * que é do aluno, por 14 dias, e nunca vira medição. Dia local e relógio fixos.
  */
 import { describe, expect, it } from "vitest";
 import {
+  DECLARED_ABSENCE_SIGNALS,
   activeDeclaredAbsences,
   buildDeclaredAbsenceFact,
+  isDeclaredAbsenceSignal,
+  matchesDeclaredAbsenceSubject,
   suppressesAbsenceCandidate,
 } from "@shared/mentorDeclaredAbsence";
 import { buildCatalogCandidates } from "@shared/mentorCatalog";
@@ -142,55 +145,72 @@ describe("fato declarado de ausência", () => {
     ).toHaveLength(1);
   });
 
-  it("só sinais de ausência entram na lista branca e o assunto diferente não cai", () => {
-    const candidate = {
-      signalId: "ausencia.revisions.topic.all",
+  it("a lista branca tem um sinal só e o casamento de assunto fica para o futuro", () => {
+    expect(DECLARED_ABSENCE_SIGNALS).toEqual([ABSENCE_SIGNAL]);
+    expect(isDeclaredAbsenceSignal(ABSENCE_SIGNAL)).toBe(true);
+    expect(isDeclaredAbsenceSignal("ausencia.revisions.topic.all")).toBe(false);
+    expect(() =>
+      buildDeclaredAbsenceFact({
+        signalId: "ausencia.revisions.topic.all",
+        subject: { kind: "topic", id: 1, name: "Direito" },
+        now: mentorProactiveNow,
+      }),
+    ).toThrow("sinal não declaravel");
+
+    // O card de "estudou e não voltou" não cai, mesmo com assunto igual.
+    expect(
+      suppressesAbsenceCandidate(
+        {
+          signalId: "ausencia.revisions.topic.all",
+          subjects: [{ kind: "topic", id: 1, name: "Direito" }],
+        },
+        [
+          {
+            signalId: "ausencia.revisions.topic.all",
+            subject: { kind: "topic", id: 1, name: "Direito" },
+          },
+        ],
+      ),
+    ).toBe(false);
+
+    // O sinal global é do aluno: qualquer declaração viva o derruba inteiro.
+    expect(
+      suppressesAbsenceCandidate(
+        {
+          signalId: ABSENCE_SIGNAL,
+          subjects: [{ kind: "student", id: "student" }],
+        },
+        [
+          {
+            signalId: ABSENCE_SIGNAL,
+            subject: { kind: "topic", id: 2, name: "Administração" },
+          },
+        ],
+      ),
+    ).toBe(true);
+
+    // Função pura guardada para um sinal futuro de ausência por matéria.
+    const future = {
+      signalId: "ausencia.futura.topic.all",
       subjects: [{ kind: "topic" as const, id: 1, name: "Direito" }],
     };
     expect(
-      suppressesAbsenceCandidate(candidate, [
+      matchesDeclaredAbsenceSubject(future.signalId, future.subjects, [
         {
-          signalId: "ausencia.revisions.topic.all",
+          signalId: future.signalId,
           subject: { kind: "topic", id: 2, name: "Administração" },
         },
       ]),
     ).toBe(false);
     expect(
-      suppressesAbsenceCandidate(candidate, [
+      matchesDeclaredAbsenceSubject(future.signalId, future.subjects, [
         {
-          signalId: "ausencia.revisions.topic.all",
+          signalId: future.signalId,
           subject: { kind: "topic", id: 1, name: "Direito" },
         },
       ]),
     ).toBe(true);
-    expect(
-      suppressesAbsenceCandidate(
-        {
-          signalId: "limiar.days_without_study.student.day",
-          subjects: [{ kind: "student", id: "student" }],
-        },
-        [
-          {
-            signalId: "ausencia.revisions.topic.all",
-            subject: { kind: "topic", id: 2, name: "Administração" },
-          },
-        ],
-      ),
-    ).toBe(true);
-    expect(
-      suppressesAbsenceCandidate(
-        {
-          signalId: "limiar.accuracy.topic.7d",
-          subjects: [{ kind: "topic", id: 2, name: "Administração" }],
-        },
-        [
-          {
-            signalId: "ausencia.revisions.topic.all",
-            subject: { kind: "topic", id: 2, name: "Administração" },
-          },
-        ],
-      ),
-    ).toBe(false);
+
     expect(() =>
       buildDeclaredAbsenceFact({
         signalId: "limiar.accuracy.topic.7d",
