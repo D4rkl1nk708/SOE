@@ -253,8 +253,6 @@ describe("catálogo P0", () => {
     const verdict = decideMentorVerdict({
       cycleId: "cycle-missing",
       now: mentorProactiveNow,
-      hour: 12,
-      quietHours: { enabled: false, fromHour: 22, toHour: 7 },
       candidates: [missing!],
       facts: facts as any,
       deliveries: [],

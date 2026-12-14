@@ -13,7 +13,7 @@ export type MentorCapabilityKey =
   | "works_with_app_closed"
   | "sound"
   | "badge"
-  | "quiet_hours"
+  | "pause_by_owner"
   | "deep_link_message"
   | "daily_limit"
   | "signal_count";
@@ -89,13 +89,16 @@ export const MENTOR_CAPABILITIES: MentorCapability[] = [
     claim: { android: null, electron: null, web: null },
   },
   {
-    key: "quiet_hours",
+    // Fase 0: não existe janela de horário. Quem cala é o dono.
+    key: "pause_by_owner",
     available: true,
     platforms: ALL,
     claim: {
-      android: "Entre 22h e 7h você fica em silêncio.",
-      electron: "Entre 22h e 7h você fica em silêncio.",
-      web: "Entre 22h e 7h você fica em silêncio.",
+      android:
+        "O aluno pode pausar você por 1, 7 ou 30 dias; durante a pausa você cala até a data de fim.",
+      electron:
+        "O aluno pode pausar você por 1, 7 ou 30 dias; durante a pausa você cala até a data de fim.",
+      web: "O aluno pode pausar você por 1, 7 ou 30 dias; durante a pausa você cala até a data de fim.",
     },
   },
   {
@@ -168,7 +171,7 @@ export function mentorCapabilitiesPromptBlock(
     lines.push(capabilityClaim("works_with_app_closed", "android") ?? "");
     lines.push(capabilityClaim("deep_link_message", "android") ?? "");
   }
-  lines.push(capabilityClaim("quiet_hours", safePlatform) ?? "");
+  lines.push(capabilityClaim("pause_by_owner", safePlatform) ?? "");
   lines.push(capabilityClaim("signal_count", safePlatform) ?? "");
   lines.push("Sem dado novo, você cala.");
   return lines.filter(Boolean).join(" ");

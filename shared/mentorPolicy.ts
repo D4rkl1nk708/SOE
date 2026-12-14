@@ -5,10 +5,13 @@
  *
  * 1. Conteúdo, nunca horário. Não existe janela de impedimento: nenhuma hora
  *    bloqueia geração ou entrega (decisão do dono). Quem segura barulho é o
- *    Não Perturbe do sistema, não este módulo.
+ *    Não Perturbe do sistema, não este módulo. Quem cala é o dono: a pausa de
+ *    1, 7 ou 30 dias mora aqui, junto com o teto e a validade.
  * 2. Especificidade. Recado sem dado verificável do aluno é descartado, e
  *    número que não existe no contexto também (fato inventado pela IA).
  */
+
+import { addLocalDays, localDayISO } from "./localDay";
 
 export type MentorSkipReason =
   | "vazio"
@@ -23,7 +26,8 @@ export type MentorSkipReason =
   | "promessa"
   | "fato_colado"
   | "pergunta_em_relatorio"
-  | "total_sem_recorte";
+  | "total_sem_recorte"
+  | "pausado_ate";
 
 /**
  * Formato do recado. `relatorio` exige número verificado (comportamento de
@@ -1904,8 +1908,9 @@ export function buildTemplate(
  *  - padrão AUTOMÁTICO: o plano do dia decide entre 1 e 3 conforme quantos
  *    sinais têm dado real (`autoMentorDailyCap`);
  *  - o perfil ainda pode escolher de 1 a 12, para quem quiser mexer;
- *  - disjuntor técnico em 8 por dia: nenhum dia passa disto, nem com escolha
- *    alta nem com laço de bug. O limite de produto é a novidade, não o teto.
+ *  - disjuntor técnico em 24 por dia (MENTOR_DAILY_CAP_HARD): nenhum dia passa
+ *    disto, nem com escolha alta nem com laço de bug. O limite de produto é a
+ *    novidade, não o teto.
  *
  * Uma regra só para perfil, política, agendador e prompt.
  */
@@ -1951,8 +1956,74 @@ export function mentorDailyCapForDay(
 }
 
 /**
+ * Validade do item numa regra só: string ISO, epoch ou lixo. Vencido ou
+ * ilegível não entrega, e os dois motores perguntam aqui.
+ */
+export function mentorValidityExpired(
+  validUntil: string | number | null | undefined,
+  now: number,
+): boolean {
+  if (validUntil == null) return true;
+  const at =
+    typeof validUntil === "number"
+      ? validUntil
+      : Date.parse(String(validUntil));
+  if (!Number.isFinite(at)) return true;
+  return at <= now;
+}
+
+/**
+ * Pausa do dono: as três durações oferecidas na tela. Não existe pausa
+ * indefinida nem janela de horário; quem cala o app é o aluno.
+ */
+export const MENTOR_PAUSE_DAYS = [1, 7, 30] as const;
+export type MentorPauseDays = (typeof MENTOR_PAUSE_DAYS)[number];
+
+/** A única chave de settings que a pausa usa. */
+export interface MentorPauseSettings {
+  mentorPausedUntil?: string | null;
+}
+
+function pauseDays(days: unknown): MentorPauseDays {
+  const parsed = Math.round(Number(days));
+  return (MENTOR_PAUSE_DAYS as readonly number[]).includes(parsed)
+    ? (parsed as MentorPauseDays)
+    : MENTOR_PAUSE_DAYS[0];
+}
+
+/**
+ * Fim da pausa: 23h59 do dia local N dias à frente. Pausa de 1 dia pedida às
+ * 22h vale a noite inteira e o dia seguinte; pausa de 7 dias expira no sétimo.
+ */
+export function mentorPauseEnd(now: number, days: number): string {
+  const day = addLocalDays(localDayISO(new Date(now)), pauseDays(days));
+  return new Date(`${day}T23:59:59.999`).toISOString();
+}
+
+/** Instante de fim ainda válido, ou null quando não há pausa ativa. */
+export function mentorPausedUntil(
+  settings: MentorPauseSettings | null | undefined,
+  now: number,
+): number | null {
+  const raw = settings?.mentorPausedUntil;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const at = Date.parse(raw);
+  if (!Number.isFinite(at)) return null;
+  return at >= now ? at : null;
+}
+
+/** Motivo gravado no turno quando a pausa do dono está ativa. */
+export function mentorPauseSkipReason(
+  settings: MentorPauseSettings | null | undefined,
+  now: number,
+): "pausado_ate" | null {
+  return mentorPausedUntil(settings, now) == null ? null : "pausado_ate";
+}
+
+/**
  * Veredito final. Sem janela de horário em nenhum caminho: 3h da manhã com
- * novidade real é entregue igual a 15h.
+ * novidade real é entregue igual a 15h. Pausa, teto e validade daqui valem
+ * para os dois motores (servidor e celular).
  */
 export function decideMentorDelivery(
   candidate: { text: string; kind?: MentorRecadoKind } | null,

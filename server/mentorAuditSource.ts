@@ -115,7 +115,14 @@ function readSqlite(dir: string): Database {
     return db;
   } finally {
     handle.close();
-    fs.rmSync(temp, { recursive: true, force: true });
+    // Windows pode segurar a cópia recém-fechada (antivírus/indexador). A
+    // pasta é temporária do sistema: falhar na limpeza não pode derrubar a
+    // auditoria nem tocar na base do aluno.
+    try {
+      fs.rmSync(temp, { recursive: true, force: true });
+    } catch {
+      // Cópia órfã em %TEMP%; o arquivo do aluno continua intacto.
+    }
   }
 }
 

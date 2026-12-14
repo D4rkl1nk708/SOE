@@ -89,7 +89,11 @@ describe("jornada: memória do mentor no SQLite", () => {
         expect(otherFacts.map((fact) => fact.value)).toContain("PF 2026");
       } finally {
         storage.closeDatabase();
-        fs.rmSync(otherDir, { recursive: true, force: true });
+        try {
+          fs.rmSync(otherDir, { recursive: true, force: true });
+        } catch {
+          /* Windows pode manter o handle: o SO limpa o temp */
+        }
       }
     } finally {
       jour.cleanup();

@@ -111,6 +111,11 @@ export function MentorBeatBoot() {
 
     void (async () => {
       try {
+        // Fase 0: pausa do dono. Sem recado novo e sem fila nativa antiga.
+        if (plan.pausedUntil) {
+          await MentorBeat.cancel().catch(() => null);
+          return;
+        }
         if (!apiKey.trim()) return;
 
         const pending = await MentorBeat.pending().catch(() => null);

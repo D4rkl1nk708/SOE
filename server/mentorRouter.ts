@@ -26,6 +26,8 @@ import {
   MENTOR_DAILY_CAP_HARD,
   clampMentorDailyCap,
   mentorDailyCapForDay,
+  mentorPauseSkipReason,
+  mentorPausedUntil,
   type MentorPolicyData,
 } from "../shared/mentorPolicy";
 import {
@@ -3263,6 +3265,26 @@ Retorne um JSON:
       ctx.user.id,
     );
     const today = localDayISO();
+    // Fase 0: pausa do dono cala o push. Sem pausa, o plano roda como sempre.
+    const pausedUntil = mentorPausedUntil(
+      await storage.getUserSettings(ctx.user.id),
+      Date.now(),
+    );
+    if (pausedUntil != null) {
+      return {
+        today,
+        window: `${today}:${MENTOR_WEEK_DAYS}`,
+        dailyCap: 0,
+        deliveredToday: 0,
+        pendingToday: 0,
+        remaining: 0,
+        at: null,
+        intents: [],
+        slots: [],
+        items: [],
+        pausedUntil: new Date(pausedUntil).toISOString(),
+      };
+    }
     const turns = await storage.getMentorTurnsForLocalDay(ctx.user.id, today);
     const deliveredToday = turns.filter((turn) => turn.delivered).length;
     const pendingToday = agenda.filter(
@@ -3309,6 +3331,7 @@ Retorne um JSON:
         title: item.title,
         body: item.body ?? "",
       })),
+      pausedUntil: null,
     };
   }),
 
@@ -3416,6 +3439,23 @@ Retorne um JSON:
       const { policyData, facts, agenda, capChoice } =
         await mentorPolicyDataFor(ctx.user.id);
       const today = localDayISO();
+      // Fase 0: pausa do dono cala o push antes de qualquer IA ou agenda.
+      const pauseReason = mentorPauseSkipReason(
+        await storage.getUserSettings(ctx.user.id),
+        Date.now(),
+      );
+      if (pauseReason) {
+        await storage.recordMentorTurn(ctx.user.id, {
+          kind: "proactive",
+          contextHash: `pausado_ate:${today}`,
+          skipReason: pauseReason,
+          delivered: false,
+        });
+        return {
+          delivered: false,
+          skipReason: pauseReason,
+        };
+      }
       const planDay = Math.max(0, Math.round(input.planDay ?? 0));
       const futureDay = planDay > 0;
       const intent = input.intent;

@@ -80,8 +80,6 @@ function input(
   return {
     cycleId: "cycle-medir",
     now: mentorProactiveNow,
-    hour: 12,
-    quietHours: { enabled: true, fromHour: 22, toHour: 7 },
     daysToExam: 5,
     candidates,
     facts: facts as never,

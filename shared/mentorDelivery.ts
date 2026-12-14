@@ -5,14 +5,10 @@
  * converte a evidência em citações. Sem IA, sem rede, sem storage. O texto só
  * cita número que existe no MESMO contexto que o guard recebe.
  */
-import type {
-  MentorMessage,
-  MentorOpportunityRecord,
-} from "./types";
+import type { MentorMessage, MentorOpportunityRecord } from "./types";
 import type { MentorOpportunity } from "./mentorOpportunity";
 import type { MentorPolicyData } from "./mentorPolicy";
-import type { MentorDecisionReason, MentorQuietHours } from "./mentorDecision";
-import { inQuietHours } from "./mentorDecision";
+import { mentorValidityExpired } from "./mentorPolicy";
 
 /** Mesma mensagem, mesmo kind: a tela usa isso para o balão especial. */
 export const MENTOR_OPPORTUNITY_KIND = "oportunidade";
@@ -20,7 +16,9 @@ export const MENTOR_OPPORTUNITY_KIND = "oportunidade";
 /** Depois de 24 h sem reação, o item mostrado vira `ignored` (conta dispensa). */
 export const MENTOR_OFFERED_IGNORE_MS = 24 * 60 * 60 * 1000;
 
-export type MentorOpportunityMessage = NonNullable<MentorMessage["opportunity"]>;
+export type MentorOpportunityMessage = NonNullable<
+  MentorMessage["opportunity"]
+>;
 
 function plural(count: number, singular: string, pluralForm: string): string {
   return `${count} ${count === 1 ? singular : pluralForm}`;
@@ -29,9 +27,8 @@ function plural(count: number, singular: string, pluralForm: string): string {
 function weakFor(data: MentorPolicyData, disciplineName?: string) {
   if (!disciplineName) return null;
   return (
-    (data.weakDisciplines ?? []).find(
-      (row) => row.name === disciplineName,
-    ) ?? null
+    (data.weakDisciplines ?? []).find((row) => row.name === disciplineName) ??
+    null
   );
 }
 
@@ -53,9 +50,11 @@ function weakAccuracy(weak: { name: string; accuracy?: number }): string {
   return `${weak.name} está em ${Math.round(weak.accuracy)}% de acerto.`;
 }
 
-function weakMetrics(
-  weak: { name: string; accuracy?: number; questionsResolved?: number },
-): string {
+function weakMetrics(weak: {
+  name: string;
+  accuracy?: number;
+  questionsResolved?: number;
+}): string {
   const accuracy =
     weak.accuracy != null ? `${Math.round(weak.accuracy)}% de acerto` : null;
   const questions =
@@ -239,15 +238,12 @@ export function mentorDeliverySkipReason(input: {
   decision: { action: "send" | "skip"; reason: string };
   now: number;
   daysToExam?: number;
-  hour: number;
-  quietHours: MentorQuietHours;
 }): string | null {
   if (!input.enabled) return "preferences";
   if (input.daysToExam === 0) return "not_useful_now";
   if (input.record.messageId != null) return "already_handled";
   if (input.record.state !== "prepared") return "already_handled";
-  if (Date.parse(input.record.validUntil) <= input.now) return "stale";
-  if (inQuietHours(input.hour, input.quietHours)) return "quiet_hours";
+  if (mentorValidityExpired(input.record.validUntil, input.now)) return "stale";
   if (input.decision.action !== "send") return input.decision.reason;
   return null;
 }

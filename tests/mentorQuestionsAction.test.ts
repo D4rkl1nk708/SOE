@@ -306,8 +306,6 @@ describe("ciclo com a ação destravada", () => {
       model,
       history: [],
       now: NOW,
-      hour: 21,
-      quietHours: { enabled: true, fromHour: 22, toHour: 7 },
       deliveriesToday: 0,
     });
     const accuracy = plan.candidates.find((candidate) =>

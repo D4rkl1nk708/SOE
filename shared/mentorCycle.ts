@@ -18,6 +18,7 @@ import type {
   UserSettings,
 } from "./types";
 import type { MentorPolicyData } from "./mentorPolicy";
+import { MENTOR_DAILY_CAP_HARD } from "./mentorPolicy";
 import type { MentorStudentModel } from "./mentorModel";
 import {
   buildStudentFacts,
@@ -35,7 +36,6 @@ import {
 import {
   decideMentorVerdict,
   type MentorDeliveryHistory,
-  type MentorQuietWindow,
   type MentorReactionHistory,
   type MentorVerdict,
 } from "./mentorVerdict";
@@ -113,8 +113,6 @@ export function planMentorCycle(input: {
   /** Linhas já gravadas: a história é a memória da persistência. */
   previousFacts?: StudentFactRecord[];
   now: number;
-  hour?: number;
-  quietHours: MentorQuietWindow;
   deliveriesToday: number;
   cycleDelivered?: number;
 }): MentorCyclePlan {
@@ -159,12 +157,6 @@ export function planMentorCycle(input: {
   const verdict = decideMentorVerdict({
     cycleId: `cycle:${new Date(input.now).toISOString()}`,
     now: input.now,
-    hour:
-      input.hour ??
-      (Number.isFinite(input.hour)
-        ? Number(input.hour)
-        : new Date(input.now).getHours()),
-    quietHours: input.quietHours,
     daysToExam: input.model.daysToExam,
     candidates,
     // O ciclo só tem as linhas gravadas depois do upsert; a validação de
@@ -172,7 +164,10 @@ export function planMentorCycle(input: {
     facts: facts as unknown as StudentFactRecord[],
     deliveries: deliveryHistory(input.history),
     reactions: reactionHistory(input.history),
-    disjuntor: { deliveriesToday: input.deliveriesToday, maxPerDay: 24 },
+    disjuntor: {
+      deliveriesToday: input.deliveriesToday,
+      maxPerDay: MENTOR_DAILY_CAP_HARD,
+    },
     cycleDelivered: input.cycleDelivered ?? 0,
   });
   const turnMeasurements = dedupeMeasureDemands([

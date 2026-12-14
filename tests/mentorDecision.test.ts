@@ -8,7 +8,6 @@ import {
   MENTOR_PUSH_HORIZON_MS,
   MENTOR_PUSH_THRESHOLD,
   decideMentorOpportunity,
-  inQuietHours,
   mentorPushHorizonEnd,
   mentorRepeatIgnored,
   type MentorDecision,
@@ -46,7 +45,6 @@ function decide(
     channel,
     history: [],
     rhythm,
-    quietHours: { enabled: true, fromHour: 22, toHour: 7 },
     ...extra,
   });
 }
@@ -71,7 +69,8 @@ function record(
 
 describe("mentorDecision: gates, score e motivo", () => {
   it("motivos são uma constante, não string solta", () => {
-    expect(MENTOR_DECISION_REASONS).toContain("quiet_hours");
+    expect(MENTOR_DECISION_REASONS).toContain("stale");
+    expect(MENTOR_DECISION_REASONS).not.toContain("quiet_hours");
     expect(new Set(MENTOR_DECISION_REASONS).size).toBe(
       MENTOR_DECISION_REASONS.length,
     );
@@ -101,12 +100,11 @@ describe("mentorDecision: gates, score e motivo", () => {
     expect(result.reason).toBe("stale");
   });
 
-  it("janela 22h-7h bloqueia push e mantém o card", () => {
+  it("23h não bloqueia nada: não existe janela de horário", () => {
     const at23 = new Date(2026, 11, 8, 23, 0, 0).getTime();
-    expect(inQuietHours(23)).toBe(true);
-    expect(inQuietHours(7)).toBe(false);
-    expect(decide("push", at23).reason).toBe("quiet_hours");
+    expect(decide("push", at23).action).toBe("send");
     expect(decide("card", at23).action).toBe("send");
+    expect(MENTOR_DECISION_REASONS).not.toContain("quiet_hours");
   });
 
   it("dia da prova bloqueia os dois canais", () => {

@@ -86,6 +86,8 @@ import {
   decideMentorDelivery,
   factsToPolicyFacts,
   mentorDailyCapForDay,
+  mentorPauseSkipReason,
+  mentorPausedUntil,
   type MentorPolicyContext,
   type MentorPolicyData,
   type MentorRecadoFormato,
@@ -6109,9 +6111,33 @@ export async function localMentorBeatPlan(): Promise<{
     title: string;
     body: string;
   }>;
+  pausedUntil: string | null;
 }> {
   const { policyData, agenda, capChoice } = await localMentorPolicyDataFor();
   const today = localDayISO();
+  // Fase 0: pausa do dono cala o push também no aparelho.
+  const planUser = await ensureLocalUser();
+  const pausedUntil = mentorPausedUntil(
+    {
+      mentorPausedUntil: planUser.settings?.mentorPausedUntil as string | null,
+    },
+    Date.now(),
+  );
+  if (pausedUntil != null) {
+    return {
+      today,
+      window: `${today}:${MENTOR_WEEK_DAYS}`,
+      dailyCap: 0,
+      deliveredToday: 0,
+      pendingToday: 0,
+      remaining: 0,
+      at: null,
+      intents: [],
+      slots: [],
+      items: [],
+      pausedUntil: new Date(pausedUntil).toISOString(),
+    };
+  }
   const turns = await localMentorTurnList({ limit: 100 });
   const pendingToday = agenda.filter((item) => localDayFrom(item.at) === today);
   const intents = mentorIntentsWithData(policyData);
@@ -6154,6 +6180,7 @@ export async function localMentorBeatPlan(): Promise<{
         title: item.title || "Mentor SOE",
         body: item.body ?? "",
       })),
+    pausedUntil: null,
   };
 }
 
@@ -6199,6 +6226,29 @@ export async function localMentorProactiveTurn(input: {
   const { policyData, facts, agenda, capChoice } =
     await localMentorPolicyDataFor();
   const today = localDayISO();
+  // Fase 0: pausa do dono cala o recado antes de qualquer IA ou agenda.
+  const localPauseSettings = (await ensureLocalUser()).settings;
+  const pauseReason = mentorPauseSkipReason(
+    {
+      mentorPausedUntil: localPauseSettings?.mentorPausedUntil as string | null,
+    },
+    Date.now(),
+  );
+  if (pauseReason) {
+    await localMentorTurnRecord({
+      kind: "proactive",
+      contextHash: `pausado_ate:${today}`,
+      skipReason: pauseReason,
+      delivered: false,
+    });
+    return {
+      delivered: false,
+      skipReason: pauseReason,
+      contextHash: `pausado_ate:${today}`,
+      intent: input.intent ?? null,
+      planDay: Math.max(0, Math.round(input.planDay ?? 0)),
+    };
+  }
   const planDay = Math.max(0, Math.round(input.planDay ?? 0));
   const futureDay = planDay > 0;
   const intent = input.intent;

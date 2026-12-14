@@ -36,7 +36,9 @@ describe("fala honesta por plataforma", () => {
     expect(prompt).toContain("chave de IA");
     expect(prompt).toContain("permissão");
     expect(prompt).toContain("pelo menos um sinal com dado");
-    expect(prompt).toContain("Entre 22h e 7h");
+    // Fase 0: nenhuma promessa de horário; a válvula é a pausa do dono.
+    expect(prompt).not.toContain("22h");
+    expect(prompt).toContain("pausar você por 1, 7 ou 30 dias");
   });
 
   it("badge e limite diário estão declarados como falsos", () => {
@@ -82,7 +84,10 @@ describe("fala honesta por plataforma", () => {
     );
     expect(profile).not.toContain("Recados do Mentor por dia");
     expect(profile).not.toContain("mentorDailyCap");
-    expect(profile).toContain("Silêncio entre 22h e 7h");
+    // Fase 0: o Perfil troca "silêncio entre 22h e 7h" pela pausa do dono.
+    expect(profile).not.toContain("22h");
+    expect(profile).toContain("Pausar o Mentor");
+    expect(profile).toContain("mentorPausedUntil");
     expect(profile).toContain("mentorCapabilitiesUiText(");
 
     const changelog = fs.readFileSync(

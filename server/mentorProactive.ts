@@ -18,8 +18,10 @@ import {
   MENTOR_DAILY_CAP_HARD,
   assertRecado,
   decideMentorDelivery,
+  mentorPauseSkipReason,
 } from "../shared/mentorPolicy";
 import { buildMentorStudentModel } from "../shared/mentorModel";
+import { mentorVerdictBreakdown } from "../shared/mentorVerdict";
 import {
   MENTOR_OPPORTUNITY_KIND,
   mentorDeliverySkipReason,
@@ -31,6 +33,7 @@ import {
   candidateNumbers,
   catalogPolicyData,
   catalogActionKind,
+  deliveryHistory,
   planMentorCycle,
 } from "../shared/mentorCycle";
 import type { MentorCatalogCandidate } from "../shared/mentorCatalog";
@@ -129,12 +132,31 @@ export async function runMentorProactiveCycle(
     .sort((a, b) => b - a)[0];
   const cycleDelivered =
     lastDeliveredAt != null && now - lastDeliveredAt < 15 * 60_000 ? 1 : 0;
-  const quietHours = {
-    enabled: userSettings.mentorQuietHoursEnabled !== false,
-    fromHour: userSettings.mentorQuietFromHour ?? 22,
-    toHour: userSettings.mentorQuietToHour ?? 7,
-  };
+  // Fase 0: quem cala é o dono. A pausa é lida da política única e vale para
+  // o card e para o push; nenhum horário bloqueia nada.
+  const pauseReason = mentorPauseSkipReason(userSettings, now);
   const deliveryEnabled = userSettings.mentorOpportunityDelivery !== false;
+
+  if (pauseReason) {
+    // Pausa ativa: nada é preparado, nada é entregue, e o motivo fica gravado
+    // com a data de fim que o aluno escolheu nos settings.
+    await storage.recordMentorTurn(userId, {
+      kind: "proactive",
+      contextHash: `pausado_ate:${today}`,
+      skipReason: pauseReason,
+      breakerTripped: false,
+      measurements: null,
+      delivered: false,
+      at: new Date(now).toISOString(),
+    });
+    return {
+      prepared: 0,
+      decided: 0,
+      delivered: 0,
+      skipped: [{ key: pauseReason, reason: pauseReason }],
+      deliveredKeys: [],
+    };
+  }
 
   // 24 h sem reação: o item mostrado vira dispensa automática.
   for (const id of mentorOfferedToIgnore(history, now)) {
@@ -173,7 +195,6 @@ export async function runMentorProactiveCycle(
     history,
     previousFacts,
     now,
-    quietHours,
     deliveriesToday: deliveredToday,
     cycleDelivered,
   });
@@ -256,18 +277,25 @@ export async function runMentorProactiveCycle(
       offeredAt: null,
     });
 
+  // Fase 0: o breakdown é o veredito real, o mesmo nos dois motores.
+  const components = mentorVerdictBreakdown(
+    candidate,
+    deliveryHistory(history),
+    now,
+  );
   const decision: MentorOpportunityDecision = {
     action: "send",
     reason: chosen.reason,
     channel: "card",
-    score: chosen.score,
+    score: components.score,
     breakdown: {
-      value: 1,
-      urgency: candidate.urgency,
-      novelty: 1,
-      timing: 1,
-      confidence: 1,
-      penalty: 0,
+      value: components.materiality,
+      urgency: components.urgency,
+      novelty: components.novelty,
+      timing: components.reasonWeight,
+      penalty: components.penalty,
+      materiality: components.materiality,
+      reasonWeight: components.reasonWeight,
     },
     at: now,
   };
@@ -287,8 +315,6 @@ export async function runMentorProactiveCycle(
     decision,
     now,
     daysToExam: model.daysToExam,
-    hour: new Date(now).getHours(),
-    quietHours,
   });
   if (skip) {
     result.skipped.push({ key: candidate.key, reason: skip });
@@ -308,7 +334,7 @@ export async function runMentorProactiveCycle(
     now,
     data: catalogPolicyData(input.policyData, candidate),
     facts: candidateFactLites(candidate),
-    dailyCap: 24,
+    dailyCap: MENTOR_DAILY_CAP_HARD,
     deliveredToday,
     recentTexts,
     contextSalt: chosen.candidateKey,

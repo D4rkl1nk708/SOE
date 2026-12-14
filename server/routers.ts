@@ -1598,6 +1598,12 @@ ${input.text.substring(0, 8000)}`;
            * do Perfil mentiria: parecia salvo e voltava ligado ao recarregar.
            */
           mentorOpportunityDelivery: z.boolean().optional(),
+          /**
+           * Fase 0: pausa do dono. ISO do fim (23h59 do dia local escolhido);
+           * null = retomar. Sem esta linha o zod descarta a chave e o botão
+           * "pausar" mentiria, como já aconteceu com o interruptor antigo.
+           */
+          mentorPausedUntil: z.string().nullable().optional(),
           activeExamId: z.string().optional(),
           /** v6.9.13: posição do leitor paginado por documento + seção. */
           readingPosition: z

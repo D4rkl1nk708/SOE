@@ -228,15 +228,13 @@ describe("portões na hora de mostrar", () => {
     decision: { action: "send" as const, reason: "new_opportunity" },
     now,
     daysToExam: 5,
-    hour: 12,
-    quietHours: { enabled: true, fromHour: 22, toHour: 7 },
   };
 
   it("deixa passar quando tudo está limpo", () => {
     expect(mentorDeliverySkipReason(base)).toBeNull();
   });
 
-  it("bloqueia flag, validade, prova, janela e item já mostrado", () => {
+  it("bloqueia flag, validade, prova e item já mostrado", () => {
     expect(mentorDeliverySkipReason({ ...base, enabled: false })).toBe(
       "preferences",
     );
@@ -249,7 +247,6 @@ describe("portões na hora de mostrar", () => {
     expect(mentorDeliverySkipReason({ ...base, daysToExam: 0 })).toBe(
       "not_useful_now",
     );
-    expect(mentorDeliverySkipReason({ ...base, hour: 23 })).toBe("quiet_hours");
     expect(
       mentorDeliverySkipReason({
         ...base,

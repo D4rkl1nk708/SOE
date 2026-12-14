@@ -377,15 +377,16 @@ export interface UserSettings {
   revisionSecondPhaseDays?: number;
   /** Teto de recados proativos por dia (0 = automático). */
   mentorDailyCap?: number;
-  /** Motor de proatividade (F1): janela silenciosa 22h-7h, ligada por padrão. */
-  mentorQuietHoursEnabled?: boolean;
+  /**
+   * Fase 0: pausa do dono. ISO do fim da pausa (23h59 do dia local certo);
+   * ausente ou no passado = falando. Quem cala o app é o aluno, não o relógio.
+   */
+  mentorPausedUntil?: string | null;
   /**
    * F2: entrega do item do motor dentro da conversa. Ligada por padrão;
    * desligar volta ao mudo do 6.10.5, sem migração e sem perder dado.
    */
   mentorOpportunityDelivery?: boolean;
-  mentorQuietFromHour?: number;
-  mentorQuietToHour?: number;
   /** Meta diária de estudo em minutos */
   dailyGoalMinutes?: number;
   /** Teto diário de revisões exibidas na fila (padrão 25; 0 = sem limite) */
@@ -966,8 +967,12 @@ export interface MentorOpportunityDecision {
     urgency: number;
     novelty: number;
     timing: number;
-    confidence: number;
+    /** Ausente nas decisões do catálogo: a prova é o fato citado, não um 1. */
+    confidence?: number;
     penalty: number;
+    /** Fase 0: componentes reais do veredito, iguais nos dois motores. */
+    materiality?: number;
+    reasonWeight?: number;
   };
   at: number;
 }

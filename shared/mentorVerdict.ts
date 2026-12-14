@@ -20,7 +20,6 @@ export const MENTOR_REFUSALS = [
   "sem_persistencia",
   "sem_delta",
   "repetido",
-  "quiet_hours",
   "silencioso",
   "ritmo",
   "disjuntor",
@@ -46,12 +45,6 @@ export const MENTOR_PERSISTENCE: Record<
   lacuna: { days: 3, windowDays: 21 },
 };
 
-export interface MentorQuietWindow {
-  enabled: boolean;
-  fromHour: number;
-  toHour: number;
-}
-
 export interface MentorDeliveryHistory {
   group: string;
   attribute: string;
@@ -72,8 +65,6 @@ export interface MentorReactionHistory {
 export interface MentorVerdictInput {
   cycleId: string;
   now: number;
-  hour: number;
-  quietHours: MentorQuietWindow;
   daysToExam?: number;
   candidates: MentorCatalogCandidate[];
   facts: StudentFactRecord[];
@@ -129,15 +120,6 @@ const REASON_WEIGHT: Record<MentorReasonCode, number> = {
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, Number(value) || 0));
-}
-
-function inQuietHours(hour: number, quiet: MentorQuietWindow): boolean {
-  if (!quiet?.enabled) return false;
-  const from = Math.max(0, Math.min(23, Math.round(quiet.fromHour)));
-  const to = Math.max(0, Math.min(23, Math.round(quiet.toHour)));
-  const h = Math.max(0, Math.min(23, Math.round(hour)));
-  if (from === to) return false;
-  return from < to ? h >= from && h < to : h >= from || h < to;
 }
 
 function windowMs(window: StudentFactRecord["window"]): number {
@@ -244,14 +226,35 @@ function novelty01(
   return difference >= Math.max(1, candidate.materialityThreshold) ? 1 : 0;
 }
 
-export function mentorVerdictScore(
+/** Componentes do score do veredito, os mesmos que o app grava e audita. */
+export interface MentorVerdictBreakdown {
+  /** Peso da razão no score (0,45). */
+  reasonWeight: number;
+  /** Materialidade sobre o limiar do sinal (0,25). */
+  materiality: number;
+  /** Urgência do sinal (0,2). */
+  urgency: number;
+  /** Mudou desde a última entrega (0,1). */
+  novelty: number;
+  /** Entrega recente no mesmo agrupamento (subtrai). */
+  penalty: number;
+  score: number;
+}
+
+/**
+ * O score nasce dos componentes, nunca de um número solto: o app grava este
+ * objeto para o aluno ver por que o Mentor falou. Os dois motores leem aqui.
+ */
+export function mentorVerdictBreakdown(
   candidate: MentorCatalogCandidate,
   deliveries: MentorDeliveryHistory[],
   now: number = 0,
-): number {
+): MentorVerdictBreakdown {
+  const reasonWeight = REASON_WEIGHT[candidate.reason] ?? 0;
   const materiality = clamp01(
     candidate.materialityValue / Math.max(1, candidate.materialityThreshold),
   );
+  const urgency = Number(candidate.urgency) || 0;
   const novelty = novelty01(candidate, deliveries);
   const penalty =
     deliveries.filter(
@@ -259,17 +262,25 @@ export function mentorVerdictScore(
     ).length > 0
       ? 0.1
       : 0;
-  return (
+  const score =
     Math.round(
       clamp01(
-        0.45 * REASON_WEIGHT[candidate.reason] +
+        0.45 * reasonWeight +
           0.25 * materiality +
-          0.2 * candidate.urgency +
+          0.2 * urgency +
           0.1 * novelty -
           penalty,
       ) * 1000,
-    ) / 1000
-  );
+    ) / 1000;
+  return { reasonWeight, materiality, urgency, novelty, penalty, score };
+}
+
+export function mentorVerdictScore(
+  candidate: MentorCatalogCandidate,
+  deliveries: MentorDeliveryHistory[],
+  now: number = 0,
+): number {
+  return mentorVerdictBreakdown(candidate, deliveries, now).score;
 }
 
 function contextHash(
@@ -286,7 +297,8 @@ function contextHash(
 /**
  * Ordem: sem_fato, sem_acao, razao_invalida, sem_materialidade; no agregado,
  * o descanso de 14 dias vem antes da novidade pela contagem. Depois
- * sem_delta, repetido, quiet_hours, silencioso, ritmo, disjuntor.
+ * sem_delta, repetido, silencioso (dia da prova), ritmo, disjuntor. Nenhuma
+ * hora silencia: quem cala é o dono, pela pausa da política única.
  */
 export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
   const rejected: MentorVerdictRejection[] = [];
@@ -386,17 +398,6 @@ export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
     });
   }
 
-  if (inQuietHours(input.hour, input.quietHours)) {
-    for (const row of valid) {
-      rejected.push({ candidateKey: row.candidate.key, reason: "quiet_hours" });
-    }
-    return {
-      action: "silence",
-      rejected,
-      contextHash: contextHash(input),
-      cycleId: input.cycleId,
-    };
-  }
   if (input.daysToExam === 0) {
     for (const row of valid) {
       rejected.push({ candidateKey: row.candidate.key, reason: "silencioso" });

@@ -18,7 +18,19 @@ import { localDayFrom, localDayISO } from "../shared/localDay";
 
 const dir = String(process.env.DATA_DIR || "").trim();
 if (!dir) {
-  console.error("DATA_DIR é obrigatório: aponte para a base local do aluno.");
+  // A base nunca é inventada: ela é a pasta de dados do próprio SOE, a que
+  // guarda o soe.sqlite (ou o banco JSON legado). O comando sai pronto para
+  // copiar, com o dia no fim.
+  console.error(
+    [
+      "Falta DATA_DIR: aponte para a pasta de dados do SOE (onde fica o soe.sqlite).",
+      "Exemplo no Linux/macOS:",
+      '  DATA_DIR="$HOME/.config/soe" npm run audit:mentor -- 2026-12-10',
+      "Exemplo no Windows (PowerShell):",
+      '  $env:DATA_DIR="$env:APPDATA\\soe"; npm run audit:mentor -- 2026-12-10',
+      "Sem o dia no fim, ele audita o dia local de hoje.",
+    ].join("\n"),
+  );
   process.exit(1);
 }
 

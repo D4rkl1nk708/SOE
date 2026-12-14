@@ -29,7 +29,7 @@ export interface MentorBeatPlanInput {
   deliveredToday?: number | null;
   /** Recados já agendados e ainda pendentes para hoje. */
   pendingToday?: number | null;
-  /** Fim do dia local em epoch ms (padrão: hoje 22h). */
+  /** Fim do dia local em epoch ms (padrão: meia-noite local, fim do dia). */
   dayEnd?: number;
 }
 

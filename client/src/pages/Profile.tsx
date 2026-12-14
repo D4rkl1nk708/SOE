@@ -47,6 +47,13 @@ import {
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { mentorCapabilitiesUiText } from "@shared/mentorCapabilities";
+import {
+  MENTOR_PAUSE_DAYS,
+  mentorPauseEnd,
+  mentorPausedUntil,
+  type MentorPauseDays,
+} from "@shared/mentorPolicy";
+import { MentorBeat } from "@/lib/mentorBeat";
 import Revisions from "./Revisions";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -187,8 +194,9 @@ function SettingsTab() {
   const [fsrsPreviewOpen, setFsrsPreviewOpen] = useState(false);
   const [layoutMode, setLayoutMode] = useState<"v2" | "classic">("v2");
   const [uiMode, setUiMode] = useState<"focused" | "complete">("focused");
-  // P0: o teto antigo morreu; fica só o silêncio noturno e o liga/desliga.
-  const [quietHours, setQuietHours] = useState(true);
+  // Fase 0: não existe janela de horário. Quem cala o app é o dono, com uma
+  // pausa de 1, 7 ou 30 dias que tem data de fim gravada.
+  const [pausedUntil, setPausedUntil] = useState<string | null>(null);
   // F2: o card de sugestão dentro da conversa. Ligado por padrão, como no
   // motor (`mentorOpportunityDelivery !== false`).
   const [opportunityDelivery, setOpportunityDelivery] = useState(true);
@@ -235,7 +243,11 @@ function SettingsTab() {
       setLayoutMode(s.layoutMode === "classic" ? "classic" : "v2");
       setUiMode(s.uiMode === "complete" ? "complete" : "focused");
       setFeedbackMode(s.feedbackMode === "immediate" ? "immediate" : "block");
-      setQuietHours(s.mentorQuietHoursEnabled !== false);
+      setPausedUntil(
+        typeof s.mentorPausedUntil === "string" && s.mentorPausedUntil
+          ? s.mentorPausedUntil
+          : null,
+      );
       setOpportunityDelivery(s.mentorOpportunityDelivery !== false);
       setScheduler(s.scheduler === "fsrs" ? "fsrs" : "classic");
       const captureMode =
@@ -270,16 +282,28 @@ function SettingsTab() {
     });
   };
 
-  const handleQuietHours = (value: boolean) => {
-    const previous = quietHours;
-    setQuietHours(value);
-    updateSettings.mutate({ mentorQuietHoursEnabled: value } as any, {
+  // Fase 0: a pausa responde na hora, grava a data de fim pela camada de
+  // storage e, no Android, cala também a fila nativa já agendada.
+  const savePause = (value: string | null) => {
+    const previous = pausedUntil;
+    setPausedUntil(value);
+    updateSettings.mutate({ mentorPausedUntil: value } as any, {
+      onSuccess: () => {
+        if (isAndroid) {
+          void MentorBeat.cancel().catch(() => null);
+        }
+      },
       onError: (e) => {
-        setQuietHours(previous);
+        setPausedUntil(previous);
         toast.error("Não consegui salvar. Tente de novo. " + e.message);
       },
     });
   };
+  const handlePause = (days: MentorPauseDays) =>
+    savePause(mentorPauseEnd(Date.now(), days));
+  const handleResume = () => savePause(null);
+  const pauseActive =
+    mentorPausedUntil({ mentorPausedUntil: pausedUntil }, Date.now()) != null;
 
   const isFocus = uiMode === "focused";
 
@@ -597,33 +621,44 @@ function SettingsTab() {
                 Sem dado novo, cala.
               </p>
               <div className="rounded-2xl border border-border/70 bg-secondary/20 p-4">
-                <label
-                  htmlFor="mentor-quiet-hours"
-                  className="flex min-h-11 w-full cursor-pointer items-start justify-between gap-3"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-xs font-bold text-foreground">
-                      Silêncio entre 22h e 7h
-                    </span>
-                    <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
-                      Ligado por padrão. Desligar permite recado nesse horário;
-                      a novidade e o guardião continuam valendo.
-                    </span>
+                <div className="min-w-0">
+                  <span className="block text-xs font-bold text-foreground">
+                    Pausar o Mentor
                   </span>
-                  <span className="flex shrink-0 items-center gap-2 pt-0.5">
-                    <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
-                      {quietHours ? "Ligado" : "Desligado"}
-                    </span>
-                    <Switch
-                      id="mentor-quiet-hours"
-                      aria-label="Silêncio noturno do Mentor entre 22h e 7h"
-                      checked={quietHours}
-                      onCheckedChange={handleQuietHours}
+                  <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
+                    {pauseActive
+                      ? `Pausado até ${new Date(pausedUntil as string).toLocaleDateString("pt-BR")}. Até lá ele não abre assunto na conversa nem avisa por notificação.`
+                      : "Ele não respeita horário: fala a qualquer hora quando há novidade de verdade. Se quiser silêncio, pause aqui pelo tempo que quiser."}
+                  </span>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {MENTOR_PAUSE_DAYS.map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      aria-label={
+                        days === 1
+                          ? "Pausar o Mentor até amanhã"
+                          : `Pausar o Mentor por ${days} dias`
+                      }
                       disabled={updateSettings.isPending}
-                      className="h-6 w-10 [&_[data-slot=switch-thumb]]:size-5 data-[state=unchecked]:border-[var(--muted-foreground)] [&_[data-slot=switch-thumb]]:data-[state=unchecked]:bg-[var(--foreground)]"
-                    />
-                  </span>
-                </label>
+                      onClick={() => handlePause(days)}
+                      className="rounded-xl border border-border/70 px-3 py-2 text-[10px] font-black uppercase tracking-widest text-muted-foreground transition-all hover:border-primary/60 hover:text-primary active:scale-[0.99]"
+                    >
+                      {/* O número é "até o fim do dia seguinte": às 00h05 são ~48h. */}
+                      {days === 1 ? "Até amanhã" : `${days} dias`}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    aria-label="Retomar o Mentor agora"
+                    disabled={updateSettings.isPending || !pauseActive}
+                    onClick={handleResume}
+                    className="rounded-xl bg-primary px-3 py-2 text-[10px] font-black uppercase tracking-widest text-white transition-all disabled:opacity-40 active:scale-[0.99]"
+                  >
+                    Retomar
+                  </button>
+                </div>
               </div>
               <button
                 type="button"

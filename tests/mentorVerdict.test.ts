@@ -61,8 +61,6 @@ function base(overrides: Partial<MentorVerdictInput> = {}): MentorVerdictInput {
   return {
     cycleId: "cycle-test",
     now: mentorProactiveNow,
-    hour: 12,
-    quietHours: { enabled: true, fromHour: 22, toHour: 7 },
     daysToExam: 5,
     candidates,
     facts: facts as any,
@@ -177,10 +175,9 @@ describe("veredito P0", () => {
     expect(verdict.rejected[0].reason).toBe("repetido");
   });
 
-  it("22h é quiet_hours e dia de prova é silencioso", () => {
-    expect(decideMentorVerdict(one({ hour: 23 })).rejected[0].reason).toBe(
-      "quiet_hours",
-    );
+  it("23h fala igual a meio-dia; dia de prova é silencioso", () => {
+    const at23 = new Date(2026, 11, 8, 23, 0, 0).getTime();
+    expect(decideMentorVerdict(one({ now: at23 })).action).toBe("speak");
     expect(decideMentorVerdict(one({ daysToExam: 0 })).rejected[0].reason).toBe(
       "silencioso",
     );

@@ -17,6 +17,7 @@ import Dexie from "dexie";
 import { createTRPCClient } from "@trpc/client";
 import type { AppRouter } from "../server/routers";
 import { addLocalDays, localDayISO } from "@shared/localDay";
+import { mentorPauseEnd } from "@shared/mentorPolicy";
 import type { UserSettings } from "@shared/types";
 
 vi.mock("@capacitor/core", () => ({
@@ -566,5 +567,67 @@ describe("contrato servidor e celular", () => {
     expect(localClear.removed).toBe(1);
     expect(serverClear.removed).toBe(1);
     await fs.promises.rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe("Fase 0 no espelho do celular", () => {
+  it("pausa do dono cala o ciclo local com o motivo pausado_ate", async () => {
+    const until = mentorPauseEnd(Date.now(), 7);
+    await withDb((db) => seedUser(db, { mentorPausedUntil: until }));
+    await withDb(seedMaterial);
+    const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(result.delivered).toBe(0);
+    expect(result.prepared).toBe(0);
+    expect(result.skipped).toContainEqual({
+      key: "pausado_ate",
+      reason: "pausado_ate",
+    });
+    expect(await count("mentorMessage")).toBe(0);
+    expect(await count("mentorAgenda")).toBe(0);
+    const turns = await withDb((db) => db.table("mentorTurn").toArray());
+    expect(turns.at(-1)?.skipReason).toBe("pausado_ate");
+  });
+
+  it("o breakdown local reproduz o score do veredito, igual ao servidor", async () => {
+    await withDb(seedUser);
+    await withDb(seedMaterial);
+    const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(result.delivered).toBe(1);
+    const rows: any[] = await withDb((db) =>
+      db.table("mentorOpportunity").toArray(),
+    );
+    const decision = rows[0].decision;
+    const b = decision.breakdown;
+    expect(typeof b.materiality).toBe("number");
+    expect(typeof b.reasonWeight).toBe("number");
+    expect(b.confidence).toBeUndefined();
+    const recomputed =
+      Math.round(
+        Math.max(
+          0,
+          Math.min(
+            1,
+            0.45 * b.reasonWeight +
+              0.25 * b.materiality +
+              0.2 * b.urgency +
+              0.1 * b.novelty -
+              b.penalty,
+          ),
+        ) * 1000,
+      ) / 1000;
+    expect(recomputed).toBe(decision.score);
+    expect(b.value).toBe(b.materiality);
+    expect(b.timing).toBe(b.reasonWeight);
+  });
+
+  it("sem pausa, o ciclo local volta a entregar", async () => {
+    await withDb((db) =>
+      seedUser(db, {
+        mentorPausedUntil: new Date(noon() - 86_400_000).toISOString(),
+      }),
+    );
+    await withDb(seedMaterial);
+    const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    expect(result.delivered).toBe(1);
   });
 });

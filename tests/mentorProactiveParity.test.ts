@@ -28,8 +28,10 @@ describe("mentorProactiveParity: servidor e celular", () => {
     for (const source of [server, local]) {
       expect(source).toContain("cycleDelivered");
       expect(source).toContain("15 * 60_000");
-      expect(source).toContain("quietHours");
-      expect(source).toContain("mentorQuietHoursEnabled !== false");
+      // Fase 0: a pausa do dono vale nos dois, e o horário não vale em nenhum.
+      expect(source).toContain("mentorPauseSkipReason(");
+      expect(source).not.toContain("mentorQuietHoursEnabled");
+      expect(source).not.toMatch(/quietHours|quiet_hours/);
       expect(source).not.toContain("mentorDailyCapForDay");
       expect(source).not.toContain("pushDecision: push");
     }

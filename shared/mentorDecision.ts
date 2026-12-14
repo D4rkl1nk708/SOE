@@ -11,6 +11,7 @@ import type {
 import type { MentorOpportunity } from "./mentorOpportunity";
 import type { MentorStudentModel } from "./mentorModel";
 import { localDayISO } from "./localDay";
+import { mentorValidityExpired } from "./mentorPolicy";
 
 export const MENTOR_DECISION_REASONS = [
   "time_sensitive",
@@ -25,7 +26,6 @@ export const MENTOR_DECISION_REASONS = [
   "ritmo",
   "low_confidence",
   "nome_topico_com_digito",
-  "quiet_hours",
   "repeat_ignored",
 ] as const;
 
@@ -39,8 +39,6 @@ export const MENTOR_PUSH_THRESHOLD = 0.62;
 export const MENTOR_CARD_THRESHOLD = 0.35;
 
 export const MENTOR_MIN_EVIDENCE = 2;
-export const MENTOR_QUIET_FROM_HOUR = 22;
-export const MENTOR_QUIET_TO_HOUR = 7;
 export const MENTOR_REPEAT_DISMISSALS = 2;
 export const MENTOR_REPEAT_WINDOW_DAYS = 30;
 export const MENTOR_REPEAT_BLOCK_DAYS = 14;
@@ -48,12 +46,6 @@ export const MENTOR_SAME_KEY_ACCEPTED_DAYS = 7;
 export const MENTOR_SAME_KEY_DISMISSED_DAYS = 30;
 /** Um push só pode ser agendado até 3 h à frente do momento da decisão. */
 export const MENTOR_PUSH_HORIZON_MS = 3 * 60 * 60 * 1000;
-
-export interface MentorQuietHours {
-  enabled: boolean;
-  fromHour: number;
-  toHour: number;
-}
 
 export interface MentorPushRhythm {
   pushesLeft: number;
@@ -81,23 +73,6 @@ function daysAgo(iso: string | null | undefined, now: number): number | null {
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return null;
   return (now - at) / DAY;
-}
-
-/** Hora local dentro da janela silenciosa (22h às 7h por padrão). */
-export function inQuietHours(
-  hour: number,
-  quiet: MentorQuietHours = {
-    enabled: true,
-    fromHour: MENTOR_QUIET_FROM_HOUR,
-    toHour: MENTOR_QUIET_TO_HOUR,
-  },
-): boolean {
-  if (!quiet?.enabled) return false;
-  const from = Math.max(0, Math.min(23, Math.round(quiet.fromHour)));
-  const to = Math.max(0, Math.min(23, Math.round(quiet.toHour)));
-  const h = Math.max(0, Math.min(23, Math.round(hour)));
-  if (from === to) return false;
-  return from < to ? h >= from && h < to : h >= from || h < to;
 }
 
 /** O mesmo item já foi aceito ou dispensado recentemente? */
@@ -239,7 +214,6 @@ export function decideMentorOpportunity(input: {
   channel: "card" | "push";
   history: MentorOpportunityRecord[];
   rhythm: MentorPushRhythm;
-  quietHours?: MentorQuietHours;
   dailyCap?: number;
 }): MentorDecision {
   const { opportunity, model, now, channel, history = [], rhythm } = input;
@@ -247,7 +221,7 @@ export function decideMentorOpportunity(input: {
   const skip = (reason: MentorDecisionReason) =>
     decision({ action: "skip", reason, channel, now }, breakdown);
 
-  if (opportunity.validUntil <= now) return skip("stale");
+  if (mentorValidityExpired(opportunity.validUntil, now)) return skip("stale");
   if (opportunity.prepared.count === 0) return skip("moot");
 
   const previous = sameKeyState(opportunity, history, now);
@@ -265,19 +239,6 @@ export function decideMentorOpportunity(input: {
   if (model.daysToExam === 0) return skip("not_useful_now");
 
   if (channel === "push") {
-    const hour = new Date(now).getHours();
-    if (
-      inQuietHours(
-        hour,
-        input.quietHours ?? {
-          enabled: true,
-          fromHour: MENTOR_QUIET_FROM_HOUR,
-          toHour: MENTOR_QUIET_TO_HOUR,
-        },
-      )
-    ) {
-      return skip("quiet_hours");
-    }
     if (rhythm.pushesLeft <= 0) return skip("ritmo");
     if (rhythm.questionToday) return skip("ritmo");
   }

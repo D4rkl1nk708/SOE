@@ -11,6 +11,30 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.14",
+    date: "13/12/2026",
+    title:
+      "Quem cala o Mentor é você: pausa de até amanhã, 7 ou 30 dias, e ele passa a registrar por que falou",
+    categories: [
+      {
+        title: "🤫 Quem cala o Mentor",
+        type: "feature",
+        items: [
+          "Quem cala o Mentor agora é você: no Perfil, pause até amanhã, por 7 dias ou por 30 dias. Ele para de abrir assunto no card e de avisar por notificação, e volta sozinho no fim.",
+          "O Mentor não respeita mais faixa fixa de descanso: ele fala quando há novidade de verdade, a qualquer momento do seu dia, e quem decide ficar quieto é você.",
+        ],
+      },
+      {
+        title: "🧾 Por que ele falou",
+        type: "improvement",
+        items: [
+          "Cada recado passa a guardar por que ele foi dado, com número de verdade: materialidade, novidade, urgência, peso da razão e penalidade, no computador e no celular.",
+          "A auditoria do Mentor agora traz o comando exato para você ver o dia dele, então dá para conferir o que ele viu antes de falar.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.13",
     date: "13/12/2026",
     title:

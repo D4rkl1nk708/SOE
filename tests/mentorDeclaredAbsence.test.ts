@@ -72,7 +72,6 @@ function plan(
     history: [],
     previousFacts: [],
     now,
-    quietHours: { enabled: false, fromHour: 22, toHour: 7 },
     deliveriesToday: 0,
   });
 }

@@ -176,7 +176,6 @@ describe("fixture de 7 dias", () => {
           model,
           history,
           now,
-          quietHours: { enabled: true, fromHour: 22, toHour: 7 },
           deliveriesToday: deliveredToday,
           cycleDelivered: 0,
         });

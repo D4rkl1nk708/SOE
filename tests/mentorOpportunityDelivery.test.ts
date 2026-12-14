@@ -170,17 +170,17 @@ describe("card na conversa (P0)", () => {
     ).toBe(true);
   });
 
-  it("janela 22h-7h silencia o card", async () => {
+  it("23h entrega o card: não existe janela de horário", async () => {
     const night = new Date(atNoon());
     night.setHours(23, 0, 0, 0);
     const result = await caller().mentor.proactiveCycle({
       now: night.getTime(),
     });
-    expect(result.delivered).toBe(0);
+    expect(result.delivered).toBe(1);
     expect(result.skipped.some((row) => row.reason === "quiet_hours")).toBe(
-      true,
+      false,
     );
-    expect(await cards()).toHaveLength(0);
+    expect(await cards()).toHaveLength(1);
   });
 
   it("dia da prova não entrega card", async () => {

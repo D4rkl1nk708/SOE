@@ -219,7 +219,6 @@ function measure(raw: ReturnType<typeof hostile>): Map<number, DayMeasure> {
         history: [...history, ...dayRecords],
         previousFacts,
         now,
-        quietHours: { enabled: false, fromHour: 22, toHour: 7 },
         deliveriesToday: deliveredToday,
         cycleDelivered: 0,
       });
