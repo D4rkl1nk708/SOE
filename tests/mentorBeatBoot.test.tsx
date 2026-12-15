@@ -1,4 +1,4 @@
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { describe, test, expect, vi, beforeEach } from "vitest";
 import MentorBeatBoot, {
   MENTOR_BEAT_CYCLE_KEY,
@@ -61,6 +61,7 @@ const h = vi.hoisted(() => {
     mutateAsync: vi.fn(),
     clearFuture: vi.fn(),
     proactiveCycle: vi.fn(),
+    followUpDispatch: vi.fn(),
     invalidateThread: vi.fn(),
     invalidateTurn: vi.fn(),
   };
@@ -98,6 +99,9 @@ vi.mock("@/lib/trpc", () => ({
       },
       proactiveCycle: {
         useMutation: () => ({ mutate: h.proactiveCycle, isPending: false }),
+      },
+      followUpDispatch: {
+        useMutation: () => ({ mutate: h.followUpDispatch, isPending: false }),
       },
     },
   },
@@ -277,6 +281,40 @@ describe("MentorBeatBoot: plano da semana", () => {
     // Nada agendado, nenhum alarme inventado, e a próxima abertura tenta de novo.
     expect(h.schedule).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY)).toBeNull();
+  });
+
+  test("R4: oculto com nextAt vencido não re-arma nem dispara; espera visibilitychange", async () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "visible";
+    const visSpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => visibility);
+    try {
+      const base = Date.now();
+      h.followUpDispatch.mockImplementation((_input: any, opts: any) => {
+        opts?.onSuccess?.({ delivered: 0, nextAt: base - 1000 });
+      });
+      const mounted = render(<MentorBeatBoot />);
+      expect(h.followUpDispatch).toHaveBeenCalledTimes(1);
+      const timersVisible = vi.getTimerCount();
+      visibility = "hidden";
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(h.followUpDispatch).toHaveBeenCalledTimes(1);
+      // Sem o timer de 250 ms re-armado: sobram só os dois intervalos de 5 min.
+      expect(vi.getTimerCount()).toBe(timersVisible - 1);
+      expect(vi.getTimerCount()).toBe(2);
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(h.followUpDispatch).toHaveBeenCalledTimes(2);
+      mounted.unmount();
+    } finally {
+      visSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   test("no desktop não faz nada", async () => {

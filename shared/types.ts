@@ -909,6 +909,14 @@ export interface MentorAgendaItem {
   body?: string;
   createdAt: string;
   deliveredAt?: string | null;
+  /** "follow_up": compromisso pedido no chat; guarda a pergunta, não o texto. */
+  kind?: "recado" | "follow_up";
+  /** Pergunta original do aluno (só follow-up). O texto é calculado no disparo. */
+  question?: string;
+  /** Motivo quando o item morre sem entregar (pausa, validade, prova, guardião). */
+  reason?: string | null;
+  /** Conversa onde o aluno fez o pedido (follow-up entra no fim dela). */
+  threadId?: number;
 }
 
 /**

@@ -62,6 +62,17 @@ import {
 import { parseAiJson } from "./aiJson";
 import { aiRetryMessage } from "../shared/aiRotation";
 import { runMentorProactiveCycle } from "./mentorProactive";
+import { dispatchMentorAgendaServer } from "./mentorAgendaDispatch";
+import {
+  mentorClockLine,
+  mentorHistoryLine,
+  mentorLocalDay,
+  mentorTimeZone,
+} from "../shared/mentorClock";
+import {
+  MENTOR_FOLLOWUP_ACK_KIND,
+  decideMentorFollowUpChat,
+} from "../shared/mentorFollowUp";
 import {
   mentorCapabilitiesPromptBlock,
   type MentorPlatform,
@@ -227,29 +238,31 @@ async function durableMemoryLines(
 }
 
 /**
- * Mensagens visíveis na conversa: recado agendado para o futuro não aparece
- * antes da hora. A agenda continua dona do horário e do envio; isto é leitura.
+ * Mensagens visíveis na conversa: todo recado que ainda está em agenda
+ * pendente é invisível na tela e no chat, qualquer que seja o horário marcado.
+ * Só depois do despacho bem-sucedido (que apaga o rascunho e regrava no fim)
+ * é que aparece. A agenda continua dona do horário e do envio; isto é leitura.
  */
 async function visibleMentorMessages(
   userId: number,
   threadId: number,
   limit: number,
 ) {
-  const [messages, agenda] = await Promise.all([
+  const [messages, agendaRaw] = await Promise.all([
     storage.listMentorMessages(userId, threadId, limit),
-    storage.listMentorAgenda(userId, { state: "pending" }),
+    Promise.resolve(
+      storage.listMentorAgenda(userId, { state: "pending" }),
+    ).catch(() => [] as any[]),
   ]);
-  const scheduledAt = new Map<number, number>();
+  const agenda = agendaRaw ?? [];
+  const pendingIds = new Set<number>();
   for (const item of agenda) {
-    const at = Date.parse(item.at);
-    if (item.messageId == null || !Number.isFinite(at)) continue;
-    scheduledAt.set(Number(item.messageId), at);
+    // Follow-up não tem mensagem escondida: nasce só no disparo.
+    if (item.kind === "follow_up") continue;
+    if (!item.messageId) continue;
+    pendingIds.add(Number(item.messageId));
   }
-  const now = Date.now();
-  return messages.filter((message) => {
-    const at = scheduledAt.get(Number(message.id));
-    return at == null || at <= now;
-  });
+  return messages.filter((message) => !pendingIds.has(Number(message.id)));
 }
 
 /**
@@ -1583,7 +1596,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
             content: z.string(),
           }),
         ),
-        apiKey: z.string().min(1),
+        apiKey: z.string().default(""),
         provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
         platform: z.enum(["android", "electron", "web"]).default("web"),
       }),
@@ -1705,7 +1718,88 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         content: input.message,
         read: true,
       });
-      const threadMessages = await storage.listMentorMessages(
+      // Leva A: relógio do aparelho no prompt (data, hora e fuso).
+      const chatNow = Date.now();
+      const chatTz = mentorTimeZone();
+      if (!String(input.apiKey ?? "").trim()) {
+        const honest =
+          "Cadastre sua chave de IA no Perfil para eu conseguir responder. Sua mensagem ficou guardada aqui.";
+        const savedReply = await storage.appendMentorMessage(ctx.user.id, {
+          threadId: thread.id,
+          role: "assistant",
+          content: honest,
+          kind: "briefing",
+        });
+        return {
+          reply: honest,
+          proposals: [],
+          sources: [],
+          threadId: thread.id,
+          messageId: savedReply.id,
+          userMessageId: savedUserMessage.id,
+        };
+      }
+      // Leva A, item 3: follow-up decidido por REGRA determinística.
+      const pendingAgendaForChat =
+        (await Promise.resolve(
+          storage.listMentorAgenda(ctx.user.id, { state: "pending" }),
+        ).catch(() => [] as any[])) ?? [];
+      const followUpToday = pendingAgendaForChat.filter(
+        (item: any) =>
+          item.kind === "follow_up" &&
+          localDayFrom(item.at) === mentorLocalDay(chatNow, chatTz),
+      ).length;
+      const followUpDecision = decideMentorFollowUpChat({
+        message: input.message,
+        now: chatNow,
+        pendingToday: followUpToday,
+        timeZone: chatTz,
+        topicNames: (topics as any[]).map((t: any) => String(t?.name ?? "")),
+        disciplineNames: (disciplines as any[]).map((d: any) =>
+          String(d?.name ?? ""),
+        ),
+      });
+      if (followUpDecision.action !== "none") {
+        if (followUpDecision.action === "cancel") {
+          for (const item of pendingAgendaForChat) {
+            if (item.kind === "follow_up") {
+              await storage.updateMentorAgendaState(
+                ctx.user.id,
+                item.id,
+                "cancelled",
+                { reason: "cancelado_pelo_aluno" },
+              );
+            }
+          }
+        }
+        if (followUpDecision.action === "schedule") {
+          await storage.scheduleMentorAgenda(ctx.user.id, [
+            {
+              at: new Date(followUpDecision.at).toISOString(),
+              kind: "follow_up",
+              question: input.message,
+              threadId: thread.id,
+              title: "Mentor SOE",
+            },
+          ]);
+        }
+        const savedReply = await storage.appendMentorMessage(ctx.user.id, {
+          threadId: thread.id,
+          role: "assistant",
+          content: followUpDecision.reply,
+          kind: MENTOR_FOLLOWUP_ACK_KIND,
+        });
+        return {
+          reply: followUpDecision.reply,
+          proposals: [],
+          sources: [],
+          threadId: thread.id,
+          messageId: savedReply.id,
+          userMessageId: savedUserMessage.id,
+        };
+      }
+      // Leva A, item 2: o chat lê só o que foi entregue (mesmo filtro da tela).
+      const threadMessages = await visibleMentorMessages(
         ctx.user.id,
         thread.id,
         20,
@@ -1716,7 +1810,11 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
       try {
         const previousRecado = [...threadMessages]
           .reverse()
-          .find((message: any) => message.role === "assistant") as any;
+          .find(
+            (message: any) =>
+              message.role === "assistant" &&
+              message.kind !== MENTOR_FOLLOWUP_ACK_KIND,
+          ) as any;
         if (
           previousRecado &&
           (previousRecado.kind || previousRecado.recadoId)
@@ -1732,11 +1830,17 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
       const durableFacts = await storage.listMentorFacts(ctx.user.id);
       const memoryLines = factsToPromptLines(durableFacts, 12);
 
+      // A fala atual entra uma vez só, no fim: o transcript não a repete.
+      const historyMessages = threadMessages.filter(
+        (m: any) => Number(m.id) !== Number(savedUserMessage?.id),
+      );
       const transcriptSource =
-        threadMessages.length > 1 ? threadMessages : input.history;
+        threadMessages.length > 1 ? historyMessages : input.history;
       const transcript = transcriptSource
-        .map(
-          (m: any) => `${m.role === "user" ? "Aluno" : "Mentor"}: ${m.content}`,
+        .map((m: any) =>
+          m.createdAt
+            ? mentorHistoryLine(m.role, m.content, m.createdAt, chatTz)
+            : `${m.role === "user" ? "Aluno" : "Mentor"}: ${m.content}`,
         )
         .join("\n\n");
 
@@ -1811,6 +1915,9 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
       const prompt = `Você é o Mentor SOE — um professor particular de concursos e mentor de estudos focado em resultado.
 Você recebe o resumo do SOE do aluno (Calendário, Editais, Anotações, Flashcards, Estatísticas, Disciplinas, Questões, Redações e Laboratório de Provas) e só age pelos blocos [FLASHCARD] e [RESCHEDULE], com confirmação do aluno. Não diga que tem acesso irrestrito a tudo.
 
+RELÓGIO DO ALUNO (use para responder a hora e quanto tempo passou):
+- ${mentorClockLine(chatNow, chatTz)}
+
 DADOS COMPLETOS DO ALUNO HOJE:
 - Estatísticas: ${totalResolved} questões resolvidas no total.
 - Pontos fracos críticos: ${weakStr}
@@ -1852,7 +1959,7 @@ Se você não souber o disciplineId ou topicId correto, escolha o DiscID/ID do t
 Poder Mágico 2 (Agendamento de Revisões):
 Se o aluno pedir para adiar ou reagendar o estudo/revisão de alguma matéria, você pode fazer isso automaticamente por ele gerando o seguinte bloco no final da resposta:
 [RESCHEDULE]{"topicId": 123, "newDate": "YYYY-MM-DD"}[/RESCHEDULE]
-Substitua topicId pelo ID numérico do tópico que deve ser reagendado e newDate pela nova data (no formato YYYY-MM-DD, a data de hoje é ${localDayISO()}). Pode gerar vários blocos se necessário.
+Substitua topicId pelo ID numérico do tópico que deve ser reagendado e newDate pela nova data (no formato YYYY-MM-DD, a data de hoje é ${mentorLocalDay(chatNow, chatTz)}). Pode gerar vários blocos se necessário.
 
 Poder Mágico 3 (Memória Estratégica):
 Sempre que você notar um padrão de comportamento, um erro recorrente de lógica ou uma evolução notável, salve uma observação curta (máx 15 palavras) para você mesmo ler no futuro usando:
@@ -1866,6 +1973,10 @@ Isso ajudará a montar o mapa de pontos cegos dele.
 
 POLÍTICA DE TUTORIA DESTE TURNO (obrigatória, acima do estilo):
 ${tutorContext}
+
+REGRA DE TEMPO E COMPROMISSO (obrigatória):
+- O relógio acima é a hora do aluno agora, e cada linha do histórico começa com a data e a hora dela entre colchetes.
+- Você não agenda resposta para depois por conta própria e nunca promete responder depois sem hora reconhecida. O app só cria um compromisso de follow-up quando o aluno pede com hora reconhecida por regra (por exemplo: "daqui a 10 minutos", "hoje às 21h30", "amanhã às 8h"); sem hora reconhecível, peça a hora em vez de prometer.
 
 HISTÓRICO DA CONVERSA:
 ${transcript}
@@ -3347,7 +3458,10 @@ Retorne um JSON:
     const agenda = await storage.listMentorAgenda(ctx.user.id, {
       state: "pending",
     });
-    const future = agenda.filter((item) => localDayFrom(item.at) !== today);
+    // Follow-up é compromisso do aluno: o plano da semana não mexe nele.
+    const future = agenda.filter(
+      (item) => localDayFrom(item.at) !== today && item.kind !== "follow_up",
+    );
     for (const item of future) {
       await storage.updateMentorAgendaState(ctx.user.id, item.id, "cancelled");
     }
@@ -3725,6 +3839,28 @@ DADOS:
         formato: verdict.formato ?? "relatorio",
         pendingAgenda: agenda.length,
       };
+    }),
+
+  /**
+   * Despacho da agenda (Leva A/A+): follow-ups vencidos e recados planejados
+   * para depois entram no fim da conversa com o horário em que valeram.
+   */
+  followUpDispatch: protectedProcedure
+    .input(z.object({ now: z.number().int().optional() }).optional())
+    .mutation(async ({ ctx, input }) => {
+      const now = input?.now ?? Date.now();
+      const [{ policyData, facts }, settings] = await Promise.all([
+        mentorPolicyDataFor(ctx.user.id),
+        storage.getUserSettings(ctx.user.id),
+      ]);
+      const daysToExam = nextExamInDays((settings as any)?.exams, now);
+      return dispatchMentorAgendaServer(ctx.user.id, {
+        now,
+        settings: settings ?? {},
+        daysToExam,
+        policyData,
+        facts,
+      });
     }),
 
   /** Auditoria: por que falou ou por que calou nos últimos turnos. */

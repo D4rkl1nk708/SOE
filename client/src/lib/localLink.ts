@@ -266,6 +266,10 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     import("./mentorProactiveLocal").then((m) =>
       m.runMentorProactiveLocalCycle(i as any),
     ),
+  "mentor.followUpDispatch": (i) =>
+    import("./mentorFollowUpLocal").then((m) =>
+      m.dispatchMentorAgendaLocal(i as any),
+    ),
   "mentor.decisionList": (i) =>
     loadDb().then(async (db) => {
       const items = await db.localMentorDecisionList(i as any);

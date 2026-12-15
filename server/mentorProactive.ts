@@ -404,7 +404,10 @@ export async function runMentorProactiveCycle(
 
   // P0 mantém o comportamento do card que ocupa o dia: só o P1 muda isso.
   const pending = await storage.listMentorAgenda(userId, { state: "pending" });
-  const todayAgenda = pending.filter((item) => localDayFrom(item.at) === today);
+  // Follow-up não é recado de plano: o card não cancela compromisso do aluno.
+  const todayAgenda = pending.filter(
+    (item) => localDayFrom(item.at) === today && item.kind !== "follow_up",
+  );
   for (const item of todayAgenda) {
     await storage.updateMentorAgendaState(userId, item.id, "cancelled");
   }

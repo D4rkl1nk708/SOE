@@ -4510,28 +4510,37 @@ export async function scheduleMentorAgenda(
   userId: number,
   items: Array<{
     at: string;
-    messageId: number;
+    messageId?: number;
     notificationId?: number;
     title?: string;
     body?: string;
+    kind?: "recado" | "follow_up";
+    question?: string;
+    threadId?: number;
   }>,
 ): Promise<MentorAgendaItem[]> {
   const db = mentorDb(readDatabase());
   const created: MentorAgendaItem[] = [];
 
   for (const item of items ?? []) {
-    if (!item?.at || !item?.messageId) continue;
+    const kind = item?.kind === "follow_up" ? "follow_up" : "recado";
+    if (!item?.at) continue;
+    if (kind === "recado" && !item?.messageId) continue;
+    if (kind === "follow_up" && !item?.question) continue;
     const row: MentorAgendaItem = {
       id: nextMentorId(db, "mentorAgenda"),
       userId,
       at: item.at,
-      messageId: item.messageId,
+      messageId: item.messageId ?? 0,
       notificationId: item.notificationId ?? nextMentorId(db, "mentorAgenda"),
       state: "pending",
       title: item.title ?? "Mentor SOE",
       body: item.body,
       createdAt: new Date().toISOString(),
       deliveredAt: null,
+      kind,
+      ...(item.question ? { question: item.question } : {}),
+      ...(item.threadId ? { threadId: item.threadId } : {}),
     };
     db.mentorAgenda!.push(row);
     created.push(row);
@@ -4557,6 +4566,11 @@ export async function updateMentorAgendaState(
   userId: number,
   agendaId: number,
   state: MentorAgendaItem["state"],
+  extra?: {
+    reason?: string | null;
+    deliveredAt?: string | null;
+    messageId?: number;
+  },
 ): Promise<boolean> {
   const db = mentorDb(readDatabase());
   const item = db.mentorAgenda!.find(
@@ -4564,7 +4578,10 @@ export async function updateMentorAgendaState(
   );
   if (!item) return false;
   item.state = state;
-  if (state === "delivered") item.deliveredAt = new Date().toISOString();
+  if (state === "delivered")
+    item.deliveredAt = extra?.deliveredAt ?? new Date().toISOString();
+  if (extra?.reason !== undefined) item.reason = extra.reason;
+  if (extra?.messageId !== undefined) item.messageId = extra.messageId;
   writeDatabase(db);
   return true;
 }

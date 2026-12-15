@@ -11,6 +11,34 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.15",
+    date: "14/12/2026",
+    title:
+      "O Mentor agora sabe as horas, só fala do que você já viu e cumpre o que prometeu responder depois",
+    categories: [
+      {
+        title: "⏰ Relógio no chat",
+        type: "feature",
+        items: [
+          "O Mentor agora sabe a data, a hora e o fuso na sua conversa, e cada mensagem do histórico leva o horário em que foi dita, no computador e no celular.",
+          'Ele entende "me responde daqui a 10 minutos", "hoje às 21h30" ou "amanhã de manhã às 8h" e cria um compromisso de verdade na agenda, com até 3 respostas por dia e no máximo 7 dias à frente.',
+          "No horário pedido ele responde com os números daquele momento (revisões pendentes, dias sem estudar e acerto), ou cancela o compromisso se você pedir pelo chat. A pausa e o dia de prova continuam valendo.",
+        ],
+      },
+      {
+        title: "👀 Só o que você já viu",
+        type: "fix",
+        items: [
+          "O chat parou de ler recados escondidos: ele só enxerga o que já foi entregue na sua tela, então não responde a um recado que você ainda não recebeu.",
+          "Recado agendado que vence com o app aberto aparece no fim da conversa, com o horário em que valeu, e a tela recarrega sozinha.",
+          "O Mentor pensa de novo a cada 5 minutos enquanto o app está aberto e dispara o recado no horário exato, sem serviço escondido rodando em segundo plano.",
+          "No Android, cada nova agenda cancela os alarmes antigos antes de marcar os próximos, então recado apagado não toca.",
+          "Enviar mensagem sem a chave de IA configurada agora avisa em vez de não fazer nada.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.14",
     date: "13/12/2026",
     title:

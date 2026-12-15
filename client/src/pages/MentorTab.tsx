@@ -183,9 +183,15 @@ export default function MentorTab() {
   const pendingOpenRef = useRef<string>("");
   const screenRef = useRef<HTMLDivElement | null>(null);
   const activeThreadId = Number(activeSessionId) || undefined;
+  // Leva A+: com a tela aberta a conversa recarrega sozinha; recado vencido
+  // aparece no fim sem o aluno tocar em nada (em segundo plano não consulta).
   const messagesQuery = trpc.mentor.threadMessages.useQuery(
     { threadId: activeThreadId, limit: 120 },
-    { enabled: Boolean(activeThreadId) },
+    {
+      enabled: Boolean(activeThreadId),
+      refetchInterval: 15_000,
+      refetchIntervalInBackground: false,
+    },
   );
   const threads = (threadsQuery.data ?? []) as any[];
   const toChatMessage = (m: any) => ({
@@ -552,7 +558,13 @@ export default function MentorTab() {
 
   const sendText = (raw: string) => {
     const userMsg = raw.trim();
-    if (!userMsg || chatMut.isPending || !apiKey) return;
+    if (!userMsg || chatMut.isPending) return;
+    if (!apiKey.trim()) {
+      toast.error(
+        "Cadastre sua chave de IA no Perfil para conversar com o Mentor.",
+      );
+      return;
+    }
     setInput("");
     setLiveProposals([]);
     setAtBottom(true);

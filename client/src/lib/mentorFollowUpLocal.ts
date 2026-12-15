@@ -1,0 +1,206 @@
+/**
+ * Despacho da agenda do Mentor no celular (espelho do servidor).
+ *
+ * Mesma regra: follow-up guarda a pergunta e o texto é calculado no disparo
+ * com a fotografia fresca, pelo mesmo guardião; recado planejado para depois
+ * é revalidado e entra no fim da conversa com o horário em que valeu.
+ */
+import type {
+  MentorPolicyContext,
+  MentorPolicyData,
+} from "@shared/mentorPolicy";
+import {
+  assertRecado,
+  extractNumbers,
+  mentorPauseSkipReason,
+} from "@shared/mentorPolicy";
+import {
+  MENTOR_FOLLOWUP_KIND,
+  MENTOR_FOLLOWUP_VALIDITY_MS,
+  buildMentorFollowUpText,
+} from "@shared/mentorFollowUp";
+import { mentorTimeZone } from "@shared/mentorClock";
+import { nextExamInDays } from "@shared/mentorSignals";
+import {
+  localMentorAgendaList,
+  localMentorAgendaSetState,
+  localMentorMessageAppend,
+  localMentorMessagesDelete,
+  localMentorMessagesForUser,
+  localMentorPolicyDataFor,
+  localMentorProactiveInputs,
+  localMentorTurnRecord,
+} from "./localDb";
+
+export interface MentorAgendaDispatchResult {
+  delivered: number;
+  cancelled: number;
+  skipped: Array<{ id: number; key: string; reason: string }>;
+  nextAt: number | null;
+}
+
+function policyNumbers(data: MentorPolicyData | undefined): number[] {
+  try {
+    return [...new Set(extractNumbers(JSON.stringify(data ?? {})))];
+  } catch {
+    return [];
+  }
+}
+
+export async function dispatchMentorAgendaLocal(input?: {
+  now?: number;
+  timeZone?: string;
+}): Promise<MentorAgendaDispatchResult> {
+  const now = input?.now ?? Date.now();
+  const iso = new Date(now).toISOString();
+  const tz = mentorTimeZone(input?.timeZone);
+  const result: MentorAgendaDispatchResult = {
+    delivered: 0,
+    cancelled: 0,
+    skipped: [],
+    nextAt: null,
+  };
+  const raw = await localMentorProactiveInputs();
+  const settings = raw.settings ?? ({} as any);
+  const { policyData, facts } = await localMentorPolicyDataFor();
+  const daysToExam = nextExamInDays(settings?.exams as any, now);
+  const agenda = await localMentorAgendaList({ state: "pending" });
+  const pauseReason = mentorPauseSkipReason(settings, now);
+
+  const cancel = async (item: { id: number }, reason: string) => {
+    await localMentorAgendaSetState({
+      id: item.id,
+      state: "cancelled",
+      reason,
+    });
+    await localMentorTurnRecord({
+      kind: "proactive",
+      contextHash: `agenda:${item.id}`,
+      skipReason: reason,
+      delivered: false,
+      at: iso,
+    });
+    result.cancelled += 1;
+    result.skipped.push({ id: item.id, key: `agenda:${item.id}`, reason });
+  };
+
+  for (const item of agenda) {
+    const at = Date.parse(item.at);
+    if (!Number.isFinite(at) || at > now) continue;
+
+    if (pauseReason) {
+      await cancel(item, pauseReason);
+      continue;
+    }
+    if (daysToExam === 0) {
+      await cancel(item, "not_useful_now");
+      continue;
+    }
+
+    if (item.kind === "follow_up") {
+      if (now - at > MENTOR_FOLLOWUP_VALIDITY_MS) {
+        await cancel(item, "fora_da_validade");
+        continue;
+      }
+      const built = buildMentorFollowUpText({
+        at,
+        now,
+        timeZone: tz,
+        snapshot: {
+          pendingRevisions: policyData?.pendingRevisions ?? null,
+          daysWithoutStudy: policyData?.daysWithoutStudy ?? null,
+          accuracy: policyData?.accuracy ?? null,
+        },
+      });
+      const ctx: MentorPolicyContext = {
+        now,
+        data: policyData ?? {},
+        facts: (facts ?? []) as any,
+        allowedNumbers: built.numbers,
+        contextSalt: `follow_up:${item.id}`,
+        formato: "relatorio",
+      };
+      const specificity = assertRecado(built.text, ctx, "relatorio");
+      if (!specificity.ok) {
+        await cancel(item, specificity.reason ?? "sem_dado_verificavel");
+        continue;
+      }
+      const saved = await localMentorMessageAppend({
+        threadId: item.threadId,
+        role: "assistant",
+        content: built.text,
+        kind: MENTOR_FOLLOWUP_KIND,
+        citations: specificity.citations,
+        createdAt: iso,
+      });
+      await localMentorAgendaSetState({
+        id: item.id,
+        state: "delivered",
+        deliveredAt: iso,
+        messageId: saved.id,
+      });
+      await localMentorTurnRecord({
+        kind: "proactive",
+        contextHash: `follow_up:${item.id}`,
+        delivered: true,
+        messageId: saved.id,
+        at: iso,
+      });
+      result.delivered += 1;
+      continue;
+    }
+
+    if (!item.messageId) {
+      await cancel(item, "mensagem_ausente");
+      continue;
+    }
+    const messages = await localMentorMessagesForUser({ limit: 500 });
+    const stored = messages.find(
+      (m) => Number(m.id) === Number(item.messageId),
+    );
+    if (!stored) {
+      await cancel(item, "mensagem_ausente");
+      continue;
+    }
+    const ctx: MentorPolicyContext = {
+      now,
+      data: policyData ?? {},
+      facts: (facts ?? []) as any,
+      allowedNumbers: policyNumbers(policyData),
+      contextSalt: `recado:${item.id}`,
+      formato: "relatorio",
+    };
+    const specificity = assertRecado(stored.content, ctx, "relatorio");
+    if (!specificity.ok) {
+      await localMentorMessagesDelete([stored.id]);
+      await cancel(item, specificity.reason ?? "sem_dado_verificavel");
+      continue;
+    }
+    const fresh = await localMentorMessageAppend({
+      threadId: stored.threadId,
+      role: "assistant",
+      content: stored.content,
+      kind: stored.kind,
+      citations: stored.citations,
+      opportunityId: stored.opportunityId,
+      opportunity: stored.opportunity,
+      createdAt: iso,
+    });
+    await localMentorMessagesDelete([stored.id]);
+    await localMentorAgendaSetState({
+      id: item.id,
+      state: "delivered",
+      deliveredAt: iso,
+      messageId: fresh.id,
+    });
+    result.delivered += 1;
+  }
+
+  const remaining = await localMentorAgendaList({ state: "pending" });
+  const next = remaining
+    .map((item) => Date.parse(item.at))
+    .filter((value) => Number.isFinite(value) && value > now)
+    .sort((a, b) => a - b)[0];
+  result.nextAt = next ?? null;
+  return result;
+}

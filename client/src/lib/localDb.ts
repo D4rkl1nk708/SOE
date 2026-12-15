@@ -29,6 +29,16 @@ import { callAiProvider, extractJSON, AiProvider } from "./aiHelpers";
 import { computeDisciplineTrends } from "@shared/attemptTrends";
 import { buildMentorSignals } from "@shared/mentorSignals";
 import {
+  mentorClockLine,
+  mentorHistoryLine,
+  mentorLocalDay,
+  mentorTimeZone,
+} from "@shared/mentorClock";
+import {
+  MENTOR_FOLLOWUP_ACK_KIND,
+  decideMentorFollowUpChat,
+} from "@shared/mentorFollowUp";
+import {
   computeEditalCoverage,
   suggestTopicLinks,
 } from "@shared/editalCoverage";
@@ -3438,7 +3448,81 @@ export async function localMentorChat(input: {
     content: input.message,
     read: true,
   });
-  const threadMessages = await localMentorMessageList({
+  // Leva A: relógio do aparelho no prompt (data, hora e fuso). No celular a
+  // data deixa de ser chutada.
+  const chatNow = Date.now();
+  const chatTz = mentorTimeZone();
+  if (!String(input.apiKey ?? "").trim()) {
+    const honest =
+      "Cadastre sua chave de IA no Perfil para eu conseguir responder. Sua mensagem ficou guardada aqui.";
+    const saved = await localMentorMessageAppend({
+      threadId: thread.id,
+      role: "assistant",
+      content: honest,
+      kind: "briefing",
+    });
+    return {
+      reply: honest,
+      threadId: thread.id,
+      messageId: saved.id,
+      userMessageId: savedUser.id,
+    };
+  }
+  // Leva A, item 3: follow-up decidido por REGRA determinística, nunca pelo modelo.
+  const pendingAgenda = await localMentorAgendaList({ state: "pending" });
+  const followUpToday = pendingAgenda.filter(
+    (item) =>
+      item.kind === "follow_up" &&
+      localDayFrom(item.at) === mentorLocalDay(chatNow, chatTz),
+  ).length;
+  const followUpDecision = decideMentorFollowUpChat({
+    message: input.message,
+    now: chatNow,
+    pendingToday: followUpToday,
+    timeZone: chatTz,
+    topicNames: topics.map((t: any) => String(t?.name ?? "")),
+    disciplineNames: disciplines.map((d: any) => String(d?.name ?? "")),
+  });
+  if (followUpDecision.action !== "none") {
+    if (followUpDecision.action === "cancel") {
+      for (const item of pendingAgenda) {
+        if (item.kind === "follow_up") {
+          await localMentorAgendaSetState({
+            id: item.id,
+            state: "cancelled",
+            reason: "cancelado_pelo_aluno",
+          });
+        }
+      }
+    }
+    if (followUpDecision.action === "schedule") {
+      await localMentorAgendaSchedule({
+        items: [
+          {
+            at: new Date(followUpDecision.at).toISOString(),
+            kind: "follow_up",
+            question: input.message,
+            threadId: thread.id,
+            title: "Mentor SOE",
+          },
+        ],
+      });
+    }
+    const saved = await localMentorMessageAppend({
+      threadId: thread.id,
+      role: "assistant",
+      content: followUpDecision.reply,
+      kind: MENTOR_FOLLOWUP_ACK_KIND,
+    });
+    return {
+      reply: followUpDecision.reply,
+      threadId: thread.id,
+      messageId: saved.id,
+      userMessageId: savedUser.id,
+    };
+  }
+  // Leva A, item 2: só o que foi entregue entra no histórico do chat.
+  const threadMessages = await localMentorVisibleMessages({
     threadId: thread.id,
     limit: 20,
   });
@@ -3447,7 +3531,11 @@ export async function localMentorChat(input: {
   try {
     const previousRecado = [...threadMessages]
       .reverse()
-      .find((message) => message.role === "assistant") as any;
+      .find(
+        (message) =>
+          message.role === "assistant" &&
+          message.kind !== MENTOR_FOLLOWUP_ACK_KIND,
+      ) as any;
     if (previousRecado && (previousRecado.kind || previousRecado.recadoId)) {
       await localMentorFactUpsert({
         facts: [
@@ -3460,13 +3548,23 @@ export async function localMentorChat(input: {
     }
   } catch {}
   const memoryLines = await localMentorFactsForPrompt();
+  // A fala atual entra uma vez só, no fim: o transcript não a repete.
+  const historyMessages = threadMessages.filter(
+    (m) => Number(m.id) !== Number(savedUser?.id),
+  );
   const transcriptSource =
-    threadMessages.length > 1 ? threadMessages : input.history;
+    threadMessages.length > 1 ? historyMessages : input.history;
   const transcript = transcriptSource
-    .map((m) => `${m.role === "user" ? "Aluno" : "Mentor"}: ${m.content}`)
+    .map((m: any) =>
+      m.createdAt
+        ? mentorHistoryLine(m.role, m.content, m.createdAt, chatTz)
+        : `${m.role === "user" ? "Aluno" : "Mentor"}: ${m.content}`,
+    )
     .join("\n\n");
 
   const prompt = `Você é o Mentor SOE — professor particular de concursos. Responda ao aluno baseado no contexto:
+RELÓGIO DO ALUNO (use para responder a hora e quanto tempo passou):
+- ${mentorClockLine(chatNow, chatTz)}
 MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
 ${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
 COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto): ${mentorCapabilitiesPromptBlock("android")}
@@ -3485,6 +3583,10 @@ ${topicsStr || "Vazio"}
 Poderes:
 [FLASHCARD]{"front": "...", "back": "...", "disciplineId": 123}[/FLASHCARD]
 [RESCHEDULE]{"topicId": 123, "newDate": "YYYY-MM-DD"}[/RESCHEDULE]
+
+REGRA DE TEMPO E COMPROMISSO (obrigatória):
+- O relógio acima é a hora do aluno agora, e cada linha do histórico começa com a data e a hora dela entre colchetes.
+- Você não agenda resposta para depois por conta própria e nunca promete responder depois sem hora reconhecida. O app só cria um compromisso de follow-up quando o aluno pede com hora reconhecida por regra (por exemplo: "daqui a 10 minutos", "hoje às 21h30", "amanhã às 8h"); sem hora reconhecível, peça a hora em vez de prometer.
 
 Histórico:
 ${transcript}
@@ -5430,8 +5532,10 @@ export async function localMentorMessagesForUser(input?: {
 }
 
 /**
- * Mensagens visíveis na conversa: recado agendado para o futuro não aparece
- * antes da hora. A agenda continua dona do horário e do envio; isto é leitura.
+ * Mensagens visíveis na conversa: todo recado que ainda está em agenda
+ * pendente é invisível na tela e no chat, qualquer que seja o horário marcado.
+ * Só depois do despacho bem-sucedido (que apaga o rascunho e regrava no fim)
+ * é que aparece. A agenda continua dona do horário e do envio; isto é leitura.
  */
 export async function localMentorVisibleMessages(input: {
   threadId?: number;
@@ -5439,17 +5543,14 @@ export async function localMentorVisibleMessages(input: {
 }): Promise<MentorMessage[]> {
   const messages = await localMentorMessageList(input);
   const agenda = await localMentorAgendaList({ state: "pending" });
-  const scheduledAt = new Map<number, number>();
+  const pendingIds = new Set<number>();
   for (const item of agenda) {
-    const at = Date.parse(item.at);
-    if (item.messageId == null || !Number.isFinite(at)) continue;
-    scheduledAt.set(Number(item.messageId), at);
+    // Follow-up não tem mensagem escondida: nasce só no disparo.
+    if (item.kind === "follow_up") continue;
+    if (!item.messageId) continue;
+    pendingIds.add(Number(item.messageId));
   }
-  const now = Date.now();
-  return messages.filter((message) => {
-    const at = scheduledAt.get(Number(message.id));
-    return at == null || at <= now;
-  });
+  return messages.filter((message) => !pendingIds.has(Number(message.id)));
 }
 
 /** Total real de mensagens da thread (sem paginação), para a migração. */
@@ -5777,27 +5878,36 @@ export async function localMentorAgendaList(input?: {
 export async function localMentorAgendaSchedule(input: {
   items: Array<{
     at: string;
-    messageId: number;
+    messageId?: number;
     notificationId?: number;
     title?: string;
     body?: string;
+    kind?: "recado" | "follow_up";
+    question?: string;
+    threadId?: number;
   }>;
 }): Promise<MentorAgendaItem[]> {
   const created: MentorAgendaItem[] = [];
   for (const item of input?.items ?? []) {
-    if (!item?.at || !item?.messageId) continue;
+    const kind = item?.kind === "follow_up" ? "follow_up" : "recado";
+    if (!item?.at) continue;
+    if (kind === "recado" && !item?.messageId) continue;
+    if (kind === "follow_up" && !item?.question) continue;
     const id = await incCounter("mentorAgenda");
     const row: MentorAgendaItem = {
       id,
       userId: LOCAL_USER_ID,
       at: item.at,
-      messageId: item.messageId,
+      messageId: item.messageId ?? 0,
       notificationId: item.notificationId ?? 7000 + id,
       state: "pending",
       title: item.title || "Mentor SOE",
       body: item.body,
       createdAt: new Date().toISOString(),
       deliveredAt: null,
+      kind,
+      ...(item.question ? { question: item.question } : {}),
+      ...(item.threadId ? { threadId: item.threadId } : {}),
     };
     await db.mentorAgenda.put(row);
     created.push(row);
@@ -5808,14 +5918,19 @@ export async function localMentorAgendaSchedule(input: {
 export async function localMentorAgendaSetState(input: {
   id: number;
   state: MentorAgendaItem["state"];
+  reason?: string | null;
+  deliveredAt?: string | null;
+  messageId?: number;
 }): Promise<boolean> {
   const item = await db.mentorAgenda.get(input?.id);
   if (!item || item.userId !== LOCAL_USER_ID) return false;
   await db.mentorAgenda.update(input.id, {
     state: input.state,
     ...(input.state === "delivered"
-      ? { deliveredAt: new Date().toISOString() }
+      ? { deliveredAt: input.deliveredAt ?? new Date().toISOString() }
       : {}),
+    ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
   });
   return true;
 }
@@ -6191,7 +6306,10 @@ export async function localMentorClearFutureAgenda(): Promise<{
 }> {
   const today = localDayISO();
   const agenda = await localMentorAgendaList({ state: "pending" });
-  const future = agenda.filter((item) => localDayFrom(item.at) !== today);
+  // Follow-up é compromisso do aluno: o plano da semana não mexe nele.
+  const future = agenda.filter(
+    (item) => localDayFrom(item.at) !== today && item.kind !== "follow_up",
+  );
   for (const item of future) {
     await localMentorAgendaSetState({ id: item.id, state: "cancelled" });
   }

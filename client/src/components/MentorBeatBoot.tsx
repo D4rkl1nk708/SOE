@@ -35,9 +35,12 @@ export function mentorBeatCycleKey(plan: { window?: string }): string {
 /** Timeout de segurança do lote (uma abertura não fica pendurada). */
 export const MENTOR_BEAT_BUDGET_MS = 25_000;
 
-/** Marca do último ciclo do motor (retorno ao primeiro plano, 30 min). */
+/** Marca do último ciclo do motor (retorno ao primeiro plano, tick de 5 min). */
 export const MENTOR_PROACTIVE_AT_KEY = "soe_mentor_proactive_at";
-export const MENTOR_PROACTIVE_FOREGROUND_MS = 30 * 60_000;
+/** Leva A+: com o app aberto o ciclo roda a cada 5 min (era 30 min). */
+export const MENTOR_PROACTIVE_FOREGROUND_MS = 5 * 60_000;
+/** Evento para a tela recarregar sozinha quando um recado vence. */
+const MENTOR_RECADO_EVENT_LOCAL = "soe:mentor-recado";
 
 export function MentorBeatBoot() {
   const native = Capacitor.isNativePlatform();
@@ -54,6 +57,9 @@ export function MentorBeatBoot() {
   const motor = trpc.mentor.proactiveCycle.useMutation();
   const motorRef = useRef(motor.mutate);
   motorRef.current = motor.mutate;
+  const followUp = trpc.mentor.followUpDispatch.useMutation();
+  const followUpRef = useRef(followUp.mutate);
+  followUpRef.current = followUp.mutate;
   const ran = useRef(false);
 
   useEffect(() => {
@@ -77,7 +83,66 @@ export function MentorBeatBoot() {
       if (document.visibilityState === "visible") run("retorno");
     };
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
+    // Leva A+: tick de 5 min em primeiro plano; em segundo plano não roda.
+    const tick = setInterval(() => {
+      if (document.visibilityState === "visible") run("retorno");
+    }, MENTOR_PROACTIVE_FOREGROUND_MS);
+    return () => {
+      clearInterval(tick);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+
+  // Leva A+: agenda vencida (follow-up no horário exato e recado planejado)
+  // entra no fim da conversa com o app aberto; a tela recarrega sozinha.
+  useEffect(() => {
+    let cancelled = false;
+    let exactTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const arm = (nextAt: number | null) => {
+      if (exactTimer) clearTimeout(exactTimer);
+      exactTimer = null;
+      if (cancelled || nextAt == null || !Number.isFinite(nextAt)) return;
+      // Oculto: não re-arma nem dispara; o visibilitychange retoma.
+      if (document.visibilityState !== "visible") return;
+      const wait = Math.max(250, Math.min(nextAt - Date.now(), 60 * 60_000));
+      exactTimer = setTimeout(() => {
+        exactTimer = null;
+        if (document.visibilityState === "visible") dispatch();
+      }, wait);
+    };
+
+    const dispatch = () => {
+      if (cancelled || document.visibilityState !== "visible") return;
+      followUpRef.current(
+        { now: Date.now() },
+        {
+          onSuccess: (result: any) => {
+            if (cancelled) return;
+            if (result && Number(result.delivered) > 0) {
+              window.dispatchEvent(new CustomEvent(MENTOR_RECADO_EVENT_LOCAL));
+            }
+            arm(result?.nextAt ?? null);
+          },
+          onError: () => arm(null),
+        },
+      );
+    };
+
+    dispatch();
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") dispatch();
+    }, MENTOR_PROACTIVE_FOREGROUND_MS);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") dispatch();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      if (exactTimer) clearTimeout(exactTimer);
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
 
   const apiKey = (stats?.settings as any)?.aiApiKey ?? "";

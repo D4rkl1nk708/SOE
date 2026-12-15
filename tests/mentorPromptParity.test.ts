@@ -67,11 +67,16 @@ describe("mentorPromptParity: servidor e celular falam a mesma língua", () => {
     expect(clientSource).toContain("fallbacks,");
   });
 
-  it("os dois escondem recado agendado para o futuro na leitura", () => {
+  it("os dois escondem recado pendente na leitura, vencido ou futuro", () => {
     expect(serverSource).toContain("visibleMentorMessages(");
     expect(clientSource).toContain("localMentorVisibleMessages(");
-    expect(serverSource).toContain("return at == null || at <= now;");
-    expect(clientSource).toContain("return at == null || at <= now;");
+    for (const source of [serverSource, clientSource]) {
+      expect(source).toContain("const pendingIds = new Set<number>();");
+      expect(source).toContain(
+        "return messages.filter((message) => !pendingIds.has(Number(message.id)));",
+      );
+      expect(source).not.toContain("return at == null || at <= now;");
+    }
   });
 
   it("os dois guardam corpo curto na agenda e texto inteiro na conversa", () => {

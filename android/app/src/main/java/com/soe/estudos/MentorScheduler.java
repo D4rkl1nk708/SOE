@@ -56,6 +56,10 @@ final class MentorScheduler {
      */
     static int schedule(Context context, JSONArray items) {
         ensureChannel(context);
+        // Bloqueio do Claude (8207): alarme fantasma. Cada reescrita da fila
+        // cancela TODOS os alarmes anteriores antes de marcar os novos, senao
+        // um recado apagado continua disparando na hora antiga.
+        cancelAll(context);
         JSONArray future = new JSONArray();
         int count = 0;
         long now = System.currentTimeMillis();

@@ -355,7 +355,10 @@ export async function runMentorProactiveLocalCycle(input?: {
 
   // P0 mantém o card ocupando o slot do recado do dia; o P1 muda isso.
   const agenda = await localMentorAgendaList({ state: "pending" });
-  const todayAgenda = agenda.filter((item) => localDayFrom(item.at) === today);
+  // Follow-up não é recado de plano: o card não cancela compromisso do aluno.
+  const todayAgenda = agenda.filter(
+    (item) => localDayFrom(item.at) === today && item.kind !== "follow_up",
+  );
   for (const item of todayAgenda) {
     await localMentorAgendaSetState({ id: item.id, state: "cancelled" });
   }
