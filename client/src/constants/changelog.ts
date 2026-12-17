@@ -11,6 +11,31 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.16",
+    date: "17/12/2026",
+    title:
+      "A proatividade do Mentor parou de morrer em silêncio: ela tenta de novo e mostra onde travou",
+    categories: [
+      {
+        title: "🔁 Ignição que não desiste",
+        type: "fix",
+        items: [
+          "A proatividade não tenta uma vez só ao abrir o app: ela reage quando a permissão de notificação, a chave de IA, a pausa ou o plano mudam, e também ao voltar para o app.",
+          "A permissão de notificação agora é pedida dentro do fluxo do Mentor, e o ciclo só é dado como concluído depois que o Android confirma a fila agendada.",
+          "Alarmes antigos de recados apagados são cancelados, e uma fila nativa divergente é reparada sem apagar o recado que já estava valendo.",
+        ],
+      },
+      {
+        title: "🩺 Status no aparelho",
+        type: "feature",
+        items: [
+          "Em Perfil → Inteligência Artificial, o novo card de status mostra permissão, alarme exato, chave presente, pausa, última tentativa, motivo do silêncio, recados agendados e próxima entrega.",
+          "Os botões Testar agora, Testar em 1 minuto e Reexecutar ignição permitem provar no próprio aparelho se a notificação chega com o app fechado.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.15",
     date: "14/12/2026",
     title:
