@@ -8,13 +8,11 @@ import {
 } from "react";
 import { trpc } from "@/lib/trpc";
 import { MENTOR_RECADO_EVENT } from "@/lib/mentorBeat";
-import { mentorScreenHeight } from "@/lib/mentorHeight";
 import { useLocation } from "wouter";
 import {
   Brain,
   Lock,
   Send,
-  User,
   Loader2,
   TrendingDown,
   Trash2,
@@ -31,6 +29,7 @@ import {
   ArrowDown,
   AlertCircle,
   MessageSquarePlus,
+  MoreVertical,
 } from "lucide-react";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
@@ -40,10 +39,11 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { MentorMemoryList } from "@/components/MentorMemoryPanel";
 import {
-  MentorMemoryList,
-  MentorMemoryPanel,
-} from "@/components/MentorMemoryPanel";
+  MentorReactionBar,
+  type MentorMessageReactions,
+} from "@/components/mentor/MentorReactionBar";
 import {
   MentorOpportunityActions,
   type MentorOpportunityMeta,
@@ -179,6 +179,8 @@ export default function MentorTab() {
   const deleteThread = trpc.mentor.threadDelete.useMutation();
   // F2: a reação do card grava no item e na mensagem, nos dois caminhos.
   const reactOpportunity = trpc.mentor.reactOpportunity.useMutation();
+  // Reação a uma fala (emoji), separada da reação de oportunidade acima.
+  const messageReact = trpc.mentor.messageReact.useMutation();
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const pendingOpenRef = useRef<string>("");
   const screenRef = useRef<HTMLDivElement | null>(null);
@@ -202,6 +204,7 @@ export default function MentorTab() {
     createdAt: m.createdAt,
     // F2: item do motor chega como mensagem normal, com as três ações.
     kind: m.kind,
+    reactions: (m.reactions ?? null) as MentorMessageReactions | null,
     opportunity:
       m.opportunity && typeof m.opportunity === "object"
         ? (m.opportunity as MentorOpportunityMeta)
@@ -230,47 +233,29 @@ export default function MentorTab() {
   // Compatibilidade com os pontos que antes mutavam a lista local.
   const setSessions = (_value: unknown) => refreshThread();
 
-  // Altura do painel é medida, nunca calculada: no celular termina na barra
-  // inferior; no desktop termina 1px antes do fim da janela. O 145px fixo
-  // assumia um cabeçalho de 81px e cortava o campo quando o real era maior.
-  useLayoutEffect(() => {
+  // A cadeia de alturas é CSS (h-full/min-h-0 da rota até aqui). Só o
+  // teclado do Android precisa de ajuste: o visualViewport encolhe e o
+  // compositor sobe junto, sem medição de painel.
+  useEffect(() => {
+    const viewport = window.visualViewport;
     const el = screenRef.current;
-    if (!el) return;
-    const nav = document.querySelector<HTMLElement>("[data-mobile-nav]");
-    const measure = () => {
-      const navTop = nav?.getBoundingClientRect().top ?? 0;
-      const top = el.getBoundingClientRect().top;
-      const height = mentorScreenHeight({
-        viewportHeight: window.innerHeight,
-        panelTop: top,
-        navTop,
-      });
-      if (height > 0) {
-        el.style.setProperty("--mentor-height", `${height}px`);
-      } else {
-        el.style.removeProperty("--mentor-height");
-      }
-    };
-    let frame = 0;
-    // A virada 699/700px muda o topo do painel; só medir depois do layout.
+    if (!viewport || !el) return;
     const apply = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measure);
+      const offset = Math.max(
+        0,
+        window.innerHeight - viewport.height - viewport.offsetTop,
+      );
+      el.style.setProperty("--mentor-keyboard-offset", `${offset}px`);
     };
-    measure();
-    const observer =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
-    if (nav && observer) observer.observe(nav);
-    window.addEventListener("resize", apply);
-    window.addEventListener("load", apply);
-    void document.fonts?.ready.then(apply).catch(() => {});
+    apply();
+    viewport.addEventListener("resize", apply);
+    viewport.addEventListener("scroll", apply);
     return () => {
-      cancelAnimationFrame(frame);
-      observer?.disconnect();
-      window.removeEventListener("resize", apply);
-      window.removeEventListener("load", apply);
+      viewport.removeEventListener("resize", apply);
+      viewport.removeEventListener("scroll", apply);
+      el.style.removeProperty("--mentor-keyboard-offset");
     };
-  }, [isFocus]);
+  }, []);
 
   // Abre a conversa principal quando ainda não existe nenhuma.
   useEffect(() => {
@@ -346,6 +331,11 @@ export default function MentorTab() {
   // Lista de conversas: no modo focado ela não existe na lateral, então abre
   // por um botão do cabeçalho em qualquer largura.
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  // Reação otimista por mensagem; o servidor confirma e a lista recarrega.
+  const [reactionOverrides, setReactionOverrides] = useState<
+    Record<string, MentorMessageReactions | null>
+  >({});
   // Rolagem: só desce sozinho quando o aluno já está no fim da conversa.
   const [atBottom, setAtBottom] = useState(true);
   const endRef = useRef<HTMLDivElement>(null);
@@ -556,6 +546,38 @@ export default function MentorTab() {
     );
   };
 
+  // Reagir não dispara resposta: só grava o sinal na fala. Otimista, com
+  // reversão se o servidor recusar.
+  const handleMessageReact = (message: any, emoji: string | null) => {
+    if (!message?.messageId) return;
+    const id = String(message.messageId);
+    const previous =
+      id in reactionOverrides ? reactionOverrides[id] : message.reactions;
+    const next: MentorMessageReactions = {
+      ...(previous ?? {}),
+      user: emoji ? { emoji, at: Date.now() } : null,
+    };
+    setReactionOverrides((prev) => ({ ...prev, [id]: next }));
+    messageReact.mutate(
+      { messageId: message.messageId, emoji },
+      {
+        onSuccess: () => {
+          void Promise.resolve(messagesQuery.refetch()).then(() => {
+            setReactionOverrides((prev) => {
+              const copy = { ...prev };
+              delete copy[id];
+              return copy;
+            });
+          });
+        },
+        onError: (error: any) => {
+          setReactionOverrides((prev) => ({ ...prev, [id]: previous ?? null }));
+          toast.error(error.message);
+        },
+      },
+    );
+  };
+
   const sendText = (raw: string) => {
     const userMsg = raw.trim();
     if (!userMsg || chatMut.isPending) return;
@@ -587,889 +609,882 @@ export default function MentorTab() {
   const handleSend = () => sendText(input);
 
   const SidebarContent = (
-    <div className="flex flex-col h-full bg-secondary/20 border-r border-border/50">
-      <div className="p-6 space-y-8">
+    <div className="flex h-full min-h-0 flex-col bg-card/40">
+      <div className="shrink-0 p-3 pb-2">
         <Button
           onClick={createNewSession}
-          className="w-full h-11 rounded-md font-bold text-[10px] uppercase tracking-widest shadow-none border border-primary/20"
+          disabled={createThread.isPending}
+          className="h-11 w-full justify-start gap-2 rounded-xl px-3 text-[13px] font-semibold shadow-none"
         >
-          <Plus size={16} className="mr-2" /> Nova Conversa
+          <Plus size={16} /> Nova conversa
         </Button>
+        <p className="px-2 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+          Conversas
+        </p>
+      </div>
 
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 px-2 opacity-30">
-            <History size={12} />
-            <span className="text-[10px] font-bold uppercase tracking-widest">
-              Sessões Recentes
-            </span>
-          </div>
-
-          <div className="space-y-1 custom-scrollbar max-h-[calc(100vh-20rem)] overflow-y-auto">
-            {sessions.map((s) => (
-              <div
-                key={s.id}
-                onClick={() => {
-                  setActiveSessionId(s.id);
-                  setIsSidebarOpen(false);
-                }}
+      <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3 custom-scrollbar">
+        {sessions.map((session) => (
+          <div
+            key={session.id}
+            onClick={() => {
+              setActiveSessionId(session.id);
+              setIsSidebarOpen(false);
+            }}
+            className={cn(
+              "group flex cursor-pointer items-center gap-2 rounded-xl px-3 py-2.5 transition-colors",
+              activeSessionId === session.id
+                ? "bg-secondary"
+                : "hover:bg-secondary/50",
+            )}
+          >
+            <MessageSquare
+              size={14}
+              className={cn(
+                "shrink-0",
+                activeSessionId === session.id
+                  ? "text-primary"
+                  : "text-muted-foreground",
+              )}
+            />
+            <span className="min-w-0 flex-1">
+              <span
                 className={cn(
-                  "group relative px-4 py-3 rounded-md cursor-pointer transition-all border",
-                  activeSessionId === s.id
-                    ? "bg-secondary border-border/60"
-                    : "border-transparent hover:bg-secondary/40",
+                  "block truncate text-[13px]",
+                  activeSessionId === session.id
+                    ? "font-semibold text-foreground"
+                    : "text-muted-foreground",
                 )}
               >
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <MessageSquare
-                      size={14}
-                      className={cn(
-                        activeSessionId === s.id
-                          ? "text-primary"
-                          : "text-muted-foreground opacity-30",
-                      )}
-                    />
-                    <span
-                      className={cn(
-                        "text-[11px] font-bold truncate",
-                        activeSessionId === s.id
-                          ? "text-foreground"
-                          : "text-muted-foreground",
-                      )}
-                    >
-                      {s.title}
-                    </span>
-                  </div>
-                  <button
-                    onClick={(e) => deleteSession(s.id, e)}
-                    className="p-1.5 rounded-md hover:bg-destructive/10 text-destructive opacity-0 group-hover:opacity-100 transition-all"
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                </div>
-              </div>
-            ))}
+                {session.title}
+              </span>
+              <span className="block text-[11px] text-muted-foreground">
+                {new Date(session.createdAt).toLocaleDateString("pt-BR")}
+              </span>
+            </span>
+            <button
+              type="button"
+              aria-label={`Apagar conversa ${session.title}`}
+              onClick={(event) => deleteSession(session.id, event)}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground opacity-0 transition-all hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              <Trash2 size={14} />
+            </button>
           </div>
-        </div>
+        ))}
       </div>
 
-      <div className="mt-auto p-6 border-t border-border/30">
-        <div className="rounded-lg bg-secondary/30 border border-border/60 p-4 space-y-1.5">
-          <p className="text-[12px] font-semibold text-foreground">
-            Contexto conectado
-          </p>
-          <p className="text-[11.5px] leading-[1.5] text-muted-foreground">
-            Respostas com base no seu plano, revisões, erros e estatísticas. O
-            mentor não inventa número: ele cita de onde tirou.
-          </p>
-        </div>
-      </div>
+      <p className="shrink-0 border-t border-border/50 p-3 text-[11px] leading-[1.5] text-muted-foreground">
+        Respostas com base no seu plano, revisões, erros e estatísticas. O
+        Mentor não inventa número: ele cita de onde tirou.
+      </p>
     </div>
   );
 
   return (
-    <>
-      {isFocus && (
-        <div className="mentor-page-head mx-auto hidden w-full max-w-[1160px] pb-1 md:block">
-          <h1 className="apple-title text-foreground">Mentor IA</h1>
-          <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
-            Uma conversa com o contexto do seu plano, suas revisões e seus
-            erros.
-          </p>
-        </div>
-      )}
-      <div
-        ref={screenRef}
-        className={
-          isFocus
-            ? "mentor-screen -mx-3 -mb-3 -mt-3 flex flex-col overflow-hidden bg-card md:mx-auto md:-mb-6 md:mt-0 md:w-full md:max-w-[1160px] md:flex-row md:rounded-[14px] md:border md:border-border"
-            : "flex h-[calc(100vh-8.5rem)] md:h-[calc(100vh-4rem)] -mx-4 -mb-4 overflow-hidden bg-background"
-        }
-      >
-        <div
-          className={
-            isFocus ? "hidden" : "hidden md:flex flex-col w-72 shrink-0"
-          }
-        >
-          {SidebarContent}
-        </div>
+    <div
+      ref={screenRef}
+      className="mentor-screen flex h-full min-h-0 w-full overflow-hidden bg-background"
+      style={{
+        paddingBottom: "var(--mentor-keyboard-offset, 0px)",
+      }}
+    >
+      {/* Trilho de conversas: só em tela larga; abaixo, modal pelo cabeçalho. */}
+      <aside className="hidden w-[260px] shrink-0 border-r border-border/60 min-[1280px]:flex min-[1280px]:flex-col">
+        {SidebarContent}
+      </aside>
 
-        <AnimatePresence>
-          {isSidebarOpen && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setIsSidebarOpen(false)}
-              className="md:hidden fixed inset-0 z-[100] bg-background/80 backdrop-blur-md"
-            />
-          )}
-        </AnimatePresence>
-
-        <AnimatePresence>
-          {isSidebarOpen && (
-            <motion.div
-              initial={{ x: "-100%" }}
-              animate={{ x: 0 }}
-              exit={{ x: "-100%" }}
-              className="md:hidden fixed top-0 left-0 bottom-0 w-[85vw] max-w-[320px] z-[101] border-r border-border shadow-2xl"
-            >
-              <div className="flex flex-col h-full bg-background">
-                <div className="p-4 flex justify-end border-b border-border/30">
-                  <button
-                    onClick={() => setIsSidebarOpen(false)}
-                    className="p-2 rounded-md bg-secondary/50 text-muted-foreground"
-                  >
-                    <X size={20} />
-                  </button>
-                </div>
-                {SidebarContent}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Conversas no modo focado: a lateral só aparece em tela muito larga. */}
-        <AnimatePresence>
-          {sessionsOpen && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setSessionsOpen(false)}
-              className="fixed inset-0 z-[110] bg-background/80 backdrop-blur-sm"
-            />
-          )}
-        </AnimatePresence>
-        <AnimatePresence>
-          {sessionsOpen && (
-            <motion.div
-              role="dialog"
-              aria-label="Suas conversas"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              className="fixed left-1/2 top-1/2 z-[111] flex max-h-[80vh] w-[min(92vw,26rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
-            >
-              <div className="flex items-center justify-between border-b border-border/60 px-4 py-2">
-                <p className="flex items-center gap-2 text-[12px] font-semibold text-foreground">
-                  <History size={15} className="text-primary" /> Suas conversas
-                </p>
+      <AnimatePresence>
+        {isSidebarOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setIsSidebarOpen(false)}
+            className="fixed inset-0 z-[100] bg-background/80 backdrop-blur-md md:hidden"
+          />
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {isSidebarOpen && (
+          <motion.div
+            initial={{ x: "-100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "-100%" }}
+            className="fixed bottom-0 left-0 top-0 z-[101] w-[85vw] max-w-[320px] border-r border-border shadow-2xl md:hidden"
+          >
+            <div className="flex h-full flex-col bg-background">
+              <div className="flex justify-end border-b border-border/30 p-2">
                 <button
                   type="button"
-                  onClick={() => setSessionsOpen(false)}
+                  onClick={() => setIsSidebarOpen(false)}
                   aria-label="Fechar conversas"
-                  className="flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary/60"
+                  className="flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary/50"
                 >
-                  <X size={18} />
+                  <X size={20} />
                 </button>
               </div>
-              <div className="overflow-y-auto p-2">
-                {sessions.map((session) => (
+              {SidebarContent}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {sessionsOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setSessionsOpen(false)}
+            className="fixed inset-0 z-[110] bg-background/80 backdrop-blur-sm"
+          />
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {sessionsOpen && (
+          <motion.div
+            role="dialog"
+            aria-label="Suas conversas"
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.98 }}
+            className="fixed left-1/2 top-1/2 z-[111] flex max-h-[80vh] w-[min(92vw,26rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-border/60 px-4 py-2">
+              <p className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+                <History size={15} className="text-primary" /> Suas conversas
+              </p>
+              <button
+                type="button"
+                onClick={() => setSessionsOpen(false)}
+                aria-label="Fechar conversas"
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary/60"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="overflow-y-auto p-2">
+              {sessions.map((session) => (
+                <button
+                  key={session.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveSessionId(session.id);
+                    setSessionsOpen(false);
+                  }}
+                  className={cn(
+                    "flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left transition-colors",
+                    session.id === activeSessionId
+                      ? "bg-[var(--primary-bg-subtle)]"
+                      : "hover:bg-secondary/50",
+                  )}
+                >
+                  <MessageSquare size={14} className="shrink-0 text-primary" />
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+                    {session.title}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    {new Date(session.createdAt).toLocaleDateString("pt-BR")}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/85 px-3 backdrop-blur-md md:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {!isFocus && (
+              <button
+                type="button"
+                onClick={() => setIsSidebarOpen(true)}
+                aria-label="Abrir conversas"
+                className="flex h-11 w-11 items-center justify-center rounded-full text-primary transition-colors hover:bg-secondary/60 md:hidden"
+              >
+                <Menu size={18} />
+              </button>
+            )}
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--primary-bg-subtle)] text-primary">
+              <Brain size={17} />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+                Mentor SOE
+              </h1>
+              <p className="hidden truncate text-[11.5px] text-muted-foreground sm:block">
+                Plano, revisões e erros no contexto
+              </p>
+            </div>
+          </div>
+
+          <div className="relative flex items-center gap-1.5">
+            {hasRegressions && (
+              <button
+                type="button"
+                onClick={() => setShowRegressions(!showRegressions)}
+                aria-expanded={showRegressions}
+                className="hidden min-h-[44px] items-center gap-2 rounded-full border border-destructive/25 bg-destructive/10 px-3 text-[12px] font-semibold text-destructive transition-colors hover:bg-destructive/15 md:flex"
+              >
+                <ShieldAlert size={14} />
+                {regressions.length} alertas de queda
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSessionsOpen(true)}
+              aria-label="Conversas"
+              aria-haspopup="dialog"
+              className="hidden h-11 items-center gap-2 rounded-full px-3 text-[12.5px] font-semibold text-foreground transition-colors hover:bg-secondary/70 md:flex min-[1280px]:hidden"
+            >
+              <History size={15} className="text-primary" />
+              Conversas
+            </button>
+            <button
+              type="button"
+              onClick={() => setMemoryOpen((value) => !value)}
+              aria-label="O que eu lembro de você"
+              aria-expanded={memoryOpen}
+              className={cn(
+                "hidden h-11 items-center gap-2 rounded-full px-3 text-[12.5px] font-semibold text-foreground transition-colors hover:bg-secondary/70 md:flex",
+                memoryOpen && "bg-secondary",
+              )}
+            >
+              <Brain size={15} className="text-primary" />
+              Memória
+            </button>
+            <button
+              type="button"
+              onClick={createNewSession}
+              aria-label="Nova conversa"
+              disabled={createThread.isPending}
+              className="flex h-11 items-center gap-1.5 rounded-full bg-[var(--primary-bg-subtle)] px-3 text-[12.5px] font-semibold text-primary transition-colors hover:bg-primary/15 disabled:opacity-50"
+            >
+              <MessageSquarePlus size={16} />
+              Nova
+            </button>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((value) => !value)}
+              aria-label="Mais opções do Mentor"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className="flex h-11 w-11 items-center justify-center rounded-full text-foreground transition-colors hover:bg-secondary/70 md:hidden"
+            >
+              <MoreVertical size={18} />
+            </button>
+            {menuOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Fechar menu"
+                  className="fixed inset-0 z-30 cursor-default bg-transparent"
+                  onClick={() => setMenuOpen(false)}
+                />
+                <div
+                  role="menu"
+                  className="absolute right-0 top-12 z-40 w-56 overflow-hidden rounded-2xl border border-border bg-card p-1.5 shadow-2xl md:hidden"
+                >
                   <button
-                    key={session.id}
                     type="button"
+                    role="menuitem"
                     onClick={() => {
-                      setActiveSessionId(session.id);
-                      setSessionsOpen(false);
+                      setMenuOpen(false);
+                      setMemoryOpen(true);
                     }}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors",
-                      session.id === activeSessionId
-                        ? "border-[var(--primary-border)] bg-[var(--primary-bg-subtle)]"
-                        : "border-transparent hover:bg-secondary/50",
-                    )}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[13px] font-medium text-foreground hover:bg-secondary/60"
                   >
-                    <MessageSquare
-                      size={14}
-                      className="shrink-0 text-primary"
-                    />
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
-                      {session.title}
-                    </span>
-                    <span className="shrink-0 text-[11px] text-muted-foreground">
-                      {new Date(session.createdAt).toLocaleDateString("pt-BR")}
-                    </span>
+                    <Brain size={15} className="text-primary" /> Memória
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSessionsOpen(true);
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[13px] font-medium text-foreground hover:bg-secondary/60"
+                  >
+                    <History size={15} className="text-primary" /> Conversas
+                  </button>
+                  {hasRegressions && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setShowRegressions(!showRegressions);
+                      }}
+                      className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[13px] font-medium text-destructive hover:bg-destructive/10"
+                    >
+                      <ShieldAlert size={15} /> {regressions.length} alertas de
+                      queda
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </header>
+
+        <AnimatePresence>
+          {showRegressions && hasRegressions && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              className="relative z-20 shrink-0 overflow-hidden border-b border-destructive/20 bg-destructive/5"
+            >
+              <div className="grid max-h-[40vh] grid-cols-1 gap-3 overflow-y-auto p-4 custom-scrollbar md:grid-cols-2 lg:grid-cols-3">
+                {regressions.map((r: any, i: number) => (
+                  <div
+                    key={i}
+                    className="flex items-center justify-between gap-4 rounded-xl border border-border/50 bg-card p-4"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-[12px] font-semibold text-foreground">
+                        {r.topicName}
+                      </p>
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        {r.disciplineName}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!apiKey) {
+                            toast.error("Configure sua chave.");
+                            return;
+                          }
+                          chatMut.mutate({
+                            message: `Gere um mnemônico estratégico para "${r.topicName}" (${r.disciplineName}). Tive uma queda de ${r.delta}pp.`,
+                            history: [],
+                            apiKey,
+                            provider,
+                            platform: mentorChatPlatform(),
+                          });
+                          setShowRegressions(false);
+                        }}
+                        title="Gerar mnemônico"
+                        aria-label={`Gerar mnemônico para ${r.topicName}`}
+                        className="flex h-11 w-11 items-center justify-center rounded-full bg-primary/10 text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
+                      >
+                        <Wand2 size={14} />
+                      </button>
+                      <span className="flex items-center gap-1 text-[12px] font-bold tabular-nums text-destructive">
+                        <TrendingDown size={14} />-{r.delta}pp
+                      </span>
+                    </div>
+                  </div>
                 ))}
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="relative px-4 md:px-6 h-14 shrink-0 border-b border-border bg-card/50 backdrop-blur-md flex items-center justify-between z-10">
-            <div className="flex min-w-0 items-center gap-3">
-              {!isFocus && (
-                <button
-                  onClick={() => setIsSidebarOpen(true)}
-                  aria-label="Abrir conversas"
-                  className="md:hidden flex h-11 w-11 items-center justify-center rounded-lg bg-secondary/50 text-primary active:scale-95 transition-all"
+        <div
+          ref={listRef}
+          onScroll={handleListScroll}
+          role="log"
+          aria-live="polite"
+          aria-relevant="additions text"
+          aria-label="Conversa com o Mentor SOE"
+          className="relative z-10 min-h-0 flex-1 overflow-y-auto px-3 py-5 custom-scrollbar md:px-6 md:py-7"
+        >
+          <div className="mx-auto w-full max-w-[50rem]">
+            {!apiKey ? (
+              <div className="flex min-h-[45vh] flex-col items-center justify-center gap-5 text-center">
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-border bg-secondary/50 text-muted-foreground">
+                  <Lock size={26} />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-[17px] font-semibold text-foreground">
+                    Mentor bloqueado
+                  </h2>
+                  <p className="mx-auto max-w-[36ch] text-[13.5px] leading-[1.55] text-muted-foreground">
+                    Falta a chave de IA. Ela fica nas configurações, junto das
+                    outras opções do app.
+                  </p>
+                </div>
+                <Button
+                  onClick={() => navigate("/profile#settings")}
+                  className="h-11 px-6 text-[13px] font-semibold"
                 >
-                  <Menu size={18} />
-                </button>
-              )}
-
+                  Abrir configurações
+                </Button>
+              </div>
+            ) : bootingConversation ? (
               <div
-                className={
-                  isFocus
-                    ? "flex h-9 w-9 items-center justify-center rounded-full bg-[var(--primary-bg-subtle)] text-primary"
-                    : "w-8 h-8 rounded-md bg-primary/10 border border-primary/20 flex items-center justify-center text-primary"
-                }
+                className="space-y-6 py-2"
+                aria-busy="true"
+                aria-label="Carregando a conversa"
               >
-                <Brain size={isFocus ? 17 : 16} />
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="flex items-start gap-3">
+                    <div className="h-8 w-8 shrink-0 animate-pulse rounded-full bg-secondary" />
+                    <div className="w-full max-w-[85%] space-y-2 pt-1">
+                      <div className="h-3 w-1/3 animate-pulse rounded bg-secondary" />
+                      <div className="h-3 w-full animate-pulse rounded bg-secondary" />
+                      <div className="h-3 w-4/5 animate-pulse rounded bg-secondary" />
+                    </div>
+                  </div>
+                ))}
               </div>
-
-              <div className="min-w-0">
-                <h2
-                  className={
-                    isFocus
-                      ? "text-[14px] font-semibold tracking-[-0.01em] text-foreground"
-                      : "text-[12px] font-semibold text-foreground"
-                  }
-                >
-                  {isFocus ? "Mentor SOE" : "Mentor Estratégico"}
-                </h2>
-                <p className="hidden max-w-[260px] truncate text-[11.5px] text-muted-foreground min-[400px]:block">
-                  {isFocus
-                    ? "Plano, revisões e erros no contexto"
-                    : activeSession?.title}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {hasRegressions && (
-                <button
-                  type="button"
-                  onClick={() => setShowRegressions(!showRegressions)}
-                  aria-expanded={showRegressions}
-                  className="flex min-h-[44px] items-center gap-2 rounded-lg border border-destructive/25 bg-destructive/10 px-3 text-[12px] font-semibold text-destructive transition-colors hover:bg-destructive/15"
-                >
-                  <ShieldAlert size={14} />
-                  <span className="hidden sm:inline">
-                    {regressions.length} alertas de queda
-                  </span>
-                </button>
-              )}
-              {isFocus && (
-                <button
-                  type="button"
-                  onClick={() => setSessionsOpen(true)}
-                  aria-label="Conversas"
-                  aria-haspopup="dialog"
-                  className="flex h-11 min-w-[44px] items-center justify-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 xl:hidden"
-                >
-                  <History size={15} className="text-primary" />
-                  <span className="hidden sm:inline">Conversas</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setMemoryOpen(true)}
-                aria-label="O que eu lembro de você"
-                aria-haspopup="dialog"
-                className="flex h-11 min-w-[44px] items-center justify-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 sm:px-3"
-              >
-                <Brain size={15} className="text-primary" />
-                <span className="hidden sm:inline">Memória</span>
-              </button>
-              <button
-                type="button"
-                onClick={createNewSession}
-                aria-label="Nova conversa"
-                disabled={createThread.isPending}
-                className="flex h-11 min-w-[44px] items-center justify-center gap-2 rounded-lg border border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] px-2.5 text-[12px] font-semibold text-primary transition-colors hover:bg-primary/15 disabled:opacity-50 sm:px-3"
-              >
-                <MessageSquarePlus size={16} />
-                <span className="hidden md:inline">Nova</span>
-              </button>
-            </div>
-          </div>
-
-          <AnimatePresence>
-            {showRegressions && hasRegressions && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                className="relative z-20 border-b border-destructive/20 bg-destructive/5 overflow-hidden"
-              >
-                <div className="p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 custom-scrollbar max-h-[40vh] overflow-y-auto">
-                  {regressions.map((r: any, i: number) => (
-                    <div
-                      key={i}
-                      className="p-4 rounded-md bg-card border border-border/50 flex items-center justify-between gap-4"
+            ) : messages.length === 0 && !chatMut.isPending ? (
+              <div className="flex min-h-[45vh] flex-col items-center justify-center gap-6 text-center">
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--primary-bg-subtle)] text-primary">
+                  <GraduationCap size={26} />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-[17px] font-semibold text-foreground">
+                    Pergunte ao seu mentor
+                  </h2>
+                  <p className="mx-auto max-w-[38ch] text-[13.5px] leading-[1.55] text-muted-foreground">
+                    Ele olha seu plano, suas revisões e seus erros antes de
+                    responder. Comece por uma destas:
+                  </p>
+                </div>
+                <div className="grid w-full max-w-[34rem] gap-2 sm:grid-cols-2">
+                  {MENTOR_STARTERS.map((starter) => (
+                    <button
+                      key={starter.label}
+                      type="button"
+                      onClick={() => sendText(starter.prompt)}
+                      className="flex min-h-[52px] items-center gap-2.5 rounded-2xl border border-border/70 bg-card px-3.5 py-3 text-left text-[13px] font-medium text-foreground transition-colors hover:border-[var(--primary-border)] hover:bg-[var(--primary-bg-subtle)]"
                     >
-                      <div className="min-w-0">
-                        <p className="text-[10px] font-bold uppercase tracking-widest truncate text-foreground">
-                          {r.topicName}
-                        </p>
-                        <p className="text-[9px] font-bold opacity-30 truncate uppercase">
-                          {r.disciplineName}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <button
-                          onClick={() => {
-                            if (!apiKey) {
-                              toast.error("Configure sua chave.");
-                              return;
-                            }
-                            setMessages((prev) => [
-                              ...prev,
-                              {
-                                role: "user",
-                                content: `Gere um mnemônico para: ${r.topicName}`,
-                              },
-                            ]);
-                            chatMut.mutate({
-                              message: `Gere um mnemônico estratégico para "${r.topicName}" (${r.disciplineName}). Tive uma queda de ${r.delta}pp.`,
-                              history: [],
-                              apiKey,
-                              provider,
-                              platform: mentorChatPlatform(),
-                            });
-                            setShowRegressions(false);
-                          }}
-                          title="Gerar Mnemônico"
-                          className="w-8 h-8 rounded-md bg-primary/10 text-primary border border-primary/20 flex items-center justify-center hover:bg-primary hover:text-foreground transition-all"
-                        >
-                          <Wand2 size={14} />
-                        </button>
-                        <div className="flex items-center gap-1.5 text-destructive">
-                          <TrendingDown size={14} />
-                          <span className="text-[11px] font-bold tabular-nums">
-                            -{r.delta}pp
-                          </span>
-                        </div>
-                      </div>
-                    </div>
+                      <Sparkles size={14} className="shrink-0 text-primary" />
+                      {starter.label}
+                    </button>
                   ))}
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+              </div>
+            ) : (
+              <>
+                {messages.map((m, i) => {
+                  const isUser = m.role === "user";
+                  const prev = messages[i - 1];
+                  const next = messages[i + 1];
+                  const currentDay =
+                    typeof m.createdAt === "string"
+                      ? dayKey(m.createdAt)
+                      : null;
+                  const prevDay =
+                    prev && typeof prev.createdAt === "string"
+                      ? dayKey(prev.createdAt)
+                      : null;
+                  const showDay = Boolean(currentDay && currentDay !== prevDay);
+                  const sameAuthor = prev?.role === m.role && !showDay;
+                  const lastOfBlock = next?.role !== m.role;
+                  const clock = clockLabel(m.createdAt);
+                  const isFocused =
+                    focusedMessageId &&
+                    m.messageId &&
+                    String(m.messageId) === focusedMessageId;
+                  const reactions =
+                    m.messageId && String(m.messageId) in reactionOverrides
+                      ? reactionOverrides[String(m.messageId)]
+                      : (m.reactions ?? null);
 
-          <div
-            ref={listRef}
-            onScroll={handleListScroll}
-            role="log"
-            aria-live="polite"
-            aria-relevant="additions text"
-            aria-label="Conversa com o Mentor SOE"
-            className="relative z-10 flex-1 overflow-y-auto custom-scrollbar px-3.5 py-4 md:px-8 md:py-8"
-          >
-            <div className="mx-auto w-full max-w-[46rem]">
-              {!apiKey ? (
-                <div className="flex min-h-[45vh] flex-col items-center justify-center gap-5 text-center">
-                  <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-border bg-secondary/50 text-muted-foreground">
-                    <Lock size={26} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h3 className="text-[17px] font-semibold text-foreground">
-                      Mentor bloqueado
-                    </h3>
-                    <p className="mx-auto max-w-[36ch] text-[13.5px] leading-[1.55] text-muted-foreground">
-                      Falta a chave de IA. Ela fica nas configurações, junto das
-                      outras opções do app.
-                    </p>
-                  </div>
-                  <Button
-                    onClick={() => navigate("/profile#settings")}
-                    className="h-11 px-6 text-[13px] font-semibold"
-                  >
-                    Abrir configurações
-                  </Button>
-                </div>
-              ) : bootingConversation ? (
-                <div
-                  className="space-y-4 py-2"
-                  aria-busy="true"
-                  aria-label="Carregando a conversa"
-                >
-                  {[0, 1, 2].map((i) => (
-                    <div key={i} className="flex items-start gap-2.5">
-                      <div className="mt-6 h-7 w-7 shrink-0 animate-pulse rounded-full bg-secondary" />
-                      <div className="w-full max-w-[85%] space-y-2 rounded-2xl rounded-tl-md border border-border/70 bg-secondary/30 px-4 py-3">
-                        <div className="h-3 w-1/3 animate-pulse rounded bg-secondary" />
-                        <div className="h-3 w-full animate-pulse rounded bg-secondary" />
-                        <div className="h-3 w-4/5 animate-pulse rounded bg-secondary" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : messages.length === 0 && !chatMut.isPending ? (
-                <div className="flex min-h-[45vh] flex-col items-center justify-center gap-6 text-center">
-                  <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] text-primary">
-                    <GraduationCap size={26} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h3 className="text-[17px] font-semibold text-foreground">
-                      Pergunte ao seu mentor
-                    </h3>
-                    <p className="mx-auto max-w-[38ch] text-[13.5px] leading-[1.55] text-muted-foreground">
-                      Ele olha seu plano, suas revisões e seus erros antes de
-                      responder. Comece por uma destas:
-                    </p>
-                  </div>
-                  <div className="grid w-full max-w-[34rem] gap-2 sm:grid-cols-2">
-                    {MENTOR_STARTERS.map((starter) => (
-                      <button
-                        key={starter.label}
-                        type="button"
-                        onClick={() => sendText(starter.prompt)}
-                        className="flex min-h-[52px] items-center gap-2.5 rounded-xl border border-border/70 bg-card px-3.5 py-3 text-left text-[13px] font-medium text-foreground transition-colors hover:border-[var(--primary-border)] hover:bg-[var(--primary-bg-subtle)]"
-                      >
-                        <Sparkles size={14} className="shrink-0 text-primary" />
-                        {starter.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {messages.map((m, i) => {
-                    const isUser = m.role === "user";
-                    const prev = messages[i - 1];
-                    const currentDay =
-                      typeof m.createdAt === "string"
-                        ? dayKey(m.createdAt)
-                        : null;
-                    const prevDay =
-                      prev && typeof prev.createdAt === "string"
-                        ? dayKey(prev.createdAt)
-                        : null;
-                    const showDay = Boolean(
-                      currentDay && currentDay !== prevDay,
-                    );
-                    const sameAuthor = prev?.role === m.role && !showDay;
-                    const clock = clockLabel(m.createdAt);
-                    const isFocused =
-                      focusedMessageId &&
-                      m.messageId &&
-                      String(m.messageId) === focusedMessageId;
-                    return (
-                      <Fragment key={m.messageId ?? `local-${i}`}>
-                        {showDay && (
-                          <div
-                            role="separator"
-                            aria-label={dayLabel(m.createdAt)}
-                            className="flex items-center gap-3 py-3"
-                          >
-                            <span className="h-px flex-1 bg-border" />
-                            <span className="text-[11px] font-medium text-muted-foreground">
-                              {dayLabel(m.createdAt)}
-                            </span>
-                            <span className="h-px flex-1 bg-border" />
-                          </div>
-                        )}
-                        <motion.div
-                          initial={{ opacity: 0, y: 6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.18 }}
-                          id={m.messageId ? `msg-${m.messageId}` : undefined}
-                          className={cn(
-                            "flex items-start gap-2.5 scroll-mt-24",
-                            isUser ? "flex-row-reverse" : "flex-row",
-                            sameAuthor ? "mt-1.5" : "mt-5",
-                            isFocused && "rounded-2xl bg-primary/5 p-2",
-                          )}
-                        >
-                          <div
-                            aria-hidden="true"
-                            className={cn(
-                              "mt-6 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border",
-                              isUser
-                                ? "border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] text-primary"
-                                : "border-border bg-secondary/60 text-primary",
-                            )}
-                          >
-                            {isUser ? (
-                              <User size={14} />
-                            ) : (
-                              <GraduationCap size={14} />
-                            )}
-                          </div>
-                          <div
-                            className={cn(
-                              "min-w-0 max-w-[min(100%,34rem)]",
-                              isUser && "flex flex-col items-end",
-                            )}
-                          >
-                            <div
-                              className={cn(
-                                "mb-1 flex items-baseline gap-2 px-1 text-[11px]",
-                                isUser && "justify-end",
-                              )}
-                            >
-                              <span className="font-semibold text-foreground/75">
-                                {isUser ? "Você" : "Mentor SOE"}
+                  const body = (
+                    <>
+                      {isUser ? (
+                        <p className="whitespace-pre-wrap text-[15px] leading-[1.6]">
+                          {m.content}
+                        </p>
+                      ) : m.content ? (
+                        <RenderText text={m.content} />
+                      ) : null}
+
+                      {!isUser &&
+                        Array.isArray(m.sources) &&
+                        m.sources.length > 0 && (
+                          <p className="mt-2.5 text-[11px] leading-[1.5] text-muted-foreground">
+                            Fontes:{" "}
+                            {m.sources.map((source: any, index: number) => (
+                              <span
+                                key={source.id}
+                                title={`${source.label} — ${source.detail}`}
+                              >
+                                {index > 0 && " · "}[{source.id}] {source.label}
                               </span>
-                              {!isUser && m.opportunity && (
-                                <span className="rounded-full border border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] px-1.5 py-px text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--mentor-accent)]">
-                                  Sugestão
-                                </span>
+                            ))}
+                          </p>
+                        )}
+
+                      {!isUser && m.opportunity && (
+                        <MentorOpportunityActions
+                          opportunity={{
+                            ...m.opportunity,
+                            state: opportunityReactions[
+                              String(m.opportunity.id)
+                            ]
+                              ? toOpportunityState(
+                                  opportunityReactions[
+                                    String(m.opportunity.id)
+                                  ],
+                                )
+                              : m.opportunity.state,
+                          }}
+                          onReact={(reaction) =>
+                            handleOpportunityReact(m.opportunity, reaction)
+                          }
+                        />
+                      )}
+
+                      {m.action && (
+                        <div className="mt-4 space-y-3 rounded-2xl border border-[var(--primary-border)] bg-card p-4">
+                          <div className="flex items-center gap-2 text-primary">
+                            <Sparkles size={14} />
+                            <span className="text-[11px] font-semibold uppercase tracking-[0.08em]">
+                              Ação proposta
+                            </span>
+                          </div>
+                          <p className="text-[13.5px] leading-[1.55] text-foreground">
+                            {m.action.description}
+                          </p>
+                          <div className="flex gap-2 pt-0.5">
+                            <Button
+                              onClick={() => handleAction(i, m.action, true)}
+                              className="h-11 flex-1 text-[13px] font-semibold"
+                            >
+                              <Check size={15} className="mr-1.5" />
+                              Aceitar
+                            </Button>
+                            <Button
+                              variant="outline"
+                              onClick={() => handleAction(i, m.action, false)}
+                              className="h-11 px-5 text-[13px] font-semibold"
+                            >
+                              Recusar
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  );
+
+                  return (
+                    <Fragment key={m.messageId ?? `local-${i}`}>
+                      {showDay && (
+                        <div
+                          role="separator"
+                          aria-label={dayLabel(m.createdAt)}
+                          className="flex items-center gap-3 py-4"
+                        >
+                          <span className="h-px flex-1 bg-border" />
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            {dayLabel(m.createdAt)}
+                          </span>
+                          <span className="h-px flex-1 bg-border" />
+                        </div>
+                      )}
+                      <motion.div
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.18 }}
+                        id={m.messageId ? `msg-${m.messageId}` : undefined}
+                        className={cn(
+                          "group/message scroll-mt-24",
+                          sameAuthor ? "mt-2" : "mt-6",
+                          isFocused && "rounded-3xl bg-primary/5 p-2",
+                        )}
+                      >
+                        {isUser ? (
+                          <div className="flex flex-col items-end">
+                            <div className="max-w-[88%] md:max-w-[75%]">
+                              <MentorReactionBar
+                                reactions={reactions}
+                                align="right"
+                                disabled={!m.messageId}
+                                onReact={(emoji) =>
+                                  handleMessageReact(m, emoji)
+                                }
+                              >
+                                <div
+                                  className={cn(
+                                    "rounded-3xl rounded-br-lg bg-[var(--primary-bg-subtle)] px-4 py-2.5 text-foreground",
+                                    isFocused && "ring-2 ring-primary/40",
+                                  )}
+                                >
+                                  {body}
+                                </div>
+                              </MentorReactionBar>
+                            </div>
+                            {clock && lastOfBlock && (
+                              <time
+                                dateTime={m.createdAt}
+                                className="mt-1 pr-2 text-[11px] tabular-nums text-muted-foreground"
+                              >
+                                {clock}
+                              </time>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-start gap-3">
+                            {sameAuthor ? (
+                              <div
+                                aria-hidden="true"
+                                className="w-8 shrink-0"
+                              />
+                            ) : (
+                              <div
+                                aria-hidden="true"
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary/70 text-primary"
+                              >
+                                <GraduationCap size={15} />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              {!sameAuthor && (
+                                <div className="mb-1 flex items-baseline gap-2 text-[12px]">
+                                  <span className="font-semibold text-foreground/80">
+                                    Mentor SOE
+                                  </span>
+                                  {m.opportunity && (
+                                    <span className="rounded-full bg-[var(--primary-bg-subtle)] px-1.5 py-px text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--mentor-accent)]">
+                                      Sugestão
+                                    </span>
+                                  )}
+                                  {clock && (
+                                    <time
+                                      dateTime={m.createdAt}
+                                      className="tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover/message:opacity-100"
+                                    >
+                                      {clock}
+                                    </time>
+                                  )}
+                                </div>
                               )}
-                              {clock && (
+                              <MentorReactionBar
+                                reactions={reactions}
+                                align="left"
+                                disabled={!m.messageId}
+                                onReact={(emoji) =>
+                                  handleMessageReact(m, emoji)
+                                }
+                              >
+                                <div
+                                  className={cn(
+                                    "min-w-0 text-foreground",
+                                    m.opportunity &&
+                                      "border-l-2 border-l-[var(--mentor-accent)] pl-3",
+                                    isFocused && "ring-2 ring-primary/40",
+                                  )}
+                                >
+                                  {body}
+                                </div>
+                              </MentorReactionBar>
+                              {clock && lastOfBlock && sameAuthor && (
                                 <time
                                   dateTime={m.createdAt}
-                                  className="tabular-nums text-muted-foreground"
+                                  className="mt-1 block text-[11px] tabular-nums text-muted-foreground"
                                 >
                                   {clock}
                                 </time>
                               )}
                             </div>
-                            <div
-                              className={cn(
-                                "min-w-0 rounded-2xl border px-4 py-3",
-                                isUser
-                                  ? "rounded-tr-md border-[var(--primary-border)] bg-[var(--primary-bg-subtle)] text-foreground"
-                                  : "rounded-tl-md border-border bg-secondary text-foreground",
-                                !isUser &&
-                                  m.opportunity &&
-                                  "border-l-[3px] border-l-[var(--mentor-accent)]",
-                                isFocused && "ring-2 ring-primary/40",
-                              )}
-                            >
-                              {isUser ? (
-                                <p className="whitespace-pre-wrap text-[15px] leading-[1.6]">
-                                  {m.content}
-                                </p>
-                              ) : m.content ? (
-                                <RenderText text={m.content} />
-                              ) : null}
-
-                              {!isUser &&
-                                Array.isArray(m.sources) &&
-                                m.sources.length > 0 && (
-                                  <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5">
-                                    <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                                      Fontes
-                                    </span>
-                                    {m.sources.map((source: any) => (
-                                      <span
-                                        key={source.id}
-                                        title={`${source.label} — ${source.detail}`}
-                                        className="rounded-md border border-border bg-card px-1.5 py-0.5 text-[11px] text-muted-foreground"
-                                      >
-                                        [{source.id}] {source.label}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-
-                              {!isUser && m.opportunity && (
-                                <MentorOpportunityActions
-                                  opportunity={{
-                                    ...m.opportunity,
-                                    state: opportunityReactions[
-                                      String(m.opportunity.id)
-                                    ]
-                                      ? toOpportunityState(
-                                          opportunityReactions[
-                                            String(m.opportunity.id)
-                                          ],
-                                        )
-                                      : m.opportunity.state,
-                                  }}
-                                  onReact={(reaction) =>
-                                    handleOpportunityReact(
-                                      m.opportunity,
-                                      reaction,
-                                    )
-                                  }
-                                />
-                              )}
-
-                              {m.action && (
-                                <div className="mt-4 space-y-3 rounded-xl border border-[var(--primary-border)] bg-card p-4">
-                                  <div className="flex items-center gap-2 text-primary">
-                                    <Sparkles size={14} />
-                                    <span className="text-[11px] font-semibold uppercase tracking-[0.08em]">
-                                      Ação proposta
-                                    </span>
-                                  </div>
-                                  <p className="text-[13.5px] leading-[1.55] text-foreground">
-                                    {m.action.description}
-                                  </p>
-                                  <div className="flex gap-2 pt-0.5">
-                                    <Button
-                                      onClick={() =>
-                                        handleAction(i, m.action, true)
-                                      }
-                                      className="h-10 flex-1 text-[13px] font-semibold"
-                                    >
-                                      <Check size={15} className="mr-1.5" />
-                                      Aceitar
-                                    </Button>
-                                    <Button
-                                      variant="outline"
-                                      onClick={() =>
-                                        handleAction(i, m.action, false)
-                                      }
-                                      className="h-10 px-5 text-[13px] font-semibold"
-                                    >
-                                      Recusar
-                                    </Button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
                           </div>
-                        </motion.div>
-                      </Fragment>
-                    );
-                  })}
-                  {chatMut.isPending && (
+                        )}
+                      </motion.div>
+                    </Fragment>
+                  );
+                })}
+                {chatMut.isPending && (
+                  <div role="status" className="mt-6 flex items-start gap-3">
                     <div
-                      role="status"
-                      className="mt-5 flex items-start gap-2.5"
+                      aria-hidden="true"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary/70 text-primary"
                     >
-                      <div
-                        aria-hidden="true"
-                        className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-secondary/60 text-primary"
-                      >
-                        <GraduationCap size={14} />
-                      </div>
-                      <div className="flex items-center gap-2 rounded-2xl rounded-tl-md border border-border/70 bg-secondary/30 px-3.5 py-2.5">
-                        <span className="flex gap-1" aria-hidden="true">
-                          {[0, 150, 300].map((delay) => (
-                            <span
-                              key={delay}
-                              className="h-1.5 w-1.5 animate-bounce rounded-full bg-primary"
-                              style={{ animationDelay: `${delay}ms` }}
-                            />
-                          ))}
-                        </span>
-                        <span className="text-[12px] text-muted-foreground">
-                          Mentor SOE está escrevendo…
-                        </span>
-                      </div>
+                      <GraduationCap size={15} />
                     </div>
-                  )}
-                  <div ref={endRef} className="h-2" />
-                </>
-              )}
-            </div>
-          </div>
-
-          <AnimatePresence>
-            {!atBottom && apiKey && messages.length > 0 && (
-              <motion.button
-                type="button"
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 6 }}
-                onClick={() => {
-                  setAtBottom(true);
-                  endRef.current?.scrollIntoView({
-                    behavior: "smooth",
-                    block: "end",
-                  });
-                }}
-                className="absolute bottom-28 left-1/2 z-20 flex min-h-[40px] -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card px-3.5 text-[12px] font-semibold text-foreground shadow-lg"
-              >
-                <ArrowDown size={14} /> Ir para o fim
-              </motion.button>
+                    <div className="flex items-center gap-2 pt-2">
+                      <span className="flex gap-1" aria-hidden="true">
+                        {[0, 150, 300].map((delay) => (
+                          <span
+                            key={delay}
+                            className="h-1.5 w-1.5 animate-bounce rounded-full bg-primary"
+                            style={{ animationDelay: `${delay}ms` }}
+                          />
+                        ))}
+                      </span>
+                      <span className="text-[12px] text-muted-foreground">
+                        Mentor SOE está escrevendo…
+                      </span>
+                    </div>
+                  </div>
+                )}
+                <div ref={endRef} className="h-2" />
+              </>
             )}
-          </AnimatePresence>
+          </div>
+        </div>
 
-          {apiKey && (
+        <AnimatePresence>
+          {!atBottom && apiKey && messages.length > 0 && (
+            <motion.button
+              type="button"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 6 }}
+              onClick={() => {
+                setAtBottom(true);
+                endRef.current?.scrollIntoView({
+                  behavior: "smooth",
+                  block: "end",
+                });
+              }}
+              className="absolute bottom-32 left-1/2 z-20 flex min-h-[44px] -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card px-4 text-[12px] font-semibold text-foreground shadow-lg"
+            >
+              <ArrowDown size={14} /> Ir para o fim
+            </motion.button>
+          )}
+        </AnimatePresence>
+
+        {apiKey && (
+          <div className="mentor-composer relative z-20 shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent px-3 pb-3 pt-4 md:px-6">
             <form
               onSubmit={(event) => {
                 event.preventDefault();
                 handleSend();
               }}
-              className="mentor-composer z-20 shrink-0 border-t border-border bg-card/80 px-3 py-2 backdrop-blur md:px-6 md:py-3"
-              style={{
-                paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))",
-              }}
+              className="mx-auto w-full max-w-[50rem]"
             >
-              <div className="mx-auto w-full max-w-[46rem]">
-                {offline && (
-                  <div className="mb-2 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] leading-[1.5] text-amber-700 dark:text-amber-300">
-                    <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                    Sem internet. Seus recados e a memória continuam aqui; eu
-                    respondo quando a conexão voltar.
-                  </div>
-                )}
-                {chatMut.isError && (
-                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
-                    <AlertCircle size={14} className="shrink-0" />
-                    <span className="min-w-0 flex-1">
-                      Não consegui responder agora. Seu texto voltou para o
-                      campo.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleSend}
-                      className="min-h-[44px] rounded-md border border-destructive/30 bg-card px-3 text-[12px] font-semibold text-foreground"
-                    >
-                      Tentar de novo
-                    </button>
-                  </div>
-                )}
-                <div className="flex items-end gap-2 rounded-2xl border border-border bg-background p-1.5 focus-within:border-[var(--primary-border)] focus-within:ring-2 focus-within:ring-primary/20">
-                  <textarea
-                    ref={inputRef}
-                    value={input}
-                    onChange={(event) => setInput(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.shiftKey) {
-                        event.preventDefault();
-                        handleSend();
-                      }
-                    }}
-                    aria-label="Mensagem para o Mentor SOE"
-                    placeholder="Pergunte ao mentor…"
-                    rows={1}
-                    className="max-h-[132px] min-h-[max(44px,calc(1lh_+_1.25rem))] flex-1 resize-none bg-transparent px-2.5 py-2 text-[16px] leading-[1.45] text-foreground outline-none placeholder:text-muted-foreground/70 custom-scrollbar sm:text-[15px]"
-                  />
+              {offline && (
+                <div className="mb-2 flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] leading-[1.5] text-amber-700 dark:text-amber-300">
+                  <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                  Sem internet. Seus recados e a memória continuam aqui; eu
+                  respondo quando a conexão voltar.
+                </div>
+              )}
+              {chatMut.isError && (
+                <div className="mb-2 flex flex-wrap items-center gap-2 rounded-2xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
+                  <AlertCircle size={14} className="shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    Não consegui responder agora. Seu texto voltou para o campo.
+                  </span>
                   <button
-                    type="submit"
-                    aria-label="Enviar mensagem"
-                    disabled={!input.trim() || chatMut.isPending}
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+                    type="button"
+                    onClick={handleSend}
+                    className="min-h-[44px] rounded-full border border-destructive/30 bg-card px-3 text-[12px] font-semibold text-foreground"
                   >
-                    {chatMut.isPending ? (
-                      <Loader2 size={18} className="animate-spin" />
-                    ) : (
-                      <Send size={17} />
-                    )}
+                    Tentar de novo
                   </button>
                 </div>
-                <div className="mt-1.5 flex items-center justify-between px-1 text-[11px] text-muted-foreground">
-                  <span className="hidden sm:inline">
-                    Enter envia · Shift + Enter quebra linha
-                  </span>
-                  <span className="sm:hidden">Toque na seta para enviar</span>
-                  {chatMut.isPending && <span>Respondendo…</span>}
-                </div>
+              )}
+              <div className="flex items-end gap-2 rounded-3xl border border-border bg-card p-1.5 shadow-[0_8px_30px_rgba(0,0,0,0.18)] transition-colors focus-within:border-[var(--primary-border)] focus-within:ring-2 focus-within:ring-primary/20">
+                <textarea
+                  ref={inputRef}
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      handleSend();
+                    }
+                  }}
+                  aria-label="Mensagem para o Mentor SOE"
+                  placeholder="Pergunte ao mentor…"
+                  rows={1}
+                  className="max-h-[132px] min-h-[44px] flex-1 resize-none bg-transparent px-3 py-2.5 text-[16px] leading-[1.45] text-foreground outline-none placeholder:text-muted-foreground/70 custom-scrollbar sm:text-[15px]"
+                />
+                <button
+                  type="submit"
+                  aria-label="Enviar mensagem"
+                  disabled={!input.trim() || chatMut.isPending}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+                >
+                  {chatMut.isPending ? (
+                    <Loader2 size={18} className="animate-spin" />
+                  ) : (
+                    <Send size={17} />
+                  )}
+                </button>
               </div>
             </form>
-          )}
-        </div>
+          </div>
+        )}
+      </div>
 
+      <AnimatePresence>
         {memoryOpen && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="O que eu lembro de você"
-            onClick={() => setMemoryOpen(false)}
-            className="fixed inset-0 z-[130] flex items-end justify-center bg-background/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          >
-            <div
-              onClick={(event) => event.stopPropagation()}
-              className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:rounded-2xl"
+          <>
+            <motion.div
+              aria-hidden="true"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMemoryOpen(false)}
+              className="fixed inset-0 z-[130] bg-background/70 backdrop-blur-sm"
+            />
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="O que eu lembro de você"
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "tween", duration: 0.22 }}
+              className="fixed bottom-0 right-0 top-0 z-[131] flex w-[min(92vw,380px)] flex-col border-l border-border bg-card shadow-2xl"
             >
-              <div className="flex items-center justify-between border-b border-border/60 px-4 py-2">
-                <p className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
-                  <Brain size={14} className="text-primary" />O que eu lembro de
-                  você
+              <div className="flex shrink-0 items-center justify-between border-b border-border/60 px-4 py-2">
+                <p className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+                  <Brain size={15} className="text-primary" /> Memória e
+                  contexto
                 </p>
                 <button
                   ref={closeMemoryRef}
                   type="button"
                   onClick={() => setMemoryOpen(false)}
                   aria-label="Fechar memória"
-                  className="flex h-12 w-12 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/60"
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary/60"
                 >
                   <X size={18} />
                 </button>
               </div>
-              <div className="overflow-y-auto px-4 py-3">
-                <MentorMemoryList />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {isFocus && (
-          <aside className="hidden min-h-0 w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l border-border/60 bg-card/30 p-4 custom-scrollbar xl:flex">
-            <MentorMemoryPanel />
-            <div className="space-y-1">
-              <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                Contexto da conversa
-              </p>
-              <p className="text-sm font-semibold text-foreground">
-                Conectado ao seu plano
-              </p>
-            </div>
-
-            <div className="space-y-3 rounded-lg border border-border/60 bg-card p-3">
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="text-muted-foreground">Concurso</span>
-                <b className="truncate pl-2 text-right text-foreground">
-                  {(stats?.settings as any)?.exams?.[0]?.name || "Transpetro"}
-                </b>
-              </div>
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="text-muted-foreground">Dias restantes</span>
-                <b className="text-foreground">{daysToExam ?? "—"}</b>
-              </div>
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="text-muted-foreground">Sessão</span>
-                <b className="truncate pl-2 text-right text-foreground">
-                  {activeSession?.title ?? "Mentor"}
-                </b>
-              </div>
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="text-muted-foreground">Criada</span>
-                <b className="text-foreground">
-                  {new Date(
-                    activeSession?.createdAt ?? Date.now(),
-                  ).toLocaleDateString("pt-BR")}
-                </b>
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                  Sessões recentes
-                </p>
-                <button
-                  onClick={createNewSession}
-                  className="text-[10px] font-semibold text-primary"
-                >
-                  + Nova
-                </button>
-              </div>
-              <div className="space-y-1">
-                {sessions.slice(0, 5).map((session) => (
-                  <button
-                    key={session.id}
-                    onClick={() => setActiveSessionId(session.id)}
-                    className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                      session.id === activeSessionId
-                        ? "border-primary/25 bg-primary/5"
-                        : "border-border/60 bg-card hover:bg-secondary/30"
-                    }`}
-                  >
-                    <Brain size={13} className="shrink-0 text-primary" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[11px] font-semibold">
-                        {session.title}
-                      </span>
-                      <span className="block text-[9px] text-muted-foreground">
-                        {new Date(session.createdAt).toLocaleDateString(
-                          "pt-BR",
-                        )}
-                      </span>
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 custom-scrollbar">
+                <div className="space-y-2.5 rounded-2xl border border-border/60 bg-background/40 p-3.5 text-[12px]">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">Concurso</span>
+                    <b className="truncate text-right text-foreground">
+                      {(stats?.settings as any)?.exams?.[0]?.name ||
+                        "Transpetro"}
+                    </b>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">
+                      Dias restantes
                     </span>
-                  </button>
-                ))}
+                    <b className="text-foreground">{daysToExam ?? "—"}</b>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">Sessão</span>
+                    <b className="truncate text-right text-foreground">
+                      {activeSession?.title ?? "Mentor"}
+                    </b>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">Criada</span>
+                    <b className="text-foreground">
+                      {new Date(
+                        activeSession?.createdAt ?? Date.now(),
+                      ).toLocaleDateString("pt-BR")}
+                    </b>
+                  </div>
+                </div>
+                <div>
+                  <p className="pb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                    O que eu lembro de você
+                  </p>
+                  <MentorMemoryList />
+                </div>
               </div>
-            </div>
-
-            <div className="mt-auto rounded-lg border border-border/60 bg-card p-3 text-[10px] leading-relaxed text-muted-foreground">
-              O Mentor usa seu plano, revisões, erros e estatísticas como
-              contexto.
-            </div>
-          </aside>
+            </motion.div>
+          </>
         )}
-      </div>
-    </>
+      </AnimatePresence>
+    </div>
   );
 }

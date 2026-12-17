@@ -8,6 +8,7 @@
  */
 
 import { localDayFrom } from "./localDay";
+import { mergeMentorReactions } from "./mentorReactions";
 
 export const normalizeString = (s: string | null | undefined): string => {
   if (!s) return "";
@@ -1101,10 +1102,15 @@ export function smartMergeDatabases(
     mergedMentorThreads.push({ ...thread, id, userId: effectiveUserId });
   }
 
-  const mergedMentorMessages = mentorMessagesA.map((message) => ({
-    ...message,
-    userId: effectiveUserId,
-  }));
+  const mergedMentorMessages = mentorMessagesA.map((message) => {
+    const copy = { ...message, userId: effectiveUserId };
+    // Reações saneadas (allowlist) já na cópia: import antigo não injeta
+    // emoji livre nem tombstone sem data no banco mesclado.
+    const reactions = mergeMentorReactions(undefined, message.reactions);
+    if (reactions) copy.reactions = reactions;
+    else delete copy.reactions;
+    return copy;
+  });
   const messageRemapB = new Map<number, number>();
   const messageKey = (message: any) =>
     `${message.threadId}::${message.role}::${message.createdAt}::${String(
@@ -1120,12 +1126,25 @@ export function smartMergeDatabases(
       const existing = mergedMentorMessages.find(
         (row) => messageKey(row) === key,
       );
-      if (existing) messageRemapB.set(message.id, existing.id);
+      if (existing) {
+        messageRemapB.set(message.id, existing.id);
+        // Mesma fala nos dois aparelhos: as reações se unem por ator
+        // (last-write-wins pelo `at`; tombstone mais novo vence).
+        const reactions = mergeMentorReactions(
+          existing.reactions,
+          candidate.reactions,
+        );
+        if (reactions) existing.reactions = reactions;
+        else delete existing.reactions;
+      }
       continue;
     }
     const id = nextMentorMessageId++;
     messageRemapB.set(message.id, id);
     knownMessages.add(key);
+    const reactions = mergeMentorReactions(undefined, candidate.reactions);
+    if (reactions) candidate.reactions = reactions;
+    else delete candidate.reactions;
     mergedMentorMessages.push({ ...candidate, id });
   }
 

@@ -7,6 +7,7 @@ import {
 } from "@/lib/mentorBeat";
 import { runMentorBeatIgnition } from "@/lib/mentorBeatIgnition";
 import { mentorPausedUntil } from "@shared/mentorPolicy";
+import { MENTOR_AGENDA_EVENT } from "@shared/mentorFollowUp";
 import {
   MENTOR_BEAT_CYCLE_KEY,
   MENTOR_BEAT_RERUN_EVENT,
@@ -130,11 +131,16 @@ export function MentorBeatBoot() {
       if (document.visibilityState === "visible") dispatch();
     };
     document.addEventListener("visibilitychange", onVisible);
+    // Chat acabou de agendar: despacha já para armar o timer exato do
+    // nextAt, em vez de esperar o tick de 5 min (atraso do "aloha").
+    const onAgenda = () => dispatch();
+    window.addEventListener(MENTOR_AGENDA_EVENT, onAgenda);
     return () => {
       cancelled = true;
       if (exactTimer) clearTimeout(exactTimer);
       clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(MENTOR_AGENDA_EVENT, onAgenda);
     };
   }, []);
 

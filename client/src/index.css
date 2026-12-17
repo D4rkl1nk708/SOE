@@ -669,79 +669,15 @@ body {
   }
 }
 
-/* ── Mentor no celular: altura útil e área segura ──────────────────────── */
+/* ── Mentor: altura por cadeia flex, sem medição em JS ─────────────────── */
 /*
- * O cabeçalho do app tem 49px e a barra inferior 64px NA FONTE PADRÃO. A
- * barra não tem altura fixa: ela cresce com a fonte (66,7px a 130%), e o 113
- * fixo então passava a sobrar: a 130% o formulário encostava 2,7px na barra.
- * A altura agora vem de `--mentor-height`, medida na tela entre o topo do
- * cartão e o topo da barra. O 113px fica só como valor de partida, antes da
- * primeira medição (e no desktop, onde a barra não existe).
+ * A rota /mentor fecha a cadeia no Layout (main sem rolagem, invólucro
+ * h-full/min-h-0, sem padding): a tela do chat ocupa a área de conteúdo
+ * inteira e só a lista de mensagens rola. O teclado do Android entra pelo
+ * --mentor-keyboard-offset (visualViewport, no MentorTab). Nada de altura
+ * calculada nem medida aqui.
  */
-@media (max-width: 767px) {
-  .mentor-screen {
-    height: var(
-      --mentor-height,
-      calc(100vh - 113px - env(safe-area-inset-top, 0px))
-    );
-  }
-
-  @supports (height: 100dvh) {
-    .mentor-screen {
-      height: var(
-        --mentor-height,
-        calc(100dvh - 113px - env(safe-area-inset-top, 0px))
-      );
-    }
-  }
-}
-
-/* ── Mentor no desktop: a altura do painel é medida, não calculada ──────── */
-/*
- * O `calc(100dvh - 145px)` supunha cabeçalho de 81px. Quando o bloco do
- * título mediu 208/218px, o painel ficou 63/73px mais alto que a janela e o
- * campo foi cortado. O valor real vem de `--mentor-height` (medido no efeito
- * do MentorTab); o calc fica só como partida antes da primeira medição.
- */
-@media (min-width: 768px) {
-  .ui-focus .mentor-screen {
-    height: var(--mentor-height, calc(100dvh - 145px));
-  }
-}
-
-/* ── Mentor no desktop baixo: o cabeçalho não pode comer a conversa ─────── */
-/*
- * Em janela baixa o título da página é redundante com a migalha do topo.
- * Esconder o bloco e usar a altura toda do main devolve ~80 px para a
- * conversa. Abaixo de 640 px o padding do main também sai, e o compositor
- * fica 6 px mais curto em cima e embaixo. Só o layout focado do Mentor.
- */
-@media (min-width: 768px) and (max-height: 699px) {
-  .ui-focus .mentor-page-head {
-    display: none;
-  }
-
-  .ui-focus .mentor-screen {
-    height: var(--mentor-height, calc(100dvh - 81px));
-  }
-}
-
-@media (min-width: 768px) and (max-height: 639px) {
-  .ui-focus .mentor-screen {
-    margin-top: -1.5rem;
-    height: var(--mentor-height, calc(100dvh - 57px));
-  }
-
-  .ui-focus .mentor-composer {
-    padding-top: 6px;
-    padding-bottom: 6px;
-  }
-}
-
-/* P3: em telas bem largas o painel cresce para o lateral e a coluna caberem. */
-@media (min-width: 1600px) {
-  .ui-focus .mentor-screen,
-  .ui-focus .mentor-page-head {
-    max-width: 1360px;
-  }
+.mentor-screen {
+  height: 100%;
+  min-height: 0;
 }

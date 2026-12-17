@@ -1,82 +1,110 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
-import { mentorScreenHeight } from "@/lib/mentorHeight";
 
 const root = process.cwd();
 const tab = readFileSync(
   path.join(root, "client/src/pages/MentorTab.tsx"),
   "utf8",
 );
+const layout = readFileSync(
+  path.join(root, "client/src/components/Layout.tsx"),
+  "utf8",
+);
 const css = readFileSync(path.join(root, "client/src/index.css"), "utf8");
+const reactionBar = readFileSync(
+  path.join(root, "client/src/components/mentor/MentorReactionBar.tsx"),
+  "utf8",
+);
 
-function focusedScreenClass() {
-  const match = tab.match(/\? "([^"]*mentor-screen[^"]*)"/);
-  return match?.[1] ?? "";
-}
+/*
+ * Intenções do layout novo, não fotografia de classes: tela cheia na área de
+ * conteúdo, trilho de conversas em tela larga, memória em drawer, coluna de
+ * leitura centrada, assistente sem bolha e altura por cadeia flex (sem
+ * medição em JS nem calc de cabeçalho).
+ */
+describe("layout do chat do Mentor", () => {
+  test("sem título de página duplicado nem painel com largura travada", () => {
+    expect(tab).not.toContain("mentor-page-head");
+    expect(tab).not.toContain("max-w-[1160px]");
+    expect(tab).not.toContain("-mx-3");
+    expect(tab).toContain("mentor-screen flex h-full min-h-0 w-full");
+  });
 
-describe("layout do chat do Mentor no desktop", () => {
-  test("painel focado é linha no desktop e o chat pode encolher", () => {
-    const screen = focusedScreenClass();
-    expect(screen).toContain("md:flex-row");
-    expect(screen).toContain("md:-mb-6");
+  test("altura vem da cadeia flex da rota, não de medição em JS", () => {
+    expect(tab).not.toContain("mentorScreenHeight");
+    expect(tab).not.toContain("--mentor-height");
+    expect(css).not.toContain("--mentor-height");
+    expect(css).not.toContain("100dvh - 145px");
+    // Só a rota do Mentor fecha a cadeia; as outras mantêm rolagem e respiro.
+    expect(layout).toContain("isMentorRoute");
+    expect(layout).toContain('"h-full min-h-0 w-full"');
+    expect(layout).toContain("overflow-y-auto");
+    // Teclado do Android: visualViewport, não altura de painel medida.
+    expect(tab).toContain("visualViewport");
+    expect(tab).toContain("--mentor-keyboard-offset");
+  });
+
+  test("trilho de conversas à esquerda em tela larga, modal abaixo disso", () => {
+    expect(tab).toContain("w-[260px]");
+    expect(tab).toContain("min-[1280px]:flex");
+    expect(tab).toContain('aria-label="Suas conversas"');
+    // Painel direito fixo antigo não existe mais.
+    expect(tab).not.toContain("w-72 shrink-0 flex-col gap-4");
+  });
+
+  test("memória vira drawer togglável, fechado por padrão", () => {
     expect(tab).toContain(
-      'className="relative flex min-w-0 flex-1 flex-col overflow-hidden"',
+      "const [memoryOpen, setMemoryOpen] = useState(false)",
     );
-    expect(tab).toContain("xl:flex");
-    expect(tab).toContain("overflow-y-auto");
+    expect(tab).toContain('aria-label="O que eu lembro de você"');
+    expect(tab).toContain("w-[min(92vw,380px)]");
+    expect(tab).toContain("MentorMemoryList");
   });
 
-  test("a altura do painel é medida, nunca o calc fixo de 145px", () => {
-    expect(focusedScreenClass()).not.toContain("md:h-[calc(100dvh-145px)]");
-    expect(tab).toContain("mentorScreenHeight({");
-    expect(tab).toContain("viewportHeight: window.innerHeight");
-    expect(tab).toContain('setProperty("--mentor-height"');
-    expect(tab).toContain('window.addEventListener("resize", apply)');
-    // O calc sobrevive só como partida antes da primeira medição.
-    expect(css).toContain("height: var(--mentor-height, calc(100dvh - 145px))");
-    expect(css).toContain("height: var(--mentor-height, calc(100dvh - 81px))");
-    expect(css).toContain("height: var(--mentor-height, calc(100dvh - 57px))");
-  });
-
-  test("janela baixa esconde o título e usa a altura toda", () => {
-    expect(css).toContain("@media (min-width: 768px) and (max-height: 699px)");
-    expect(css).toContain("@media (min-width: 768px) and (max-height: 639px)");
-    expect(css).toContain("padding-top: 6px");
-    expect(tab).toContain("mentor-page-head");
-    expect(tab).toContain("mentor-composer");
-    expect(tab).toContain(
-      "flex h-[calc(100vh-8.5rem)] md:h-[calc(100vh-4rem)]",
+  test("coluna de leitura centrada e bolhas estilo mensageiro moderno", () => {
+    expect(tab).toContain("max-w-[50rem]");
+    // Usuário em bolha arredondada à direita, sem avatar.
+    expect(tab).toContain("max-w-[88%] md:max-w-[75%]");
+    expect(tab).toContain("rounded-3xl rounded-br-lg");
+    // Assistente sem bolha: texto direto com avatar só no início do bloco.
+    expect(tab).toContain("sameAuthor ? (");
+    expect(tab).not.toContain(
+      "rounded-tl-md border border-border bg-secondary",
     );
+    // Fontes como linha discreta, não caixa.
+    expect(tab).toContain("Fontes:");
   });
 
-  test("campo dentro da janela nas cinco resoluções e com cabeçalho forçado", () => {
-    const sizes: Array<[number, number]> = [
-      [2559, 1032],
-      [1385, 850],
-      [1382, 700],
-      [1382, 690],
-      [1024, 768],
-    ];
-    for (const [width, height] of sizes) {
-      // Topo real medido nos dois desktops do dono; 145 era só a suposição.
-      for (const panelTop of [145, 208, 218, 260]) {
-        const panelHeight = mentorScreenHeight({
-          viewportHeight: height,
-          panelTop,
-          navTop: 0,
-        });
-        const panelBottom = panelTop + panelHeight;
-        expect(panelBottom).toBeLessThanOrEqual(height);
-        expect(height - panelBottom).toBe(1);
-        // Conversa útil mínima, mesmo com 260px de cabeçalho.
-        expect(panelHeight).toBeGreaterThanOrEqual(240);
-      }
-    }
-    expect(widthObserved()).toBe(true);
+  test("compositor flutuante arredondado, sem dica permanente", () => {
+    expect(tab).toContain("rounded-3xl border border-border bg-card");
+    expect(tab).toContain("rounded-full bg-primary");
+    expect(tab).not.toContain("Enter envia · Shift + Enter quebra linha");
+    expect(tab).not.toContain("Toque na seta para enviar");
+  });
 
-    function widthObserved() {
-      return sizes.every(([width]) => width >= 1024);
-    }
+  test("cabeçalho enxuto no celular com menu de opções", () => {
+    expect(tab).toContain('aria-label="Mais opções do Mentor"');
+    expect(tab).toContain("MoreVertical");
+    expect(tab).toContain('role="menu"');
+  });
+
+  test("reações: picker por hover/toque longo, chip e alvos de 44px", () => {
+    expect(tab).toContain("MentorReactionBar");
+    expect(tab).toContain("messageReact");
+    expect(tab).toContain("reactions:");
+    expect(reactionBar).toContain("MENTOR_REACTION_EMOJIS");
+    expect(reactionBar).toContain("group-hover/reaction:opacity-100");
+    expect(reactionBar).toContain("450");
+    expect(reactionBar).toContain("h-11 w-11");
+    expect(reactionBar).toContain("Sua reação:");
+    expect(reactionBar).toContain("Reação do Mentor:");
+  });
+
+  test("mantém separadores de dia, ir para o fim e deep link", () => {
+    expect(tab).toContain('role="separator"');
+    expect(tab).toContain("Ir para o fim");
+    expect(tab).toContain("readFocusedMessageId");
+    expect(tab).toContain("mentor-prose");
   });
 });

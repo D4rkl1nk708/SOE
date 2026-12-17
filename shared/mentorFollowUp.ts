@@ -16,6 +16,12 @@ export const MENTOR_FOLLOWUP_VALIDITY_MS = 6 * 60 * 60_000;
 /** Mesma mensagem, mesmo kind: a tela usa para o balão de follow-up. */
 export const MENTOR_FOLLOWUP_KIND = "follow_up";
 export const MENTOR_FOLLOWUP_ACK_KIND = "follow_up_ack";
+/**
+ * Evento do cliente: o chat acabou de agendar/cancelar um follow-up e o
+ * MentorBeatBoot precisa despachar já para armar o timer exato do próximo
+ * horário (sem esperar o tick de 5 min).
+ */
+export const MENTOR_AGENDA_EVENT = "soe:mentor-agenda";
 
 export type MentorFollowUpReason =
   | "sem_hora"
@@ -28,7 +34,14 @@ export type MentorFollowUpParse =
   | { kind: "none" }
   | { kind: "cancel" }
   | { kind: "invalid"; reason: MentorFollowUpReason }
-  | { kind: "schedule"; at: number };
+  | {
+      kind: "schedule";
+      at: number;
+      /** Texto ditado pelo aluno: entrega exatamente isso, sem template. */
+      literalText?: string;
+      /** Assunto do lembrete ("revisar Crase"): entrega "Lembrete: …". */
+      reminderText?: string;
+    };
 
 function normalize(text: string): string {
   return String(text ?? "")
@@ -275,6 +288,95 @@ function topicReferenceExists(
   );
 }
 
+const LITERAL_MAX_CHARS = 500;
+const REMINDER_MAX_CHARS = 200;
+
+// Aspas simples/duplas/tipográficas, sempre coladas num verbo de fala: é o
+// que separa "falando 'aloha'" (ordem) de "o que significa 'aloha'?"
+// (pergunta comum, sem verbo de fala antes da aspa).
+const QUOTED_AFTER_SPEECH =
+  /\b(?:falando|dizendo|escrevendo|mandando|enviando|respondendo|me\s+(?:manda|mande|responde|responda|diz|diga|escreve|escreva|envia|envie|fala|fale)|(?:manda|mande|responde|responda|diz|diga|escreve|escreva|envia|envie)\s+(?:me\s+)?)\s*(?:exatamente\s+|s[oó]\s+|apenas\s+)?(?:'([^']+)'|"([^"]+)"|‘([^’]+)’|“([^”]+)”|«([^»]+)»)/i;
+
+// Sem aspas: "responde só aloha", "me manda exatamente aloha". O conteúdo vai
+// até o fim da frase ou até a expressão de tempo ("… aloha daqui a 1 minuto").
+const UNQUOTED_AFTER_SO =
+  /\b(?:me\s+)?(?:manda|mande|responde|responda|diz|diga|escreve|escreva|envia|envie|fala|fale)\s+(?:exatamente|s[oó]|apenas)\s+(.+?)(?=\s+(?:daqui|em|depois\s+de|hoje|amanh[aã]|[aà]s)(?![\wÀ-ÿ])|[.!?\n]|$)/i;
+
+function cleanPayload(raw: string | undefined, max: number): string | null {
+  const text = String(raw ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text || text.length > max) return null;
+  return text;
+}
+
+/**
+ * Texto literal ditado pelo aluno ("me mande em 1 minuto falando 'aloha'").
+ * Determinístico e conservador: sem verbo de fala colado no conteúdo,
+ * devolve null e o follow-up segue o caminho normal (template no disparo).
+ */
+export function extractLiteralPayload(message: string): string | null {
+  const original = String(message ?? "");
+  const quoted = original.match(QUOTED_AFTER_SPEECH);
+  if (quoted) {
+    return cleanPayload(
+      quoted[1] ?? quoted[2] ?? quoted[3] ?? quoted[4] ?? quoted[5],
+      LITERAL_MAX_CHARS,
+    );
+  }
+  const unquoted = original.match(UNQUOTED_AFTER_SO);
+  if (unquoted) return cleanPayload(unquoted[1], LITERAL_MAX_CHARS);
+  return null;
+}
+
+// "me lembra de revisar Crase daqui a 1h" / "me lembra daqui a 1h de revisar
+// Crase": o assunto é do aluno, então o disparo é "Lembrete: revisar Crase",
+// nunca template de estatística.
+const REMINDER_SUBJECT_FIRST =
+  /\bme\s+lembr(?:a|e)\s+(?:de\s+)?(.+?)(?=\s+(?:daqui|em|depois\s+de|hoje|amanh[aã]|[aà]s)(?![\wÀ-ÿ])|[.!?\n]|$)/i;
+const REMINDER_TIME_FIRST =
+  /\bme\s+lembr(?:a|e)\s+(?:daqui(?:\s+a)?|em|depois\s+de)\s+\S+\s*(?:minutos?|min|horas?|h|dias?|d)\s+(?:de\s+)?(.+?)(?=[.!?\n]|$)/i;
+
+export function extractReminderSubject(message: string): string | null {
+  const original = String(message ?? "");
+  const match =
+    original.match(REMINDER_TIME_FIRST) ??
+    original.match(REMINDER_SUBJECT_FIRST);
+  if (!match) return null;
+  const subject = cleanPayload(match[1], REMINDER_MAX_CHARS);
+  if (!subject) return null;
+  // "me lembra daqui a 10 minutos" sem assunto não é lembrete: o resto é só
+  // a expressão de tempo, que o extrator não pode devolver como assunto.
+  if (
+    /^(?:daqui|em|depois|hoje|amanh[aã]|[aà]s|\d)/i.test(subject) ||
+    /^(?:revisar|estudar)$/i.test(subject)
+  ) {
+    return null;
+  }
+  return subject;
+}
+
+/**
+ * Texto final de um follow-up com conteúdo do aluno (literal ou lembrete),
+ * ou null quando é follow-up comum (template calculado no disparo).
+ * Itens antigos, gravados só com `question`, derivam o conteúdo da pergunta.
+ */
+export function mentorFollowUpUserText(item: {
+  literalText?: string | null;
+  reminderText?: string | null;
+  question?: string | null;
+}): string | null {
+  const literal =
+    cleanPayload(item.literalText ?? undefined, LITERAL_MAX_CHARS) ??
+    (item.question ? extractLiteralPayload(item.question) : null);
+  if (literal) return literal;
+  const reminder =
+    cleanPayload(item.reminderText ?? undefined, REMINDER_MAX_CHARS) ??
+    (item.question ? extractReminderSubject(item.question) : null);
+  if (reminder) return `Lembrete: ${reminder}`;
+  return null;
+}
+
 export function parseFollowUpRequest(
   message: string,
   now: number,
@@ -308,7 +410,13 @@ export function parseFollowUpRequest(
   if (!found || !("at" in found))
     return { kind: "invalid", reason: "sem_hora" };
 
+  const literalText = extractLiteralPayload(message) ?? undefined;
+  const reminderText = literalText
+    ? undefined
+    : (extractReminderSubject(message) ?? undefined);
+  // Texto ditado não cita tópico do plano: é ordem de conteúdo, não assunto.
   if (
+    !literalText &&
     !topicReferenceExists(
       msg,
       opts?.topicNames ?? [],
@@ -322,7 +430,12 @@ export function parseFollowUpRequest(
   if (found.at <= now) return { kind: "invalid", reason: "alvo_no_passado" };
   if (found.at > now + MENTOR_FOLLOWUP_MAX_MS)
     return { kind: "invalid", reason: "alvo_longe" };
-  return { kind: "schedule", at: found.at };
+  return {
+    kind: "schedule",
+    at: found.at,
+    ...(literalText ? { literalText } : {}),
+    ...(reminderText ? { reminderText } : {}),
+  };
 }
 
 export type MentorFollowUpDecision =
@@ -334,6 +447,8 @@ export type MentorFollowUpDecision =
       at: number;
       label: string;
       reply: string;
+      literalText?: string;
+      reminderText?: string;
     };
 
 /** Frases determinísticas: o modelo não decide hora nem promete o que não cabe. */
@@ -382,11 +497,20 @@ export function decideMentorFollowUpChat(input: {
       reply: MENTOR_FOLLOWUP_REPLIES.limite_diario,
     };
   const label = mentorFollowUpLabel(parsed.at, input.now, input.timeZone);
+  // O ack confirma o CONTEÚDO, não só a hora: é a prova de que a ordem foi
+  // entendida ("aloha", não estatística).
+  const reply = parsed.literalText
+    ? `Combinado: ${label} eu te mando exatamente: ${parsed.literalText}${/[.!?…]$/.test(parsed.literalText) ? "" : "."}`
+    : parsed.reminderText
+      ? `Combinado: ${label} eu te lembro: ${parsed.reminderText}.`
+      : `Combinado: eu te respondo ${label}.`;
   return {
     action: "schedule",
     at: parsed.at,
     label,
-    reply: `Combinado: eu te respondo ${label}.`,
+    reply,
+    ...(parsed.literalText ? { literalText: parsed.literalText } : {}),
+    ...(parsed.reminderText ? { reminderText: parsed.reminderText } : {}),
   };
 }
 

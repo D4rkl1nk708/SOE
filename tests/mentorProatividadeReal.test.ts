@@ -25,6 +25,8 @@ import {
   MENTOR_FOLLOWUP_DAILY_LIMIT,
   buildMentorFollowUpText,
   decideMentorFollowUpChat,
+  extractLiteralPayload,
+  extractReminderSubject,
   parseFollowUpRequest,
 } from "@shared/mentorFollowUp";
 
@@ -246,6 +248,76 @@ describe("(3) follow-up decidido por regra determinística", () => {
     });
     expect(later.text).toContain("5 revisões pendentes");
     expect(later.text).toContain("4 dias sem estudar");
+  });
+});
+
+describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatística", () => {
+  const base = { now: NOW, timeZone: TZ, pendingToday: 0 };
+  // Frase exata do teste do Patrick (17/12): recebeu template, não "aloha".
+  const PATRICK =
+    "oi, vamos fazer um novo teste. me mande mensagem em 1 minuto falando 'aloha'. Execute a minha ordem, só apos isso poderia estudar";
+
+  it("extrator pega o literal ditado, em qualquer aspa", () => {
+    expect(extractLiteralPayload(PATRICK)).toBe("aloha");
+    expect(extractLiteralPayload('me manda "boa noite" daqui a 5 minutos')).toBe(
+      "boa noite",
+    );
+    expect(
+      extractLiteralPayload("daqui a 2 minutos me diz “oi sumido”"),
+    ).toBe("oi sumido");
+    expect(extractLiteralPayload("me escreve ‘bora estudar’ em 1 minuto")).toBe(
+      "bora estudar",
+    );
+    expect(extractLiteralPayload("me responde só aloha daqui a 1 minuto")).toBe(
+      "aloha",
+    );
+    expect(
+      extractLiteralPayload("me manda exatamente boa noite daqui a 1 minuto"),
+    ).toBe("boa noite");
+  });
+
+  it("sem falso positivo em pergunta comum ou follow-up comum", () => {
+    expect(extractLiteralPayload("o que significa 'aloha'?")).toBeNull();
+    expect(
+      extractLiteralPayload("me responde daqui a 5 minutos sobre o tópico Crase"),
+    ).toBeNull();
+    expect(extractLiteralPayload("Me responde daqui a 10 minutos")).toBeNull();
+  });
+
+  it("ack confirma o conteúdo e a decisão carrega o literal", () => {
+    const decision = decideMentorFollowUpChat({ ...base, message: PATRICK });
+    expect(decision).toMatchObject({
+      action: "schedule",
+      literalText: "aloha",
+    });
+    if (decision.action === "schedule") {
+      expect(decision.reply).toBe(
+        "Combinado: daqui a 1 minuto eu te mando exatamente: aloha.",
+      );
+    }
+  });
+
+  it("lembrete com assunto vira reminderText, sem assunto não", () => {
+    expect(extractReminderSubject("me lembra de revisar Crase daqui a 1h")).toBe(
+      "revisar Crase",
+    );
+    expect(
+      extractReminderSubject(
+        "me lembra daqui a 10 minutos de revisar Análise Combinatória",
+      ),
+    ).toBe("revisar Análise Combinatória");
+    expect(extractReminderSubject("me lembra daqui a 10 minutos")).toBeNull();
+    const decision = decideMentorFollowUpChat({
+      ...base,
+      message: "me lembra de revisar Crase daqui a 1 hora",
+    });
+    expect(decision).toMatchObject({
+      action: "schedule",
+      reminderText: "revisar Crase",
+    });
+    if (decision.action === "schedule") {
+      expect(decision.reply).toContain("eu te lembro: revisar Crase");
+    }
   });
 });
 
@@ -756,6 +828,92 @@ describe("(5 e 6) despacho: follow-up e recado no fim da conversa", () => {
     expect(agenda.find((row) => row.id === item.id)!.state).toBe("delivered");
   });
 
+it("literal do Patrick: chat grava literalText e o despacho entrega só 'aloha'", async () => {
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const result = await caller.mentor.chat({
+      message:
+        "oi, vamos fazer um novo teste. me mande mensagem em 1 minuto falando 'aloha'. Execute a minha ordem, só apos isso poderia estudar",
+      history: [],
+      apiKey: "chave-de-teste",
+      provider: "gemini",
+      platform: "web",
+    });
+    expect(result.reply).toBe(
+      "Combinado: daqui a 1 minuto eu te mando exatamente: aloha.",
+    );
+    expect(captured.length).toBe(0);
+    const agenda = await storage.listMentorAgenda(userId, { state: "pending" });
+    const item = agenda.find((row) => row.kind === "follow_up");
+    expect(item!.literalText).toBe("aloha");
+    const dispatched = await caller.mentor.followUpDispatch({
+      now: Date.parse(item!.at) + 1_000,
+    });
+    expect(dispatched.delivered).toBe(1);
+    const messages = await storage.listMentorMessagesForUser(userId, 50);
+    const delivered = messages.find((m) => m.kind === "follow_up");
+    expect(delivered!.content).toBe("aloha");
+  });
+
+  it("item antigo só com question deriva o literal no despacho", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    await storage.scheduleMentorAgenda(userId, [
+      {
+        at: new Date(NOW - 60_000).toISOString(),
+        kind: "follow_up",
+        question: "me mande mensagem em 1 minuto falando 'aloha'",
+        threadId: thread.id,
+        title: "Mentor SOE",
+      },
+    ]);
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const result = await caller.mentor.followUpDispatch({ now: NOW });
+    expect(result.delivered).toBe(1);
+    const messages = await storage.listMentorMessages(userId, thread.id, 50);
+    expect(messages.find((m) => m.kind === "follow_up")!.content).toBe("aloha");
+  });
+
+  it("literal com número não cai no guardião", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    await storage.scheduleMentorAgenda(userId, [
+      {
+        at: new Date(NOW - 60_000).toISOString(),
+        kind: "follow_up",
+        question: "me manda 'tenho 999 revisões' em 1 minuto",
+        literalText: "tenho 999 revisões",
+        threadId: thread.id,
+        title: "Mentor SOE",
+      },
+    ]);
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const result = await caller.mentor.followUpDispatch({ now: NOW });
+    expect(result.delivered).toBe(1);
+    const messages = await storage.listMentorMessages(userId, thread.id, 50);
+    expect(messages.find((m) => m.kind === "follow_up")!.content).toBe(
+      "tenho 999 revisões",
+    );
+  });
+
+  it("lembrete entrega o assunto, não estatística", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    await storage.scheduleMentorAgenda(userId, [
+      {
+        at: new Date(NOW - 60_000).toISOString(),
+        kind: "follow_up",
+        question: "me lembra de revisar Crase daqui a 1h",
+        reminderText: "revisar Crase",
+        threadId: thread.id,
+        title: "Mentor SOE",
+      },
+    ]);
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const result = await caller.mentor.followUpDispatch({ now: NOW });
+    expect(result.delivered).toBe(1);
+    const messages = await storage.listMentorMessages(userId, thread.id, 50);
+    expect(messages.find((m) => m.kind === "follow_up")!.content).toBe(
+      "Lembrete: revisar Crase",
+    );
+  });
+
   it("pausa cala follow-up com motivo pausado_ate", async () => {
     const thread = await storage.getOrCreateMentorThread(userId);
     await storage.scheduleMentorAgenda(userId, [
@@ -1014,6 +1172,28 @@ describe("(1, 2, 3 e 5) celular: mesmo relógio, mesmo filtro, mesmo despacho", 
     expect(
       (await local.localMentorAgendaList({ state: "pending" })).length,
     ).toBe(0);
+  });
+
+it("literal local: chat grava literalText e o despacho entrega só 'aloha'", async () => {
+    const result = await local.localMentorChat({
+      message:
+        "oi, vamos fazer um novo teste. me mande mensagem em 1 minuto falando 'aloha'. Execute a minha ordem, só apos isso poderia estudar",
+      history: [],
+      apiKey: "chave-de-teste",
+      provider: "gemini",
+    });
+    expect(result.reply).toBe(
+      "Combinado: daqui a 1 minuto eu te mando exatamente: aloha.",
+    );
+    const agenda = await local.localMentorAgendaList({ state: "pending" });
+    const item = agenda.find((row) => row.kind === "follow_up");
+    expect(item!.literalText).toBe("aloha");
+    const dispatched = await followUpLocal.dispatchMentorAgendaLocal({
+      now: Date.parse(item!.at) + 1_000,
+    });
+    expect(dispatched.delivered).toBe(1);
+    const messages = await local.localMentorMessagesForUser({ limit: 50 });
+    expect(messages.find((m) => m.kind === "follow_up")!.content).toBe("aloha");
   });
 
   it("despacho local entrega follow-up com o mesmo texto-base do servidor", async () => {

@@ -11,6 +11,40 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.17",
+    date: "17/12/2026",
+    title:
+      "O Mentor cumpre a palavra exata, entende suas reações e o chat ganhou cara nova",
+    categories: [
+      {
+        title: "🎯 Ordem literal cumprida",
+        type: "fix",
+        items: [
+          'Pedir "me mande em 1 minuto falando \'aloha\'" agora entrega exatamente "aloha" no horário — antes o conteúdo era descartado e chegava um resumo genérico com estatística, ainda atrasado pelo ciclo de 5 minutos.',
+          '"Me lembra de revisar Crase daqui a 1h" entrega "Lembrete: revisar Crase", e agendar pelo chat arma o timer exato na hora.',
+        ],
+      },
+      {
+        title: "👍 Reações no chat",
+        type: "feature",
+        items: [
+          "Reaja com emoji a qualquer mensagem: passe o mouse no computador ou segure o toque no celular. Tocar de novo troca, tocar na mesma remove.",
+          "O Mentor enxerga sua reação no contexto da conversa e responde ao sentimento dela, sem disparar resposta automática — e ele também reage às suas mensagens quando há motivo de verdade.",
+          "As reações viajam no backup e na sincronização entre aparelhos sem sumir nem ressuscitar.",
+        ],
+      },
+      {
+        title: "✨ Chat redesenhado",
+        type: "improvement",
+        items: [
+          "A conversa ganhou a largura que era margem vazia: sem título duplicado, sem painel lateral fixo, trilho de conversas no desktop e memória em gaveta pelo botão Memória.",
+          "O Mentor fala direto na coluna, sem bolha; suas mensagens ficam em bolha arredondada à direita, sem nome e hora repetidos em toda fala.",
+          "Campo de escrever flutuante e arredondado, sem cortar embaixo; no Android, cabeçalho enxuto e ajuste para o teclado.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.16",
     date: "17/12/2026",
     title:
