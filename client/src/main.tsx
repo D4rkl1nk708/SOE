@@ -10,6 +10,7 @@ import { getLoginUrl, isLocalMode } from "./const";
 import { createLocalLink } from "./lib/localLink";
 import { installChunkRecovery } from "./lib/chunkRecovery";
 import { bootstrapMentorDeepLink } from "./lib/mentorDeepLink";
+import { MENTOR_AGENDA_EVENT } from "@shared/mentorFollowUp";
 import "./index.css";
 
 // Chunk lazy que não baixou (offline ou bundle antigo em cache): recarrega uma vez.
@@ -58,6 +59,21 @@ queryClient.getQueryCache().subscribe((event) => {
 });
 
 queryClient.getMutationCache().subscribe((event) => {
+  // Chat agendou follow-up (ack determinístico "Combinado: …"): avisa o
+  // MentorBeatBoot para armar o timer exato sem esperar o tick de 5 min.
+  // Cobre o caminho servidor/web; o cliente local emite o mesmo evento.
+  if (
+    event.type === "updated" &&
+    event.action.type === "success" &&
+    JSON.stringify(event.mutation.options.mutationKey ?? "").includes(
+      '"mentor","chat"',
+    ) &&
+    String((event.mutation.state.data as any)?.reply ?? "").startsWith(
+      "Combinado:",
+    )
+  ) {
+    window.dispatchEvent(new CustomEvent(MENTOR_AGENDA_EVENT));
+  }
   if (event.type === "updated" && event.action.type === "error") {
     const error = event.mutation.state.error;
     redirectToLoginIfUnauthorized(error);

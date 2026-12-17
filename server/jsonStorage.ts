@@ -60,6 +60,11 @@ import { backupJsonPayload } from "./storage/backup";
 import { preserveRowLinks } from "../shared/editalCoverage";
 import { smartMergeDatabases, normalizeString } from "../shared/merge";
 import { upsertFact } from "../shared/mentorMemory";
+import {
+  applyMentorReaction,
+  mergeMentorReactions,
+  type MentorReactionActor,
+} from "../shared/mentorReactions";
 import { stableHash } from "../shared/mentorPolicy";
 import {
   LEI_SECA_DECK,
@@ -4185,6 +4190,38 @@ export async function markMentorMessagesRead(
   return changed;
 }
 
+/**
+ * Grava/remove a reação de emoji de um ator numa mensagem do Mentor.
+ *
+ * `emoji: null` remove (tombstone com data, para o merge). Emoji fora da
+ * allowlist e mensagem inexistente/de outro aluno são erro claro — reagir
+ * nunca dispara resposta automática, é só registro na mensagem.
+ */
+export async function setMentorMessageReaction(
+  userId: number,
+  messageId: number,
+  emoji: string | null,
+  actor: MentorReactionActor = "user",
+  at: number = Date.now(),
+): Promise<MentorMessage> {
+  // Valida o emoji antes de tocar no banco (erro claro, nada gravado).
+  const reactions = applyMentorReaction(undefined, actor, emoji, at);
+  const db = mentorDb(readDatabase());
+  const message = db.mentorMessage!.find(
+    (row) => row.id === messageId && row.userId === userId,
+  );
+  if (!message) {
+    throw new Error(`Mensagem do Mentor não encontrada: ${messageId}.`);
+  }
+  // A escrita direta vence sempre (é a ação de agora); o LWW é do merge.
+  message.reactions = {
+    ...(mergeMentorReactions(undefined, message.reactions) ?? {}),
+    ...reactions,
+  };
+  writeDatabase(db);
+  return { ...message, reactions: { ...message.reactions } };
+}
+
 export async function listMentorThreads(
   userId: number,
 ): Promise<MentorThread[]> {
@@ -4516,6 +4553,8 @@ export async function scheduleMentorAgenda(
     body?: string;
     kind?: "recado" | "follow_up";
     question?: string;
+    literalText?: string;
+    reminderText?: string;
     threadId?: number;
   }>,
 ): Promise<MentorAgendaItem[]> {
@@ -4540,6 +4579,8 @@ export async function scheduleMentorAgenda(
       deliveredAt: null,
       kind,
       ...(item.question ? { question: item.question } : {}),
+      ...(item.literalText ? { literalText: item.literalText } : {}),
+      ...(item.reminderText ? { reminderText: item.reminderText } : {}),
       ...(item.threadId ? { threadId: item.threadId } : {}),
     };
     db.mentorAgenda!.push(row);

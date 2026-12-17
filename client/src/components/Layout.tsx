@@ -661,6 +661,11 @@ export function Layout({ children }: { children: ReactNode }) {
   // v6.9.11 (A1/4.2): uma vez por dia, ao abrir o app.
   useSpacingGuard();
   const [location] = useLocation();
+  // O chat do Mentor é tela cheia dentro da área de conteúdo: sem padding,
+  // sem rolagem do main e com a cadeia de alturas fechada (h-full/min-h-0).
+  // Só esta rota muda; as demais seguem com a rolagem e o respiro de sempre.
+  const isMentorRoute =
+    location === "/mentor" || location.startsWith("/mentor?");
   const { theme, toggleTheme } = useTheme();
 
   const { data: user } = trpc.auth.me.useQuery();
@@ -1007,10 +1012,20 @@ export function Layout({ children }: { children: ReactNode }) {
         )}
 
         <main
-          className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain w-full"
+          className={
+            isMentorRoute
+              ? "flex-1 min-h-0 overflow-hidden overscroll-contain w-full"
+              : "flex-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain w-full"
+          }
           style={{ background: "var(--app-bg)" }}
         >
-          <div className="mx-auto w-full max-w-[1600px] p-3 md:p-6">
+          <div
+            className={
+              isMentorRoute
+                ? "h-full min-h-0 w-full"
+                : "mx-auto w-full max-w-[1600px] p-3 md:p-6"
+            }
+          >
             {children}
           </div>
         </main>

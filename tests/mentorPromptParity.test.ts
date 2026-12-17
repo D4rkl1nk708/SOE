@@ -94,4 +94,15 @@ describe("mentorPromptParity: servidor e celular falam a mesma língua", () => {
     expect(serverSource).toContain("factFromRecadoReply(");
     expect(clientSource).toContain("factFromRecadoReply(");
   });
+
+  it("os dois ensinam e interpretam reações de emoji igual", () => {
+    for (const source of [serverSource, clientSource]) {
+      // Mesmo bloco de prompt (allowlist e regra do [REACT]) e mesmo
+      // parse/strip compartilhado: o bloco nunca vaza para a tela.
+      expect(source).toContain("${mentorReactionsPromptBlock()}");
+      expect(source).toContain("parseMentorReactBlocks(finalReply)");
+      // Histórico leva as reações da mensagem para o Mentor identificar.
+      expect(source).toContain("m.reactions");
+    }
+  });
 });

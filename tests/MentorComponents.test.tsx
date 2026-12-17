@@ -41,6 +41,10 @@ const mocks = vi.hoisted(() => ({
   // F2: mensagem do motor e reação enviada ao storage.
   opportunityMessage: false,
   reactedWith: [] as Array<{ opportunityId: number; reaction: string }>,
+  messageReactedWith: [] as Array<{
+    messageId: number;
+    emoji: string | null;
+  }>,
 }));
 
 const {
@@ -135,12 +139,21 @@ vi.mock("@/lib/trpc", () => {
         },
         threadOpen: mockMutation(null, { thread: { id: 1 }, messages: [] }),
         threadCreate: mockMutation(null, { thread: { id: 2 } }),
-        reactOpportunity: mockMutation((d: any) => {
-          mocks.reactedWith.push(d);
-        }, {
-          updated: true,
-          opportunity: { id: 1, state: "accepted" },
-        }),
+        reactOpportunity: mockMutation(
+          (d: any) => {
+            mocks.reactedWith.push(d);
+          },
+          {
+            updated: true,
+            opportunity: { id: 1, state: "accepted" },
+          },
+        ),
+        messageReact: mockMutation(
+          (d: any) => {
+            mocks.messageReactedWith.push(d);
+          },
+          { message: { id: 1 } },
+        ),
         threadDelete: mockMutation(null, { deleted: true }),
         messageAppend: mockMutation(null, { message: { id: 1 } }),
         threadMessages: {
@@ -178,17 +191,17 @@ vi.mock("@/lib/trpc", () => {
                       },
                     ]
                   : [
-                    {
-                      id: 10,
-                      threadId: 1,
-                      role: "assistant",
-                      content:
-                        "Olá! Sou a **Inteligência Central do SOE**.\n\nComo posso otimizar sua aprovação agora?",
-                      createdAt: new Date(
-                        "2026-07-02T10:00:00.000Z",
-                      ).toISOString(),
-                    },
-                  ],
+                      {
+                        id: 10,
+                        threadId: 1,
+                        role: "assistant",
+                        content:
+                          "Olá! Sou a **Inteligência Central do SOE**.\n\nComo posso otimizar sua aprovação agora?",
+                        createdAt: new Date(
+                          "2026-07-02T10:00:00.000Z",
+                        ).toISOString(),
+                      },
+                    ],
               isSuccess: true,
               isPending: false,
               refetch: vi.fn(),
@@ -452,6 +465,7 @@ describe("MentorTab Component", () => {
     mocks.messageThreadIds.length = 0;
     mocks.opportunityMessage = false;
     mocks.reactedWith.length = 0;
+    mocks.messageReactedWith.length = 0;
   });
 
   test("no boot, esqueleto no lugar do vazio até a lista de conversas resolver", () => {
@@ -472,9 +486,7 @@ describe("MentorTab Component", () => {
     render(<MentorTab />);
 
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: /Dispensar/ }),
-      ).toBeTruthy(),
+      expect(screen.getByRole("button", { name: /Dispensar/ })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("button", { name: /Dispensar/ }));
 
@@ -493,7 +505,9 @@ describe("MentorTab Component", () => {
     );
 
     mocks.messageThreadIds.length = 0;
-    fireEvent.click(screen.getByRole("button", { name: "Nova conversa" }));
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Nova conversa" })[0],
+    );
 
     // A lista ainda é a antiga ([1]); mesmo assim a conversa aberta tem de ser
     // a recém-criada (2). Sem o pendingOpenRef o efeito volta para a primeira.
@@ -546,12 +560,24 @@ describe("MentorTab Component", () => {
 
     const wandBtn = screen
       .getAllByRole("button")
-      .find((b) => b.title === "Gerar Mnemônico");
+      .find((b) => b.title === "Gerar mnemônico");
     if (wandBtn) fireEvent.click(wandBtn);
 
     await waitFor(() => {
       expect(mockChat).toHaveBeenCalledTimes(2);
     });
+  });
+
+  test("reagir a uma fala grava o emoji sem disparar resposta", async () => {
+    render(<MentorTab />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /reagir a esta mensagem/i }),
+    );
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /👍/ }));
+
+    expect(mocks.messageReactedWith).toEqual([{ messageId: 10, emoji: "👍" }]);
+    expect(mockChat).not.toHaveBeenCalled();
   });
 
   test("memória abre pelo botão do cabeçalho, sem depender de tela larga", async () => {
@@ -561,7 +587,7 @@ describe("MentorTab Component", () => {
     const memoryButton = screen.getByRole("button", {
       name: /o que eu lembro de você/i,
     });
-    expect(memoryButton.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(memoryButton.getAttribute("aria-expanded")).toBe("false");
     expect(memoryButton.textContent).toMatch(/memória/i);
 
     // Recolhido por padrão: nada de memória na tela antes do clique.
@@ -610,6 +636,8 @@ describe("MentorTab Component", () => {
       screen.getByRole("button", { name: /enviar mensagem/i }),
     ).toBeTruthy();
     expect(screen.queryByTitle("Limpar conversa")).toBeNull();
-    expect(screen.getByRole("button", { name: "Nova conversa" })).toBeTruthy();
+    expect(
+      screen.getAllByRole("button", { name: "Nova conversa" }).length,
+    ).toBeGreaterThan(0);
   });
 });

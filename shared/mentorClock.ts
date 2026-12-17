@@ -5,6 +5,10 @@
  * escritos no prompt e em cada linha do histórico. Servidor e celular usam
  * estas mesmas funções, então os dois sabem a mesma hora.
  */
+import {
+  isMentorReactionEmoji,
+  type MentorMessageReactions,
+} from "./mentorReactions";
 
 const pad2 = (value: number) => String(value).padStart(2, "0");
 
@@ -100,16 +104,32 @@ export function mentorMessageStamp(
   return `${pad2(p.day)}/${pad2(p.month)} ${pad2(p.hour)}:${pad2(p.minute)}`;
 }
 
-/** "15/12 21:13 Aluno: ..." — a hora de cada linha do histórico. */
+/**
+ * "15/12 21:13 Aluno: ..." — a hora de cada linha do histórico.
+ * Reações de emoji entram como sufixo ("[reação do aluno: 👍]" e/ou
+ * "[reação sua: 🔥]") para o Mentor saber como a fala foi recebida;
+ * tombstone/emoji fora da allowlist não aparece.
+ */
 export function mentorHistoryLine(
   role: "user" | "assistant" | string,
   content: string,
   createdAt: string | number | null | undefined,
   timeZone?: string,
+  reactions?: MentorMessageReactions | null,
 ): string {
   const stamp = mentorMessageStamp(createdAt, timeZone);
   const who = role === "user" ? "Aluno" : "Mentor";
-  return stamp ? `[${stamp}] ${who}: ${content}` : `${who}: ${content}`;
+  const line = stamp ? `[${stamp}] ${who}: ${content}` : `${who}: ${content}`;
+  const suffixes: string[] = [];
+  const userEmoji = reactions?.user?.emoji;
+  if (isMentorReactionEmoji(userEmoji)) {
+    suffixes.push(`[reação do aluno: ${userEmoji}]`);
+  }
+  const mentorEmoji = reactions?.mentor?.emoji;
+  if (isMentorReactionEmoji(mentorEmoji)) {
+    suffixes.push(`[reação sua: ${mentorEmoji}]`);
+  }
+  return suffixes.length > 0 ? `${line} ${suffixes.join(" ")}` : line;
 }
 
 /** Data local do relógio: 2026-12-15. Nunca chuta o dia do sistema. */

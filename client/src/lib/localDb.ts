@@ -35,6 +35,7 @@ import {
   mentorTimeZone,
 } from "@shared/mentorClock";
 import {
+  MENTOR_AGENDA_EVENT,
   MENTOR_FOLLOWUP_ACK_KIND,
   decideMentorFollowUpChat,
 } from "@shared/mentorFollowUp";
@@ -116,6 +117,13 @@ import {
 } from "@shared/mentorWeek";
 import { mentorNotificationBody } from "@shared/mentorRecado";
 import { mentorCapabilitiesPromptBlock } from "@shared/mentorCapabilities";
+import {
+  applyMentorReaction,
+  mentorReactionsPromptBlock,
+  mergeMentorReactions,
+  parseMentorReactBlocks,
+  type MentorReactionActor,
+} from "@shared/mentorReactions";
 import type {
   AiKeyStatRecord,
   MentorAgendaItem,
@@ -3368,6 +3376,8 @@ export async function localMentorChat(input: {
   threadId: number;
   messageId: number;
   userMessageId: number;
+  /** Emoji que o Mentor deixou na mensagem do aluno, se deixou. */
+  mentorReaction: string | null;
 }> {
   const [
     stats,
@@ -3466,6 +3476,7 @@ export async function localMentorChat(input: {
       threadId: thread.id,
       messageId: saved.id,
       userMessageId: savedUser.id,
+      mentorReaction: null,
     };
   }
   // Leva A, item 3: follow-up decidido por REGRA determinística, nunca pelo modelo.
@@ -3502,12 +3513,22 @@ export async function localMentorChat(input: {
             at: new Date(followUpDecision.at).toISOString(),
             kind: "follow_up",
             question: input.message,
+            ...(followUpDecision.literalText
+              ? { literalText: followUpDecision.literalText }
+              : {}),
+            ...(followUpDecision.reminderText
+              ? { reminderText: followUpDecision.reminderText }
+              : {}),
             threadId: thread.id,
             title: "Mentor SOE",
           },
         ],
       });
     }
+    // Rearma o timer exato já: sem isto o disparo esperava o tick de 5 min.
+    try {
+      window.dispatchEvent(new CustomEvent(MENTOR_AGENDA_EVENT));
+    } catch {}
     const saved = await localMentorMessageAppend({
       threadId: thread.id,
       role: "assistant",
@@ -3519,6 +3540,7 @@ export async function localMentorChat(input: {
       threadId: thread.id,
       messageId: saved.id,
       userMessageId: savedUser.id,
+      mentorReaction: null,
     };
   }
   // Leva A, item 2: só o que foi entregue entra no histórico do chat.
@@ -3556,9 +3578,7 @@ export async function localMentorChat(input: {
     threadMessages.length > 1 ? historyMessages : input.history;
   const transcript = transcriptSource
     .map((m: any) =>
-      m.createdAt
-        ? mentorHistoryLine(m.role, m.content, m.createdAt, chatTz)
-        : `${m.role === "user" ? "Aluno" : "Mentor"}: ${m.content}`,
+      mentorHistoryLine(m.role, m.content, m.createdAt, chatTz, m.reactions),
     )
     .join("\n\n");
 
@@ -3583,6 +3603,8 @@ ${topicsStr || "Vazio"}
 Poderes:
 [FLASHCARD]{"front": "...", "back": "...", "disciplineId": 123}[/FLASHCARD]
 [RESCHEDULE]{"topicId": 123, "newDate": "YYYY-MM-DD"}[/RESCHEDULE]
+
+${mentorReactionsPromptBlock()}
 
 REGRA DE TEMPO E COMPROMISSO (obrigatória):
 - O relógio acima é a hora do aluno agora, e cada linha do histórico começa com a data e a hora dela entre colchetes.
@@ -3617,6 +3639,7 @@ Mentor:`;
         threadId: thread.id,
         messageId: saved.id,
         userMessageId: savedUser.id,
+        mentorReaction: null,
       };
     }
     throw err;
@@ -3658,7 +3681,11 @@ Mentor:`;
     } catch {}
   }
 
-  finalReply = finalReply
+  // [REACT]emoji[/REACT]: reação do Mentor à fala recém-salva do aluno.
+  // O bloco nunca aparece no texto visível; emoji fora da allowlist é
+  // descartado em silêncio.
+  const reactParsed = parseMentorReactBlocks(finalReply);
+  finalReply = reactParsed.text
     .replace(/\[FLASHCARD\][\s\S]*?\[\/FLASHCARD\]/g, "")
     .replace(/\[RESCHEDULE\][\s\S]*?\[\/RESCHEDULE\]/g, "")
     .trim();
@@ -3670,6 +3697,16 @@ Mentor:`;
     role: "assistant",
     content: finalReply,
   });
+
+  if (reactParsed.emoji) {
+    try {
+      await setLocalMentorMessageReaction({
+        messageId: savedUser.id,
+        emoji: reactParsed.emoji,
+        actor: "mentor",
+      });
+    } catch {}
+  }
 
   // 6.10.0: no celular o mentor também aprende conversando. Mesmo caminho do
   // servidor: determinístico + 1 extração curta, com falha silenciosa.
@@ -3685,6 +3722,7 @@ Mentor:`;
     threadId: thread.id,
     messageId: savedReply.id,
     userMessageId: savedUser.id,
+    mentorReaction: reactParsed.emoji,
   };
 }
 
@@ -5622,6 +5660,45 @@ export async function localMentorMessageMarkRead(input: {
   return changed;
 }
 
+/**
+ * Grava/remove a reação de emoji de um ator numa mensagem (espelho do
+ * setMentorMessageReaction do servidor). `emoji: null` remove (tombstone
+ * com data). Emoji fora da allowlist e mensagem inexistente são erro
+ * claro; reagir nunca dispara resposta automática.
+ */
+async function setLocalMentorMessageReaction(input: {
+  messageId: number;
+  emoji: string | null;
+  actor: MentorReactionActor;
+}): Promise<MentorMessage> {
+  // Valida o emoji antes de tocar no banco (erro claro, nada gravado).
+  const entry = applyMentorReaction(undefined, input.actor, input.emoji);
+  const message = await db.mentorMessage.get(input.messageId);
+  if (!message || message.userId !== LOCAL_USER_ID) {
+    throw new Error(`Mensagem do Mentor não encontrada: ${input.messageId}.`);
+  }
+  // A escrita direta vence sempre (é a ação de agora); o LWW é do merge.
+  const reactions = {
+    ...(mergeMentorReactions(undefined, message.reactions) ?? {}),
+    ...entry,
+  };
+  await db.mentorMessage.update(input.messageId, { reactions });
+  return { ...message, reactions };
+}
+
+/** Reação do aluno (mentor.messageReact no celular): { message } atualizado. */
+export async function localMentorMessageReact(input: {
+  messageId: number;
+  emoji: string | null;
+}): Promise<{ message: MentorMessage }> {
+  const message = await setLocalMentorMessageReaction({
+    messageId: input.messageId,
+    emoji: input.emoji,
+    actor: "user",
+  });
+  return { message };
+}
+
 export async function localMentorFactList(): Promise<MentorFactRecord[]> {
   const rows = await db.mentorFact
     .where("userId")
@@ -5884,6 +5961,8 @@ export async function localMentorAgendaSchedule(input: {
     body?: string;
     kind?: "recado" | "follow_up";
     question?: string;
+    literalText?: string;
+    reminderText?: string;
     threadId?: number;
   }>;
 }): Promise<MentorAgendaItem[]> {
@@ -5907,6 +5986,8 @@ export async function localMentorAgendaSchedule(input: {
       deliveredAt: null,
       kind,
       ...(item.question ? { question: item.question } : {}),
+      ...(item.literalText ? { literalText: item.literalText } : {}),
+      ...(item.reminderText ? { reminderText: item.reminderText } : {}),
       ...(item.threadId ? { threadId: item.threadId } : {}),
     };
     await db.mentorAgenda.put(row);

@@ -18,6 +18,7 @@ import {
   MENTOR_FOLLOWUP_KIND,
   MENTOR_FOLLOWUP_VALIDITY_MS,
   buildMentorFollowUpText,
+  mentorFollowUpUserText,
 } from "@shared/mentorFollowUp";
 import { mentorTimeZone } from "@shared/mentorClock";
 import { nextExamInDays } from "@shared/mentorSignals";
@@ -100,6 +101,34 @@ export async function dispatchMentorAgendaLocal(input?: {
     if (item.kind === "follow_up") {
       if (now - at > MENTOR_FOLLOWUP_VALIDITY_MS) {
         await cancel(item, "fora_da_validade");
+        continue;
+      }
+      // Conteúdo ditado pelo aluno (literal/lembrete): entrega exatamente
+      // isso, sem template, sem IA e sem guardião de números — número no
+      // texto dele não é alegação do Mentor. Pausa/prova/validade já valeram.
+      const userText = mentorFollowUpUserText(item);
+      if (userText) {
+        const saved = await localMentorMessageAppend({
+          threadId: item.threadId,
+          role: "assistant",
+          content: userText,
+          kind: MENTOR_FOLLOWUP_KIND,
+          createdAt: iso,
+        });
+        await localMentorAgendaSetState({
+          id: item.id,
+          state: "delivered",
+          deliveredAt: iso,
+          messageId: saved.id,
+        });
+        await localMentorTurnRecord({
+          kind: "proactive",
+          contextHash: `follow_up:${item.id}`,
+          delivered: true,
+          messageId: saved.id,
+          at: iso,
+        });
+        result.delivered += 1;
         continue;
       }
       const built = buildMentorFollowUpText({

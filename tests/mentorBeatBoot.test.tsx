@@ -381,6 +381,18 @@ describe("MentorBeatBoot: plano da semana", () => {
     );
   });
 
+  test("chat agendou (soe:mentor-agenda): despacha já e rearma o timer exato", async () => {
+    h.followUpDispatch.mockImplementation((_input: any, opts: any) => {
+      opts?.onSuccess?.({ delivered: 0, nextAt: Date.now() + 60_000 });
+    });
+    render(<MentorBeatBoot />);
+    await waitFor(() => expect(h.followUpDispatch).toHaveBeenCalledTimes(1));
+
+    // Sem o evento, o próximo disparo só viria no tick de 5 min.
+    window.dispatchEvent(new CustomEvent("soe:mentor-agenda"));
+    await waitFor(() => expect(h.followUpDispatch).toHaveBeenCalledTimes(2));
+  });
+
   test("no desktop não faz nada", async () => {
     h.native = false;
 

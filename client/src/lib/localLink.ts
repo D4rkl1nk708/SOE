@@ -291,6 +291,13 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
       });
       return { updated: Boolean(opportunity), opportunity };
     }),
+  // Reação de emoji do aluno à mensagem (não é o react do card acima).
+  "mentor.messageReact": (i) =>
+    loadDb().then((db) =>
+      db.localMentorMessageReact(
+        i as { messageId: number; emoji: string | null },
+      ),
+    ),
   "mentor.generateAdaptiveQuestion": (i) =>
     loadDb().then((db) => db.localGenerateAdaptiveQuestion(i as any)),
   // v6.9.15 (C1): ajuda do tutor tambem no APK (mesma politica, sem IA).

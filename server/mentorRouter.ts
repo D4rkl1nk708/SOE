@@ -4,6 +4,7 @@
  */
 
 import { protectedProcedure, router } from "./_core/trpc";
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as storage from "./jsonStorage";
 import { addLocalDays, localDayFrom, localDayISO } from "../shared/localDay";
@@ -77,6 +78,12 @@ import {
   mentorCapabilitiesPromptBlock,
   type MentorPlatform,
 } from "../shared/mentorCapabilities";
+import {
+  mentorReactionInvalidMessage,
+  mentorReactionsPromptBlock,
+  normalizeMentorReactionEmoji,
+  parseMentorReactBlocks,
+} from "../shared/mentorReactions";
 
 async function callAI(
   provider: "claude" | "gemini" | "openai",
@@ -1737,6 +1744,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
           threadId: thread.id,
           messageId: savedReply.id,
           userMessageId: savedUserMessage.id,
+          mentorReaction: null as string | null,
         };
       }
       // Leva A, item 3: follow-up decidido por REGRA determinística.
@@ -1778,6 +1786,12 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
               at: new Date(followUpDecision.at).toISOString(),
               kind: "follow_up",
               question: input.message,
+              ...(followUpDecision.literalText
+                ? { literalText: followUpDecision.literalText }
+                : {}),
+              ...(followUpDecision.reminderText
+                ? { reminderText: followUpDecision.reminderText }
+                : {}),
               threadId: thread.id,
               title: "Mentor SOE",
             },
@@ -1796,6 +1810,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
           threadId: thread.id,
           messageId: savedReply.id,
           userMessageId: savedUserMessage.id,
+          mentorReaction: null as string | null,
         };
       }
       // Leva A, item 2: o chat lê só o que foi entregue (mesmo filtro da tela).
@@ -1838,9 +1853,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         threadMessages.length > 1 ? historyMessages : input.history;
       const transcript = transcriptSource
         .map((m: any) =>
-          m.createdAt
-            ? mentorHistoryLine(m.role, m.content, m.createdAt, chatTz)
-            : `${m.role === "user" ? "Aluno" : "Mentor"}: ${m.content}`,
+          mentorHistoryLine(m.role, m.content, m.createdAt, chatTz, m.reactions),
         )
         .join("\n\n");
 
@@ -1913,7 +1926,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
           : "Nenhuma fonte registrada.";
 
       const prompt = `Você é o Mentor SOE — um professor particular de concursos e mentor de estudos focado em resultado.
-Você recebe o resumo do SOE do aluno (Calendário, Editais, Anotações, Flashcards, Estatísticas, Disciplinas, Questões, Redações e Laboratório de Provas) e só age pelos blocos [FLASHCARD] e [RESCHEDULE], com confirmação do aluno. Não diga que tem acesso irrestrito a tudo.
+Você recebe o resumo do SOE do aluno (Calendário, Editais, Anotações, Flashcards, Estatísticas, Disciplinas, Questões, Redações e Laboratório de Provas) e só age pelos blocos [FLASHCARD] e [RESCHEDULE], com confirmação do aluno, e pelo bloco [REACT] de reação, sem confirmação. Não diga que tem acesso irrestrito a tudo.
 
 RELÓGIO DO ALUNO (use para responder a hora e quanto tempo passou):
 - ${mentorClockLine(chatNow, chatTz)}
@@ -1970,6 +1983,8 @@ Poder Mágico 4 (Detector de Confusão):
 Sempre que você notar que o aluno está trocando um conceito por outro (ex: confundindo Anulação com Revogação, ou Prescrição com Decadência), use:
 [CONFUSION]{"conceptA": "Anulação", "conceptB": "Revogação", "explanation": "O aluno acha que o Judiciário pode revogar atos por mérito."}[/CONFUSION]
 Isso ajudará a montar o mapa de pontos cegos dele.
+
+${mentorReactionsPromptBlock()}
 
 POLÍTICA DE TUTORIA DESTE TURNO (obrigatória, acima do estilo):
 ${tutorContext}
@@ -2069,7 +2084,11 @@ Mentor:`;
           } catch (e) {}
         }
 
-        finalReply = finalReply
+        // [REACT]emoji[/REACT]: reação do Mentor à fala recém-salva do
+        // aluno. O bloco nunca aparece no texto visível; emoji fora da
+        // allowlist é descartado em silêncio.
+        const reactParsed = parseMentorReactBlocks(finalReply);
+        finalReply = reactParsed.text
           .replace(/\[FLASHCARD\]([\s\S]*?)\[\/FLASHCARD\]/g, "")
           .replace(/\[RESCHEDULE\]([\s\S]*?)\[\/RESCHEDULE\]/g, "")
           .replace(/\[OBSERVATION\]([\s\S]*?)\[\/OBSERVATION\]/g, "")
@@ -2081,6 +2100,17 @@ Mentor:`;
           role: "assistant",
           content: finalReply,
         });
+
+        if (reactParsed.emoji) {
+          try {
+            await storage.setMentorMessageReaction(
+              ctx.user.id,
+              savedUserMessage.id,
+              reactParsed.emoji,
+              "mentor",
+            );
+          } catch {}
+        }
 
         // 6.10.0: o mentor aprende conversando. Depois de gravar a resposta,
         // extrai fatos (determinístico + 1 chamada curta). Falha aqui não
@@ -2100,6 +2130,7 @@ Mentor:`;
           threadId: thread.id,
           messageId: savedReply.id,
           userMessageId: savedUserMessage.id,
+          mentorReaction: reactParsed.emoji as string | null,
         };
       } catch (err: any) {
         // 6.10.2: todas as chaves em descanso não é erro na cara do aluno. Ele
@@ -2124,6 +2155,7 @@ Mentor:`;
             threadId: thread.id,
             messageId: savedReply.id,
             userMessageId: savedUserMessage.id,
+            mentorReaction: null as string | null,
           };
         }
         throw new Error(
@@ -3979,5 +4011,43 @@ DADOS:
         input.reaction,
       );
       return { updated: Boolean(opportunity), opportunity };
+    }),
+
+  /**
+   * Reação de emoji do aluno a uma mensagem (uma por ator; emoji null
+   * remove). Só registra na mensagem — nunca dispara resposta automática.
+   * Não confundir com reactOpportunity (Começar/Depois/Dispensar do card).
+   */
+  messageReact: protectedProcedure
+    .input(
+      z.object({
+        messageId: z.number().int().positive(),
+        emoji: z.string().max(16).nullable(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (
+        input.emoji !== null &&
+        !normalizeMentorReactionEmoji(input.emoji)
+      ) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: mentorReactionInvalidMessage(input.emoji),
+        });
+      }
+      try {
+        const message = await storage.setMentorMessageReaction(
+          ctx.user.id,
+          input.messageId,
+          input.emoji,
+          "user",
+        );
+        return { message };
+      } catch (err) {
+        if (err instanceof Error && /não encontrada/.test(err.message)) {
+          throw new TRPCError({ code: "NOT_FOUND", message: err.message });
+        }
+        throw err;
+      }
     }),
 });

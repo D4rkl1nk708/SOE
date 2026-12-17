@@ -798,6 +798,26 @@ export interface MentorThread {
   source?: string;
 }
 
+/**
+ * Reação (emoji) a uma mensagem do Mentor: uma por ator.
+ *
+ * `emoji: null` é o tombstone da remoção — ele carrega o `at` (epoch ms)
+ * para o merge decidir last-write-wins contra um emoji mais antigo vindo
+ * de outro aparelho; um `null` puro não teria como vencer/perder por data.
+ * A UI lê `reactions?.user?.emoji` / `reactions?.mentor?.emoji` (null ou
+ * ausente = sem reação visível). Emojis válidos: MENTOR_REACTION_EMOJIS
+ * em shared/mentorReactions.ts (allowlist, nunca string livre).
+ */
+export interface MentorReaction {
+  emoji: string | null;
+  at: number;
+}
+
+export interface MentorMessageReactions {
+  user?: MentorReaction | null;
+  mentor?: MentorReaction | null;
+}
+
 /** Uma fala do Mentor ou do aluno, já persistida (nada de histórico no cliente). */
 export interface MentorMessage {
   id: number;
@@ -826,6 +846,8 @@ export interface MentorMessage {
     state: MentorOpportunityState;
   } | null;
   read?: boolean;
+  /** Reações de emoji do aluno e do Mentor a esta fala (ver MentorReaction). */
+  reactions?: MentorMessageReactions;
 }
 
 /**
@@ -913,6 +935,10 @@ export interface MentorAgendaItem {
   kind?: "recado" | "follow_up";
   /** Pergunta original do aluno (só follow-up). O texto é calculado no disparo. */
   question?: string;
+  /** Texto ditado pelo aluno (follow-up literal): entrega exatamente isso. */
+  literalText?: string;
+  /** Assunto do lembrete pedido pelo aluno: entrega "Lembrete: …". */
+  reminderText?: string;
   /** Motivo quando o item morre sem entregar (pausa, validade, prova, guardião). */
   reason?: string | null;
   /** Conversa onde o aluno fez o pedido (follow-up entra no fim dela). */
