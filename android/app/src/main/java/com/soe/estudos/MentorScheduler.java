@@ -24,24 +24,33 @@ import org.json.JSONObject;
 /**
  * Camada nativa de entrega dos recados do Mentor (SOE).
  *
- * Nao pensa, nao chama IA, nao le banco: apenas guarda a fila de recados que o
- * JS ja gerou (texto pronto, mensagem ja gravada na thread) e entrega cada um
- * no horario marcado, com o app fechado. Custo: alguns milissegundos de CPU por
- * disparo, sem processo vivo entre um recado e outro.
+ * Nao pensa, nao chama IA, nao le banco: apenas guarda as filas que o JS ja
+ * gerou (texto pronto) e entrega cada item no horario marcado, com o app
+ * fechado. Custo: alguns milissegundos de CPU por disparo, sem processo vivo
+ * entre um item e outro.
+ *
+ * Duas filas com donos diferentes, em chaves separadas: a proativa semanal
+ * (recado silencioso) e a de follow-ups pedidos no chat (lembrete explicito,
+ * canal audivel). Substituir uma nunca apaga a outra.
  *
  * Nao existe janela de impedimento: qualquer hora marcada e entregue. Quem
- * segura barulho e o canal silencioso + o Nao Perturbe do sistema.
+ * segura barulho e o canal + o Nao Perturbe do sistema.
  */
 final class MentorScheduler {
 
     static final String CHANNEL_ID = "soe_mentor";
+    /** Canal novo do follow-up explicito. Canal Android e imutavel: id novo, sem tocar no silencioso. */
+    static final String CHANNEL_FOLLOWUP_ID = "soe_mentor_followup";
     static final String PREFS = "soe_mentor_beat";
     static final String KEY_ITEMS = "items";
+    static final String KEY_FOLLOWUP_ITEMS = "followUpItems";
     static final String EXTRA_ID = "id";
     static final String EXTRA_MESSAGE_ID = "messageId";
     static final String EXTRA_TITLE = "title";
     static final String EXTRA_BODY = "body";
     static final String EXTRA_ROUTE = "soeRoute";
+    static final String EXTRA_KIND = "kind";
+    static final String KIND_FOLLOWUP = "follow_up";
     static final String KEY_PENDING = "pendingTap";
     static final String KEY_TEST_ITEMS = "testItems";
 
@@ -52,15 +61,30 @@ final class MentorScheduler {
     }
 
     /**
-     * Guarda a fila e (re)agenda todas as entradas no futuro.
-     * Item: { id (notificationId), messageId, at (epoch ms), title, body }.
+     * Guarda a fila proativa semanal e (re)agenda as entradas no futuro.
+     * Nao toca na fila de follow-ups.
+     * Item: { id (notificationId), messageId, at (epoch ms), title, body, kind }.
      */
     static int schedule(Context context, JSONArray items) {
+        return scheduleInto(context, KEY_ITEMS, items);
+    }
+
+    /**
+     * Guarda a fila de follow-ups pedidos no chat e (re)agenda o futuro.
+     * Nao toca na fila proativa semanal. E assim que cancelar no chat remove
+     * o alarme: o JS reenvia a fila sem o item cancelado.
+     */
+    static int scheduleFollowUps(Context context, JSONArray items) {
+        return scheduleInto(context, KEY_FOLLOWUP_ITEMS, items);
+    }
+
+    private static int scheduleInto(Context context, String key, JSONArray items) {
         ensureChannel(context);
-        // Bloqueio do Claude (8207): alarme fantasma. Cada reescrita da fila
-        // cancela TODOS os alarmes anteriores antes de marcar os novos, senao
-        // um recado apagado continua disparando na hora antiga.
-        cancelAll(context);
+        ensureFollowUpChannel(context);
+        // Alarme fantasma: cada reescrita cancela TODOS os alarmes anteriores
+        // DAQUELA fila antes de marcar os novos, senao um item apagado
+        // continua disparando na hora antiga. A outra fila fica intacta.
+        cancelStored(context, key);
         JSONArray future = new JSONArray();
         int count = 0;
         long now = System.currentTimeMillis();
@@ -73,32 +97,61 @@ final class MentorScheduler {
             long at = item.optLong("at", 0L);
             String title = item.optString("title", "Mentor SOE");
             String body = item.optString("body", "");
+            String kind = item.optString("kind", "");
+            if (KEY_FOLLOWUP_ITEMS.equals(key)) kind = KIND_FOLLOWUP;
             if (id == 0 || at <= 0 || body.isEmpty()) continue;
             if (at <= now) continue;
 
-            setAlarm(context, at, alarmIntent(context, id, messageId, title, body));
+            try {
+                item.put("kind", kind);
+            } catch (JSONException ignored) {
+                // kind e derivado da chave na entrega; nao bloqueia o alarme.
+            }
+            setAlarm(context, at, alarmIntent(context, id, messageId, title, body, kind));
             future.put(item);
             count++;
         }
 
-        prefs(context).edit().putString(KEY_ITEMS, future.toString()).apply();
+        prefs(context).edit().putString(key, future.toString()).apply();
         return count;
     }
 
-    static void cancelAll(Context context) {
+    /** Remove um follow-up da fila nativa (cancelamento pontual no chat). */
+    static boolean cancelFollowUp(Context context, int notificationId) {
+        if (notificationId == 0) return false;
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        JSONArray items = storedItems(context);
+        PendingIntent pi = alarmIntent(context, notificationId, 0L, "", "", KIND_FOLLOWUP);
+        if (am != null && pi != null) am.cancel(pi);
+        if (pi != null) pi.cancel();
+        removeStoredFrom(context, KEY_FOLLOWUP_ITEMS, notificationId);
+        return true;
+    }
+
+    private static void cancelStored(Context context, String key) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        JSONArray items = storedItems(context, key);
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
             if (item == null) continue;
             int id = item.optInt("id", 0);
             long messageId = item.optLong("messageId", 0L);
             if (id == 0) continue;
-            PendingIntent pi = alarmIntent(context, id, messageId, "", "");
+            PendingIntent pi = alarmIntent(
+                    context, id, messageId, "", "", item.optString("kind", ""));
             if (am != null && pi != null) am.cancel(pi);
             if (pi != null) pi.cancel();
         }
-        prefs(context).edit().remove(KEY_ITEMS).apply();
+        prefs(context).edit().remove(key).apply();
+    }
+
+    /** Cancela so a fila proativa semanal. */
+    static void cancelAll(Context context) {
+        cancelStored(context, KEY_ITEMS);
+    }
+
+    /** Cancela so a fila de follow-ups. */
+    static void cancelFollowUps(Context context) {
+        cancelStored(context, KEY_FOLLOWUP_ITEMS);
     }
 
     /** Cancela a notificacao ja entregue (o JS chama quando o aluno abre o recado). */
@@ -111,9 +164,13 @@ final class MentorScheduler {
         }
     }
 
-    /** Reagenda o que sobrou depois de um reboot (alarmes nao sobrevivem). */
+    /**
+     * Reagenda o que sobrou depois de reboot/package-replaced (alarmes nao
+     * sobrevivem). As tres filas voltam: proativa, follow-ups e testes.
+     */
     static int rescheduleStored(Context context) {
         int count = schedule(context, storedItems(context));
+        count += scheduleFollowUps(context, storedFollowUpItems(context));
         JSONArray tests = storedTestItems(context);
         JSONArray futureTests = new JSONArray();
         long now = System.currentTimeMillis();
@@ -127,7 +184,8 @@ final class MentorScheduler {
                     item.optInt("id", 0),
                     item.optLong("messageId", 0L),
                     item.optString("title", "Mentor SOE"),
-                    item.optString("body", "")
+                    item.optString("body", ""),
+                    ""
             ));
             futureTests.put(item);
         }
@@ -187,7 +245,7 @@ final class MentorScheduler {
             JSONArray tests = storedTestItems(context);
             tests.put(item);
             prefs(context).edit().putString(KEY_TEST_ITEMS, tests.toString()).apply();
-            setAlarm(context, at, alarmIntent(context, id, 0L, title, body));
+            setAlarm(context, at, alarmIntent(context, id, 0L, title, body, ""));
         }
         JSONObject result = new JSONObject();
         result.put("scheduled", canNotify(context));
@@ -206,7 +264,7 @@ final class MentorScheduler {
             if (item == null) continue;
             int id = item.optInt("id", 0);
             if (id == 0) continue;
-            PendingIntent pi = alarmIntent(context, id, 0L, "", "");
+            PendingIntent pi = alarmIntent(context, id, 0L, "", "", "");
             if (am != null && pi != null) am.cancel(pi);
             if (pi != null) pi.cancel();
         }
@@ -215,12 +273,14 @@ final class MentorScheduler {
 
     static void cancelEverything(Context context) {
         cancelAll(context);
+        cancelFollowUps(context);
         cancelTests(context);
     }
 
     /** Remove o item que acabou de disparar para o pending nao mentir. */
     static void removeStored(Context context, int notificationId) {
         removeStoredFrom(context, KEY_ITEMS, notificationId);
+        removeStoredFrom(context, KEY_FOLLOWUP_ITEMS, notificationId);
         removeStoredFrom(context, KEY_TEST_ITEMS, notificationId);
     }
 
@@ -241,8 +301,16 @@ final class MentorScheduler {
     }
 
     static JSONArray storedItems(Context context) {
+        return storedItems(context, KEY_ITEMS);
+    }
+
+    static JSONArray storedFollowUpItems(Context context) {
+        return storedItems(context, KEY_FOLLOWUP_ITEMS);
+    }
+
+    private static JSONArray storedItems(Context context, String key) {
         try {
-            return new JSONArray(prefs(context).getString(KEY_ITEMS, "[]"));
+            return new JSONArray(prefs(context).getString(key, "[]"));
         } catch (JSONException error) {
             return new JSONArray();
         }
@@ -283,6 +351,30 @@ final class MentorScheduler {
         manager.createNotificationChannel(channel);
     }
 
+    /**
+     * Canal do follow-up pedido explicitamente no chat: importancia alta,
+     * som padrao, vibracao e heads-up. Diferente do recado proativo
+     * silencioso porque foi o aluno quem pediu para ser chamado.
+     */
+    static void ensureFollowUpChannel(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager =
+                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        if (manager.getNotificationChannel(CHANNEL_FOLLOWUP_ID) != null) return;
+
+        NotificationChannel channel = new NotificationChannel(
+                CHANNEL_FOLLOWUP_ID,
+                "Lembretes do Mentor SOE",
+                NotificationManager.IMPORTANCE_HIGH
+        );
+        channel.setDescription("Lembretes que voce pediu no chat do Mentor.");
+        channel.enableVibration(true);
+        channel.setShowBadge(true);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        manager.createNotificationChannel(channel);
+    }
+
     static void notifyNow(
             Context context,
             int notificationId,
@@ -290,8 +382,21 @@ final class MentorScheduler {
             String title,
             String body
     ) {
+        notifyNow(context, notificationId, messageId, title, body, "");
+    }
+
+    static void notifyNow(
+            Context context,
+            int notificationId,
+            long messageId,
+            String title,
+            String body,
+            String kind
+    ) {
         if (!canNotify(context)) return;
+        boolean followUp = KIND_FOLLOWUP.equals(kind);
         ensureChannel(context);
+        ensureFollowUpChannel(context);
 
         Intent open = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         PendingIntent tap = null;
@@ -306,6 +411,7 @@ final class MentorScheduler {
             open.putExtra(EXTRA_TITLE, title);
             open.putExtra(EXTRA_BODY, body);
             open.putExtra(EXTRA_ROUTE, "/mentor");
+            open.putExtra(EXTRA_KIND, kind == null ? "" : kind);
             tap = PendingIntent.getActivity(
                     context,
                     notificationId,
@@ -318,16 +424,23 @@ final class MentorScheduler {
                 .getIdentifier("ic_stat_icon", "drawable", context.getPackageName());
         if (icon == 0) icon = android.R.drawable.ic_dialog_info;
 
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(
+                context, followUp ? CHANNEL_FOLLOWUP_ID : CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setSmallIcon(icon)
                 .setAutoCancel(true)
-                .setSilent(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setSilent(!followUp)
+                .setPriority(followUp
+                        ? NotificationCompat.PRIORITY_HIGH
+                        : NotificationCompat.PRIORITY_LOW)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER);
+        if (followUp) {
+            // Pre-Oreo nao tem canal: som/vibracao vem dos defaults.
+            builder.setDefaults(NotificationCompat.DEFAULT_ALL);
+        }
 
         if (tap != null) builder.setContentIntent(tap);
 
@@ -357,7 +470,8 @@ final class MentorScheduler {
             int notificationId,
             long messageId,
             String title,
-            String body
+            String body,
+            String kind
     ) {
         Intent intent = new Intent(context, MentorAlarmReceiver.class);
         // data + action definem a identidade do PendingIntent (extras nao contam),
@@ -368,6 +482,7 @@ final class MentorScheduler {
         intent.putExtra(EXTRA_MESSAGE_ID, messageId);
         intent.putExtra(EXTRA_TITLE, title);
         intent.putExtra(EXTRA_BODY, body);
+        intent.putExtra(EXTRA_KIND, kind == null ? "" : kind);
         return PendingIntent.getBroadcast(
                 context,
                 notificationId,

@@ -76,7 +76,7 @@ beforeEach(() => {
 });
 
 describe("ignição diagnosticável do Mentor", () => {
-  test("sem permissão registra o motivo e tenta de novo quando ela é concedida", async () => {
+  test("sem permissão gera e agenda mesmo assim, registra o bloqueio e confirma quando ela é concedida", async () => {
     const d = deps({
       pending: vi
         .fn()
@@ -88,8 +88,12 @@ describe("ignição diagnosticável do Mentor", () => {
     const blocked = await runMentorBeatIgnition(d as any);
     expect(blocked.state).toBe("blocked");
     expect(blocked.reason).toBe("sem_permissao_notificacao");
-    expect(blocked.cycleComplete).toBe(false);
-    expect(d.proactive).not.toHaveBeenCalled();
+    // A fila fica agendada no Android: conceder a permissão depois, mesmo
+    // sem reabrir o app, entrega. Gerar de novo não é necessário.
+    expect(blocked.scheduledCount).toBe(1);
+    expect(blocked.nextAt).not.toBeNull();
+    expect(d.proactive).toHaveBeenCalledTimes(1);
+    expect(d.schedule).toHaveBeenCalled();
     expect(readMentorBeatStatus()?.reason).toBe("sem_permissao_notificacao");
 
     const granted = await runMentorBeatIgnition({
@@ -105,17 +109,22 @@ describe("ignição diagnosticável do Mentor", () => {
     );
   });
 
-  test("sem chave registra sem_chave_ia e não consome o ciclo", async () => {
+  test("sem chave gera pelo template determinístico em vez de calar", async () => {
     const d = deps({ apiKey: "  " });
     const status = await runMentorBeatIgnition(d as any);
+    // O turno proativo sem chave cai no template com dado real; a ignição
+    // não pode barrar antes e transformar sinal real em silêncio.
+    expect(d.proactive).toHaveBeenCalledTimes(1);
     expect(status).toMatchObject({
-      state: "blocked",
-      reason: "sem_chave_ia",
+      state: "ok",
       keyPresent: false,
-      cycleComplete: false,
+      scheduledCount: 1,
+      cycleComplete: true,
     });
-    expect(d.proactive).not.toHaveBeenCalled();
-    expect(window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY)).toBeNull();
+    expect(status.detail).toContain("template determinístico");
+    expect(window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY)).toBe(
+      "2026-12-17:7",
+    );
   });
 
   test("delivered=false fica registrado e só conclui após confirmar fila vazia no Android", async () => {

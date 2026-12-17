@@ -1,9 +1,11 @@
 /**
  * Despacho da agenda do Mentor no celular (espelho do servidor).
  *
- * Mesma regra: follow-up guarda a pergunta e o texto é calculado no disparo
- * com a fotografia fresca, pelo mesmo guardião; recado planejado para depois
- * é revalidado e entra no fim da conversa com o horário em que valeu.
+ * Follow-up com texto final pré-gerado (`body`, o mesmo da notificação com o
+ * app fechado) entrega esse texto uma vez só; item antigo sem `body` calcula
+ * no disparo com a fotografia fresca, pelo mesmo guardião. Recado planejado
+ * para depois é revalidado e entra no fim da conversa com o horário em que
+ * valeu.
  */
 import type {
   MentorPolicyContext,
@@ -48,7 +50,25 @@ function policyNumbers(data: MentorPolicyData | undefined): number[] {
   }
 }
 
-export async function dispatchMentorAgendaLocal(input?: {
+let dispatchInFlight: Promise<MentorAgendaDispatchResult> | null = null;
+
+/**
+ * Despacha a agenda vencida uma vez só: timer exato, tick de 5 min, retorno
+ * ao primeiro plano e evento do chat podem chamar juntos — sem esta trava o
+ * mesmo follow-up entrava duas vezes na conversa.
+ */
+export function dispatchMentorAgendaLocal(input?: {
+  now?: number;
+  timeZone?: string;
+}): Promise<MentorAgendaDispatchResult> {
+  if (dispatchInFlight) return dispatchInFlight;
+  dispatchInFlight = runDispatchMentorAgendaLocal(input).finally(() => {
+    dispatchInFlight = null;
+  });
+  return dispatchInFlight;
+}
+
+async function runDispatchMentorAgendaLocal(input?: {
   now?: number;
   timeZone?: string;
 }): Promise<MentorAgendaDispatchResult> {
@@ -101,6 +121,50 @@ export async function dispatchMentorAgendaLocal(input?: {
     if (item.kind === "follow_up") {
       if (now - at > MENTOR_FOLLOWUP_VALIDITY_MS) {
         await cancel(item, "fora_da_validade");
+        continue;
+      }
+      // Dedupe por id do item: se a mensagem já existe (despacho anterior
+      // interrompido depois de gravar), só fecha o item, sem duplicar.
+      if (item.messageId) {
+        const existing = await localMentorMessagesForUser({ limit: 500 });
+        if (existing.some((m) => Number(m.id) === Number(item.messageId))) {
+          await localMentorAgendaSetState({
+            id: item.id,
+            state: "delivered",
+            deliveredAt: iso,
+            messageId: item.messageId,
+          });
+          result.delivered += 1;
+          continue;
+        }
+      }
+      // Texto final pré-gerado (o mesmo da notificação com app fechado):
+      // entrega exatamente ele, sem recalcular nem passar de novo no
+      // guardião — ele já foi gerado deterministicamente na sincronização.
+      // Pausa/prova/validade acima já valeram.
+      const preGenerated = item.body?.trim() ? item.body : null;
+      if (preGenerated) {
+        const saved = await localMentorMessageAppend({
+          threadId: item.threadId,
+          role: "assistant",
+          content: preGenerated,
+          kind: MENTOR_FOLLOWUP_KIND,
+          createdAt: iso,
+        });
+        await localMentorAgendaSetState({
+          id: item.id,
+          state: "delivered",
+          deliveredAt: iso,
+          messageId: saved.id,
+        });
+        await localMentorTurnRecord({
+          kind: "proactive",
+          contextHash: `follow_up:${item.id}`,
+          delivered: true,
+          messageId: saved.id,
+          at: iso,
+        });
+        result.delivered += 1;
         continue;
       }
       // Conteúdo ditado pelo aluno (literal/lembrete): entrega exatamente

@@ -17,6 +17,7 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
         long messageId = intent.getLongExtra(MentorScheduler.EXTRA_MESSAGE_ID, 0L);
         String title = intent.getStringExtra(MentorScheduler.EXTRA_TITLE);
         String body = intent.getStringExtra(MentorScheduler.EXTRA_BODY);
+        String kind = intent.getStringExtra(MentorScheduler.EXTRA_KIND);
         if (notificationId == 0 || body == null || body.isEmpty()) return;
         MentorScheduler.removeStored(context, notificationId);
         MentorScheduler.notifyNow(
@@ -24,7 +25,8 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
                 notificationId,
                 messageId,
                 title == null ? "Mentor SOE" : title,
-                body
+                body,
+                kind == null ? "" : kind
         );
     }
 }

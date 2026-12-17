@@ -5,21 +5,36 @@ import type { MentorRecadoPayload } from "@shared/mentorRecado";
  * Ponte com a camada nativa de recados do Mentor (Android).
  * O plugin só entrega o que o JS já pensou: não chama IA nem guarda chave.
  */
+export interface MentorBeatQueueItemInput {
+  id: number;
+  messageId?: number | string;
+  at: number;
+  title?: string;
+  body: string;
+  /** "follow_up" = lembrete explícito (canal audível); resto = recado silencioso. */
+  kind?: string;
+}
+
+export interface MentorBeatScheduleResult {
+  scheduled: number;
+  canNotify: boolean;
+  canScheduleExact?: boolean;
+  nextAt?: number | null;
+}
+
 export interface MentorBeatPluginInterface {
+  /** Substitui SÓ a fila proativa semanal; follow-ups pendentes ficam. */
   schedule(options: {
-    items: Array<{
-      id: number;
-      messageId?: number | string;
-      at: number;
-      title?: string;
-      body: string;
-    }>;
-  }): Promise<{
-    scheduled: number;
-    canNotify: boolean;
-    canScheduleExact?: boolean;
-    nextAt?: number | null;
-  }>;
+    items: MentorBeatQueueItemInput[];
+  }): Promise<MentorBeatScheduleResult>;
+  /** Substitui SÓ a fila de follow-ups; a semana proativa fica. */
+  scheduleFollowUps(options: {
+    items: MentorBeatQueueItemInput[];
+  }): Promise<MentorBeatScheduleResult>;
+  /** Remove um follow-up da fila nativa (cancelamento no chat). */
+  cancelFollowUp(options: {
+    notificationId: number;
+  }): Promise<{ cancelled: boolean }>;
   cancel(): Promise<{ cancelled: boolean }>;
   cancelNotification(options: {
     notificationId: number;
@@ -29,10 +44,14 @@ export interface MentorBeatPluginInterface {
     opened: boolean;
   }>;
   pending(): Promise<{
+    /** Fila proativa semanal. */
     count: number;
     canNotify: boolean;
     canScheduleExact?: boolean;
     nextAt?: number | null;
+    /** Fila de follow-ups pedidos no chat. */
+    followUpCount?: number;
+    followUpNextAt?: number | null;
     testNextAt?: number | null;
   }>;
   scheduleTest(options: { delayMs: number }): Promise<{

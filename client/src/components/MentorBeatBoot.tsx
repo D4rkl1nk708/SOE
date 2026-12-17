@@ -6,6 +6,7 @@ import {
   requestMentorNotificationPermission,
 } from "@/lib/mentorBeat";
 import { runMentorBeatIgnition } from "@/lib/mentorBeatIgnition";
+import { syncMentorFollowUpsNative } from "@/lib/mentorFollowUpNative";
 import { mentorPausedUntil } from "@shared/mentorPolicy";
 import { MENTOR_AGENDA_EVENT } from "@shared/mentorFollowUp";
 import {
@@ -52,6 +53,8 @@ export function MentorBeatBoot() {
   const motor = trpc.mentor.proactiveCycle.useMutation();
   const motorRef = useRef(motor.mutate);
   motorRef.current = motor.mutate;
+  const utilsRef = useRef(utils);
+  utilsRef.current = utils;
   const followUp = trpc.mentor.followUpDispatch.useMutation();
   const followUpRef = useRef(followUp.mutate);
   followUpRef.current = followUp.mutate;
@@ -70,7 +73,20 @@ export function MentorBeatBoot() {
       try {
         window.localStorage.setItem(MENTOR_PROACTIVE_AT_KEY, String(at));
       } catch {}
-      motorRef.current({ origem, now: at });
+      motorRef.current(
+        { origem, now: at },
+        {
+          onSuccess: (result: any) => {
+            if (result && Number(result.delivered) > 0) {
+              window.dispatchEvent(new CustomEvent(MENTOR_RECADO_EVENT_LOCAL));
+              // O card cancela a agenda proativa de hoje: refaz o plano para
+              // a ignição tirar o alarme fantasma da fila nativa.
+              void utilsRef.current.mentor.beatPlan.invalidate();
+              void utilsRef.current.mentor.threadList.invalidate();
+            }
+          },
+        },
+      );
     };
     run("abertura");
     const onVisible = () => {
@@ -116,6 +132,12 @@ export function MentorBeatBoot() {
             if (result && Number(result.delivered) > 0) {
               window.dispatchEvent(new CustomEvent(MENTOR_RECADO_EVENT_LOCAL));
             }
+            // Item cancelado no despacho (pausa/prova/guardiao) nao pode
+            // disparar depois pela fila nativa. Entregue fica: o alarme
+            // ainda avisa, e a proxima sincronizacao limpa.
+            if (result && Number(result.cancelled) > 0) {
+              void syncMentorFollowUpsNative();
+            }
             arm(result?.nextAt ?? null);
           },
           onError: () => arm(null),
@@ -124,16 +146,26 @@ export function MentorBeatBoot() {
     };
 
     dispatch();
+    void syncMentorFollowUpsNative();
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") dispatch();
     }, MENTOR_PROACTIVE_FOREGROUND_MS);
     const onVisible = () => {
-      if (document.visibilityState === "visible") dispatch();
+      if (document.visibilityState === "visible") {
+        dispatch();
+        // Retorno ao primeiro plano repara a fila nativa de follow-ups
+        // (permissao/pausa/prova podem ter mudado com o app fechado).
+        void syncMentorFollowUpsNative();
+      }
     };
     document.addEventListener("visibilitychange", onVisible);
-    // Chat acabou de agendar: despacha já para armar o timer exato do
-    // nextAt, em vez de esperar o tick de 5 min (atraso do "aloha").
-    const onAgenda = () => dispatch();
+    // Chat acabou de agendar/cancelar: despacha já para armar o timer exato
+    // do nextAt e sincroniza a fila nativa na hora — é ela que entrega com
+    // o app fechado; cancelar aqui remove o alarme.
+    const onAgenda = () => {
+      dispatch();
+      void syncMentorFollowUpsNative();
+    };
     window.addEventListener(MENTOR_AGENDA_EVENT, onAgenda);
     return () => {
       cancelled = true;
@@ -221,6 +253,9 @@ export function MentorBeatBoot() {
 
       const task = (async () => {
         try {
+          // Follow-ups primeiro: pausa/despausa e cancelamentos refletem na
+          // fila nativa deles antes de a ignicao ler o pending do Android.
+          await syncMentorFollowUpsNative();
           const result = await runMentorBeatIgnition({
             plan: current.plan,
             apiKey: current.apiKey,

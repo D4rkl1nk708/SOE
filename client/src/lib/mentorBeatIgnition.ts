@@ -53,6 +53,8 @@ export interface MentorBeatNativePending {
   canNotify: boolean;
   canScheduleExact?: boolean;
   nextAt?: number | null;
+  followUpCount?: number;
+  followUpNextAt?: number | null;
 }
 
 export interface MentorBeatIgnitionDeps {
@@ -160,9 +162,16 @@ export async function runMentorBeatIgnition(
   }
   writeMentorBeatStatus(base, storage);
 
+  let native: MentorBeatNativePending | null = null;
+  let nativeError: string | null = null;
   const finish = (patch: Partial<MentorBeatStatus>) => {
     const status: MentorBeatStatus = {
       ...base,
+      // A fila de follow-ups é separada: o status mostra a próxima entrega
+      // dela mesmo quando a proativa está vazia/pausada/bloqueada.
+      followUpCount: native?.followUpCount ?? previous?.followUpCount ?? 0,
+      followUpNextAt:
+        native?.followUpNextAt ?? previous?.followUpNextAt ?? null,
       ...patch,
       cycleKey,
       keyPresent,
@@ -189,8 +198,6 @@ export async function runMentorBeatIgnition(
     return writeMentorBeatStatus(status, storage);
   };
 
-  let native: MentorBeatNativePending | null = null;
-  let nativeError: string | null = null;
   try {
     native = await deps.pending();
   } catch (error) {
@@ -198,8 +205,10 @@ export async function runMentorBeatIgnition(
     nativeError = safeDetail(error, deps.apiKey);
   }
 
-  // Pausa: cancela qualquer fantasma, mesmo sem chave/permissão. Fila vazia
-  // enviada ao nativo é o que garante o cancelamento.
+  // Pausa: cancela qualquer fantasma proativo, mesmo sem chave/permissão.
+  // Fila vazia enviada ao nativo é o que garante o cancelamento — e ela só
+  // substitui a fila proativa; follow-up dentro da pausa sai pela
+  // sincronização própria (mentorFollowUpNative), não daqui.
   if (pausedUntil) {
     try {
       const result = await deps.schedule({ items: [] });
@@ -227,20 +236,15 @@ export async function runMentorBeatIgnition(
     }
   }
 
-  if (!keyPresent) {
-    return finish({
-      state: "blocked",
-      reason: "sem_chave_ia",
-      canNotify: native?.canNotify ?? null,
-      canScheduleExact: native?.canScheduleExact ?? null,
-      scheduledCount: native?.count ?? previous?.scheduledCount ?? 0,
-      nextAt: native?.nextAt ?? previous?.nextAt ?? null,
-      queue: previous?.cycleKey === cycleKey ? previous.queue : [],
-      cycleComplete: false,
-    });
-  }
-
-  if (!native?.canNotify) {
+  // Sem chave de IA não é silêncio: o turno proativo cai no template
+  // determinístico com dado real (mesmo caminho de IA fora do ar). A trava
+  // antiga devolvia sem_chave_ia sem gerar nada, mesmo com sinal real.
+  //
+  // Sem permissão de notificação também gera e agenda: o alarme fica no
+  // Android e, se o aluno conceder a permissão depois (sem reabrir o app),
+  // a entrega acontece. O status registra o bloqueio como motivo.
+  let permissionBlocked = !native?.canNotify;
+  if (permissionBlocked) {
     let granted = false;
     try {
       granted = Boolean(await deps.requestPermission?.());
@@ -254,21 +258,7 @@ export async function runMentorBeatIgnition(
         native = null;
       }
     }
-    if (!native?.canNotify) {
-      return finish({
-        state: "blocked",
-        reason: "sem_permissao_notificacao",
-        detail: nativeError
-          ? `Falha ao consultar o Android: ${nativeError}`
-          : null,
-        canNotify: false,
-        canScheduleExact: native?.canScheduleExact ?? null,
-        scheduledCount: native?.count ?? 0,
-        nextAt: native?.nextAt ?? null,
-        queue: previous?.cycleKey === cycleKey ? previous.queue : [],
-        cycleComplete: false,
-      });
-    }
+    permissionBlocked = !native?.canNotify;
   }
 
   const existing = normalizeItems(plan, now());
@@ -451,13 +441,23 @@ export async function runMentorBeatIgnition(
   if (!attemptedGeneration && obsolete.length === 0 && nativeMatches) {
     const complete = failed === 0 && !clearError;
     return finish({
-      state: skipped > 0 && queue.length === 0 ? "skipped" : "ok",
-      reason:
-        skipped > 0 && queue.length === 0
+      state: permissionBlocked
+        ? "blocked"
+        : skipped > 0 && queue.length === 0
+          ? "skipped"
+          : "ok",
+      reason: permissionBlocked
+        ? "sem_permissao_notificacao"
+        : skipped > 0 && queue.length === 0
           ? (Object.keys(skipReasons)[0] ?? "sem_dado_verificavel")
           : "fila_ja_confirmada",
-      canNotify: native.canNotify,
-      canScheduleExact: native.canScheduleExact ?? null,
+      detail: permissionBlocked
+        ? nativeError
+          ? `Falha ao consultar o Android: ${nativeError}`
+          : "Fila agendada no Android; a notificação só aparece depois da permissão."
+        : null,
+      canNotify: native?.canNotify ?? false,
+      canScheduleExact: native?.canScheduleExact ?? null,
       scheduledCount: queue.length,
       nextAt: queue[0]?.at ?? null,
       generated,
@@ -472,8 +472,9 @@ export async function runMentorBeatIgnition(
 
   let scheduleResult: Awaited<ReturnType<MentorBeatIgnitionDeps["schedule"]>>;
   try {
-    // Sempre envia a fila completa, inclusive vazia: é assim que alarmes
-    // fantasmas de planos anteriores são cancelados no Android.
+    // Sempre envia a fila proativa completa, inclusive vazia: é assim que
+    // alarmes fantasmas de planos anteriores são cancelados no Android.
+    // A fila de follow-ups é separada e não é tocada aqui.
     scheduleResult = await deps.schedule({ items: queue });
   } catch (error) {
     return finish({
@@ -494,7 +495,7 @@ export async function runMentorBeatIgnition(
     });
   }
 
-  if (!scheduleResult.canNotify || scheduleResult.scheduled !== queue.length) {
+  if (scheduleResult.scheduled !== queue.length) {
     return finish({
       state: "error",
       reason: "fila_nativa_nao_confirmada",
@@ -533,30 +534,41 @@ export async function runMentorBeatIgnition(
   }
 
   const firstSkipReason = Object.keys(skipReasons)[0];
+  const blockedByPermission =
+    (permissionBlocked || !scheduleResult.canNotify) && queue.length > 0;
   const state: MentorBeatStatus["state"] =
     failed > 0
       ? "partial"
-      : skipped > 0 && queue.length === 0
-        ? "skipped"
-        : "ok";
+      : blockedByPermission
+        ? "blocked"
+        : skipped > 0 && queue.length === 0
+          ? "skipped"
+          : "ok";
   const reason =
     failed > 0
       ? "falha_geracao"
-      : state === "skipped"
-        ? (firstSkipReason ?? "sem_dado_verificavel")
-        : !attemptedGeneration && !nativeMatches
-          ? "fila_nativa_reparada"
-          : generatedItems.length > 0
-            ? "ciclo_concluido"
-            : skipped > 0 && queue.length > 0
-              ? "recado_anterior_preservado"
-              : slots.length === 0
-                ? "sem_sinal_com_dado"
-                : "ciclo_concluido";
+      : blockedByPermission
+        ? "sem_permissao_notificacao"
+        : state === "skipped"
+          ? (firstSkipReason ?? "sem_dado_verificavel")
+          : !attemptedGeneration && !nativeMatches
+            ? "fila_nativa_reparada"
+            : generatedItems.length > 0
+              ? "ciclo_concluido"
+              : skipped > 0 && queue.length > 0
+                ? "recado_anterior_preservado"
+                : slots.length === 0
+                  ? "sem_sinal_com_dado"
+                  : "ciclo_concluido";
 
   return finish({
     state,
     reason,
+    detail: blockedByPermission
+      ? "Fila agendada no Android; a notificação só aparece depois da permissão."
+      : !keyPresent && generatedItems.length > 0
+        ? "Sem chave de IA: recado gerado pelo template determinístico com dado real."
+        : null,
     canNotify: scheduleResult.canNotify,
     canScheduleExact: scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
     scheduledCount: queue.length,

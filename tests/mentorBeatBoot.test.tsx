@@ -58,6 +58,7 @@ const h = vi.hoisted(() => {
     } as any,
     pending: vi.fn(),
     schedule: vi.fn(),
+    syncFollowUps: vi.fn(),
     mutateAsync: vi.fn(),
     clearFuture: vi.fn(),
     proactiveCycle: vi.fn(),
@@ -84,6 +85,10 @@ vi.mock("@/lib/mentorBeat", () => ({
   },
   requestMentorNotificationPermission: (...args: any[]) =>
     h.requestPermission(...args),
+}));
+
+vi.mock("@/lib/mentorFollowUpNative", () => ({
+  syncMentorFollowUpsNative: (...args: any[]) => h.syncFollowUps(...args),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -158,6 +163,12 @@ beforeEach(() => {
     items: [],
   };
   h.pending.mockResolvedValue({ count: 0, canNotify: true, nextAt: null });
+  h.syncFollowUps.mockResolvedValue({
+    native: true,
+    scheduled: 0,
+    nextAt: null,
+    canNotify: true,
+  });
   h.requestPermission.mockResolvedValue(true);
   h.schedule.mockImplementation(async ({ items }: any) => ({
     scheduled: items.length,
@@ -239,48 +250,49 @@ describe("MentorBeatBoot: plano da semana", () => {
     );
   });
 
-  test("sem chave de IA registra o motivo e gera quando a chave é salva", async () => {
+  test("sem chave de IA gera pelo template e agenda a semana", async () => {
     h.stats = { settings: { aiApiKey: "", aiProvider: "gemini" } };
 
-    const view = render(<MentorBeatBoot />);
-    await new Promise((resolve) => setTimeout(resolve, 350));
-
-    expect(h.mutateAsync).not.toHaveBeenCalled();
-    expect(h.schedule).not.toHaveBeenCalled();
-    expect(
-      JSON.parse(
-        window.localStorage.getItem("soe_mentor_beat_status_v1") ?? "{}",
-      ).reason,
-    ).toBe("sem_chave_ia");
-
-    h.stats = {
-      settings: { aiApiKey: "chave-salva-depois", aiProvider: "gemini" },
-    };
-    view.rerender(<MentorBeatBoot />);
+    render(<MentorBeatBoot />);
     await waitFor(() => expect(h.schedule).toHaveBeenCalledTimes(1));
+
+    // Sem chave não é silêncio: o turno cai no template com dado real.
     expect(h.mutateAsync).toHaveBeenCalledTimes(3);
+    const status = JSON.parse(
+      window.localStorage.getItem("soe_mentor_beat_status_v1") ?? "{}",
+    );
+    expect(status.state).toBe("ok");
+    expect(status.keyPresent).toBe(false);
+    expect(status.detail).toContain("template determinístico");
   });
 
-  test("sem permissão registra o motivo e gera ao conceder e voltar ao app", async () => {
+  test("sem permissão gera e agenda, registra o bloqueio e confirma ao conceder", async () => {
     h.pending.mockResolvedValue({ count: 0, canNotify: false, nextAt: null });
     h.requestPermission.mockResolvedValue(false);
 
     render(<MentorBeatBoot />);
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await waitFor(() => expect(h.schedule).toHaveBeenCalledTimes(1));
 
     expect(h.requestPermission).toHaveBeenCalled();
-    expect(h.mutateAsync).not.toHaveBeenCalled();
-    expect(h.schedule).not.toHaveBeenCalled();
-    expect(
-      JSON.parse(
-        window.localStorage.getItem("soe_mentor_beat_status_v1") ?? "{}",
-      ).reason,
-    ).toBe("sem_permissao_notificacao");
+    expect(h.mutateAsync).toHaveBeenCalledTimes(3);
+    const status = JSON.parse(
+      window.localStorage.getItem("soe_mentor_beat_status_v1") ?? "{}",
+    );
+    expect(status.state).toBe("blocked");
+    expect(status.reason).toBe("sem_permissao_notificacao");
+    expect(status.scheduledCount).toBe(3);
 
-    h.pending.mockResolvedValue({ count: 0, canNotify: true, nextAt: null });
+    h.pending.mockResolvedValue({ count: 3, canNotify: true, nextAt: null });
     h.requestPermission.mockResolvedValue(true);
     window.dispatchEvent(new Event("focus"));
-    await waitFor(() => expect(h.schedule).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        JSON.parse(
+          window.localStorage.getItem("soe_mentor_beat_status_v1") ?? "{}",
+        ).state,
+      ).toBe("ok"),
+    );
+    // Confirmar permissão não gera recado de novo.
     expect(h.mutateAsync).toHaveBeenCalledTimes(3);
   });
 

@@ -1,9 +1,11 @@
 /**
  * Despacho da agenda do Mentor no servidor (Leva A e A+).
  *
- * - Follow-up: guarda a pergunta; o texto é calculado AQUI, no disparo, com a
- *   fotografia fresca e pelo mesmo guardião de números. Pausa, prova e
- *   validade valem: se não entregar, morre com motivo gravado.
+ * - Follow-up com texto final pré-gerado (`body`, o mesmo da notificação com
+ *   o app fechado) entrega esse texto uma vez só; item antigo sem `body`
+ *   calcula o texto AQUI, no disparo, com a fotografia fresca e pelo mesmo
+ *   guardião de números. Pausa, prova e validade valem: se não entregar,
+ *   morre com motivo gravado.
  * - Recado planejado para depois: revalida o texto com a fotografia fresca e
  *   entra no fim da conversa com o horário em que valeu. Se não passar no
  *   guardião, morre com motivo e a mensagem escondida é apagada.
@@ -96,6 +98,42 @@ export async function dispatchMentorAgendaServer(
     if (item.kind === "follow_up") {
       if (now - at > MENTOR_FOLLOWUP_VALIDITY_MS) {
         await cancel(item, "fora_da_validade");
+        continue;
+      }
+      // Dedupe por id do item: mensagem já gravada não duplica.
+      if (item.messageId) {
+        const existing = await storage.listMentorMessagesForUser(userId, 500);
+        if (existing.some((m: any) => Number(m.id) === Number(item.messageId))) {
+          await storage.updateMentorAgendaState(userId, item.id, "delivered", {
+            deliveredAt: iso,
+            messageId: item.messageId,
+          });
+          result.delivered += 1;
+          continue;
+        }
+      }
+      // Texto final pré-gerado (notificação com app fechado): entrega ele.
+      const preGenerated = item.body?.trim() ? item.body : null;
+      if (preGenerated) {
+        const saved = await storage.appendMentorMessage(userId, {
+          threadId: item.threadId,
+          role: "assistant",
+          content: preGenerated,
+          kind: MENTOR_FOLLOWUP_KIND,
+          createdAt: iso,
+        });
+        await storage.updateMentorAgendaState(userId, item.id, "delivered", {
+          deliveredAt: iso,
+          messageId: saved.id,
+        });
+        await storage.recordMentorTurn(userId, {
+          kind: "proactive",
+          contextHash: `follow_up:${item.id}`,
+          delivered: true,
+          messageId: saved.id,
+          at: iso,
+        });
+        result.delivered += 1;
         continue;
       }
       // Conteúdo ditado pelo aluno (literal/lembrete): entrega exatamente

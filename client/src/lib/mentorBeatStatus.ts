@@ -55,6 +55,9 @@ export interface MentorBeatStatus {
   pausedUntil: string | null;
   scheduledCount: number;
   nextAt: number | null;
+  /** Fila nativa de follow-ups pedidos no chat (separada da proativa). */
+  followUpCount: number;
+  followUpNextAt: number | null;
   generated: number;
   skipped: number;
   failed: number;
@@ -98,6 +101,8 @@ export function emptyMentorBeatStatus(now = Date.now()): MentorBeatStatus {
     pausedUntil: null,
     scheduledCount: 0,
     nextAt: null,
+    followUpCount: 0,
+    followUpNextAt: null,
     generated: 0,
     skipped: 0,
     failed: 0,

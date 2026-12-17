@@ -73,6 +73,7 @@ import {
 import {
   MENTOR_FOLLOWUP_ACK_KIND,
   decideMentorFollowUpChat,
+  mentorFollowUpUserText,
 } from "../shared/mentorFollowUp";
 import {
   mentorCapabilitiesPromptBlock,
@@ -1792,6 +1793,9 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
               ...(followUpDecision.reminderText
                 ? { reminderText: followUpDecision.reminderText }
                 : {}),
+              ...(mentorFollowUpUserText(followUpDecision)
+                ? { body: mentorFollowUpUserText(followUpDecision)! }
+                : {}),
               threadId: thread.id,
               title: "Mentor SOE",
             },
@@ -3429,9 +3433,15 @@ Retorne um JSON:
       };
     }
     const turns = await storage.getMentorTurnsForLocalDay(ctx.user.id, today);
-    const deliveredToday = turns.filter((turn) => turn.delivered).length;
+    // Follow-up pedido no chat não ocupa slot nem teto proativo.
+    const deliveredToday = turns.filter(
+      (turn) =>
+        turn.delivered &&
+        !String(turn.contextHash ?? "").startsWith("follow_up:") &&
+        !String(turn.contextHash ?? "").startsWith("agenda:"),
+    ).length;
     const pendingToday = agenda.filter(
-      (item) => localDayFrom(item.at) === today,
+      (item) => item.kind !== "follow_up" && localDayFrom(item.at) === today,
     );
     const intents = mentorIntentsWithData(policyData);
     const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
@@ -3444,9 +3454,9 @@ Retorne um JSON:
       pendingToday: pendingToday.length,
       intents,
     });
-    // Fila completa futura (não só hoje): a ignição precisa enxergar o que
-    // já existe para preservar em falha, reparar o Android e não duplicar.
-    // Follow-up fica fora da fila nativa: o texto dele só nasce no despacho.
+    // Fila proativa completa futura (não só hoje): a ignição precisa enxergar
+    // o que já existe para preservar em falha, reparar o Android e não
+    // duplicar. Follow-up tem fila nativa própria no aparelho.
     const futurePending = agenda.filter(
       (item) => item.kind !== "follow_up" && Date.parse(item.at) > now,
     );

@@ -29,10 +29,21 @@ import org.json.JSONObject;
 public class MentorBeatPlugin extends Plugin {
 
     /**
-     * items: [{ id (notificationId), messageId, at (epochMillis), title, body }]
+     * items: [{ id (notificationId), messageId, at (epochMillis), title, body, kind }]
+     * Substitui so a fila proativa semanal; follow-ups ficam.
      */
     @PluginMethod
     public void schedule(PluginCall call) {
+        scheduleQueue(call, false);
+    }
+
+    /** Substitui so a fila de follow-ups do chat; a semana proativa fica. */
+    @PluginMethod
+    public void scheduleFollowUps(PluginCall call) {
+        scheduleQueue(call, true);
+    }
+
+    private void scheduleQueue(PluginCall call, boolean followUps) {
         try {
             JSONArray raw = call.getArray("items");
             JSONArray items = new JSONArray();
@@ -44,19 +55,37 @@ public class MentorBeatPlugin extends Plugin {
                 }
             }
 
-            int scheduled = MentorScheduler.schedule(getContext(), items);
+            int scheduled = followUps
+                    ? MentorScheduler.scheduleFollowUps(getContext(), items)
+                    : MentorScheduler.schedule(getContext(), items);
 
             JSObject result = new JSObject();
             result.put("scheduled", scheduled);
             result.put("canNotify", MentorScheduler.canNotify(getContext()));
             result.put("canScheduleExact", MentorScheduler.canScheduleExact(getContext()));
-            long nextAt = MentorScheduler.nextAt(MentorScheduler.storedItems(getContext()));
+            JSONArray stored = followUps
+                    ? MentorScheduler.storedFollowUpItems(getContext())
+                    : MentorScheduler.storedItems(getContext());
+            long nextAt = MentorScheduler.nextAt(stored);
             if (nextAt > 0) result.put("nextAt", nextAt);
             else result.put("nextAt", JSONObject.NULL);
             call.resolve(result);
         } catch (Exception error) {
             call.reject("Falha ao agendar recados do mentor: " + error.getMessage(), error);
         }
+    }
+
+    /** Remove um follow-up da fila nativa (cancelamento no chat). */
+    @PluginMethod
+    public void cancelFollowUp(PluginCall call) {
+        Integer notificationId = call.getInt("notificationId", 0);
+        boolean cancelled = MentorScheduler.cancelFollowUp(
+                getContext(),
+                notificationId == null ? 0 : notificationId
+        );
+        JSObject result = new JSObject();
+        result.put("cancelled", cancelled);
+        call.resolve(result);
     }
 
     @PluginMethod
@@ -81,6 +110,11 @@ public class MentorBeatPlugin extends Plugin {
         long nextAt = MentorScheduler.nextAt(items);
         if (nextAt > 0) result.put("nextAt", nextAt);
         else result.put("nextAt", JSONObject.NULL);
+        JSONArray followUps = MentorScheduler.storedFollowUpItems(getContext());
+        result.put("followUpCount", MentorScheduler.futureCount(followUps));
+        long followUpNextAt = MentorScheduler.nextAt(followUps);
+        if (followUpNextAt > 0) result.put("followUpNextAt", followUpNextAt);
+        else result.put("followUpNextAt", JSONObject.NULL);
         long testNextAt = MentorScheduler.nextAt(MentorScheduler.storedTestItems(getContext()));
         if (testNextAt > 0) result.put("testNextAt", testNextAt);
         else result.put("testNextAt", JSONObject.NULL);
@@ -181,11 +215,13 @@ public class MentorBeatPlugin extends Plugin {
         long messageId = intent.getLongExtra(MentorScheduler.EXTRA_MESSAGE_ID, 0L);
         String title = intent.getStringExtra(MentorScheduler.EXTRA_TITLE);
         String route = intent.getStringExtra(MentorScheduler.EXTRA_ROUTE);
+        String kind = intent.getStringExtra(MentorScheduler.EXTRA_KIND);
         intent.removeExtra(MentorScheduler.EXTRA_ID);
         intent.removeExtra(MentorScheduler.EXTRA_MESSAGE_ID);
         intent.removeExtra(MentorScheduler.EXTRA_TITLE);
         intent.removeExtra(MentorScheduler.EXTRA_BODY);
         intent.removeExtra(MentorScheduler.EXTRA_ROUTE);
+        intent.removeExtra(MentorScheduler.EXTRA_KIND);
         if (bridge == null) return;
 
         JSONObject payload = new JSONObject();
@@ -196,6 +232,7 @@ public class MentorBeatPlugin extends Plugin {
             payload.put("title", title == null ? "Mentor SOE" : title);
             payload.put("body", body == null ? "" : body);
             payload.put("route", route == null ? "/mentor" : route);
+            payload.put("kind", kind == null ? "" : kind);
             payload.put("at", System.currentTimeMillis());
         } catch (JSONException error) {
             return;
