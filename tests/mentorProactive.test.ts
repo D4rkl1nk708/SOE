@@ -297,6 +297,51 @@ describe("mentor.chat persiste a conversa", () => {
     ).toBe(false);
   });
 
+  it("replaceAt substitui no mesmo horário e keepNotificationIds preserva confirmado", async () => {
+    const futureAt = new Date(atNoon() + 2 * 24 * 60 * 60 * 1000);
+    futureAt.setHours(10, 0, 0, 0);
+    const first = await caller().mentor.proactiveTurn({
+      intent: "revisao_vencida",
+      planDay: 2,
+      at: futureAt.getTime(),
+    });
+    expect(first.delivered).toBe(true);
+
+    const plan = await caller().mentor.beatPlan();
+    expect(plan.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: first.notificationId, kind: "recado" }),
+      ]),
+    );
+
+    const kept = await caller().mentor.clearFutureAgenda({
+      keepNotificationIds: [first.notificationId!],
+    });
+    expect(kept.cancelled).toBe(0);
+
+    const replaced = await caller().mentor.proactiveTurn({
+      intent: "dias_parado",
+      planDay: 2,
+      at: futureAt.getTime(),
+      replaceAt: true,
+    });
+    expect(replaced.delivered).toBe(true);
+    expect(replaced.notificationId).not.toBe(first.notificationId);
+
+    const pending = await storage.listMentorAgenda(userId, {
+      state: "pending",
+    });
+    expect(
+      pending.filter((item) => item.at === futureAt.toISOString()),
+    ).toHaveLength(1);
+    const thread = await storage.getOrCreateMentorThread(userId);
+    const ids = (await storage.listMentorMessages(userId, thread.id, 50)).map(
+      (message) => message.id,
+    );
+    expect(ids).not.toContain(first.messageId);
+    expect(ids).toContain(replaced.messageId);
+  });
+
   it("disjuntor de 24 em 24 h: cala e registra o motivo no log", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {

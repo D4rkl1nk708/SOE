@@ -43,6 +43,7 @@ final class MentorScheduler {
     static final String EXTRA_BODY = "body";
     static final String EXTRA_ROUTE = "soeRoute";
     static final String KEY_PENDING = "pendingTap";
+    static final String KEY_TEST_ITEMS = "testItems";
 
     private MentorScheduler() {}
 
@@ -112,7 +113,131 @@ final class MentorScheduler {
 
     /** Reagenda o que sobrou depois de um reboot (alarmes nao sobrevivem). */
     static int rescheduleStored(Context context) {
-        return schedule(context, storedItems(context));
+        int count = schedule(context, storedItems(context));
+        JSONArray tests = storedTestItems(context);
+        JSONArray futureTests = new JSONArray();
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < tests.length(); i++) {
+            JSONObject item = tests.optJSONObject(i);
+            if (item == null) continue;
+            long at = item.optLong("at", 0L);
+            if (at <= now) continue;
+            setAlarm(context, at, alarmIntent(
+                    context,
+                    item.optInt("id", 0),
+                    item.optLong("messageId", 0L),
+                    item.optString("title", "Mentor SOE"),
+                    item.optString("body", "")
+            ));
+            futureTests.put(item);
+        }
+        prefs(context).edit().putString(KEY_TEST_ITEMS, futureTests.toString()).apply();
+        return count;
+    }
+
+    static JSONArray storedTestItems(Context context) {
+        try {
+            return new JSONArray(prefs(context).getString(KEY_TEST_ITEMS, "[]"));
+        } catch (JSONException error) {
+            return new JSONArray();
+        }
+    }
+
+    static long nextAt(JSONArray items) {
+        long now = System.currentTimeMillis();
+        long next = 0L;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            long at = item.optLong("at", 0L);
+            if (at > now && (next == 0L || at < next)) next = at;
+        }
+        return next;
+    }
+
+    static int futureCount(JSONArray items) {
+        long now = System.currentTimeMillis();
+        int count = 0;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item != null && item.optLong("at", 0L) > now) count++;
+        }
+        return count;
+    }
+
+    /**
+     * Teste diagnosticavel sem substituir a fila real do Mentor.
+     * delayMs <= 0 posta agora; > 0 agenda um alarme de teste separado.
+     */
+    static JSONObject scheduleTest(Context context, long delayMs) throws JSONException {
+        ensureChannel(context);
+        long at = System.currentTimeMillis() + Math.max(0L, delayMs);
+        int id = 1000000000 + (int) (System.currentTimeMillis() % 900000000L);
+        String title = "Mentor SOE";
+        String body = "Teste do Mentor SOE: notificacoes funcionando.";
+        if (delayMs <= 0) {
+            notifyNow(context, id, 0L, title, body);
+        } else {
+            JSONObject item = new JSONObject();
+            item.put("id", id);
+            item.put("messageId", 0L);
+            item.put("at", at);
+            item.put("title", title);
+            item.put("body", body);
+            JSONArray tests = storedTestItems(context);
+            tests.put(item);
+            prefs(context).edit().putString(KEY_TEST_ITEMS, tests.toString()).apply();
+            setAlarm(context, at, alarmIntent(context, id, 0L, title, body));
+        }
+        JSONObject result = new JSONObject();
+        result.put("scheduled", canNotify(context));
+        result.put("canNotify", canNotify(context));
+        result.put("canScheduleExact", canScheduleExact(context));
+        result.put("at", at);
+        result.put("notificationId", id);
+        return result;
+    }
+
+    static void cancelTests(Context context) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        JSONArray items = storedTestItems(context);
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            int id = item.optInt("id", 0);
+            if (id == 0) continue;
+            PendingIntent pi = alarmIntent(context, id, 0L, "", "");
+            if (am != null && pi != null) am.cancel(pi);
+            if (pi != null) pi.cancel();
+        }
+        prefs(context).edit().remove(KEY_TEST_ITEMS).apply();
+    }
+
+    static void cancelEverything(Context context) {
+        cancelAll(context);
+        cancelTests(context);
+    }
+
+    /** Remove o item que acabou de disparar para o pending nao mentir. */
+    static void removeStored(Context context, int notificationId) {
+        removeStoredFrom(context, KEY_ITEMS, notificationId);
+        removeStoredFrom(context, KEY_TEST_ITEMS, notificationId);
+    }
+
+    private static void removeStoredFrom(Context context, String key, int notificationId) {
+        JSONArray items;
+        try {
+            items = new JSONArray(prefs(context).getString(key, "[]"));
+        } catch (JSONException error) {
+            return;
+        }
+        JSONArray kept = new JSONArray();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            if (item.optInt("id", 0) != notificationId) kept.put(item);
+        }
+        prefs(context).edit().putString(key, kept.toString()).apply();
     }
 
     static JSONArray storedItems(Context context) {

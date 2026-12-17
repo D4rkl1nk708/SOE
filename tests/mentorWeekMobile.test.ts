@@ -138,4 +138,44 @@ describe("plano da semana no celular", () => {
     expect(ids).toContain(todayBeat.messageId);
     expect(ids).not.toContain(futureBeat.messageId);
   });
+  it("replaceAt e keepNotificationIds têm a mesma semântica no celular", async () => {
+    const localDb = await import("../client/src/lib/localDb");
+    await seed(localDb);
+    const futureAt = new Date(atNoon() + 3 * 24 * 60 * 60 * 1000);
+    futureAt.setHours(10, 0, 0, 0);
+    const first = await localDb.localMentorProactiveTurn({
+      intent: "revisao_vencida",
+      planDay: 3,
+      at: futureAt.getTime(),
+    });
+    expect(first.delivered).toBe(true);
+
+    const plan = await localDb.localMentorBeatPlan();
+    expect(plan.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: first.notificationId, kind: "recado" }),
+      ]),
+    );
+    const kept = await localDb.localMentorClearFutureAgenda({
+      keepNotificationIds: [first.notificationId!],
+    });
+    expect(kept.cancelled).toBe(0);
+
+    const replaced = await localDb.localMentorProactiveTurn({
+      intent: "dias_parado",
+      planDay: 3,
+      at: futureAt.getTime(),
+      replaceAt: true,
+    });
+    expect(replaced.delivered).toBe(true);
+    const pending = await localDb.localMentorAgendaList({ state: "pending" });
+    expect(
+      pending.filter((item: any) => item.at === futureAt.toISOString()),
+    ).toHaveLength(1);
+    const ids = (await localDb.localMentorMessageList({ limit: 100 })).map(
+      (message: any) => message.id,
+    );
+    expect(ids).not.toContain(first.messageId);
+    expect(ids).toContain(replaced.messageId);
+  });
 });

@@ -1,0 +1,572 @@
+import {
+  MENTOR_BEAT_CYCLE_KEY,
+  emptyMentorBeatStatus,
+  mentorBeatStorage,
+  readMentorBeatStatus,
+  writeMentorBeatStatus,
+  type MentorBeatQueueItem,
+  type MentorBeatSlotResult,
+  type MentorBeatStatus,
+  type MentorBeatStorage,
+} from "@/lib/mentorBeatStatus";
+import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
+
+/**
+ * Ignção proativa confiável e observável.
+ *
+ * Diferenças para a versão que falhava em silêncio:
+ * - pode rodar de novo quando permissão/chave/plano mudam ou o app volta ao
+ *   primeiro plano; o marcador de ciclo só é gravado DEPOIS que o Android
+ *   confirma a fila inteira (inclusive fila vazia, para cancelar fantasmas);
+ * - delivered=false e exceções viram motivo persistido, não silêncio;
+ * - a fila antiga só é substituída por recado novo gerado com sucesso. Se a
+ *   geração falhar, o recado anterior continua agendado;
+ * - ciclo já concluído ainda confere a fila nativa e repara divergência sem
+ *   gastar IA nem duplicar recado.
+ */
+
+export interface MentorBeatPlanLike {
+  today?: string;
+  window?: string;
+  dailyCap?: number;
+  intents?: string[];
+  pausedUntil?: string | null;
+  slots?: Array<{
+    dayOffset: number;
+    day?: string;
+    at: string;
+    intent: string;
+    formato?: string;
+  }>;
+  items?: Array<{
+    id: number;
+    messageId?: number;
+    at: string;
+    title?: string;
+    body?: string;
+    kind?: string;
+  }>;
+}
+
+export interface MentorBeatNativePending {
+  count: number;
+  canNotify: boolean;
+  canScheduleExact?: boolean;
+  nextAt?: number | null;
+}
+
+export interface MentorBeatIgnitionDeps {
+  plan: MentorBeatPlanLike;
+  apiKey?: string;
+  provider?: string;
+  trigger?: string;
+  /** Retenta slots que falharam (manual, permissão, chave ou retorno). */
+  forceRetry?: boolean;
+  budgetMs?: number;
+  now?: () => number;
+  storage?: MentorBeatStorage | null;
+  pending: () => Promise<MentorBeatNativePending>;
+  requestPermission?: () => Promise<boolean>;
+  proactive: (input: any) => Promise<any>;
+  clearFuture: (input?: {
+    keepNotificationIds?: number[];
+  }) => Promise<any>;
+  schedule: (input: { items: MentorBeatQueueItem[] }) => Promise<{
+    scheduled: number;
+    canNotify: boolean;
+    canScheduleExact?: boolean;
+    nextAt?: number | null;
+  }>;
+}
+
+export const MENTOR_BEAT_BUDGET_MS = 25_000;
+
+function localDayKey(at: number): string {
+  const date = new Date(at);
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+function normalizeItems(
+  plan: MentorBeatPlanLike,
+  now: number,
+): MentorBeatQueueItem[] {
+  const byId = new Map<number, MentorBeatQueueItem>();
+  for (const row of plan.items ?? []) {
+    const at = Date.parse(row.at);
+    if (!row.id || !row.body || !Number.isFinite(at) || at <= now) continue;
+    byId.set(row.id, {
+      id: row.id,
+      messageId: row.messageId ?? 0,
+      at,
+      title: row.title || "Mentor SOE",
+      body: row.body,
+      kind: row.kind,
+    });
+  }
+  return [...byId.values()].sort((a, b) => a.at - b.at || a.id - b.id);
+}
+
+function dedupeQueue(items: MentorBeatQueueItem[]): MentorBeatQueueItem[] {
+  const byId = new Map<number, MentorBeatQueueItem>();
+  for (const item of items) {
+    if (item.id && item.body && Number.isFinite(item.at)) byId.set(item.id, item);
+  }
+  return [...byId.values()].sort((a, b) => a.at - b.at || a.id - b.id);
+}
+
+function safeDetail(error: unknown, apiKey?: string): string {
+  let text = error instanceof Error ? error.message : String(error ?? "");
+  if (apiKey && text.includes(apiKey)) text = text.split(apiKey).join("[chave]");
+  return text.slice(0, 180);
+}
+
+export async function runMentorBeatIgnition(
+  deps: MentorBeatIgnitionDeps,
+): Promise<MentorBeatStatus> {
+  const now = deps.now ?? Date.now;
+  const startedAt = now();
+  const storage = mentorBeatStorage(deps.storage);
+  const previous = readMentorBeatStatus(storage);
+  const plan = deps.plan ?? {};
+  const cycleKey = plan.window || null;
+  const keyPresent = Boolean(deps.apiKey?.trim());
+  const pausedUntil = plan.pausedUntil ?? null;
+
+  const base: MentorBeatStatus = {
+    ...emptyMentorBeatStatus(startedAt),
+    ...(previous ?? {}),
+    state: "running",
+    reason: null,
+    detail: null,
+    trigger: deps.trigger ?? "abertura",
+    cycleKey,
+    cycleComplete: false,
+    lastAttemptAt: startedAt,
+    keyPresent,
+    pausedUntil,
+  };
+  // Resultados de outro ciclo não podem bloquear o plano novo.
+  if (previous?.cycleKey !== cycleKey) {
+    base.slotResults = {};
+    base.generated = 0;
+    base.skipped = 0;
+    base.failed = 0;
+    base.skipReasons = {};
+    base.queue = [];
+  }
+  writeMentorBeatStatus(base, storage);
+
+  const finish = (patch: Partial<MentorBeatStatus>) => {
+    const status: MentorBeatStatus = {
+      ...base,
+      ...patch,
+      cycleKey,
+      keyPresent,
+      pausedUntil,
+      lastAttemptAt: startedAt,
+      lastSuccessAt:
+        patch.state === "ok" || patch.state === "skipped"
+          ? now()
+          : (previous?.lastSuccessAt ?? null),
+    };
+    if (status.cycleComplete && cycleKey) {
+      try {
+        storage?.setItem(MENTOR_BEAT_CYCLE_KEY, cycleKey);
+      } catch {}
+    } else {
+      // Não apaga um ciclo anterior já concluído por uma tentativa bloqueada
+      // do ciclo novo; só não reivindica o ciclo atual.
+      try {
+        if (storage?.getItem(MENTOR_BEAT_CYCLE_KEY) === cycleKey) {
+          storage.removeItem(MENTOR_BEAT_CYCLE_KEY);
+        }
+      } catch {}
+    }
+    return writeMentorBeatStatus(status, storage);
+  };
+
+  let native: MentorBeatNativePending | null = null;
+  let nativeError: string | null = null;
+  try {
+    native = await deps.pending();
+  } catch (error) {
+    native = null;
+    nativeError = safeDetail(error, deps.apiKey);
+  }
+
+  // Pausa: cancela qualquer fantasma, mesmo sem chave/permissão. Fila vazia
+  // enviada ao nativo é o que garante o cancelamento.
+  if (pausedUntil) {
+    try {
+      const result = await deps.schedule({ items: [] });
+      return finish({
+        state: "paused",
+        reason: "pausado_pelo_dono",
+        canNotify: result.canNotify,
+        canScheduleExact: result.canScheduleExact ?? native?.canScheduleExact ?? null,
+        scheduledCount: 0,
+        nextAt: null,
+        queue: [],
+        cycleComplete: false,
+      });
+    } catch (error) {
+      return finish({
+        state: "error",
+        reason: "falha_agendamento_nativo",
+        detail: safeDetail(error, deps.apiKey),
+        canNotify: native?.canNotify ?? null,
+        canScheduleExact: native?.canScheduleExact ?? null,
+        scheduledCount: native?.count ?? previous?.scheduledCount ?? 0,
+        nextAt: native?.nextAt ?? previous?.nextAt ?? null,
+        cycleComplete: false,
+      });
+    }
+  }
+
+  if (!keyPresent) {
+    return finish({
+      state: "blocked",
+      reason: "sem_chave_ia",
+      canNotify: native?.canNotify ?? null,
+      canScheduleExact: native?.canScheduleExact ?? null,
+      scheduledCount: native?.count ?? previous?.scheduledCount ?? 0,
+      nextAt: native?.nextAt ?? previous?.nextAt ?? null,
+      queue: previous?.cycleKey === cycleKey ? previous.queue : [],
+      cycleComplete: false,
+    });
+  }
+
+  if (!native?.canNotify) {
+    let granted = false;
+    try {
+      granted = Boolean(await deps.requestPermission?.());
+    } catch {
+      granted = false;
+    }
+    if (granted) {
+      try {
+        native = await deps.pending();
+      } catch {
+        native = null;
+      }
+    }
+    if (!native?.canNotify) {
+      return finish({
+        state: "blocked",
+        reason: "sem_permissao_notificacao",
+        detail: nativeError
+          ? `Falha ao consultar o Android: ${nativeError}`
+          : null,
+        canNotify: false,
+        canScheduleExact: native?.canScheduleExact ?? null,
+        scheduledCount: native?.count ?? 0,
+        nextAt: native?.nextAt ?? null,
+        queue: previous?.cycleKey === cycleKey ? previous.queue : [],
+        cycleComplete: false,
+      });
+    }
+  }
+
+  const existing = normalizeItems(plan, now());
+  const slots = (plan.slots ?? [])
+    .map((slot) => ({ ...slot, atMs: Date.parse(slot.at) }))
+    .filter((slot) => Number.isFinite(slot.atMs) && slot.atMs > now())
+    .sort((a, b) => a.atMs - b.atMs);
+  const slotResults: Record<string, MentorBeatSlotResult> = {
+    ...(previous?.cycleKey === cycleKey ? previous.slotResults : {}),
+  };
+  const cycleAlreadyComplete = Boolean(
+    cycleKey && storage?.getItem(MENTOR_BEAT_CYCLE_KEY) === cycleKey,
+  );
+  const dailyCap = Math.max(
+    1,
+    Math.min(MENTOR_DAILY_CAP_HARD, plan.dailyCap || 1),
+  );
+  const deadline = startedAt + (deps.budgetMs ?? MENTOR_BEAT_BUDGET_MS);
+  const generatedItems: MentorBeatQueueItem[] = [];
+  const preservedIds = new Set<number>();
+  const previousQueue =
+    previous?.cycleKey === cycleKey ? (previous.queue ?? []) : [];
+  const preservedPrevious: MentorBeatQueueItem[] = [];
+  let attemptedGeneration = false;
+
+  for (const slot of slots) {
+    const slotKey = `${slot.atMs}|${slot.intent}|${slot.formato ?? ""}`;
+    const prior = slotResults[slotKey];
+    const existingAtSlot =
+      existing.find((item) => item.at === slot.atMs) ??
+      previousQueue.find(
+        (item) =>
+          item.at === slot.atMs &&
+          (!prior?.notificationId || item.id === prior.notificationId),
+      );
+
+    if (prior?.outcome === "generated" && existingAtSlot) {
+      preservedIds.add(existingAtSlot.id);
+      if (!existing.some((item) => item.id === existingAtSlot.id)) {
+        preservedPrevious.push(existingAtSlot);
+      }
+      continue;
+    }
+    if (prior?.outcome === "skipped" && !deps.forceRetry) {
+      if (existingAtSlot) preservedIds.add(existingAtSlot.id);
+      continue;
+    }
+    if (prior?.outcome === "failed" && !deps.forceRetry && cycleAlreadyComplete) {
+      if (existingAtSlot) preservedIds.add(existingAtSlot.id);
+      continue;
+    }
+    // Marcador antigo de ciclo concluído + item no horário: já está feito,
+    // mesmo que esta versão ainda não tivesse slotResults gravados.
+    if (cycleAlreadyComplete && existingAtSlot && !prior) {
+      slotResults[slotKey] = {
+        outcome: "generated",
+        at: slot.atMs,
+        intent: slot.intent,
+        notificationId: existingAtSlot.id,
+      };
+      preservedIds.add(existingAtSlot.id);
+      continue;
+    }
+
+    if (now() > deadline) {
+      slotResults[slotKey] = {
+        outcome: "failed",
+        at: slot.atMs,
+        intent: slot.intent,
+        reason: "orcamento_esgotado",
+      };
+      if (existingAtSlot) preservedIds.add(existingAtSlot.id);
+      continue;
+    }
+
+    attemptedGeneration = true;
+    try {
+      const result = await deps.proactive({
+        provider: deps.provider ?? "gemini",
+        apiKey: deps.apiKey,
+        dailyCap,
+        at: slot.atMs,
+        intent: slot.intent,
+        planDay: slot.dayOffset,
+        formato: slot.formato,
+        // Só substitui o recado antigo depois que o novo passa no guard.
+        replaceAt: true,
+      });
+      const body = result?.notificationBody ?? result?.text ?? "";
+      if (result?.delivered && result.notificationId && body) {
+        const item: MentorBeatQueueItem = {
+          id: result.notificationId,
+          messageId: result.messageId ?? 0,
+          at: result.at ? Date.parse(result.at) : slot.atMs,
+          title: "Mentor SOE",
+          body,
+          kind: "proactive",
+        };
+        generatedItems.push(item);
+        slotResults[slotKey] = {
+          outcome: "generated",
+          at: slot.atMs,
+          intent: slot.intent,
+          notificationId: item.id,
+        };
+      } else {
+        const reason = result?.skipReason || "sem_dado_verificavel";
+        slotResults[slotKey] = {
+          outcome: "skipped",
+          at: slot.atMs,
+          intent: slot.intent,
+          reason,
+        };
+        if (existingAtSlot) preservedIds.add(existingAtSlot.id);
+      }
+    } catch (error) {
+      slotResults[slotKey] = {
+        outcome: "failed",
+        at: slot.atMs,
+        intent: slot.intent,
+        reason: safeDetail(error, deps.apiKey) || "falha_geracao",
+      };
+      if (existingAtSlot) preservedIds.add(existingAtSlot.id);
+    }
+  }
+
+  const today = plan.today || localDayKey(now());
+  const slotTimes = new Set(slots.map((slot) => slot.atMs));
+  const keptExisting = existing.filter((item) => {
+    if (item.kind === "follow_up") return true;
+    if (localDayKey(item.at) === today) return true;
+    if (preservedIds.has(item.id)) return true;
+    // Sem slots no plano, futuro planejado antigo é obsoleto. Com slots,
+    // item fora dos horários também é obsoleto e sai depois da geração.
+    return false;
+  });
+  const obsolete = existing.filter(
+    (item) =>
+      item.kind !== "follow_up" &&
+      localDayKey(item.at) !== today &&
+      !keptExisting.some((kept) => kept.id === item.id),
+  );
+  const queue = dedupeQueue([
+    ...keptExisting,
+    ...preservedPrevious,
+    ...generatedItems,
+  ]);
+
+  let clearError: string | null = null;
+  if (obsolete.length > 0) {
+    try {
+      await deps.clearFuture({
+        keepNotificationIds: queue.map((item) => item.id),
+      });
+    } catch (error) {
+      clearError = safeDetail(error, deps.apiKey);
+    }
+  }
+
+  const results = Object.values(slotResults).filter((result) =>
+    slotTimes.has(result.at),
+  );
+  const generated = results.filter((r) => r.outcome === "generated").length;
+  const skipped = results.filter((r) => r.outcome === "skipped").length;
+  const failed = results.filter((r) => r.outcome === "failed").length;
+  const skipReasons: Record<string, number> = {};
+  for (const result of results) {
+    if (result.outcome === "skipped" && result.reason) {
+      skipReasons[result.reason] = (skipReasons[result.reason] ?? 0) + 1;
+    }
+  }
+
+  const nativeMatches =
+    native != null &&
+    native.count === queue.length &&
+    (native.nextAt === undefined ||
+      (native.nextAt ?? null) === (queue[0]?.at ?? null));
+
+  // Já confirmado e nada novo gerado: não reescreve alarmes à toa.
+  if (!attemptedGeneration && obsolete.length === 0 && nativeMatches) {
+    const complete = failed === 0 && !clearError;
+    return finish({
+      state: skipped > 0 && queue.length === 0 ? "skipped" : "ok",
+      reason:
+        skipped > 0 && queue.length === 0
+          ? (Object.keys(skipReasons)[0] ?? "sem_dado_verificavel")
+          : "fila_ja_confirmada",
+      canNotify: native.canNotify,
+      canScheduleExact: native.canScheduleExact ?? null,
+      scheduledCount: queue.length,
+      nextAt: queue[0]?.at ?? null,
+      generated,
+      skipped,
+      failed,
+      skipReasons,
+      slotResults,
+      queue,
+      cycleComplete: complete,
+    });
+  }
+
+  let scheduleResult: Awaited<ReturnType<MentorBeatIgnitionDeps["schedule"]>>;
+  try {
+    // Sempre envia a fila completa, inclusive vazia: é assim que alarmes
+    // fantasmas de planos anteriores são cancelados no Android.
+    scheduleResult = await deps.schedule({ items: queue });
+  } catch (error) {
+    return finish({
+      state: "error",
+      reason: "falha_agendamento_nativo",
+      detail: safeDetail(error, deps.apiKey),
+      canNotify: native?.canNotify ?? null,
+      canScheduleExact: native?.canScheduleExact ?? null,
+      scheduledCount: native?.count ?? 0,
+      nextAt: native?.nextAt ?? null,
+      generated,
+      skipped,
+      failed,
+      skipReasons,
+      slotResults,
+      queue,
+      cycleComplete: false,
+    });
+  }
+
+  if (!scheduleResult.canNotify || scheduleResult.scheduled !== queue.length) {
+    return finish({
+      state: "error",
+      reason: "fila_nativa_nao_confirmada",
+      detail: `Android confirmou ${scheduleResult.scheduled} de ${queue.length} recado(s).`,
+      canNotify: scheduleResult.canNotify,
+      canScheduleExact: scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
+      scheduledCount: scheduleResult.scheduled,
+      nextAt: scheduleResult.nextAt ?? null,
+      generated,
+      skipped,
+      failed,
+      skipReasons,
+      slotResults,
+      queue,
+      cycleComplete: false,
+    });
+  }
+
+  if (clearError) {
+    return finish({
+      state: "error",
+      reason: "falha_limpar_futuro",
+      detail: clearError,
+      canNotify: scheduleResult.canNotify,
+      canScheduleExact: scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
+      scheduledCount: queue.length,
+      nextAt: queue[0]?.at ?? null,
+      generated,
+      skipped,
+      failed,
+      skipReasons,
+      slotResults,
+      queue,
+      cycleComplete: false,
+    });
+  }
+
+  const firstSkipReason = Object.keys(skipReasons)[0];
+  const state: MentorBeatStatus["state"] =
+    failed > 0
+      ? "partial"
+      : skipped > 0 && queue.length === 0
+        ? "skipped"
+        : "ok";
+  const reason =
+    failed > 0
+      ? "falha_geracao"
+      : state === "skipped"
+        ? (firstSkipReason ?? "sem_dado_verificavel")
+        : !attemptedGeneration && !nativeMatches
+          ? "fila_nativa_reparada"
+          : generatedItems.length > 0
+            ? "ciclo_concluido"
+            : skipped > 0 && queue.length > 0
+              ? "recado_anterior_preservado"
+              : slots.length === 0
+                ? "sem_sinal_com_dado"
+                : "ciclo_concluido";
+
+  return finish({
+    state,
+    reason,
+    canNotify: scheduleResult.canNotify,
+    canScheduleExact: scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
+    scheduledCount: queue.length,
+    nextAt: scheduleResult.nextAt ?? queue[0]?.at ?? null,
+    generated,
+    skipped,
+    failed,
+    skipReasons,
+    slotResults,
+    queue,
+    cycleComplete: failed === 0,
+  });
+}

@@ -18,6 +18,7 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
         String title = intent.getStringExtra(MentorScheduler.EXTRA_TITLE);
         String body = intent.getStringExtra(MentorScheduler.EXTRA_BODY);
         if (notificationId == 0 || body == null || body.isEmpty()) return;
+        MentorScheduler.removeStored(context, notificationId);
         MentorScheduler.notifyNow(
                 context,
                 notificationId,

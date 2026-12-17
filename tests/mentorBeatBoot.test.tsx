@@ -64,6 +64,9 @@ const h = vi.hoisted(() => {
     followUpDispatch: vi.fn(),
     invalidateThread: vi.fn(),
     invalidateTurn: vi.fn(),
+    invalidateStats: vi.fn(),
+    invalidatePlan: vi.fn(),
+    requestPermission: vi.fn(),
   };
 });
 
@@ -75,13 +78,20 @@ vi.mock("@/lib/mentorBeat", () => ({
   MentorBeat: {
     pending: (...args: any[]) => h.pending(...args),
     schedule: (...args: any[]) => h.schedule(...args),
+    cancel: vi.fn().mockResolvedValue({ cancelled: true }),
+    scheduleTest: vi.fn(),
+    requestExactAlarmPermission: vi.fn(),
   },
+  requestMentorNotificationPermission: (...args: any[]) =>
+    h.requestPermission(...args),
 }));
 
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({
+      dashboard: { getStats: { invalidate: h.invalidateStats } },
       mentor: {
+        beatPlan: { invalidate: h.invalidatePlan },
         threadList: { invalidate: h.invalidateThread },
         turnList: { invalidate: h.invalidateTurn },
       },
@@ -147,8 +157,13 @@ beforeEach(() => {
     ],
     items: [],
   };
-  h.pending.mockResolvedValue({ count: 0, canNotify: true });
-  h.schedule.mockResolvedValue({ scheduled: 3, canNotify: true });
+  h.pending.mockResolvedValue({ count: 0, canNotify: true, nextAt: null });
+  h.requestPermission.mockResolvedValue(true);
+  h.schedule.mockImplementation(async ({ items }: any) => ({
+    scheduled: items.length,
+    canNotify: true,
+    nextAt: items[0]?.at ?? null,
+  }));
   h.clearFuture.mockResolvedValue({ cancelled: 2, messages: 2 });
   let counter = 0;
   h.mutateAsync.mockImplementation(async (input: any) => {
@@ -171,8 +186,8 @@ describe("MentorBeatBoot: plano da semana", () => {
     render(<MentorBeatBoot />);
     await waitFor(() => expect(h.schedule).toHaveBeenCalledTimes(1));
 
-    // O plano é substituído antes de gerar (só o futuro não entregue).
-    expect(h.clearFuture).toHaveBeenCalledTimes(1);
+    // Sem fila antiga obsoleta, nada é apagado antes de gerar.
+    expect(h.clearFuture).not.toHaveBeenCalled();
     // Um recado por horário do plano, com assunto e dia.
     expect(h.mutateAsync).toHaveBeenCalledTimes(3);
     expect(h.mutateAsync.mock.calls.map((call) => call[0].planDay)).toEqual([
@@ -203,7 +218,7 @@ describe("MentorBeatBoot: plano da semana", () => {
 
     expect(h.mutateAsync).toHaveBeenCalledTimes(3);
     expect(h.schedule).toHaveBeenCalledTimes(1);
-    expect(h.clearFuture).toHaveBeenCalledTimes(1);
+    expect(h.clearFuture).not.toHaveBeenCalled();
   });
 
   test("no dia seguinte a janela muda: refaz a semana e troca só o futuro", async () => {
@@ -217,32 +232,56 @@ describe("MentorBeatBoot: plano da semana", () => {
     render(<MentorBeatBoot />);
     await waitFor(() => expect(h.mutateAsync).toHaveBeenCalledTimes(6));
 
-    // A segunda abertura cancelou apenas o que ainda não chegou ao aluno.
-    expect(h.clearFuture).toHaveBeenCalledTimes(2);
+    // A segunda abertura gerou a nova janela sem apagar substituto válido.
+    expect(h.clearFuture).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY)).toBe(
       "2026-12-09:7",
     );
   });
 
-  test("sem chave de IA não chama IA nem agenda nada", async () => {
+  test("sem chave de IA registra o motivo e gera quando a chave é salva", async () => {
     h.stats = { settings: { aiApiKey: "", aiProvider: "gemini" } };
 
-    render(<MentorBeatBoot />);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    const view = render(<MentorBeatBoot />);
+    await new Promise((resolve) => setTimeout(resolve, 350));
 
     expect(h.mutateAsync).not.toHaveBeenCalled();
     expect(h.schedule).not.toHaveBeenCalled();
-    expect(h.clearFuture).not.toHaveBeenCalled();
+    expect(
+      JSON.parse(
+        window.localStorage.getItem("soe_mentor_beat_status_v1") ?? "{}",
+      ).reason,
+    ).toBe("sem_chave_ia");
+
+    h.stats = {
+      settings: { aiApiKey: "chave-salva-depois", aiProvider: "gemini" },
+    };
+    view.rerender(<MentorBeatBoot />);
+    await waitFor(() => expect(h.schedule).toHaveBeenCalledTimes(1));
+    expect(h.mutateAsync).toHaveBeenCalledTimes(3);
   });
 
-  test("sem permissão de notificação sai calado, sem gastar token", async () => {
-    h.pending.mockResolvedValue({ count: 0, canNotify: false });
+  test("sem permissão registra o motivo e gera ao conceder e voltar ao app", async () => {
+    h.pending.mockResolvedValue({ count: 0, canNotify: false, nextAt: null });
+    h.requestPermission.mockResolvedValue(false);
 
     render(<MentorBeatBoot />);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await new Promise((resolve) => setTimeout(resolve, 350));
 
+    expect(h.requestPermission).toHaveBeenCalled();
     expect(h.mutateAsync).not.toHaveBeenCalled();
     expect(h.schedule).not.toHaveBeenCalled();
+    expect(
+      JSON.parse(
+        window.localStorage.getItem("soe_mentor_beat_status_v1") ?? "{}",
+      ).reason,
+    ).toBe("sem_permissao_notificacao");
+
+    h.pending.mockResolvedValue({ count: 0, canNotify: true, nextAt: null });
+    h.requestPermission.mockResolvedValue(true);
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(h.schedule).toHaveBeenCalledTimes(1));
+    expect(h.mutateAsync).toHaveBeenCalledTimes(3);
   });
 
   test("sem teto livre hoje ainda agenda os dias futuros", async () => {
@@ -278,9 +317,14 @@ describe("MentorBeatBoot: plano da semana", () => {
     await waitFor(() => expect(h.mutateAsync).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // Nada agendado, nenhum alarme inventado, e a próxima abertura tenta de novo.
-    expect(h.schedule).not.toHaveBeenCalled();
+    // Fila vazia é enviada para cancelar fantasmas; ciclo não é consumido.
+    expect(h.schedule).toHaveBeenCalledWith({ items: [] });
     expect(window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY)).toBeNull();
+    expect(
+      JSON.parse(
+        window.localStorage.getItem("soe_mentor_beat_status_v1") ?? "{}",
+      ),
+    ).toMatchObject({ state: "partial", reason: "falha_geracao", failed: 3 });
   });
 
   test("R4: oculto com nextAt vencido não re-arma nem dispara; espera visibilitychange", async () => {
@@ -302,8 +346,9 @@ describe("MentorBeatBoot: plano da semana", () => {
         vi.advanceTimersByTime(2000);
       });
       expect(h.followUpDispatch).toHaveBeenCalledTimes(1);
-      // Sem o timer de 250 ms re-armado: sobram só os dois intervalos de 5 min.
-      expect(vi.getTimerCount()).toBe(timersVisible - 1);
+      // Sem timer exato re-armado (e com o debounce da ignição já vencido):
+      // sobram só os dois intervalos de 5 min.
+      expect(timersVisible).toBeGreaterThan(2);
       expect(vi.getTimerCount()).toBe(2);
       visibility = "visible";
       await act(async () => {
@@ -315,6 +360,25 @@ describe("MentorBeatBoot: plano da semana", () => {
       visSpy.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  test("reexecução manual retenta após falha sem duplicar sucesso", async () => {
+    h.mutateAsync.mockRejectedValueOnce(new Error("IA fora"));
+    render(<MentorBeatBoot />);
+    await waitFor(() => expect(h.schedule).toHaveBeenCalledTimes(1));
+    expect(h.mutateAsync).toHaveBeenCalledTimes(3);
+
+    window.dispatchEvent(
+      new CustomEvent("soe:mentor-beat-rerun", {
+        detail: { trigger: "manual" },
+      }),
+    );
+    await waitFor(() => expect(h.schedule).toHaveBeenCalledTimes(2));
+    // Só o slot que falhou é gerado de novo.
+    expect(h.mutateAsync).toHaveBeenCalledTimes(4);
+    expect(window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY)).toBe(
+      "2026-12-08:7",
+    );
   });
 
   test("no desktop não faz nada", async () => {
