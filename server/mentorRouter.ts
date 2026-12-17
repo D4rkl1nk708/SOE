@@ -3412,8 +3412,11 @@ Retorne um JSON:
       pendingToday: pendingToday.length,
       intents,
     });
-    const todayPending = pendingToday.filter(
-      (item) => Date.parse(item.at) > now,
+    // Fila completa futura (não só hoje): a ignição precisa enxergar o que
+    // já existe para preservar em falha, reparar o Android e não duplicar.
+    // Follow-up fica fora da fila nativa: o texto dele só nasce no despacho.
+    const futurePending = agenda.filter(
+      (item) => item.kind !== "follow_up" && Date.parse(item.at) > now,
     );
 
     return {
@@ -3434,13 +3437,13 @@ Retorne um JSON:
         intent: slot.intent,
         formato: slot.formato,
       })),
-      // Fila de HOJE já agendada. O futuro é substituído pelo plano novo.
-      items: todayPending.map((item) => ({
+      items: futurePending.map((item) => ({
         id: item.notificationId,
         messageId: item.messageId,
         at: item.at,
         title: item.title,
         body: item.body ?? "",
+        kind: item.kind ?? "recado",
       })),
       pausedUntil: null,
     };
@@ -3453,14 +3456,28 @@ Retorne um JSON:
    * e o histórico da conversa ficam intactos; os rascunhos que ainda não
    * chegaram ao aluno saem da agenda e da thread.
    */
-  clearFutureAgenda: protectedProcedure.mutation(async ({ ctx }) => {
+  clearFutureAgenda: protectedProcedure
+    .input(
+      z
+        .object({
+          keepNotificationIds: z.array(z.number().int()).max(200).optional(),
+        })
+        .optional(),
+    )
+    .mutation(async ({ ctx, input }) => {
     const today = localDayISO();
     const agenda = await storage.listMentorAgenda(ctx.user.id, {
       state: "pending",
     });
+    const keep = new Set(input?.keepNotificationIds ?? []);
     // Follow-up é compromisso do aluno: o plano da semana não mexe nele.
+    // keepNotificationIds preserva recado novo confirmado e recado antigo
+    // cujo substituto falhou; só o obsoleto sai.
     const future = agenda.filter(
-      (item) => localDayFrom(item.at) !== today && item.kind !== "follow_up",
+      (item) =>
+        localDayFrom(item.at) !== today &&
+        item.kind !== "follow_up" &&
+        !keep.has(item.notificationId),
     );
     for (const item of future) {
       await storage.updateMentorAgendaState(ctx.user.id, item.id, "cancelled");
@@ -3547,6 +3564,8 @@ Retorne um JSON:
         planDay: z.number().int().min(0).max(13).optional(),
         /** 6.10.2: formato reservado pelo plano (padrão relatório). */
         formato: z.enum(["relatorio", "conversa"]).optional(),
+        /** Substitui recado antigo no mesmo horário só após o guard aprovar. */
+        replaceAt: z.boolean().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -3717,10 +3736,21 @@ Retorne um JSON:
         fallbacks,
       } as MentorPolicyContext;
 
-      // Plano retomado não duplica: o mesmo horário já agendado não gera de novo.
+      // Plano retomado não duplica. Com replaceAt, recado antigo no mesmo
+      // horário pode ser substituído — mas só depois que o guard aprovar o
+      // novo; se calar, o antigo continua valendo.
+      const replaceableAt = agenda.filter(
+        (item) =>
+          item.state === "pending" &&
+          item.at === at.toISOString() &&
+          item.kind !== "follow_up",
+      );
       if (
         agenda.some(
-          (item) => item.state === "pending" && item.at === at.toISOString(),
+          (item) =>
+            item.state === "pending" &&
+            item.at === at.toISOString() &&
+            (!input.replaceAt || item.kind === "follow_up"),
         )
       ) {
         return {
@@ -3794,6 +3824,19 @@ DADOS:
           intent: intent ?? null,
           planDay,
         };
+      }
+
+      // Guard aprovou: agora sim o antigo do mesmo horário sai.
+      if (input.replaceAt && replaceableAt.length > 0) {
+        for (const item of replaceableAt) {
+          await storage.updateMentorAgendaState(ctx.user.id, item.id, "cancelled", {
+            reason: "substituido_por_plano_novo",
+          });
+        }
+        await storage.deleteMentorMessages(
+          ctx.user.id,
+          replaceableAt.map((item) => item.messageId),
+        );
       }
 
       // 1) grava a mensagem (o toque depende dela existir)

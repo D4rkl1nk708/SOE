@@ -54,6 +54,7 @@ import {
   type MentorPauseDays,
 } from "@shared/mentorPolicy";
 import { MentorBeat } from "@/lib/mentorBeat";
+import { MentorProactivityStatus } from "@/components/MentorProactivityStatus";
 import Revisions from "./Revisions";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -216,6 +217,8 @@ function SettingsTab() {
     onSuccess: () => {
       toast.success("Configuração salva.");
       utils.dashboard.getStats.invalidate();
+      // Chave/pausa/cap mudam a ignição: plano do Mentor refaz junto.
+      utils.mentor.beatPlan.invalidate();
     },
     onError: (e) => toast.error("Falha: " + e.message),
   });
@@ -660,6 +663,13 @@ function SettingsTab() {
                   </button>
                 </div>
               </div>
+              <MentorProactivityStatus
+                keyPresent={Boolean(
+                  String((stats?.settings as any)?.aiApiKey ?? "").trim(),
+                )}
+                pausedUntil={pausedUntil}
+                pauseActive={pauseActive}
+              />
               <button
                 type="button"
                 aria-label="Apagar histórico de proatividade do mentor"

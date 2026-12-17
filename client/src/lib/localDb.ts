@@ -6225,6 +6225,7 @@ export async function localMentorBeatPlan(): Promise<{
     at: string;
     title: string;
     body: string;
+    kind?: string;
   }>;
   pausedUntil: string | null;
 }> {
@@ -6286,29 +6287,41 @@ export async function localMentorBeatPlan(): Promise<{
       intent: slot.intent,
       formato: slot.formato,
     })),
-    items: pendingToday
-      .filter((item) => Date.parse(item.at) > now)
+    // Fila futura completa para preservar/reparar sem duplicar. Follow-up
+    // não entra na fila nativa porque o texto dele nasce no despacho.
+    items: agenda
+      .filter(
+        (item) => item.kind !== "follow_up" && Date.parse(item.at) > now,
+      )
       .map((item) => ({
         id: item.notificationId,
         messageId: item.messageId,
         at: item.at,
         title: item.title || "Mentor SOE",
         body: item.body ?? "",
+        kind: item.kind ?? "recado",
       })),
     pausedUntil: null,
   };
 }
 
 /** 6.10.2: cancela só o futuro ainda não entregue e apaga os rascunhos. */
-export async function localMentorClearFutureAgenda(): Promise<{
+export async function localMentorClearFutureAgenda(input?: {
+  keepNotificationIds?: number[];
+}): Promise<{
   cancelled: number;
   messages: number;
 }> {
   const today = localDayISO();
   const agenda = await localMentorAgendaList({ state: "pending" });
+  const keep = new Set(input?.keepNotificationIds ?? []);
   // Follow-up é compromisso do aluno: o plano da semana não mexe nele.
+  // keepNotificationIds preserva substituto confirmado e antigo sem substituto.
   const future = agenda.filter(
-    (item) => localDayFrom(item.at) !== today && item.kind !== "follow_up",
+    (item) =>
+      localDayFrom(item.at) !== today &&
+      item.kind !== "follow_up" &&
+      !keep.has(item.notificationId),
   );
   for (const item of future) {
     await localMentorAgendaSetState({ id: item.id, state: "cancelled" });
@@ -6326,6 +6339,7 @@ export async function localMentorProactiveTurn(input: {
   intent?: MentorIntent;
   planDay?: number;
   formato?: MentorRecadoFormato;
+  replaceAt?: boolean;
 }): Promise<{
   delivered: boolean;
   skipReason?: string;
@@ -6479,10 +6493,20 @@ export async function localMentorProactiveTurn(input: {
     fallbacks,
   };
 
-  // Plano retomado não duplica: mesmo horário já agendado não gera de novo.
+  // Plano retomado não duplica. Com replaceAt, o antigo do mesmo horário só
+  // sai depois que o guard aprovar o novo; se calar, ele continua valendo.
+  const replaceableAt = agenda.filter(
+    (item) =>
+      item.state === "pending" &&
+      item.at === at.toISOString() &&
+      item.kind !== "follow_up",
+  );
   if (
     agenda.some(
-      (item) => item.state === "pending" && item.at === at.toISOString(),
+      (item) =>
+        item.state === "pending" &&
+        item.at === at.toISOString() &&
+        (!input.replaceAt || item.kind === "follow_up"),
     )
   ) {
     return {
@@ -6560,6 +6584,18 @@ DADOS:
       intent: intent ?? null,
       planDay,
     };
+  }
+
+  if (input.replaceAt && replaceableAt.length > 0) {
+    for (const item of replaceableAt) {
+      await localMentorAgendaSetState({
+        id: item.id,
+        state: "cancelled",
+        reason: "substituido_por_plano_novo",
+      });
+    }
+    const oldIds = replaceableAt.map((item) => item.messageId).filter(Boolean);
+    if (oldIds.length > 0) await db.mentorMessage.bulkDelete(oldIds);
   }
 
   const message = await localMentorMessageAppend({

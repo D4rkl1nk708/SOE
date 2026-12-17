@@ -50,6 +50,9 @@ public class MentorBeatPlugin extends Plugin {
             result.put("scheduled", scheduled);
             result.put("canNotify", MentorScheduler.canNotify(getContext()));
             result.put("canScheduleExact", MentorScheduler.canScheduleExact(getContext()));
+            long nextAt = MentorScheduler.nextAt(MentorScheduler.storedItems(getContext()));
+            if (nextAt > 0) result.put("nextAt", nextAt);
+            else result.put("nextAt", JSONObject.NULL);
             call.resolve(result);
         } catch (Exception error) {
             call.reject("Falha ao agendar recados do mentor: " + error.getMessage(), error);
@@ -59,7 +62,7 @@ public class MentorBeatPlugin extends Plugin {
     @PluginMethod
     public void cancel(PluginCall call) {
         try {
-            MentorScheduler.cancelAll(getContext());
+            MentorScheduler.cancelEverything(getContext());
             JSObject result = new JSObject();
             result.put("cancelled", true);
             call.resolve(result);
@@ -71,10 +74,32 @@ public class MentorBeatPlugin extends Plugin {
     @PluginMethod
     public void pending(PluginCall call) {
         JSObject result = new JSObject();
-        result.put("count", MentorScheduler.storedItems(getContext()).length());
+        JSONArray items = MentorScheduler.storedItems(getContext());
+        result.put("count", MentorScheduler.futureCount(items));
         result.put("canNotify", MentorScheduler.canNotify(getContext()));
         result.put("canScheduleExact", MentorScheduler.canScheduleExact(getContext()));
+        long nextAt = MentorScheduler.nextAt(items);
+        if (nextAt > 0) result.put("nextAt", nextAt);
+        else result.put("nextAt", JSONObject.NULL);
+        long testNextAt = MentorScheduler.nextAt(MentorScheduler.storedTestItems(getContext()));
+        if (testNextAt > 0) result.put("testNextAt", testNextAt);
+        else result.put("testNextAt", JSONObject.NULL);
         call.resolve(result);
+    }
+
+    /** Teste agora ou em 1 minuto, sem apagar a fila real. */
+    @PluginMethod
+    public void scheduleTest(PluginCall call) {
+        try {
+            Long delayMs = call.getLong("delayMs", 0L);
+            JSONObject scheduled = MentorScheduler.scheduleTest(
+                    getContext(),
+                    delayMs == null ? 0L : delayMs
+            );
+            call.resolve(new JSObject(scheduled.toString()));
+        } catch (Exception error) {
+            call.reject("Falha no teste do mentor: " + error.getMessage(), error);
+        }
     }
 
     /** O JS chama quando o aluno abre o recado: tira a notificacao da gaveta. */

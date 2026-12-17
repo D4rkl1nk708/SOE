@@ -18,6 +18,7 @@ export interface MentorBeatPluginInterface {
     scheduled: number;
     canNotify: boolean;
     canScheduleExact?: boolean;
+    nextAt?: number | null;
   }>;
   cancel(): Promise<{ cancelled: boolean }>;
   cancelNotification(options: {
@@ -31,6 +32,15 @@ export interface MentorBeatPluginInterface {
     count: number;
     canNotify: boolean;
     canScheduleExact?: boolean;
+    nextAt?: number | null;
+    testNextAt?: number | null;
+  }>;
+  scheduleTest(options: { delayMs: number }): Promise<{
+    scheduled: boolean;
+    canNotify: boolean;
+    canScheduleExact?: boolean;
+    at: number;
+    notificationId: number;
   }>;
   consumePending(): Promise<{
     found: boolean;
@@ -112,4 +122,26 @@ export async function dismissRecadoNotification(
   try {
     await MentorBeat.cancelNotification({ notificationId });
   } catch {}
+}
+
+/**
+ * Permissão de notificação dentro do fluxo do Mentor.
+ *
+ * Não depende da corrida com useNotifications: a ignição chama isto quando
+ * o Android diz que ainda não pode notificar. Se o sistema já negou de forma
+ * definitiva, requestPermissions volta negado sem abrir diálogo de novo; o
+ * status mostra o bloqueio e o botão do Perfil tenta outra vez.
+ */
+export async function requestMentorNotificationPermission(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const { LocalNotifications } =
+      await import("@capacitor/local-notifications");
+    const current = await LocalNotifications.checkPermissions();
+    if (current.display === "granted") return true;
+    const requested = await LocalNotifications.requestPermissions();
+    return requested.display === "granted";
+  } catch {
+    return false;
+  }
 }

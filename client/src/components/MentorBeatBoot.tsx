@@ -1,39 +1,33 @@
 import { useEffect, useRef } from "react";
 import { Capacitor } from "@capacitor/core";
 import { trpc } from "@/lib/trpc";
-import { MentorBeat } from "@/lib/mentorBeat";
-import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
+import {
+  MentorBeat,
+  requestMentorNotificationPermission,
+} from "@/lib/mentorBeat";
+import { runMentorBeatIgnition } from "@/lib/mentorBeatIgnition";
+import { mentorPausedUntil } from "@shared/mentorPolicy";
+import {
+  MENTOR_BEAT_CYCLE_KEY,
+  MENTOR_BEAT_RERUN_EVENT,
+  readMentorBeatStatus,
+} from "@/lib/mentorBeatStatus";
 
 /**
- * A ignição do recado proativo, agora com a semana inteira (6.10.2).
+ * Ignição repetível e diagnosticável do recado proativo.
  *
- * Toda a máquina existia e ninguém ligava. Ao abrir o app, este componente:
- *
- *  1. só age no aplicativo (desktop sai fora);
- *  2. sem chave de IA ou sem permissão de notificação, sai calado;
- *  3. lê o plano da semana (dia + assunto de cada recado, sem IA);
- *  4. substitui o futuro que ainda não foi entregue (o plano novo vence porque
- *     tem dado mais fresco) e mantém intacto o que já saiu e o histórico;
- *  5. escreve cada recado planejado com dado real (guard antes de gravar);
- *  6. manda a fila completa para o Android, que avisa com o app fechado.
- *
- * Idempotência: a chave de ciclo é `janela do plano` (dia + 7 dias). Abrir dez
- * vezes no mesmo dia não gera de novo; no dia seguinte a janela muda e a semana
- * é refeita. Além disso o servidor recusa o mesmo horário já agendado.
- *
- * Silêncio absoluto: qualquer falha (rede, IA, nativo) solta a marca e o boot
- * segue. Nada aparece para o aluno.
+ * Não é mais one-shot: roda na abertura, quando chave/pausa/plano/settings
+ * mudam, no retorno ao primeiro plano/foco (permissão concedida fora do app)
+ * e pelo botão manual do Perfil. A máquina em mentorBeatIgnition persiste o
+ * motivo de qualquer silêncio e só conclui o ciclo após o Android confirmar
+ * a fila completa.
  */
-
-/** Ciclo já processado: janela do plano (dia + horizonte de 7 dias). */
-export const MENTOR_BEAT_CYCLE_KEY = "soe_mentor_beat_cycle";
+export { MENTOR_BEAT_CYCLE_KEY };
+export { MENTOR_BEAT_BUDGET_MS } from "@/lib/mentorBeatIgnition";
 
 export function mentorBeatCycleKey(plan: { window?: string }): string {
   return plan.window ?? "";
 }
-
-/** Timeout de segurança do lote (uma abertura não fica pendurada). */
-export const MENTOR_BEAT_BUDGET_MS = 25_000;
 
 /** Marca do último ciclo do motor (retorno ao primeiro plano, tick de 5 min). */
 export const MENTOR_PROACTIVE_AT_KEY = "soe_mentor_proactive_at";
@@ -60,7 +54,6 @@ export function MentorBeatBoot() {
   const followUp = trpc.mentor.followUpDispatch.useMutation();
   const followUpRef = useRef(followUp.mutate);
   followUpRef.current = followUp.mutate;
-  const ran = useRef(false);
 
   useEffect(() => {
     let last = 0;
@@ -147,148 +140,175 @@ export function MentorBeatBoot() {
 
   const apiKey = (stats?.settings as any)?.aiApiKey ?? "";
   const provider = (stats?.settings as any)?.aiProvider ?? "gemini";
+  const latestRef = useRef<any>(null);
+  latestRef.current = { stats, plan, apiKey, provider };
+  const runningRef = useRef<Promise<void> | null>(null);
+  const queuedRef = useRef<{ trigger: string; forceRetry: boolean } | null>(
+    null,
+  );
+  const lastSignatureRef = useRef("");
+  const lastAttemptRef = useRef(0);
+  const lastRefreshRef = useRef(0);
 
   useEffect(() => {
-    if (!native || ran.current || !stats || !plan) return;
-    ran.current = true;
+    if (!native) return;
+    let cancelled = false;
 
-    let claimed = "";
-    const claim = (key: string) => {
-      try {
-        if (window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY) === key)
-          return false;
-        window.localStorage.setItem(MENTOR_BEAT_CYCLE_KEY, key);
-        claimed = key;
-        return true;
-      } catch {
-        // Sem localStorage não há marca: a proteção vira o "mesmo horário já
-        // agendado" do servidor.
-        return true;
+    const signatureFor = (current: any) =>
+      JSON.stringify({
+        window: current.plan?.window,
+        pausedUntil: current.plan?.pausedUntil,
+        dailyCap: current.plan?.dailyCap,
+        slots: current.plan?.slots,
+        items: (current.plan?.items ?? []).map((item: any) => [
+          item.id,
+          item.at,
+        ]),
+        keyPresent: Boolean(current.apiKey?.trim()),
+        provider: current.provider,
+        mentorPausedUntil:
+          current.stats?.settings?.mentorPausedUntil ?? null,
+        mentorDailyCap: current.stats?.settings?.mentorDailyCap ?? null,
+      });
+
+    const runIgnition = async (
+      trigger: string,
+      options: { forceRetry?: boolean; bypass?: boolean } = {},
+    ): Promise<void> => {
+      const current = latestRef.current;
+      if (cancelled || !current?.stats || !current?.plan) return;
+      // Pausa/resume salva em settings antes de o beatPlan refazer: não roda
+      // com plano stale (nem agenda pausado, nem cancela ao retomar).
+      const settingsPaused = mentorPausedUntil(
+        current.stats.settings ?? {},
+        Date.now(),
+      );
+      if (Boolean(settingsPaused) !== Boolean(current.plan.pausedUntil)) {
+        void utils.mentor.beatPlan.invalidate();
+        return;
       }
-    };
-    const release = () => {
-      if (!claimed) return;
-      try {
-        if (window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY) === claimed)
-          window.localStorage.removeItem(MENTOR_BEAT_CYCLE_KEY);
-      } catch {}
-    };
+      if (runningRef.current) {
+        queuedRef.current = {
+          trigger,
+          forceRetry: Boolean(
+            options.forceRetry || queuedRef.current?.forceRetry,
+          ),
+        };
+        return runningRef.current;
+      }
 
-    void (async () => {
-      try {
-        // Fase 0: pausa do dono. Sem recado novo e sem fila nativa antiga.
-        if (plan.pausedUntil) {
-          await MentorBeat.cancel().catch(() => null);
-          return;
-        }
-        if (!apiKey.trim()) return;
+      const signature = signatureFor(current);
+      const status = readMentorBeatStatus();
+      const now = Date.now();
+      if (!options.bypass && signature === lastSignatureRef.current) return;
+      // Falha de IA não vira laço a cada retorno; manual/permissão/chave
+      // furam a espera porque chegam com bypass/forceRetry.
+      if (
+        !options.bypass &&
+        status?.failed &&
+        now - lastAttemptRef.current < MENTOR_PROACTIVE_FOREGROUND_MS
+      ) {
+        return;
+      }
+      lastSignatureRef.current = signature;
+      lastAttemptRef.current = now;
 
-        const pending = await MentorBeat.pending().catch(() => null);
-        if (!pending?.canNotify) return;
-
-        const key = mentorBeatCycleKey(plan);
-        if (!key || !claim(key)) return;
-
-        const slots = plan.slots ?? [];
-        // `plan.dailyCap` já vem resolvido (automático ou escolha, sob a trava).
-        const dailyCap = Math.max(
-          1,
-          Math.min(MENTOR_DAILY_CAP_HARD, plan.dailyCap || 1),
-        );
-
-        if (slots.length > 0) {
-          // O futuro rascunhado sai de cena antes de o plano novo entrar.
-          await clearFuture.mutateAsync(undefined);
-        }
-
-        const deadline = Date.now() + MENTOR_BEAT_BUDGET_MS;
-        let attempts = 0;
-        let failures = 0;
-        const generated: Array<{
-          id: number;
-          messageId: number;
-          at: number;
-          title: string;
-          body: string;
-        }> = [];
-
-        for (const slot of slots) {
-          if (Date.now() > deadline) {
-            // Sobrou plano para a próxima abertura: solta a marca e retoma,
-            // sem duplicar (o servidor recusa horário já agendado).
-            release();
-            break;
+      const task = (async () => {
+        try {
+          const result = await runMentorBeatIgnition({
+            plan: current.plan,
+            apiKey: current.apiKey,
+            provider: current.provider,
+            trigger,
+            forceRetry: options.forceRetry,
+            pending: () => MentorBeat.pending(),
+            requestPermission: requestMentorNotificationPermission,
+            proactive: (input) => proactive.mutateAsync(input),
+            clearFuture: (input) => clearFuture.mutateAsync(input as any),
+            schedule: (input) => MentorBeat.schedule(input),
+          });
+          if (result.generated > 0) {
+            utils.mentor.threadList.invalidate();
+            utils.mentor.turnList.invalidate();
           }
-          const at = Date.parse(slot.at);
-          if (!Number.isFinite(at) || at <= Date.now()) continue;
-          attempts += 1;
-          try {
-            const result = (await proactive.mutateAsync({
-              provider: provider as "claude" | "gemini" | "openai",
-              apiKey,
-              dailyCap,
-              at,
-              intent: slot.intent,
-              planDay: slot.dayOffset,
-              formato: slot.formato,
-            })) as {
-              delivered?: boolean;
-              notificationId?: number | null;
-              messageId?: number;
-              at?: string;
-              text?: string;
-              notificationBody?: string;
-            };
-            if (result?.delivered && result.notificationId) {
-              generated.push({
-                id: result.notificationId,
-                messageId: result.messageId ?? 0,
-                at: result.at ? Date.parse(result.at) : at,
-                title: "Mentor SOE",
-                body: result.notificationBody ?? result.text ?? "",
-              });
-            }
-          } catch {
-            // Um recado que falhou não derruba os outros da fila.
-            failures += 1;
+        } catch {
+          // runMentorBeatIgnition já persiste o motivo; boot nunca quebra.
+        } finally {
+          runningRef.current = null;
+          const queued = queuedRef.current;
+          queuedRef.current = null;
+          if (queued && !cancelled) {
+            lastSignatureRef.current = "";
+            void runIgnition(queued.trigger, {
+              forceRetry: queued.forceRetry,
+              bypass: true,
+            });
           }
         }
+      })();
+      runningRef.current = task;
+      return task;
+    };
 
-        // Tudo falhou (rede/IA fora): solta a marca para a próxima abertura
-        // tentar de novo, em vez de deixar a semana muda até amanhã.
-        if (attempts > 0 && failures === attempts) {
-          release();
+    const refreshAndRun = (trigger: string, forceRetry = false) => {
+      const now = Date.now();
+      // focus + visibilitychange disparam juntos no retorno: uma corrida só.
+      if (trigger === "retorno" && now - lastRefreshRef.current < 2_000) {
+        return;
+      }
+      lastRefreshRef.current = now;
+      // Plano/settings frescos disparam o efeito de dados; a corrida direta
+      // cobre permissão concedida nas configurações do Android.
+      void utils.dashboard.getStats.invalidate();
+      void utils.mentor.beatPlan.invalidate();
+      void (async () => {
+        const status = readMentorBeatStatus();
+        let permissionChanged = false;
+        try {
+          const pending = await MentorBeat.pending();
+          permissionChanged =
+            status?.canNotify === false && pending.canNotify === true;
+        } catch {}
+        // Retorno comum não retenta IA que acabou de falhar; permissão nova
+        // e botão manual furam a espera.
+        if (
+          trigger === "retorno" &&
+          !permissionChanged &&
+          status?.failed &&
+          now - lastAttemptRef.current < MENTOR_PROACTIVE_FOREGROUND_MS
+        ) {
           return;
         }
+        await runIgnition(trigger, {
+          forceRetry: forceRetry || permissionChanged,
+          bypass: true,
+        });
+      })();
+    };
 
-        // Fila completa: hoje (o que já estava agendado) + o plano novo.
-        const queue = [
-          ...(plan.items ?? [])
-            .map((row) => ({
-              id: row.id,
-              messageId: row.messageId,
-              at: Date.parse(row.at),
-              title: row.title || "Mentor SOE",
-              body: row.body,
-            }))
-            .filter(
-              (row) =>
-                row.id > 0 &&
-                Boolean(row.body) &&
-                Number.isFinite(row.at) &&
-                row.at > Date.now(),
-            ),
-          ...generated,
-        ];
-        if (queue.length > 0) await MentorBeat.schedule({ items: queue });
+    // Abertura e qualquer mudança de chave/pausa/plano/settings.
+    const dataTimer = setTimeout(() => {
+      void runIgnition("dados");
+    }, 250);
 
-        utils.mentor.threadList.invalidate();
-        utils.mentor.turnList.invalidate();
-      } catch {
-        // Rede/IA/nativo: o boot segue e a próxima abertura tenta de novo.
-        release();
-      }
-    })();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshAndRun("retorno");
+    };
+    const onFocus = () => refreshAndRun("retorno");
+    const onRerun = (event: Event) => {
+      const detail = (event as CustomEvent).detail ?? {};
+      refreshAndRun(detail.trigger ?? "manual", true);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener(MENTOR_BEAT_RERUN_EVENT, onRerun);
+    return () => {
+      cancelled = true;
+      clearTimeout(dataTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener(MENTOR_BEAT_RERUN_EVENT, onRerun);
+    };
   }, [native, stats, plan, apiKey, provider, proactive, clearFuture, utils]);
 
   return null;
