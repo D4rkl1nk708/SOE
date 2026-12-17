@@ -669,11 +669,25 @@ body {
   }
 }
 
+/* ── Shell do app: altura dinâmica, barra inferior no fluxo ───────────── */
+/*
+ * 100dvh acompanha a área visível de verdade no Android (barra do sistema,
+ * teclado); 100vh é o fallback. A barra inferior mobile NÃO é fixed: ela
+ * entra no fluxo flex do Layout e reserva a própria altura, safe-area
+ * inclusa — com fixed + reserva fixa de 64px, o composer do Mentor ficava
+ * atrás da barra sempre que o safe-area-inset-bottom passava de zero.
+ */
+.soe-app-shell {
+  height: 100vh;
+  height: 100dvh;
+}
+
 /* ── Mentor: altura por cadeia flex, sem medição em JS ─────────────────── */
 /*
  * A rota /mentor fecha a cadeia no Layout (main sem rolagem, invólucro
- * h-full/min-h-0, sem padding): a tela do chat ocupa a área de conteúdo
- * inteira e só a lista de mensagens rola. O teclado do Android entra pelo
+ * h-full/min-h-0, sem padding, sem cabeçalho global no mobile): a tela do
+ * chat ocupa a área de conteúdo inteira, acima da barra inferior, e só a
+ * lista de mensagens rola. O teclado do Android entra pelo
  * --mentor-keyboard-offset (visualViewport, no MentorTab). Nada de altura
  * calculada nem medida aqui.
  */

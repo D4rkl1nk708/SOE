@@ -38,6 +38,7 @@ import {
   MENTOR_AGENDA_EVENT,
   MENTOR_FOLLOWUP_ACK_KIND,
   decideMentorFollowUpChat,
+  mentorFollowUpUserText,
 } from "@shared/mentorFollowUp";
 import {
   computeEditalCoverage,
@@ -3519,6 +3520,13 @@ export async function localMentorChat(input: {
             ...(followUpDecision.reminderText
               ? { reminderText: followUpDecision.reminderText }
               : {}),
+            // Texto final já nasce com o item quando é do aluno (literal/
+            // lembrete): a fila nativa entrega com o app fechado mesmo se o
+            // app morrer antes da sincronização. Genérico é preenchido na
+            // sincronização nativa (mentorFollowUpNative).
+            ...(mentorFollowUpUserText(followUpDecision)
+              ? { body: mentorFollowUpUserText(followUpDecision)! }
+              : {}),
             threadId: thread.id,
             title: "Mentor SOE",
           },
@@ -6002,6 +6010,8 @@ export async function localMentorAgendaSetState(input: {
   reason?: string | null;
   deliveredAt?: string | null;
   messageId?: number;
+  /** Texto final pré-gerado do follow-up (fila nativa + conversa). */
+  body?: string;
 }): Promise<boolean> {
   const item = await db.mentorAgenda.get(input?.id);
   if (!item || item.userId !== LOCAL_USER_ID) return false;
@@ -6012,8 +6022,25 @@ export async function localMentorAgendaSetState(input: {
       : {}),
     ...(input.reason !== undefined ? { reason: input.reason } : {}),
     ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+    ...(input.body !== undefined ? { body: input.body } : {}),
   });
   return true;
+}
+
+/**
+ * Entregas que contam para o teto proativo. Follow-up pedido no chat é
+ * compromisso do aluno, não recado do Mentor: não pode comer o teto e
+ * silenciar a proatividade (nem o contrário).
+ */
+export function mentorProactiveDeliveredCount(
+  turns: Array<{ delivered: boolean; contextHash?: string }>,
+): number {
+  return (turns ?? []).filter(
+    (turn) =>
+      turn.delivered &&
+      !String(turn.contextHash ?? "").startsWith("follow_up:") &&
+      !String(turn.contextHash ?? "").startsWith("agenda:"),
+  ).length;
 }
 
 export async function localMentorTurnRecord(input: {
@@ -6181,7 +6208,7 @@ export async function localMentorPolicyDataFor(): Promise<{
   agenda: MentorAgendaItem[];
   capChoice: unknown;
 }> {
-  const [stats, revisions, errors, facts, agenda, essays, user] =
+  const [stats, revisions, errors, facts, agenda, essays, user, catalog] =
     await Promise.all([
       localDashboardGetStats(),
       localRevisionList(),
@@ -6190,6 +6217,7 @@ export async function localMentorPolicyDataFor(): Promise<{
       localMentorAgendaList({ state: "pending" }),
       localEssayList().catch(() => [] as any[]),
       db.users.get(LOCAL_USER_ID),
+      localTopicList().catch(() => ({ topics: [], disciplines: [] }) as any),
     ]);
 
   const today = localDayISO();
@@ -6199,6 +6227,22 @@ export async function localMentorPolicyDataFor(): Promise<{
       !revision.ignored &&
       revision.scheduledDate <= today,
   );
+  // Paridade com o servidor: sem `todayRevisions`, fila acima de 100 nunca
+  // tinha recorte do dia no celular — o guardião barrava o recado de revisão
+  // vencida (total_sem_recorte) e o fallback determinístico devolvia null.
+  const todayRevisions = pending.slice(0, 8).map((revision: any) => {
+    const topic = (catalog.topics ?? []).find(
+      (row: any) => row.id === revision.topicId,
+    );
+    const discipline = (catalog.disciplines ?? []).find(
+      (row: any) => row.id === topic?.disciplineId,
+    );
+    return {
+      discipline: discipline?.name,
+      topic: topic?.name,
+      revisionNumber: revision.revisionNumber,
+    };
+  });
   const disciplineStats = ((stats as any)?.disciplineStats ?? []) as Array<{
     disciplineId?: number;
     name?: string;
@@ -6256,6 +6300,7 @@ export async function localMentorPolicyDataFor(): Promise<{
 
   const policyData: MentorPolicyData = {
     pendingRevisions: pending.length,
+    todayRevisions,
     weakDisciplines,
     recentErrors: errors.items.slice(0, 5).map((error: any) => ({
       discipline: error.disciplineName,
@@ -6336,7 +6381,12 @@ export async function localMentorBeatPlan(): Promise<{
     };
   }
   const turns = await localMentorTurnList({ limit: 100 });
-  const pendingToday = agenda.filter((item) => localDayFrom(item.at) === today);
+  // Follow-up não ocupa slot proativo: 3 lembretes pedidos hoje não podem
+  // zerar o recado do dia, e lembrete entregue não come o teto.
+  const deliveredToday = mentorProactiveDeliveredCount(turns.turns);
+  const pendingToday = agenda.filter(
+    (item) => item.kind !== "follow_up" && localDayFrom(item.at) === today,
+  );
   const intents = mentorIntentsWithData(policyData);
   const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
   const now = Date.now();
@@ -6344,7 +6394,7 @@ export async function localMentorBeatPlan(): Promise<{
     now,
     days: MENTOR_WEEK_DAYS,
     dailyCapChoice: capChoice,
-    deliveredToday: turns.deliveredToday,
+    deliveredToday,
     pendingToday: pendingToday.length,
     intents,
   });
@@ -6353,12 +6403,9 @@ export async function localMentorBeatPlan(): Promise<{
     today,
     window: `${today}:${MENTOR_WEEK_DAYS}`,
     dailyCap,
-    deliveredToday: turns.deliveredToday,
+    deliveredToday,
     pendingToday: pendingToday.length,
-    remaining: Math.max(
-      0,
-      dailyCap - turns.deliveredToday - pendingToday.length,
-    ),
+    remaining: Math.max(0, dailyCap - deliveredToday - pendingToday.length),
     at: slots[0] ? new Date(slots[0].at).toISOString() : null,
     intents,
     slots: slots.map((slot) => ({
@@ -6368,8 +6415,9 @@ export async function localMentorBeatPlan(): Promise<{
       intent: slot.intent,
       formato: slot.formato,
     })),
-    // Fila futura completa para preservar/reparar sem duplicar. Follow-up
-    // não entra na fila nativa porque o texto dele nasce no despacho.
+    // Fila proativa futura completa para preservar/reparar sem duplicar.
+    // Follow-up tem fila nativa própria (mentorFollowUpNative): não entra
+    // aqui para a semana nunca apagar o lembrete do aluno, nem o contrário.
     items: agenda
       .filter(
         (item) => item.kind !== "follow_up" && Date.parse(item.at) > now,
@@ -6470,7 +6518,7 @@ export async function localMentorProactiveTurn(input: {
   const turns = (
     await db.mentorTurn.where("userId").equals(LOCAL_USER_ID).toArray()
   ).filter((turn) => localDayFrom(turn.at) === today);
-  const deliveredToday = turns.filter((turn) => turn.delivered).length;
+  const deliveredToday = mentorProactiveDeliveredCount(turns);
   const allTurns = await db.mentorTurn
     .where("userId")
     .equals(LOCAL_USER_ID)
@@ -6587,7 +6635,10 @@ export async function localMentorProactiveTurn(input: {
       (item) =>
         item.state === "pending" &&
         item.at === at.toISOString() &&
-        (!input.replaceAt || item.kind === "follow_up"),
+        // Follow-up no mesmo horário não bloqueia o recado: são filas e
+        // canais diferentes, os dois entregam.
+        item.kind !== "follow_up" &&
+        !input.replaceAt,
     )
   ) {
     return {

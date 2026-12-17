@@ -11,6 +11,37 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.18",
+    date: "17/12/2026",
+    title:
+      "O Mentor chama mesmo com o app fechado — e cumpre a palavra que você ditou",
+    categories: [
+      {
+        title: "⏰ Com o app fechado",
+        type: "feature",
+        items: [
+          'Pedir "me manda um \'Yousef\' em 1 minuto" agora entrega exatamente "Yousef", com notificação que toca mesmo com o app fechado, e a mensagem esperando no histórico ao abrir.',
+          "Lembretes e recados proativos têm filas de alarme separadas: reagendar um não apaga o outro, e reiniciar o aparelho não perde nenhum.",
+        ],
+      },
+      {
+        title: "🤖 Proativo de verdade",
+        type: "fix",
+        items: [
+          "Revisão vencida, dias sem estudar e queda de desempenho geram recado por iniciativa do Mentor mesmo sem chave de IA configurada e mesmo antes de conceder a permissão de notificação — a fila fica agendada e entrega quando você liberar.",
+          "Lembretes que você pediu não comem mais o espaço dos recados proativos do dia, e todo silêncio mostra o motivo no status do Perfil.",
+        ],
+      },
+      {
+        title: "📱 Chat no celular",
+        type: "improvement",
+        items: [
+          "O campo de escrever não fica mais escondido atrás da barra inferior, o cabeçalho duplicado saiu da tela do Mentor e o teclado não empurra a conversa para fora da tela.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.17",
     date: "17/12/2026",
     title:

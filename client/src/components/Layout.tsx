@@ -717,7 +717,7 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <div
       data-soe-surface={navMode === "focused" ? "focus" : undefined}
-      className={`flex h-screen flex-col md:flex-row ${theme === "dark" ? "dark" : ""} ${
+      className={`soe-app-shell flex flex-col md:flex-row ${theme === "dark" ? "dark" : ""} ${
         navMode === "focused" ? "ui-focus" : ""
       }`}
       style={
@@ -744,11 +744,11 @@ export function Layout({ children }: { children: ReactNode }) {
 
       {/* Content area */}
       <div
-        className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden pb-16 md:pb-0"
+        className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden"
         style={{ background: "var(--app-bg)" }}
       >
         {/* Mobile header — layout focado */}
-        {navMode === "focused" && (
+        {navMode === "focused" && !isMentorRoute && (
           <header
             className="md:hidden flex flex-shrink-0 items-center justify-between px-4 py-0.5"
             style={{
@@ -785,7 +785,7 @@ export function Layout({ children }: { children: ReactNode }) {
         )}
 
         {/* Mobile header (clássico) */}
-        {navMode !== "focused" && (
+        {navMode !== "focused" && !isMentorRoute && (
           <header
             className="md:hidden flex items-center justify-between px-4 py-2 flex-shrink-0"
             style={{
@@ -1034,7 +1034,7 @@ export function Layout({ children }: { children: ReactNode }) {
       {/* Mobile bottom nav — 4 primary items + 1 More menu */}
       <nav
         data-mobile-nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-50"
+        className="md:hidden relative z-50 shrink-0"
         style={{
           background: "var(--sidebar-bg)",
           borderTop:

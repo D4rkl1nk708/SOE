@@ -116,8 +116,45 @@ const CANCEL_NOUN =
 const CANCEL_VERB =
   /\b(cancela|cancelar|esquece|esquecer|desmarca|desmarcar)\b/;
 
-const FOLLOW_UP_CUE =
-  /\b(me\s+(responde|responda|manda|mande|lembra|lembre|avisa|avise|chama|chame|pergunta|pergunte)|(responde|manda|lembra|avisa|chama)\s+(depois|mais\s+tarde)|depois\s+(me\s+)?(responde|manda|lembra|avisa|chama)|daqui\s+(a\s+)?\d)\b/;
+/**
+ * Verbos cujo objeto é o conteúdo da fala ("manda 'X'", "diz X"). É a
+ * presença de um deles que separa ordem de conteúdo de pergunta comum
+ * ("o que significa 'aloha'?" não tem verbo de fala) e de lembrete
+ * ("me lembra de revisar 'Crase'" não vira literal "Crase").
+ * Formas sem acento: casam com a mensagem normalizada e, com a flag i,
+ * também com o texto original.
+ */
+const SPEECH_VERBS =
+  "manda|mande|mandar|mandando|envia|envie|enviar|enviando|" +
+  "responde|responda|responder|respondendo|diz|diga|dizer|dizendo|" +
+  "fala|fale|falar|falando|escreve|escreva|escrever|escrevendo|" +
+  "pergunta|pergunte|perguntar|perguntando";
+const SPEECH_VERB_RE = new RegExp(`\\b(?:${SPEECH_VERBS})\\b`);
+
+const FOLLOW_UP_CUE = new RegExp(
+  "\\b(me\\s+(?:responde|responda|manda|mande|envia|envie|diz|diga|fala|fale|escreve|escreva|lembra|lembre|avisa|avise|chama|chame|pergunta|pergunte)" +
+    "|(?:responde|manda|envia|diz|fala|escreve|lembra|avisa|chama)\\s+(?:depois|mais\\s+tarde)" +
+    "|depois\\s+(?:me\\s+)?(?:responde|manda|envia|diz|fala|escreve|lembra|avisa|chama)" +
+    "|daqui\\s+(?:a\\s+)?\\d)\\b",
+);
+
+/** Expressão de tempo relativa ("em 1 minuto", "daqui a 2 horas"). */
+const RELATIVE_TIME_RE =
+  /\b(?:daqui(?:\s+a)?|em|depois\s+de)\s+(\d{1,3}|um|uma|meia|dois|duas)\s*(minuto|min|m|hora|h|dia|d)(?:s)?\b/;
+
+/**
+ * Há cue temporal reconhecível na mensagem normalizada? É o portão do
+ * fallback entre aspas: follow-up com trecho entre aspas entrega o trecho.
+ */
+function hasTemporalCue(normalized: string): boolean {
+  return (
+    RELATIVE_TIME_RE.test(normalized) ||
+    /\b(?:hoje|amanha|depois\s+de\s+amanha)\b/.test(normalized) ||
+    /\b\d{1,2}h\d{0,2}\b/.test(normalized) ||
+    /\b\d{1,2}:\d{2}\b/.test(normalized) ||
+    /\bas\s+\d{1,2}\b/.test(normalized)
+  );
+}
 
 function understandNumber(token: string | undefined): number | null {
   if (!token) return null;
@@ -132,9 +169,7 @@ function parseRelative(
   msg: string,
   now: number,
 ): { at: number } | { invalid: "alvo_no_passado" } | null {
-  const m = msg.match(
-    /\b(?:daqui(?:\s+a)?|em|depois\s+de)\s+(\d{1,3}|um|uma|meia|dois|duas)\s*(minuto|min|m|hora|h|dia|d)(?:s)?\b/,
-  );
+  const m = msg.match(RELATIVE_TIME_RE);
   if (!m) return null;
   const amount = understandNumber(m[1]);
   if (amount == null) return null;
@@ -291,16 +326,59 @@ function topicReferenceExists(
 const LITERAL_MAX_CHARS = 500;
 const REMINDER_MAX_CHARS = 200;
 
-// Aspas simples/duplas/tipográficas, sempre coladas num verbo de fala: é o
-// que separa "falando 'aloha'" (ordem) de "o que significa 'aloha'?"
-// (pergunta comum, sem verbo de fala antes da aspa).
-const QUOTED_AFTER_SPEECH =
-  /\b(?:falando|dizendo|escrevendo|mandando|enviando|respondendo|me\s+(?:manda|mande|responde|responda|diz|diga|escreve|escreva|envia|envie|fala|fale)|(?:manda|mande|responde|responda|diz|diga|escreve|escreva|envia|envie)\s+(?:me\s+)?)\s*(?:exatamente\s+|s[oó]\s+|apenas\s+)?(?:'([^']+)'|"([^"]+)"|‘([^’]+)’|“([^”]+)”|«([^»]+)»)/i;
+// Aspas simples/duplas/tipográficas depois de verbo de fala, com as
+// palavrinhas naturais no meio: "me manda um \"Yousef\" em 1 minuto",
+// "envia uma 'boa noite'", "diz a palavra «aloha»", "escreve o texto: “oi”".
+// Era o artigo ("um") entre o verbo e a aspa que derrubava o extrator
+// antigo e entregava o template de estatística no lugar do literal.
+const QUOTED_AFTER_SPEECH = new RegExp(
+  "\\b(?:me\\s+)?(?:" +
+    SPEECH_VERBS +
+    ")\\b(?:\\s+(?:me|um|uma|uns|umas|o|a|os|as|com|mensagem|texto|frase|palavra|seguinte|exatamente|s[oó]|apenas|isso|isto))*" +
+    "\\s*[:\\-–—]?\\s*(?:'([^']+)'|\"([^\"]+)\"|‘([^’]+)’|“([^”]+)”|«([^»]+)»)",
+  "i",
+);
 
-// Sem aspas: "responde só aloha", "me manda exatamente aloha". O conteúdo vai
-// até o fim da frase ou até a expressão de tempo ("… aloha daqui a 1 minuto").
-const UNQUOTED_AFTER_SO =
-  /\b(?:me\s+)?(?:manda|mande|responde|responda|diz|diga|escreve|escreva|envia|envie|fala|fale)\s+(?:exatamente|s[oó]|apenas)\s+(.+?)(?=\s+(?:daqui|em|depois\s+de|hoje|amanh[aã]|[aà]s)(?![\wÀ-ÿ])|[.!?\n]|$)/i;
+// Qualquer trecho entre aspas (fallback): em mensagem de follow-up com cue
+// temporal e verbo de fala, o trecho entre aspas É o literal, mesmo longe
+// do verbo ("me manda em 1 minuto a seguinte mensagem: \"Yousef\"").
+const QUOTED_TRECHO =
+  /'([^'\n]+)'|"([^"\n]+)"|‘([^’\n]+)’|“([^”\n]+)”|«([^»\n]+)»/;
+
+// Fronteira do conteúdo sem aspas: a expressão de tempo ou o fim da frase.
+// "em" só é fronteira quando vem com quantidade ("em 1 minuto"), senão
+// "fala eu estou em casa em 1 minuto" cortaria no primeiro "em".
+const TIME_BOUNDARY =
+  "(?=\\s+(?:daqui(?:\\s+a)?\\s+(?:\\d|um|uma|meia|dois|duas)|em\\s+(?:\\d|um|uma|meia|dois|duas)\\s*(?:minutos?|min|horas?|h|dias?|d)\\b|depois\\s+de\\s+(?:\\d|um|uma|meia|dois|duas)|hoje\\b|amanh[aã]\\b|[aà]s\\s+\\d)|[.!?\\n]|$)";
+
+// Sem aspas, forma explícita: "responde só aloha", "me manda exatamente
+// boa noite daqui a 1 minuto".
+const UNQUOTED_AFTER_SO = new RegExp(
+  "\\b(?:me\\s+)?(?:" +
+    SPEECH_VERBS +
+    ")\\s+(?:exatamente|s[oó]|apenas)\\s+([^.!?\\n]+?)" +
+    TIME_BOUNDARY,
+  "i",
+);
+
+// Sem aspas, verbo de fala puro: "diz aloha em 1 minuto", "me fala bom dia
+// daqui a 5 minutos", "escreve bora estudar em 1 minuto". O objeto desses
+// verbos é a própria fala; as guardas em cleanUnquotedPayload é que separam
+// isso de "diz o que é crase" / "escreve uma redação".
+const UNQUOTED_SPEECH = new RegExp(
+  "\\b(?:me\\s+)?(?:diz|diga|dizer|fala|fale|falar|escreve|escreva|escrever|pergunta|pergunte|perguntar)\\s+([^.!?\\n]+?)" +
+    TIME_BOUNDARY,
+  "i",
+);
+
+// Sem aspas, manda/envia/responde: só conteúdo curto ("me manda aloha em
+// 1 minuto"). Conteúdo longo ou com artigo é pedido de material/assunto
+// ("me manda as questões de Crase…"), não literal.
+const UNQUOTED_SEND = new RegExp(
+  "\\b(?:me\\s+)?(?:manda|mande|mandar|envia|envie|enviar|responde|responda|responder)\\s+([^.!?\\n]+?)" +
+    TIME_BOUNDARY,
+  "i",
+);
 
 function cleanPayload(raw: string | undefined, max: number): string | null {
   const text = String(raw ?? "")
@@ -310,22 +388,108 @@ function cleanPayload(raw: string | undefined, max: number): string | null {
   return text;
 }
 
+/** Inícios que denunciam pergunta/assunto/material, não fala ditada. */
+const UNQUOTED_REJECT_START = new Set(
+  (
+    "o a os as um uma uns umas sobre qual quais como quando onde porque que se so exatamente apenas ai entao " +
+    "daqui em depois hoje amanha as com para pra de do da dos das no na nos nas ao aos me te isso isto ele ela voce " +
+    "mensagem texto frase palavra questoes questao revisao revisoes resumo materia topico assunto lembrete aviso coisa algo tudo " +
+    "explica explicar resume resumir conta contar mostra mostrar lista listar gera gerar cria criar faz fazer revisa revisar estuda estudar corrige corrigir traduz traduzir significa"
+  ).split(/\s+/),
+);
+
+function cleanUnquotedPayload(
+  raw: string | undefined,
+  maxWords: number,
+): string | null {
+  let text = cleanPayload(raw, LITERAL_MAX_CHARS);
+  if (!text) return null;
+  // Rabicho de cortesia não faz parte da fala ditada.
+  text = text
+    .replace(/^(?:a[ií]|ent[aã]o|n[eé])[,:\s]+/i, "")
+    .replace(/\s+(?:por\s+favor|a[ií])$/i, "")
+    .replace(/[,;:]+$/, "")
+    .trim();
+  if (!text || /[?'"‘’“”«»]/.test(text)) return null;
+  const normalized = normalize(text);
+  const words = normalized.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > maxWords) return null;
+  if (UNQUOTED_REJECT_START.has(words[0])) return null;
+  if (/\bsobre\b/.test(normalized)) return null;
+  // Interrogativo dentro do conteúdo é pergunta embutida ("diz aí o que
+  // cai em 1 minuto"), não fala ditada; ditado assim vai entre aspas.
+  if (
+    /\b(?:o\s+que|qual|quais|como|quando|onde|porque|por\s+que)\b/.test(
+      normalized,
+    )
+  )
+    return null;
+  // Captura que engoliu a expressão de tempo não é conteúdo.
+  if (RELATIVE_TIME_RE.test(normalized)) return null;
+  return text;
+}
+
 /**
- * Texto literal ditado pelo aluno ("me mande em 1 minuto falando 'aloha'").
- * Determinístico e conservador: sem verbo de fala colado no conteúdo,
- * devolve null e o follow-up segue o caminho normal (template no disparo).
+ * Texto literal ditado pelo aluno ("me manda um \"Yousef\" em 1 minuto").
+ * Determinístico: verbo de fala + conteúdo entre aspas (com ou sem artigo
+ * no meio), fallback do trecho entre aspas em follow-up com cue temporal,
+ * ou conteúdo curto sem aspas depois de diz/fala/escreve/manda. Pergunta
+ * comum sem follow-up ("o que significa \"aloha\"?") devolve null e segue
+ * o caminho normal.
  */
 export function extractLiteralPayload(message: string): string | null {
   const original = String(message ?? "");
-  const quoted = original.match(QUOTED_AFTER_SPEECH);
-  if (quoted) {
-    return cleanPayload(
-      quoted[1] ?? quoted[2] ?? quoted[3] ?? quoted[4] ?? quoted[5],
-      LITERAL_MAX_CHARS,
+  if (!original.trim()) return null;
+  const normalized = normalize(original);
+  // Pergunta de significado não é ordem de conteúdo, mesmo com verbo de
+  // fala e hora: "me responde em 1 minuto o que significa \"aloha\"?".
+  const firstQuoteAt = original.search(/['"‘“«]/);
+  const beforeQuote =
+    firstQuoteAt >= 0 ? normalize(original.slice(0, firstQuoteAt)) : "";
+  const meaningQuestion =
+    /\b(significa|quer\s+dizer|como\s+se\s+(?:fala|diz|escreve)|traducao\s+de)\b/.test(
+      beforeQuote,
     );
+
+  if (!meaningQuestion) {
+    const quoted = original.match(QUOTED_AFTER_SPEECH);
+    if (quoted) {
+      const literal = cleanPayload(
+        quoted[1] ?? quoted[2] ?? quoted[3] ?? quoted[4] ?? quoted[5],
+        LITERAL_MAX_CHARS,
+      );
+      if (literal) return literal;
+    }
+    // Fallback: follow-up (cue temporal reconhecida) + verbo de fala +
+    // trecho entre aspas => o trecho é o literal. Sem verbo de fala não
+    // vale: lembrete/assunto entre aspas continua lembrete/assunto.
+    if (hasTemporalCue(normalized) && SPEECH_VERB_RE.test(normalized)) {
+      const trecho = original.match(QUOTED_TRECHO);
+      if (trecho) {
+        const literal = cleanPayload(
+          trecho[1] ?? trecho[2] ?? trecho[3] ?? trecho[4] ?? trecho[5],
+          LITERAL_MAX_CHARS,
+        );
+        if (literal) return literal;
+      }
+    }
   }
-  const unquoted = original.match(UNQUOTED_AFTER_SO);
-  if (unquoted) return cleanPayload(unquoted[1], LITERAL_MAX_CHARS);
+
+  const explicit = original.match(UNQUOTED_AFTER_SO);
+  if (explicit) {
+    const literal = cleanUnquotedPayload(explicit[1], 12);
+    if (literal) return literal;
+  }
+  const speech = original.match(UNQUOTED_SPEECH);
+  if (speech) {
+    const literal = cleanUnquotedPayload(speech[1], 8);
+    if (literal) return literal;
+  }
+  const send = original.match(UNQUOTED_SEND);
+  if (send) {
+    const literal = cleanUnquotedPayload(send[1], 3);
+    if (literal) return literal;
+  }
   return null;
 }
 
@@ -390,12 +554,20 @@ export function parseFollowUpRequest(
   if (!msg) return { kind: "none" };
   if (CANCEL_VERB.test(msg) && CANCEL_NOUN.test(msg)) return { kind: "cancel" };
 
-  const hasCue = FOLLOW_UP_CUE.test(msg);
-  const relative = hasCue ? parseRelative(msg, now) : null;
-  const absoluteLook =
-    hasCue && !relative
-      ? parseAbsolute(msg, now, mentorTimeZone(opts?.timeZone))
-      : null;
+  const literalText = extractLiteralPayload(message) ?? undefined;
+  const relative = parseRelative(msg, now);
+  const absoluteLook = !relative
+    ? parseAbsolute(msg, now, mentorTimeZone(opts?.timeZone))
+    : null;
+  // Cue clássica ("me manda…", "daqui a 5…") ou ordem de conteúdo com hora:
+  // verbo de fala sem "me" só agenda quando há literal ditado, senão
+  // "escreve uma redação em 10 minutos" viraria compromisso em vez de
+  // pedido para o modelo responder agora.
+  const hasCue =
+    FOLLOW_UP_CUE.test(msg) ||
+    (literalText !== undefined &&
+      (relative !== null || absoluteLook !== null) &&
+      SPEECH_VERB_RE.test(msg));
   if (!hasCue) {
     // "em 10 minutos" sem verbo de pedido não vira compromisso.
     return { kind: "none" };
@@ -410,7 +582,6 @@ export function parseFollowUpRequest(
   if (!found || !("at" in found))
     return { kind: "invalid", reason: "sem_hora" };
 
-  const literalText = extractLiteralPayload(message) ?? undefined;
   const reminderText = literalText
     ? undefined
     : (extractReminderSubject(message) ?? undefined);

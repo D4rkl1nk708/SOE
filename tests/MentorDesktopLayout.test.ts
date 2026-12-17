@@ -101,6 +101,50 @@ describe("layout do chat do Mentor", () => {
     expect(reactionBar).toContain("Reação do Mentor:");
   });
 
+  /*
+   * Regressão do print do Patrick (Android): o composer ficava cortado
+   * atrás da barra inferior, só a borda superior aparecia. Causa: barra
+   * fixed com safe-area-inset-bottom somado, mas o conteúdo reservava só
+   * pb-16 (64px) — com safe-area > 0 a barra passava da reserva.
+   */
+  test("mobile: barra inferior no fluxo, sem reserva fixa que o safe-area fura", () => {
+    // Barra no fluxo flex: reserva a própria altura, safe-area inclusa.
+    expect(layout).toContain('className="md:hidden relative z-50 shrink-0"');
+    expect(layout).not.toContain("fixed bottom-0 left-0 right-0 z-50");
+    expect(layout).not.toContain("pb-16");
+    expect(layout).toContain("env(safe-area-inset-bottom, 0px)");
+    // Altura dinâmica do shell, não 100vh fixo.
+    expect(layout).toContain("soe-app-shell");
+    expect(layout).not.toContain("flex h-screen");
+    expect(css).toContain(".soe-app-shell");
+    expect(css).toContain("height: 100dvh");
+  });
+
+  test("mobile: /mentor sem cabeçalho global duplicado, composer inteiro acima da barra", () => {
+    // Só o cabeçalho enxuto do chat no mobile; desktop mantém a top bar.
+    expect(layout).toContain('navMode === "focused" && !isMentorRoute');
+    expect(layout).toContain('navMode !== "focused" && !isMentorRoute');
+    expect(tab).toContain("min-h-[52px]");
+    expect(tab).toContain("env(safe-area-inset-top, 0px)");
+    // Composer flutuante com margem própria, placeholder e enviar visíveis.
+    expect(tab).toContain("mentor-composer");
+    expect(tab).toContain("px-3 pb-3 pt-3");
+    expect(tab).toContain('placeholder="Pergunte ao mentor…"');
+    expect(tab).toContain("placeholder:text-muted-foreground");
+    expect(tab).toContain("min-h-[48px]");
+    expect(tab).toContain('aria-label="Enviar mensagem"');
+    expect(tab).toContain("h-12 w-12");
+  });
+
+  test("mobile: teclado sobe o composer até a borda do visualViewport", () => {
+    // Offset contra a borda real da tela (acima da barra inferior), não
+    // contra innerHeight: sem vão da barra e sem dobrar quando o WebView
+    // já encolheu o layout.
+    expect(tab).toContain("getBoundingClientRect().bottom");
+    expect(tab).toContain("viewport.offsetTop + viewport.height");
+    expect(tab).not.toContain("window.innerHeight - viewport.height");
+  });
+
   test("mantém separadores de dia, ir para o fim e deep link", () => {
     expect(tab).toContain('role="separator"');
     expect(tab).toContain("Ir para o fim");

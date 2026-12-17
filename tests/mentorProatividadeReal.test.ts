@@ -27,6 +27,7 @@ import {
   decideMentorFollowUpChat,
   extractLiteralPayload,
   extractReminderSubject,
+  mentorFollowUpUserText,
   parseFollowUpRequest,
 } from "@shared/mentorFollowUp";
 
@@ -284,6 +285,115 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
     expect(extractLiteralPayload("Me responde daqui a 10 minutos")).toBeNull();
   });
 
+  it("variantes naturais: artigo no meio, ordem trocada, sem aspas", () => {
+    // Frase exata do teste seguinte do Patrick: ack genérico + template,
+    // porque o artigo "um" entre o verbo e a aspa derrubava o extrator.
+    expect(extractLiteralPayload('Me manda um "Yousef" em 1 minuto')).toBe(
+      "Yousef",
+    );
+    expect(
+      extractLiteralPayload("me envia uma 'boa noite' em 1 minuto"),
+    ).toBe("boa noite");
+    expect(extractLiteralPayload('manda "Yousef" daqui a 1 minuto')).toBe(
+      "Yousef",
+    );
+    expect(extractLiteralPayload('manda "Yousef" em 1 minuto')).toBe(
+      "Yousef",
+    );
+    expect(extractLiteralPayload('me responde "Yousef" em 1 minuto')).toBe(
+      "Yousef",
+    );
+    expect(extractLiteralPayload("diz 'aloha' em 1 minuto")).toBe("aloha");
+    expect(extractLiteralPayload('fala "aloha" daqui a 1 minuto')).toBe(
+      "aloha",
+    );
+    expect(extractLiteralPayload('em 1 minuto me manda "Yousef"')).toBe(
+      "Yousef",
+    );
+    // Fallback: follow-up com cue temporal + trecho entre aspas, mesmo
+    // longe do verbo, entrega o trecho.
+    expect(
+      extractLiteralPayload(
+        'me manda em 1 minuto a seguinte mensagem: "Yousef"',
+      ),
+    ).toBe("Yousef");
+    // Sem aspas depois de diz/fala/escreve/manda.
+    expect(extractLiteralPayload("diz aloha em 1 minuto")).toBe("aloha");
+    expect(extractLiteralPayload("me fala bom dia daqui a 5 minutos")).toBe(
+      "bom dia",
+    );
+    expect(extractLiteralPayload("escreve bora estudar em 1 minuto")).toBe(
+      "bora estudar",
+    );
+    expect(extractLiteralPayload("me manda aloha em 1 minuto")).toBe(
+      "aloha",
+    );
+    expect(
+      extractLiteralPayload('me pergunta "você estudou?" em 1 minuto'),
+    ).toBe("você estudou?");
+    // Item antigo, gravado só com question, deriva o mesmo literal.
+    expect(
+      mentorFollowUpUserText({
+        question: 'Me manda um "Yousef" em 1 minuto',
+      }),
+    ).toBe("Yousef");
+    expect(
+      mentorFollowUpUserText({
+        question: "me mande mensagem em 1 minuto falando 'aloha'",
+      }),
+    ).toBe("aloha");
+  });
+
+  it("sem falso positivo: significado, material, redação e lembrete", () => {
+    expect(extractLiteralPayload('o que significa "aloha"?')).toBeNull();
+    expect(
+      extractLiteralPayload(
+        'me responde em 1 minuto o que significa "aloha"?',
+      ),
+    ).toBeNull();
+    expect(
+      extractLiteralPayload("me manda as questões de Crase em 5 minutos"),
+    ).toBeNull();
+    expect(extractLiteralPayload("diz o que é crase em 1 minuto")).toBeNull();
+    // Assunto de lembrete entre aspas continua lembrete, não literal.
+    expect(
+      extractLiteralPayload('me lembra de revisar "Crase" em 1 hora'),
+    ).toBeNull();
+    // Verbo de fala sem literal não sequestra o pedido para o modelo.
+    expect(
+      parseFollowUpRequest("escreve uma redação em 10 minutos", NOW, {
+        timeZone: TZ,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(
+      parseFollowUpRequest("diz o que é crase em 1 minuto", NOW, {
+        timeZone: TZ,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(
+      parseFollowUpRequest('o que significa "aloha"?', NOW, {
+        timeZone: TZ,
+      }),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("ack do Yousef confirma o conteúdo, não só a hora", () => {
+    const decision = decideMentorFollowUpChat({
+      ...base,
+      message: 'Me manda um "Yousef" em 1 minuto',
+    });
+    expect(decision).toMatchObject({
+      action: "schedule",
+      at: NOW + 60_000,
+      literalText: "Yousef",
+    });
+    if (decision.action === "schedule") {
+      expect(decision.reply).toBe(
+        "Combinado: daqui a 1 minuto eu te mando exatamente: Yousef.",
+      );
+    }
+  });
+
   it("ack confirma o conteúdo e a decisão carrega o literal", () => {
     const decision = decideMentorFollowUpChat({ ...base, message: PATRICK });
     expect(decision).toMatchObject({
@@ -337,19 +447,40 @@ describe("(4, 5, 6 e pequenos) marcas no código e no nativo", () => {
     expect(tab).toContain("Cadastre sua chave de IA no Perfil");
   });
 
-  it("Android: cada agenda cancela a fila anterior antes de marcar a nova", () => {
+  it("Android: filas separadas, cada reescrita cancela só a própria fila", () => {
     const java = read(
       "android/app/src/main/java/com/soe/estudos/MentorScheduler.java",
     );
+    // Composição: semana proativa e follow-ups em chaves separadas, para
+    // reagendar uma nunca apagar a outra.
+    expect(java).toContain('KEY_FOLLOWUP_ITEMS = "followUpItems"');
+    expect(java).toContain("scheduleFollowUps");
     const scheduleFn = java.slice(
-      java.indexOf("static int schedule("),
-      java.indexOf("static void cancelAll("),
+      java.indexOf("private static int scheduleInto("),
+      java.indexOf("static boolean cancelFollowUp("),
     );
-    const cancelAt = scheduleFn.indexOf("cancelAll(context);");
+    const cancelAt = scheduleFn.indexOf("cancelStored(context, key);");
     const setAt = scheduleFn.indexOf("setAlarm(");
     expect(cancelAt).toBeGreaterThan(-1);
     expect(setAt).toBeGreaterThan(-1);
     expect(cancelAt).toBeLessThan(setAt);
+    // Boot/package-replaced reagenda as duas filas.
+    const boot = read(
+      "android/app/src/main/java/com/soe/estudos/MentorBootReceiver.java",
+    );
+    expect(boot).toContain("ACTION_MY_PACKAGE_REPLACED");
+    expect(java).toContain("storedFollowUpItems(context)");
+  });
+
+  it("Android: follow-up em canal audível novo, recado no silencioso", () => {
+    const java = read(
+      "android/app/src/main/java/com/soe/estudos/MentorScheduler.java",
+    );
+    expect(java).toContain('CHANNEL_FOLLOWUP_ID = "soe_mentor_followup"');
+    expect(java).toContain("IMPORTANCE_HIGH");
+    expect(java).toContain('CHANNEL_ID = "soe_mentor"');
+    expect(java).toContain("IMPORTANCE_LOW");
+    expect(java).toContain("setSilent(!followUp)");
   });
 
   it("prompt manda dizer a hora e não prometer depois sem hora", () => {
@@ -854,13 +985,38 @@ it("literal do Patrick: chat grava literalText e o despacho entrega só 'aloha'"
     expect(delivered!.content).toBe("aloha");
   });
 
+  it("Yousef ponta a ponta: parse, ack com conteúdo e despacho só 'Yousef'", async () => {
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const result = await caller.mentor.chat({
+      message: 'Me manda um "Yousef" em 1 minuto',
+      history: [],
+      apiKey: "chave-de-teste",
+      provider: "gemini",
+      platform: "android",
+    });
+    expect(result.reply).toBe(
+      "Combinado: daqui a 1 minuto eu te mando exatamente: Yousef.",
+    );
+    expect(captured.length).toBe(0);
+    const agenda = await storage.listMentorAgenda(userId, { state: "pending" });
+    const item = agenda.find((row) => row.kind === "follow_up");
+    expect(item!.literalText).toBe("Yousef");
+    const dispatched = await caller.mentor.followUpDispatch({
+      now: Date.parse(item!.at) + 1_000,
+    });
+    expect(dispatched.delivered).toBe(1);
+    const messages = await storage.listMentorMessagesForUser(userId, 50);
+    const delivered = messages.find((m) => m.kind === "follow_up");
+    expect(delivered!.content).toBe("Yousef");
+  });
+
   it("item antigo só com question deriva o literal no despacho", async () => {
     const thread = await storage.getOrCreateMentorThread(userId);
     await storage.scheduleMentorAgenda(userId, [
       {
         at: new Date(NOW - 60_000).toISOString(),
         kind: "follow_up",
-        question: "me mande mensagem em 1 minuto falando 'aloha'",
+        question: 'Me manda um "Yousef" em 1 minuto',
         threadId: thread.id,
         title: "Mentor SOE",
       },
@@ -869,7 +1025,9 @@ it("literal do Patrick: chat grava literalText e o despacho entrega só 'aloha'"
     const result = await caller.mentor.followUpDispatch({ now: NOW });
     expect(result.delivered).toBe(1);
     const messages = await storage.listMentorMessages(userId, thread.id, 50);
-    expect(messages.find((m) => m.kind === "follow_up")!.content).toBe("aloha");
+    expect(messages.find((m) => m.kind === "follow_up")!.content).toBe(
+      "Yousef",
+    );
   });
 
   it("literal com número não cai no guardião", async () => {
@@ -912,6 +1070,55 @@ it("literal do Patrick: chat grava literalText e o despacho entrega só 'aloha'"
     expect(messages.find((m) => m.kind === "follow_up")!.content).toBe(
       "Lembrete: revisar Crase",
     );
+  });
+
+  it("follow-up com body pré-gerado entrega o texto da notificação uma vez só", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    await storage.scheduleMentorAgenda(userId, [
+      {
+        at: new Date(NOW - 60_000).toISOString(),
+        kind: "follow_up",
+        question: "Me responde em 1 minuto",
+        body: "Você me pediu para eu te responder agora. Cheguei na hora combinada.",
+        threadId: thread.id,
+        title: "Mentor SOE",
+      },
+    ]);
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const first = await caller.mentor.followUpDispatch({ now: NOW });
+    expect(first.delivered).toBe(1);
+    const second = await caller.mentor.followUpDispatch({ now: NOW });
+    expect(second.delivered).toBe(0);
+    const messages = await storage.listMentorMessages(userId, thread.id, 50);
+    const delivered = messages.filter((m) => m.kind === "follow_up");
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].content).toContain("Cheguei na hora combinada");
+  });
+
+  it("dedupe por id do item: mensagem já gravada não duplica no despacho", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    const saved = await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "aloha",
+      kind: "follow_up",
+    });
+    await storage.scheduleMentorAgenda(userId, [
+      {
+        at: new Date(NOW - 60_000).toISOString(),
+        kind: "follow_up",
+        question: "me manda 'aloha' em 1 minuto",
+        body: "aloha",
+        messageId: saved.id,
+        threadId: thread.id,
+        title: "Mentor SOE",
+      },
+    ]);
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const result = await caller.mentor.followUpDispatch({ now: NOW });
+    expect(result.delivered).toBe(1);
+    const messages = await storage.listMentorMessages(userId, thread.id, 50);
+    expect(messages.filter((m) => m.content === "aloha")).toHaveLength(1);
   });
 
   it("pausa cala follow-up com motivo pausado_ate", async () => {
@@ -1230,5 +1437,38 @@ it("literal local: chat grava literalText e o despacho entrega só 'aloha'", asy
         "Você me pediu para eu te responder agora.",
       ),
     ).toBe(true);
+  });
+
+  it("fotografia local traz todayRevisions e follow-up não ocupa o plano proativo", async () => {
+    const { policyData } = await local.localMentorPolicyDataFor();
+    // Sem todayRevisions o guardião barrava revisão vencida com fila > 100
+    // no celular (total_sem_recorte) e o fallback devolvia null.
+    expect(policyData.pendingRevisions).toBeGreaterThan(0);
+    expect(policyData.todayRevisions?.length).toBeGreaterThan(0);
+    expect(policyData.todayRevisions?.[0].discipline).toBeTruthy();
+
+    const thread = await local.localMentorThreadEnsure({});
+    await local.localMentorAgendaSchedule({
+      items: [
+        {
+          at: new Date(Date.now() + 10 * 60_000).toISOString(),
+          kind: "follow_up",
+          question: "me manda 'aloha' daqui a 10 minutos",
+          literalText: "aloha",
+          body: "aloha",
+          threadId: thread.id,
+          title: "Mentor SOE",
+        },
+      ],
+    });
+    const plan = await local.localMentorBeatPlan();
+    // Lembrete pedido hoje não zera o slot proativo de hoje nem entra na
+    // fila semanal (ele tem fila nativa própria).
+    expect(plan.pendingToday).toBe(0);
+    expect(plan.items.some((item: any) => item.kind === "follow_up")).toBe(
+      false,
+    );
+    expect(plan.intents).toContain("revisao_vencida");
+    expect(plan.slots.length).toBeGreaterThan(0);
   });
 });

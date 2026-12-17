@@ -184,6 +184,8 @@ export default function MentorTab() {
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const pendingOpenRef = useRef<string>("");
   const screenRef = useRef<HTMLDivElement | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const atBottomRef = useRef(true);
   const activeThreadId = Number(activeSessionId) || undefined;
   // Leva A+: com a tela aberta a conversa recarrega sozinha; recado vencido
   // aparece no fim sem o aluno tocar em nada (em segundo plano não consulta).
@@ -233,9 +235,11 @@ export default function MentorTab() {
   // Compatibilidade com os pontos que antes mutavam a lista local.
   const setSessions = (_value: unknown) => refreshThread();
 
-  // A cadeia de alturas é CSS (h-full/min-h-0 da rota até aqui). Só o
-  // teclado do Android precisa de ajuste: o visualViewport encolhe e o
-  // compositor sobe junto, sem medição de painel.
+  // A cadeia de alturas é CSS (h-full/min-h-0 da rota até aqui, barra
+  // inferior no fluxo do Layout). Só o teclado do Android precisa de
+  // ajuste: o offset é quanto a borda inferior desta tela passa da borda
+  // inferior do visualViewport. Se o WebView já encolheu o layout, é 0;
+  // se o teclado sobrepõe, o composer sobe até encostar no teclado.
   useEffect(() => {
     const viewport = window.visualViewport;
     const el = screenRef.current;
@@ -243,16 +247,24 @@ export default function MentorTab() {
     const apply = () => {
       const offset = Math.max(
         0,
-        window.innerHeight - viewport.height - viewport.offsetTop,
+        el.getBoundingClientRect().bottom -
+          (viewport.offsetTop + viewport.height),
       );
       el.style.setProperty("--mentor-keyboard-offset", `${offset}px`);
+      if (offset > 0 && atBottomRef.current) {
+        requestAnimationFrame(() =>
+          endRef.current?.scrollIntoView({ block: "end" }),
+        );
+      }
     };
     apply();
     viewport.addEventListener("resize", apply);
     viewport.addEventListener("scroll", apply);
+    window.addEventListener("resize", apply);
     return () => {
       viewport.removeEventListener("resize", apply);
       viewport.removeEventListener("scroll", apply);
+      window.removeEventListener("resize", apply);
       el.style.removeProperty("--mentor-keyboard-offset");
     };
   }, []);
@@ -338,7 +350,6 @@ export default function MentorTab() {
   >({});
   // Rolagem: só desce sozinho quando o aluno já está no fim da conversa.
   const [atBottom, setAtBottom] = useState(true);
-  const endRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const closeMemoryRef = useRef<HTMLButtonElement>(null);
@@ -491,9 +502,10 @@ export default function MentorTab() {
   const handleListScroll = () => {
     const element = listRef.current;
     if (!element) return;
-    setAtBottom(
-      element.scrollHeight - element.scrollTop - element.clientHeight < 96,
-    );
+    const nearBottom =
+      element.scrollHeight - element.scrollTop - element.clientHeight < 96;
+    atBottomRef.current = nearBottom;
+    setAtBottom(nearBottom);
   };
 
   const handleAction = (msgIndex: number, action: any, accepted: boolean) => {
@@ -589,6 +601,7 @@ export default function MentorTab() {
     }
     setInput("");
     setLiveProposals([]);
+    atBottomRef.current = true;
     setAtBottom(true);
     const newHistory = [
       ...messages,
@@ -795,7 +808,10 @@ export default function MentorTab() {
       </AnimatePresence>
 
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/85 px-3 backdrop-blur-md md:px-5">
+        <header
+          className="relative z-20 flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/85 px-2 py-1 backdrop-blur-md md:h-14 md:px-5 md:py-0"
+          style={{ paddingTop: "max(0.25rem, env(safe-area-inset-top, 0px))" }}
+        >
           <div className="flex min-w-0 items-center gap-2.5">
             {!isFocus && (
               <button
@@ -811,7 +827,7 @@ export default function MentorTab() {
               <Brain size={17} />
             </div>
             <div className="min-w-0">
-              <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+              <h1 className="truncate text-[16px] font-semibold tracking-[-0.01em] text-foreground md:text-[15px]">
                 Mentor SOE
               </h1>
               <p className="hidden truncate text-[11.5px] text-muted-foreground sm:block">
@@ -992,7 +1008,7 @@ export default function MentorTab() {
           aria-live="polite"
           aria-relevant="additions text"
           aria-label="Conversa com o Mentor SOE"
-          className="relative z-10 min-h-0 flex-1 overflow-y-auto px-3 py-5 custom-scrollbar md:px-6 md:py-7"
+          className="relative z-10 min-h-0 flex-1 overflow-y-auto px-4 py-4 custom-scrollbar md:px-6 md:py-7"
         >
           <div className="mx-auto w-full max-w-[50rem]">
             {!apiKey ? (
@@ -1205,7 +1221,7 @@ export default function MentorTab() {
                               >
                                 <div
                                   className={cn(
-                                    "rounded-3xl rounded-br-lg bg-[var(--primary-bg-subtle)] px-4 py-2.5 text-foreground",
+                                    "rounded-3xl rounded-br-lg bg-[var(--primary-bg-subtle)] px-4 py-3 text-foreground md:py-2.5",
                                     isFocused && "ring-2 ring-primary/40",
                                   )}
                                 >
@@ -1330,6 +1346,7 @@ export default function MentorTab() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 6 }}
               onClick={() => {
+                atBottomRef.current = true;
                 setAtBottom(true);
                 endRef.current?.scrollIntoView({
                   behavior: "smooth",
@@ -1344,7 +1361,7 @@ export default function MentorTab() {
         </AnimatePresence>
 
         {apiKey && (
-          <div className="mentor-composer relative z-20 shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent px-3 pb-3 pt-4 md:px-6">
+          <div className="mentor-composer relative z-20 shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent px-3 pb-3 pt-3 md:px-6 md:pb-5 md:pt-4">
             <form
               onSubmit={(event) => {
                 event.preventDefault();
@@ -1374,7 +1391,7 @@ export default function MentorTab() {
                   </button>
                 </div>
               )}
-              <div className="flex items-end gap-2 rounded-3xl border border-border bg-card p-1.5 shadow-[0_8px_30px_rgba(0,0,0,0.18)] transition-colors focus-within:border-[var(--primary-border)] focus-within:ring-2 focus-within:ring-primary/20">
+              <div className="flex items-end gap-2 rounded-3xl border border-border bg-card p-2 shadow-[0_10px_36px_rgba(0,0,0,0.28)] transition-colors focus-within:border-[var(--primary-border)] focus-within:ring-2 focus-within:ring-primary/25 md:p-1.5">
                 <textarea
                   ref={inputRef}
                   value={input}
@@ -1388,13 +1405,13 @@ export default function MentorTab() {
                   aria-label="Mensagem para o Mentor SOE"
                   placeholder="Pergunte ao mentor…"
                   rows={1}
-                  className="max-h-[132px] min-h-[44px] flex-1 resize-none bg-transparent px-3 py-2.5 text-[16px] leading-[1.45] text-foreground outline-none placeholder:text-muted-foreground/70 custom-scrollbar sm:text-[15px]"
+                  className="max-h-[132px] min-h-[48px] flex-1 resize-none bg-transparent px-3 py-3 text-[16px] leading-[1.45] text-foreground outline-none placeholder:text-muted-foreground custom-scrollbar sm:text-[15px] md:min-h-[44px] md:py-2.5"
                 />
                 <button
                   type="submit"
                   aria-label="Enviar mensagem"
                   disabled={!input.trim() || chatMut.isPending}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40 md:h-11 md:w-11"
                 >
                   {chatMut.isPending ? (
                     <Loader2 size={18} className="animate-spin" />

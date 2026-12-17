@@ -47,6 +47,8 @@ export function MentorProactivityStatus({
     canNotify: boolean;
     canScheduleExact?: boolean;
     nextAt?: number | null;
+    followUpCount?: number;
+    followUpNextAt?: number | null;
     testNextAt?: number | null;
   } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -107,6 +109,14 @@ export function MentorProactivityStatus({
     nativeInfo?.canScheduleExact ?? status?.canScheduleExact ?? null;
   const scheduledCount = nativeInfo?.count ?? status?.scheduledCount ?? 0;
   const nextAt = nativeInfo?.nextAt ?? status?.nextAt ?? null;
+  const followUpCount =
+    nativeInfo?.followUpCount ?? status?.followUpCount ?? 0;
+  const followUpNextAt =
+    nativeInfo?.followUpNextAt ?? status?.followUpNextAt ?? null;
+  const nextDeliveryAt =
+    [nextAt, followUpNextAt]
+      .filter((value): value is number => value != null)
+      .sort((a, b) => a - b)[0] ?? null;
 
   const rows: Array<[string, string]> = [
     ["Permissão de notificação", native ? yesNo(canNotify) : "só no Android"],
@@ -126,7 +136,10 @@ export function MentorProactivityStatus({
         : "nenhuma tentativa registrada",
     ],
     ["Recados agendados", String(scheduledCount)],
-    ["Próxima entrega", formatAt(nextAt)],
+    ["Próximo recado", formatAt(nextAt)],
+    ["Lembretes pedidos no chat", String(followUpCount)],
+    ["Próximo lembrete", formatAt(followUpNextAt)],
+    ["Próxima entrega", formatAt(nextDeliveryAt)],
     [
       "Ciclo",
       status?.cycleKey
