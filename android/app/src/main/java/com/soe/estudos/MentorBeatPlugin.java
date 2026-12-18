@@ -76,6 +76,54 @@ public class MentorBeatPlugin extends Plugin {
         }
     }
 
+    /**
+     * Retrato fresco para revalidar o motivo no disparo com o app fechado.
+     * O JS grava a cada beatPlan; o nativo so cala recado com motivo morto.
+     */
+    @PluginMethod
+    public void setGuard(PluginCall call) {
+        try {
+            JSObject guard = call.getObject("guard");
+            if (guard != null) {
+                MentorScheduler.storeGuard(getContext(), guard);
+            }
+            JSObject result = new JSObject();
+            result.put("stored", guard != null);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Falha ao guardar retrato do mentor: " + error.getMessage(), error);
+        }
+    }
+
+    /**
+     * Snapshot completo de sinais/fatos: o worker nativo decide com ele de
+     * 30 em 30 min, com o app fechado/morto. Gravar garante o alarme.
+     */
+    @PluginMethod
+    public void setSnapshot(PluginCall call) {
+        try {
+            JSObject snapshot = call.getObject("snapshot");
+            long nextDecisionAt = snapshot == null
+                    ? 0L
+                    : MentorScheduler.storeSnapshot(getContext(), snapshot);
+            JSObject result = new JSObject();
+            result.put("stored", snapshot != null);
+            if (nextDecisionAt > 0) result.put("nextDecisionAt", nextDecisionAt);
+            else result.put("nextDecisionAt", JSONObject.NULL);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Falha ao guardar snapshot do mentor: " + error.getMessage(), error);
+        }
+    }
+
+    /** Ultimas decisoes do background, para o status ao abrir o app. */
+    @PluginMethod
+    public void getDecisionLog(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("decisions", MentorScheduler.decisionLog(getContext()));
+        call.resolve(result);
+    }
+
     /** Remove um follow-up da fila nativa (cancelamento no chat). */
     @PluginMethod
     public void cancelFollowUp(PluginCall call) {

@@ -62,13 +62,20 @@ export function normalizeSignalDay(
   return localDayFrom(String(day)) ?? null;
 }
 
-/** O dia de estudo mais recente entre as evidências (em dia local). */
+/**
+ * O dia de estudo mais recente entre as evidências (em dia local).
+ * Evidência futura não conta como estudo de hoje — mesma regra da
+ * sequência derivada (`deriveStudyStreak`): sem isso, um evento datado
+ * à frente zerava "dias sem estudar".
+ */
 export function latestStudyDay(
   candidates: Array<string | null | undefined>,
+  now: number = Date.now(),
 ): string | null {
+  const today = localDayFrom(new Date(now).toISOString()) ?? localDayISO();
   const days = (candidates ?? [])
     .map((candidate) => normalizeSignalDay(candidate))
-    .filter((day): day is string => Boolean(day))
+    .filter((day): day is string => Boolean(day) && (day as string) <= today)
     .sort();
   return days.length > 0 ? days[days.length - 1] : null;
 }
@@ -179,7 +186,7 @@ export function buildMentorSignals(
       minutes: Math.round(Number(discipline.studyMinutes)),
     }));
 
-  const lastStudy = latestStudyDay(input?.studyDays ?? []);
+  const lastStudy = latestStudyDay(input?.studyDays ?? [], now);
 
   return {
     weakDisciplines,

@@ -20,6 +20,7 @@ import {
   type MentorSignals,
 } from "./mentorSignals";
 import { addLocalDays, localDayISO } from "./localDay";
+import { collectStudyActivity, deriveStudyStreakFromData } from "./studyStreak";
 
 export interface MentorTopicState {
   topicId: number;
@@ -58,7 +59,7 @@ export interface MentorStudentModel {
   medianSessionMinutes: number | null;
   /** settings.dailyGoalMinutes (padrão do app quando ausente). */
   dailyGoalMinutes: number;
-  /** settings.studyStreak.current. */
+  /** Sequência derivada de dias reais de atividade. */
   streak: number;
   /** mentorFact já filtrado pelo chamador. */
   facts: MentorFactLite[];
@@ -222,15 +223,21 @@ export function buildMentorStudentModel(input: {
     }
   }
 
-  const studyDays = [
-    ...revisions
-      .filter((revision) => revision.completed)
-      .map((revision) => revision.completedAt ?? null),
-    ...errors.map((error) => error.createdAt ?? null),
-    ...recentSessions.map((session) => session.date ?? null),
-    settings.studyStreak?.lastStudyDate ?? null,
-  ];
-  const lastStudy = latestStudyDay(studyDays);
+  // Uma evidência só para dias parado, sinais e sequência: a coleta
+  // central já exclui evento administrativo do ledger (agendar revisão,
+  // mesclar disciplina etc. não é estudo). Listas paralelas divergiam —
+  // esta contava o ledger inteiro e ignorava tópico registrado.
+  const studyDays = collectStudyActivity({
+    settings,
+    revisions,
+    errors,
+    topics,
+  });
+  const derivedStreak = deriveStudyStreakFromData(
+    { settings, revisions, errors, topics },
+    now,
+  );
+  const lastStudy = latestStudyDay(studyDays, now);
   const daysWithoutStudy = daysSinceLocalDay(lastStudy, now);
 
   const exam = (settings.exams ?? [])
@@ -269,7 +276,7 @@ export function buildMentorStudentModel(input: {
       5,
       Math.round(Number(settings.dailyGoalMinutes ?? 60) || 60),
     ),
-    streak: Math.max(0, Math.round(Number(settings.studyStreak?.current ?? 0))),
+    streak: derivedStreak.current,
     facts: input.facts ?? [],
     signals,
   };

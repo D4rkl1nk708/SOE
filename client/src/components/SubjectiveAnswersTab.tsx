@@ -1150,7 +1150,7 @@ Retorne APENAS um JSON válido (sem markdown, sem blocos de código) no formato:
                         className="w-full text-left px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-secondary/40 flex items-center gap-2 transition-colors mt-1"
                         style={{ color: "var(--app-fg)" }}
                       >
-                        <Shuffle className="w-4 h-4 text-amber-500" />
+                        <Shuffle className="w-4 h-4 text-[var(--accent-amber)]" />
                         <div>
                           <div className="font-black">Aleatória</div>
                           <div className="text-[10px] opacity-40 font-medium">
@@ -1281,7 +1281,7 @@ Retorne APENAS um JSON válido (sem markdown, sem blocos de código) no formato:
                       className="w-full text-left px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-secondary/40 flex items-center gap-2 transition-colors mt-1"
                       style={{ color: "var(--app-fg)" }}
                     >
-                      <Shuffle className="w-4 h-4 text-amber-500" />
+                      <Shuffle className="w-4 h-4 text-[var(--accent-amber)]" />
                       <div>
                         <div className="font-black">Aleatória</div>
                         <div className="text-[10px] opacity-40 font-medium">
@@ -1546,7 +1546,7 @@ export default function SubjectiveAnswersTab() {
               className="text-base font-black tracking-tight flex items-center gap-2"
               style={{ color: "var(--app-fg)" }}
             >
-              <FileText className="w-4 h-4 text-amber-500" />
+              <FileText className="w-4 h-4 text-[var(--accent-amber)]" />
               Rascunhos & Questões Salvas
             </h3>
             <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">

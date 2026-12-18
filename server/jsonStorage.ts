@@ -77,6 +77,13 @@ import {
   groupDisciplineDuplicates,
   summarizeDuplicates,
 } from "../shared/disciplineDuplicates";
+import {
+  initialQuestionErrorReview,
+  normalizeQuestionErrorReview,
+  transitionQuestionErrorReview,
+  type QuestionErrorReviewAction,
+} from "../shared/errorNotebook";
+import { deriveStudyStreakFromData } from "../shared/studyStreak";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -2250,6 +2257,26 @@ export async function getDashboardStats(userId: number) {
     }),
     activeExamId: activeExam?.id ?? rawSettings.activeExamId,
     editalRows: activeRows,
+    // Sequência derivada da atividade real na leitura: o contador guardado
+    // não tinha escritor confiável e ficava parado/velho.
+    studyStreak: (() => {
+      const derived = deriveStudyStreakFromData({
+        settings: rawSettings,
+        revisions,
+        errors: (db.questionErrors || []).filter(
+          (error: any) => error.userId === userId,
+        ),
+        topics,
+        attempts: ((db as any).questionAttempts || []).filter(
+          (attempt: any) => !attempt.userId || attempt.userId === userId,
+        ),
+      });
+      return {
+        current: derived.current,
+        best: derived.best,
+        lastStudyDate: derived.lastStudyDate,
+      };
+    })(),
   };
 
   return {
@@ -3093,6 +3120,8 @@ function sanitizeQuestionErrorData<T extends Record<string, any>>(data: T): T {
     alternatives,
     userAnswer: cleanAnswer(data.userAnswer),
     correctAnswer: cleanAnswer(data.correctAnswer),
+    // Caderno vivo: legado sem estado lê como pendente com re-teste vencido.
+    ...normalizeQuestionErrorReview(data as any),
   } as T;
 }
 
@@ -3107,11 +3136,13 @@ export async function saveQuestionError(
   );
   return await runInTransaction((db) => {
     db.counters.questionErrors++;
+    const createdAt = now();
     const record: QuestionError = {
       ...sanitized,
       distractorPattern,
+      ...initialQuestionErrorReview(createdAt),
       id: db.counters.questionErrors,
-      createdAt: now(),
+      createdAt,
     };
     db.questionErrors.push(record);
     const context = eventContext(db, record.topicId, record.disciplineId);
@@ -3288,6 +3319,7 @@ export async function integrateMinedQuestions(
         alternatives,
         correctAnswer: q.correctAnswer,
         source: "mined",
+        ...initialQuestionErrorReview(now()),
         id: db.counters.questionErrors,
         createdAt: now(),
       };
@@ -6217,6 +6249,22 @@ export async function setQuestionErrorCause(
   }
   writeDatabase(db);
   return { success: true, changed: true, backup };
+}
+
+/** Transição do caderno vivo (estado/re-teste), mesma regra do Dexie. */
+export async function setQuestionErrorReviewState(
+  userId: number,
+  errorId: number,
+  action: QuestionErrorReviewAction,
+): Promise<{ success: boolean; error: QuestionError | null }> {
+  const db = readDatabase();
+  const error = db.questionErrors.find(
+    (item) => item.id === errorId && item.userId === userId,
+  );
+  if (!error) return { success: false, error: null };
+  Object.assign(error, transitionQuestionErrorReview(error, action));
+  writeDatabase(db);
+  return { success: true, error: sanitizeQuestionErrorData(error) };
 }
 
 export interface ErrorCauseSummaryRow {

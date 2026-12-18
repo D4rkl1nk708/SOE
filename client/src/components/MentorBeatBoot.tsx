@@ -4,7 +4,10 @@ import { trpc } from "@/lib/trpc";
 import {
   MentorBeat,
   requestMentorNotificationPermission,
+  syncMentorNativeGuard,
+  syncMentorNativeSnapshot,
 } from "@/lib/mentorBeat";
+import { decideMentorNative } from "@shared/mentorNativeSnapshot";
 import { runMentorBeatIgnition } from "@/lib/mentorBeatIgnition";
 import { syncMentorFollowUpsNative } from "@/lib/mentorFollowUpNative";
 import { mentorPausedUntil } from "@shared/mentorPolicy";
@@ -42,9 +45,8 @@ export function MentorBeatBoot() {
   const native = Capacitor.isNativePlatform();
   const utils = trpc.useUtils();
   const { data: stats } = trpc.dashboard.getStats.useQuery();
-  // No desktop as duas consultas nem saem (enabled: false).
+  // Desktop também lê o plano: o timer do processo decide com o snapshot.
   const { data: plan } = trpc.mentor.beatPlan.useQuery(undefined, {
-    enabled: native,
     staleTime: 60_000,
   });
   const proactive = trpc.mentor.proactiveTurn.useMutation();
@@ -176,6 +178,32 @@ export function MentorBeatBoot() {
     };
   }, []);
 
+  // Desktop: timer do processo decide com o app aberto/minimizado, com as
+  // mesmas regras do worker Android, e registra a última decisão para o
+  // status. Limite declarado: com o app encerrado não há processo, então
+  // nada decide nem notifica (sem servidor/push).
+  useEffect(() => {
+    if (native) return;
+    const decide = () => {
+      const snapshot = (plan as any)?.snapshot;
+      if (!snapshot) return;
+      const decision = decideMentorNative({
+        snapshot,
+        now: Date.now(),
+        mode: "periodic",
+      });
+      try {
+        window.localStorage.setItem(
+          "soe_mentor_last_decision",
+          JSON.stringify(decision),
+        );
+      } catch {}
+    };
+    decide();
+    const timer = setInterval(decide, MENTOR_PROACTIVE_FOREGROUND_MS);
+    return () => clearInterval(timer);
+  }, [native, plan]);
+
   const apiKey = (stats?.settings as any)?.aiApiKey ?? "";
   const provider = (stats?.settings as any)?.aiProvider ?? "gemini";
   const latestRef = useRef<any>(null);
@@ -190,6 +218,9 @@ export function MentorBeatBoot() {
 
   useEffect(() => {
     if (!native) return;
+    // Snapshot fresco para o worker nativo decidir com o app fechado.
+    void syncMentorNativeGuard((plan as any)?.guard);
+    void syncMentorNativeSnapshot((plan as any)?.snapshot);
     let cancelled = false;
 
     const signatureFor = (current: any) =>

@@ -40,6 +40,7 @@ import "katex/dist/katex.min.css";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { MentorMemoryList } from "@/components/MentorMemoryPanel";
+import { MentorContextPanel } from "@/components/MentorContextPanel";
 import {
   MentorReactionBar,
   type MentorMessageReactions,
@@ -53,6 +54,10 @@ import {
   MentorProactiveActions,
   type MentorProactiveMeta,
 } from "@/components/mentor/MentorProactiveActions";
+import {
+  MentorDictationButton,
+  MentorSpeakButton,
+} from "@/components/mentor/MentorVoice";
 
 /*
  * Texto do mentor: usa os tokens do tema (antes era `prose-invert`, que no
@@ -737,7 +742,7 @@ export default function MentorTab() {
             initial={{ x: "-100%" }}
             animate={{ x: 0 }}
             exit={{ x: "-100%" }}
-            className="fixed bottom-0 left-0 top-0 z-[101] w-[85vw] max-w-[320px] border-r border-border shadow-2xl md:hidden"
+            className="fixed bottom-0 left-0 top-0 z-[101] w-[85vw] max-w-[320px] border-r border-border shadow-2xl soe-safe-y md:hidden"
           >
             <div className="flex h-full flex-col bg-background">
               <div className="flex justify-end border-b border-border/30 p-2">
@@ -775,7 +780,7 @@ export default function MentorTab() {
             initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.98 }}
-            className="fixed left-1/2 top-1/2 z-[111] flex max-h-[80vh] w-[min(92vw,26rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+            className="fixed left-1/2 top-1/2 z-[111] flex max-h-[min(80vh,calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-2rem))] w-[min(92vw,26rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-border/60 px-4 py-2">
               <p className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
@@ -849,16 +854,20 @@ export default function MentorTab() {
             </div>
           </div>
 
-          <div className="relative flex items-center gap-1.5">
+          <div className="relative flex shrink-0 items-center gap-1.5">
             {hasRegressions && (
               <button
                 type="button"
                 onClick={() => setShowRegressions(!showRegressions)}
                 aria-expanded={showRegressions}
+                aria-label={`${regressions.length} alertas de queda`}
                 className="hidden min-h-[44px] items-center gap-2 rounded-full border border-destructive/25 bg-destructive/10 px-3 text-[12px] font-semibold text-destructive transition-colors hover:bg-destructive/15 md:flex"
               >
                 <ShieldAlert size={14} />
-                {regressions.length} alertas de queda
+                <span className="hidden min-[1280px]:inline">
+                  {regressions.length} alertas de queda
+                </span>
+                <span className="min-[1280px]:hidden">{regressions.length}</span>
               </button>
             )}
             <button
@@ -869,7 +878,7 @@ export default function MentorTab() {
               className="hidden h-11 items-center gap-2 rounded-full px-3 text-[12.5px] font-semibold text-foreground transition-colors hover:bg-secondary/70 md:flex min-[1280px]:hidden"
             >
               <History size={15} className="text-primary" />
-              Conversas
+              <span className="hidden min-[1280px]:inline">Conversas</span>
             </button>
             <button
               type="button"
@@ -882,7 +891,7 @@ export default function MentorTab() {
               )}
             >
               <Brain size={15} className="text-primary" />
-              Memória
+              <span className="hidden min-[1280px]:inline">Memória</span>
             </button>
             <button
               type="button"
@@ -892,7 +901,7 @@ export default function MentorTab() {
               className="flex h-11 items-center gap-1.5 rounded-full bg-[var(--primary-bg-subtle)] px-3 text-[12.5px] font-semibold text-primary transition-colors hover:bg-primary/15 disabled:opacity-50"
             >
               <MessageSquarePlus size={16} />
-              Nova
+              <span className="hidden min-[1280px]:inline">Nova</span>
             </button>
             <button
               type="button"
@@ -1120,11 +1129,14 @@ export default function MentorTab() {
                   const body = (
                     <>
                       {isUser ? (
-                        <p className="whitespace-pre-wrap text-[15px] leading-[1.6]">
+                        <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[15px] leading-[1.6]">
                           {m.content}
                         </p>
                       ) : m.content ? (
-                        <RenderText text={m.content} />
+                        <>
+                          <RenderText text={m.content} />
+                          <MentorSpeakButton text={m.content} />
+                        </>
                       ) : null}
 
                       {!isUser &&
@@ -1232,7 +1244,7 @@ export default function MentorTab() {
                       >
                         {isUser ? (
                           <div className="flex flex-col items-end">
-                            <div className="max-w-[88%] md:max-w-[75%]">
+                            <div className="min-w-0 max-w-[88%] md:max-w-[75%]">
                               <MentorReactionBar
                                 reactions={reactions}
                                 align="right"
@@ -1429,6 +1441,13 @@ export default function MentorTab() {
                   rows={1}
                   className="max-h-[132px] min-h-[48px] flex-1 resize-none bg-transparent px-3 py-3 text-[16px] leading-[1.45] text-foreground outline-none placeholder:text-muted-foreground custom-scrollbar sm:text-[15px] md:min-h-[44px] md:py-2.5"
                 />
+                <MentorDictationButton
+                  onTranscript={(text) =>
+                    setInput((previous) =>
+                      previous.trim() ? `${previous.trim()} ${text}` : text,
+                    )
+                  }
+                />
                 <button
                   type="submit"
                   aria-label="Enviar mensagem"
@@ -1466,7 +1485,7 @@ export default function MentorTab() {
               animate={{ x: 0 }}
               exit={{ x: "100%" }}
               transition={{ type: "tween", duration: 0.22 }}
-              className="fixed bottom-0 right-0 top-0 z-[131] flex w-[min(92vw,380px)] flex-col border-l border-border bg-card shadow-2xl"
+              className="fixed bottom-0 right-0 top-0 z-[131] flex w-[min(92vw,380px)] flex-col border-l border-border bg-card shadow-2xl soe-safe-y"
             >
               <div className="flex shrink-0 items-center justify-between border-b border-border/60 px-4 py-2">
                 <p className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
@@ -1512,6 +1531,12 @@ export default function MentorTab() {
                       ).toLocaleDateString("pt-BR")}
                     </b>
                   </div>
+                </div>
+                <div>
+                  <p className="pb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                    O que o Mentor vê
+                  </p>
+                  <MentorContextPanel />
                 </div>
                 <div>
                   <p className="pb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">

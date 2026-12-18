@@ -987,7 +987,7 @@ export default function GuidedSession() {
                 )}
                 {feedback.lacunas.length > 0 && (
                   <div>
-                    <p className="text-[9px] font-bold uppercase tracking-wider text-amber-500">
+                    <p className="text-[9px] font-bold uppercase tracking-wider text-[var(--accent-amber)]">
                       Ficou de fora
                     </p>
                     <ul className="mt-1 space-y-1">
@@ -1063,7 +1063,7 @@ export default function GuidedSession() {
           {report?.noData && (
             <div className="soe-card border-amber-500/20 p-4">
               <div className="flex gap-3">
-                <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-500" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-[var(--accent-amber)]" />
                 <div>
                   <p className="text-xs font-semibold">
                     Nenhuma questão nova detectada.
@@ -1114,7 +1114,7 @@ export default function GuidedSession() {
                 )}
               </div>
               <div className="soe-card p-5">
-                <div className="flex items-center gap-2 text-amber-500">
+                <div className="flex items-center gap-2 text-[var(--accent-amber)]">
                   <AlertTriangle className="h-3.5 w-3.5" />
                   <span className="text-[9px] font-bold uppercase tracking-wider">
                     Pontos fracos
@@ -1173,7 +1173,7 @@ export default function GuidedSession() {
                         topic.accuracy >= 70
                           ? "text-emerald-500"
                           : topic.accuracy < 50
-                            ? "text-amber-500"
+                            ? "text-[var(--accent-amber)]"
                             : ""
                       }`}
                     >
@@ -1183,7 +1183,7 @@ export default function GuidedSession() {
                       className={`flex w-14 items-center justify-end gap-1 text-[10px] tabular-nums ${
                         topic.readinessDelta >= 0
                           ? "text-emerald-500"
-                          : "text-amber-500"
+                          : "text-[var(--accent-amber)]"
                       }`}
                     >
                       {topic.readinessDelta >= 0 ? (

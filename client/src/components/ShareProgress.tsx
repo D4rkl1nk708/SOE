@@ -402,14 +402,14 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center soe-overlay-safe bg-black/80 backdrop-blur-sm">
       <div
         className="w-full max-w-lg rounded-3xl overflow-hidden shadow-2xl flex flex-col bg-card text-foreground border border-border"
         style={{ maxHeight: "95vh" }}
       >
         <div className="flex items-center justify-between px-6 py-4 bg-secondary/40 border-b border-border">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-amber-400" />
+            <Sparkles className="w-5 h-5 text-[var(--accent-amber)]" />
             <h2 className="font-black text-lg text-white">
               Compartilhar Progresso
             </h2>
@@ -430,7 +430,7 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
               <button
                 key={t.id}
                 onClick={() => setTemplate(t.id as any)}
-                className={`flex-1 py-2.5 rounded-xl text-xs font-black transition-all ${template === t.id ? "bg-amber-500 text-white shadow-lg shadow-amber-500/20" : "text-slate-400 hover:text-foreground"}`}
+                className={`flex-1 py-2.5 rounded-xl text-xs font-black transition-all ${template === t.id ? "bg-amber-700 text-white shadow-lg shadow-amber-500/20" : "text-slate-400 hover:text-foreground"}`}
               >
                 {t.label}
               </button>
@@ -463,7 +463,7 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
               }}
               className="flex flex-col items-center gap-2 py-4 rounded-2xl bg-secondary/40 border border-border text-white transition-all hover:bg-secondary/60 active:scale-95"
             >
-              <RefreshCw className="w-5 h-5 text-amber-400" />
+              <RefreshCw className="w-5 h-5 text-[var(--accent-amber)]" />
               <span className="text-[10px] font-black uppercase">
                 Atualizar
               </span>
@@ -471,7 +471,7 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
             <button
               onClick={handleShare}
               disabled={!imageUrl}
-              className="flex flex-col items-center gap-2 py-4 rounded-2xl bg-amber-500 text-white transition-all hover:bg-amber-600 active:scale-95 disabled:opacity-50 col-span-1"
+              className="flex flex-col items-center gap-2 py-4 rounded-2xl bg-amber-700 text-white transition-all hover:bg-amber-600 active:scale-95 disabled:opacity-50 col-span-1"
             >
               <Share2 className="w-5 h-5" />
               <span className="text-[10px] font-black uppercase">Enviar</span>
@@ -480,7 +480,7 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
               onClick={handleDownload}
               className="flex flex-col items-center gap-2 py-4 rounded-2xl bg-secondary/40 border border-border text-white transition-all hover:bg-secondary/60 active:scale-95"
             >
-              <Download className="w-5 h-5 text-amber-400" />
+              <Download className="w-5 h-5 text-[var(--accent-amber)]" />
               <span className="text-[10px] font-black uppercase">Salvar</span>
             </button>
           </div>

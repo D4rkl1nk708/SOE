@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { SmilePlus } from "lucide-react";
 import {
   MENTOR_REACTION_EMOJIS,
@@ -31,6 +32,11 @@ export function MentorReactionBar({
   children,
 }: Props) {
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerPos, setPickerPos] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const longPressTimer = useRef<number | null>(null);
   const longPressFired = useRef(false);
 
@@ -52,8 +58,15 @@ export function MentorReactionBar({
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") setPickerOpen(false);
     };
+    const close = () => setPickerOpen(false);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
   }, [pickerOpen]);
 
   const startLongPress = (event: React.PointerEvent) => {
@@ -70,11 +83,36 @@ export function MentorReactionBar({
     clearLongPress();
     longPressTimer.current = window.setTimeout(() => {
       longPressFired.current = true;
-      setPickerOpen(true);
+      openPicker();
       try {
         navigator.vibrate?.(10);
       } catch {}
     }, 450);
+  };
+
+  const openPicker = () => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) {
+      const width = Math.min(6 * 44 + 5 * 2 + 12, window.innerWidth - 16);
+      const height = 44 + 12;
+      const wantedLeft = align === "right" ? rect.right - width : rect.left;
+      const left = Math.min(
+        Math.max(8, wantedLeft),
+        Math.max(8, window.innerWidth - width - 8),
+      );
+      const above = rect.top - height - 8;
+      const top =
+        above >= 8
+          ? above
+          : Math.min(rect.bottom + 8, window.innerHeight - height - 8);
+      setPickerPos({ top: Math.max(8, top), left });
+    }
+    setPickerOpen(true);
+  };
+
+  const togglePicker = () => {
+    if (pickerOpen) setPickerOpen(false);
+    else openPicker();
   };
 
   const pick = (emoji: string) => {
@@ -84,6 +122,7 @@ export function MentorReactionBar({
 
   return (
     <div
+      ref={rootRef}
       className={cn("group/reaction relative min-w-0", hasChip && "mb-3")}
       onPointerDown={startLongPress}
       onPointerUp={clearLongPress}
@@ -101,10 +140,10 @@ export function MentorReactionBar({
           aria-label="Reagir a esta mensagem"
           aria-haspopup="true"
           aria-expanded={pickerOpen}
-          onClick={() => setPickerOpen((value) => !value)}
+          onClick={togglePicker}
           className={cn(
             "absolute -top-3 z-20 flex h-11 w-11 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-md transition-all hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-            "pointer-events-none opacity-0 group-hover/reaction:pointer-events-auto group-hover/reaction:opacity-100",
+            "pointer-events-none opacity-0 group-hover/reaction:pointer-events-auto group-hover/reaction:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-70",
             pickerOpen && "pointer-events-auto opacity-100",
             align === "right" ? "-left-3" : "-right-3",
           )}
@@ -113,52 +152,57 @@ export function MentorReactionBar({
         </button>
       )}
 
-      {pickerOpen && !disabled && (
-        <>
-          <button
-            type="button"
-            aria-label="Fechar reações"
-            className="fixed inset-0 z-30 cursor-default bg-transparent"
-            onClick={() => setPickerOpen(false)}
-          />
-          <div
-            role="menu"
-            aria-label="Escolher reação"
-            className={cn(
-              "absolute -top-14 z-40 grid grid-cols-6 gap-0.5 rounded-2xl border border-border bg-card p-1.5 shadow-2xl",
-              align === "right" ? "right-0" : "left-0",
-            )}
-          >
-            {MENTOR_REACTION_EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                role="menuitemradio"
-                aria-checked={emoji === userEmoji}
-                aria-label={
-                  emoji === userEmoji
-                    ? `Remover reação ${emoji}`
-                    : `Reagir com ${emoji}`
-                }
-                onClick={() => pick(emoji)}
-                className={cn(
-                  "flex h-11 w-11 items-center justify-center rounded-xl text-[20px] leading-none transition-transform hover:scale-110 hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-                  emoji === userEmoji &&
-                    "bg-[var(--primary-bg-subtle)] ring-1 ring-[var(--primary-border)]",
-                )}
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
+      {pickerOpen &&
+        !disabled &&
+        createPortal(
+          <>
+            <button
+              type="button"
+              aria-label="Fechar reações"
+              className="fixed inset-0 z-[110] cursor-default bg-transparent"
+              onClick={() => setPickerOpen(false)}
+            />
+            <div
+              role="menu"
+              aria-label="Escolher reação"
+              style={
+                pickerPos
+                  ? { top: pickerPos.top, left: pickerPos.left }
+                  : undefined
+              }
+              className="fixed z-[120] grid max-w-[calc(100vw-1rem)] grid-cols-6 gap-0.5 rounded-2xl border border-border bg-card p-1.5 shadow-2xl"
+            >
+              {MENTOR_REACTION_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={emoji === userEmoji}
+                  aria-label={
+                    emoji === userEmoji
+                      ? `Remover reação ${emoji}`
+                      : `Reagir com ${emoji}`
+                  }
+                  onClick={() => pick(emoji)}
+                  className={cn(
+                    "flex h-11 w-11 items-center justify-center rounded-xl text-[20px] leading-none transition-transform hover:scale-110 hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                    emoji === userEmoji &&
+                      "bg-[var(--primary-bg-subtle)] ring-1 ring-[var(--primary-border)]",
+                  )}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          </>,
+          document.querySelector("[data-soe-surface='focus']") ?? document.body,
+        )}
 
       {hasChip && (
         <button
           type="button"
           disabled={disabled}
-          onClick={() => !disabled && setPickerOpen((value) => !value)}
+          onClick={() => !disabled && togglePicker()}
           aria-label={[
             userEmoji ? `Sua reação: ${userEmoji}` : null,
             mentorEmoji ? `Reação do Mentor: ${mentorEmoji}` : null,
@@ -172,7 +216,7 @@ export function MentorReactionBar({
             .filter(Boolean)
             .join(" · ")}
           className={cn(
-            "absolute -bottom-3 z-20 flex min-h-[28px] items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[14px] leading-none shadow-md",
+            "absolute -bottom-3 z-20 flex min-h-[28px] min-w-11 items-center justify-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[14px] leading-none shadow-md after:absolute after:-inset-y-2 after:inset-x-0 after:content-['']",
             align === "right" ? "right-3" : "left-3",
           )}
         >

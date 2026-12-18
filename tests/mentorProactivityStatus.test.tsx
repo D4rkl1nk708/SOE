@@ -11,7 +11,9 @@ const h = vi.hoisted(() => ({
   scheduleTest: vi.fn(),
   requestExact: vi.fn(),
   requestPermission: vi.fn(),
+  decisionLog: vi.fn(),
   plan: undefined as any,
+  efficacy: undefined as any,
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -19,6 +21,9 @@ vi.mock("@/lib/trpc", () => ({
     mentor: {
       beatPlan: {
         useQuery: () => ({ data: h.plan }),
+      },
+      efficacy: {
+        useQuery: () => ({ data: h.efficacy }),
       },
     },
   },
@@ -35,6 +40,7 @@ vi.mock("@/lib/mentorBeat", () => ({
   },
   requestMentorNotificationPermission: (...args: any[]) =>
     h.requestPermission(...args),
+  mentorNativeDecisionLog: (...args: any[]) => h.decisionLog(...args),
 }));
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
@@ -44,6 +50,8 @@ beforeEach(() => {
   window.localStorage.clear();
   vi.clearAllMocks();
   h.plan = undefined;
+  h.efficacy = undefined;
+  h.decisionLog.mockResolvedValue([]);
   h.pending.mockResolvedValue({
     count: 2,
     canNotify: true,
@@ -132,6 +140,44 @@ describe("MentorProactivityStatus", () => {
     expect(screen.getByText("mais direto")).toBeTruthy();
     expect(screen.getByText("−1 recado/dia")).toBeTruthy();
     expect(screen.getByText(/teto diário reduzido em 1/)).toBeTruthy();
+  });
+
+  test("mostra a eficácia dos recados vinda de mentor.efficacy", async () => {
+    const row = {
+      key: "total",
+      delivered: 4,
+      opened: 2,
+      ignored: 1,
+      snoozed: 0,
+      dismissed: 1,
+      rated: 1,
+      thumbsUp: 1,
+      thumbsDown: 0,
+      converted: 1,
+      openRate: 0.5,
+      conversionRate: 0.5,
+    };
+    h.efficacy = {
+      windowDays: 30,
+      studyWindowMs: 2 * 60 * 60 * 1000,
+      totals: row,
+      byIntent: [{ ...row, key: "revisao_vencida" }],
+      byHourBand: [{ ...row, key: "noite" }],
+    };
+
+    render(
+      <MentorProactivityStatus
+        keyPresent
+        pausedUntil={null}
+        pauseActive={false}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/Eficácia dos recados \(últimos 30 dias\)/),
+    ).toBeTruthy();
+    expect(screen.getByText("Viraram estudo")).toBeTruthy();
+    expect(screen.getByText(/Revisão vencida/)).toBeTruthy();
   });
 
   test("sem feedback no plano, a seção some e o status continua", async () => {

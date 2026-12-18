@@ -324,7 +324,7 @@ export function LearningClassic({ caderno }: { caderno: CadernoVivoState }) {
                                 </ul>
                               )}
                               {item.breaks && (
-                                <p className="mt-1 text-[11px] text-amber-500">
+                                <p className="mt-1 text-[11px] text-[var(--accent-amber)]">
                                   Onde quebra: {item.breaks}
                                 </p>
                               )}

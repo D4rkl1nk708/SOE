@@ -22,6 +22,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.text.ParseException;
+import java.util.Calendar;
 import java.text.SimpleDateFormat;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -76,6 +77,14 @@ final class MentorScheduler {
             "/ciencia-dos-estudos", "/intercalacao", "/mentor"
     };
     static final String KEY_PENDING = "pendingTap";
+    /** Retrato fresco do JS para revalidar o motivo no disparo (guard). */
+    static final String KEY_GUARD = "guard";
+    /** Snapshot completo de sinais/fatos para o worker decidir fechado. */
+    static final String KEY_SNAPSHOT = "snapshot";
+    /** Log persistido das decisoes do background (status ao abrir). */
+    static final String KEY_DECISIONS = "decisions";
+    static final int DECISION_NOTIFICATION_ID = 1900000001;
+    private static final int DECISION_REQUEST_CODE = 1900000002;
     static final String KEY_TEST_ITEMS = "testItems";
 
     private MentorScheduler() {}
@@ -159,6 +168,178 @@ final class MentorScheduler {
     /** Recado vencido no disparo? Follow-up explicito e legado nunca vencem. */
     static boolean recadoExpired(String kind, long validUntil, long now) {
         return !KIND_FOLLOWUP.equals(kind) && validUntil > 0 && now > validUntil;
+    }
+
+    /**
+     * Guarda o retrato que o JS montou na ultima abertura/retorno ao app:
+     * { updatedAt, pausedUntil, lastStudyDay, pendingRevisions,
+     * errorRetestDue, streakCurrent }. E a unica "leitura de dados locais"
+     * possivel com o app fechado: o nativo nao le o Dexie (IndexedDB do
+     * WebView) nem roda o JS, entao nao recalcula sinal nem reescreve texto.
+     * Limite honesto: estudo fora do app ou depois da ultima sincronizacao
+     * nao e visto; por isso o guard so cala com evidencia positiva do mesmo
+     * dia (espelho de shared/mentorNativeGuard.ts).
+     */
+    static void storeGuard(Context context, JSONObject guard) {
+        if (guard == null) return;
+        prefs(context).edit().putString(KEY_GUARD, guard.toString()).apply();
+    }
+
+    private static String localDay(long epochMs) {
+        Calendar calendar = Calendar.getInstance();
+        calendar.setTimeInMillis(epochMs);
+        return String.format(Locale.US, "%04d-%02d-%02d",
+                calendar.get(Calendar.YEAR),
+                calendar.get(Calendar.MONTH) + 1,
+                calendar.get(Calendar.DAY_OF_MONTH));
+    }
+
+    /**
+     * Decisao fresca no disparo: o motivo morreu segundo o retrato?
+     * Follow-up explicito e teste nunca sao bloqueados. Retrato de outro
+     * dia nao cala nada (pausa vale pelo proprio prazo).
+     */
+    static boolean guardBlocks(Context context, String intent, String kind, long now) {
+        if (intent == null || intent.isEmpty()) return false;
+        if (KIND_FOLLOWUP.equals(kind) || KIND_TEST.equals(kind)) return false;
+        String raw = prefs(context).getString(KEY_GUARD, null);
+        if (raw == null) return false;
+        JSONObject guard;
+        try {
+            guard = new JSONObject(raw);
+        } catch (JSONException error) {
+            return false;
+        }
+        long pausedUntil = guard.optLong("pausedUntil", 0L);
+        if (pausedUntil > now) return true;
+        long updatedAt = guard.optLong("updatedAt", 0L);
+        if (updatedAt <= 0 || !localDay(updatedAt).equals(localDay(now))) {
+            return false;
+        }
+        boolean studiedToday = localDay(now).equals(
+                optCleanString(guard, "lastStudyDay"));
+        if ("sequencia_risco".equals(intent)) {
+            return studiedToday || guard.optInt("streakCurrent", 0) < 3;
+        }
+        if ("dias_parado".equals(intent)) return studiedToday;
+        if ("revisao_vencida".equals(intent)) {
+            return guard.optInt("pendingRevisions", 0) <= 0;
+        }
+        if ("erro_reteste".equals(intent)) {
+            return guard.optInt("errorRetestDue", 0) <= 0;
+        }
+        return false;
+    }
+
+    /**
+     * Snapshot completo gravado pelo JS a cada escrita relevante e a cada
+     * abertura/retorno. Guardar tambem garante o alarme periodico de
+     * decisao: e ele que acorda com o app fechado/morto (force-stop e do
+     * sistema e continua respeitado).
+     */
+    static long storeSnapshot(Context context, JSONObject snapshot) {
+        if (snapshot == null) return 0L;
+        prefs(context).edit()
+                .putString(KEY_SNAPSHOT, snapshot.toString())
+                .apply();
+        return scheduleDecisionAlarm(context,
+                System.currentTimeMillis() + MentorDecision.PERIOD_MS);
+    }
+
+    static JSONObject storedSnapshot(Context context) {
+        String raw = prefs(context).getString(KEY_SNAPSHOT, null);
+        if (raw == null) return null;
+        try {
+            return new JSONObject(raw);
+        } catch (JSONException error) {
+            return null;
+        }
+    }
+
+    /** Log de decisoes: quando, sinal, fato, resultado e motivo. Teto 50. */
+    static void recordDecision(Context context, JSONObject decision) {
+        if (decision == null) return;
+        JSONArray log = decisionLog(context);
+        log.put(decision);
+        JSONArray kept = new JSONArray();
+        for (int i = Math.max(0, log.length() - 50); i < log.length(); i++) {
+            JSONObject row = log.optJSONObject(i);
+            if (row != null) kept.put(row);
+        }
+        prefs(context).edit().putString(KEY_DECISIONS, kept.toString()).apply();
+    }
+
+    static JSONArray decisionLog(Context context) {
+        try {
+            return new JSONArray(prefs(context).getString(KEY_DECISIONS, "[]"));
+        } catch (JSONException error) {
+            return new JSONArray();
+        }
+    }
+
+    /**
+     * Marca entrega nativa no proprio snapshot: historico de novidade,
+     * entregues hoje (teto) e ultimo aviso (espacamento). Sem isso o worker
+     * repetiria o mesmo fato a cada 30 min.
+     */
+    static void markNativeDelivered(Context context, String fingerprint, long now) {
+        JSONObject snapshot = storedSnapshot(context);
+        if (snapshot == null) return;
+        try {
+            JSONArray history = snapshot.optJSONArray("history");
+            if (history == null) history = new JSONArray();
+            if (fingerprint != null && !fingerprint.isEmpty()) {
+                JSONObject row = new JSONObject();
+                row.put("fingerprint", fingerprint);
+                row.put("at", now);
+                history.put(row);
+            }
+            JSONArray kept = new JSONArray();
+            for (int i = Math.max(0, history.length() - 50); i < history.length(); i++) {
+                JSONObject row = history.optJSONObject(i);
+                if (row != null) kept.put(row);
+            }
+            snapshot.put("history", kept);
+            String today = MentorDecision.localDay(now);
+            int delivered = today.equals(optCleanString(snapshot, "deliveredDay"))
+                    ? snapshot.optInt("deliveredToday", 0)
+                    : 0;
+            snapshot.put("deliveredToday", delivered + 1);
+            snapshot.put("deliveredDay", today);
+            snapshot.put("lastNotifyAt", now);
+            prefs(context).edit()
+                    .putString(KEY_SNAPSHOT, snapshot.toString())
+                    .apply();
+        } catch (JSONException ignored) {
+            // Snapshot ilegivel nao pode quebrar a entrega ja decidida.
+        }
+    }
+
+    private static PendingIntent decisionPendingIntent(Context context) {
+        Intent intent = new Intent(context, MentorDecisionReceiver.class);
+        intent.setData(Uri.parse("soe://mentor/decision"));
+        intent.setAction("com.soe.estudos.MENTOR_DECISION");
+        return PendingIntent.getBroadcast(
+                context,
+                DECISION_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    /** Alarme periodico auto-reagendado (30 min, tolerante ao Doze). */
+    static long scheduleDecisionAlarm(Context context, long at) {
+        PendingIntent pending = decisionPendingIntent(context);
+        if (pending == null) return 0L;
+        setAlarm(context, at, pending);
+        return at;
+    }
+
+    static void cancelDecisionAlarm(Context context) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        PendingIntent pending = decisionPendingIntent(context);
+        if (am != null && pending != null) am.cancel(pending);
+        if (pending != null) pending.cancel();
     }
 
     /**
@@ -315,6 +496,9 @@ final class MentorScheduler {
             futureTests.put(item);
         }
         prefs(context).edit().putString(KEY_TEST_ITEMS, futureTests.toString()).apply();
+        if (storedSnapshot(context) != null) {
+            scheduleDecisionAlarm(context, now + MentorDecision.PERIOD_MS);
+        }
         return count;
     }
 
@@ -402,6 +586,20 @@ final class MentorScheduler {
         cancelAll(context);
         cancelFollowUps(context);
         cancelTests(context);
+        cancelDecisionAlarm(context);
+    }
+
+    /** Fingerprint do recado guardado, para revalidar novidade no disparo. */
+    static String storedFingerprint(Context context, int notificationId) {
+        JSONArray items = storedItems(context);
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item != null && item.optInt("id", 0) == notificationId) {
+                String fingerprint = optCleanString(item, "fingerprint");
+                return fingerprint.isEmpty() ? null : fingerprint;
+            }
+        }
+        return null;
     }
 
     /** Remove o item que acabou de disparar para o pending nao mentir. */

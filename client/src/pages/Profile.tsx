@@ -120,7 +120,7 @@ function AIHealthCheck({
             {report.details.map((d: any, i: number) => (
               <div key={i} className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-[9px] font-mono opacity-40">
+                  <span className="text-[10px] font-mono text-muted-foreground">
                     {d.keyFingerprint}
                   </span>
                   <span
@@ -362,7 +362,7 @@ function SettingsTab() {
                   onClick={() => {
                     if (theme !== m) toggleTheme();
                   }}
-                  className={`flex items-center gap-4 p-6 rounded-3xl border transition-all ${theme === m ? "bg-primary/10 border-primary" : "bg-secondary/40 border-border/70 opacity-50 hover:opacity-100"}`}
+                  className={`flex items-center gap-4 p-6 rounded-3xl border transition-all ${theme === m ? "bg-primary/10 border-primary" : "bg-secondary/40 border-border/70 hover:border-primary/50"}`}
                 >
                   <div
                     className={`p-3 rounded-2xl ${theme === m ? "bg-primary text-white" : "bg-secondary/60 text-muted-foreground"}`}
@@ -371,7 +371,7 @@ function SettingsTab() {
                   </div>
                   <div className="text-left">
                     <p
-                      className={`font-black text-[10px] uppercase tracking-widest ${theme === m ? "text-white" : "text-muted-foreground"}`}
+                      className={`font-black text-[10px] uppercase tracking-widest ${theme === m ? "text-primary" : "text-muted-foreground"}`}
                     >
                       Modo {m === "light" ? "Claro" : "Escuro"}
                     </p>
@@ -544,7 +544,7 @@ function SettingsTab() {
             </div>
 
             <div className="p-8 rounded-[2rem] bg-secondary/20 border border-border/70 space-y-6">
-              <p className="text-[9px] font-black uppercase tracking-[0.2em] opacity-40">
+              <p className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
                 Esquema de Cores
               </p>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -556,13 +556,13 @@ function SettingsTab() {
                       <button
                         key={key}
                         onClick={() => setColorTheme(key)}
-                        className={`flex flex-col items-center gap-3 p-4 rounded-2xl border transition-all ${selected ? "bg-primary/5 border-primary shadow-lg shadow-primary/5" : "bg-transparent border-border/70 opacity-40 hover:opacity-100"}`}
+                        className={`flex flex-col items-center gap-3 p-4 rounded-2xl border transition-all ${selected ? "bg-primary/5 border-primary shadow-lg shadow-primary/5" : "bg-transparent border-border/70 hover:border-primary/50"}`}
                       >
                         <div
                           className="w-8 h-8 rounded-full border-2 border-background shadow-xl"
                           style={{ background: color }}
                         />
-                        <span className="text-[8px] font-black uppercase tracking-widest truncate">
+                        <span className="text-[10px] font-black uppercase tracking-widest truncate">
                           {cfg.label}
                         </span>
                       </button>
@@ -591,7 +591,7 @@ function SettingsTab() {
           <div className="lg:col-span-2 space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <label className="text-[9px] font-black uppercase tracking-widest opacity-30 ml-1">
+                <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground ml-1">
                   Provedor
                 </label>
                 <select
@@ -646,7 +646,7 @@ function SettingsTab() {
                       }
                       disabled={updateSettings.isPending}
                       onClick={() => handlePause(days)}
-                      className="rounded-xl border border-border/70 px-3 py-2 text-[10px] font-black uppercase tracking-widest text-muted-foreground transition-all hover:border-primary/60 hover:text-primary active:scale-[0.99]"
+                      className="min-h-11 rounded-xl border border-border/70 px-3 py-2 text-[10px] font-black uppercase tracking-widest text-muted-foreground transition-all hover:border-primary/60 hover:text-primary active:scale-[0.99]"
                     >
                       {/* O número é "até o fim do dia seguinte": às 00h05 são ~48h. */}
                       {days === 1 ? "Até amanhã" : `${days} dias`}
@@ -657,7 +657,7 @@ function SettingsTab() {
                     aria-label="Retomar o Mentor agora"
                     disabled={updateSettings.isPending || !pauseActive}
                     onClick={handleResume}
-                    className="rounded-xl bg-primary px-3 py-2 text-[10px] font-black uppercase tracking-widest text-white transition-all disabled:opacity-40 active:scale-[0.99]"
+                    className="min-h-11 rounded-xl bg-primary px-3 py-2 text-[10px] font-black uppercase tracking-widest text-white transition-all disabled:opacity-40 active:scale-[0.99]"
                   >
                     Retomar
                   </button>
@@ -725,7 +725,7 @@ function SettingsTab() {
 
             <div className="space-y-3">
               <div className="flex items-center justify-between ml-1">
-                <label className="text-[9px] font-black uppercase tracking-widest opacity-30">
+                <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
                   Chaves de API
                 </label>
                 <AIHealthCheck apiKey={apiKey} provider={provider} />
@@ -965,7 +965,7 @@ function SettingsTab() {
                     <span className="text-xs font-black uppercase tracking-widest">
                       Execução em Segundo Plano
                     </span>
-                    <p className="text-[9px] font-bold opacity-30 uppercase">
+                    <p className="text-[10px] font-bold text-muted-foreground uppercase">
                       Minimiza para a bandeja ao fechar
                     </p>
                   </div>
@@ -1003,7 +1003,7 @@ function SettingsTab() {
                   <span className="text-xs font-black uppercase tracking-widest">
                     Backup em Tempo Real
                   </span>
-                  <p className="text-[9px] font-bold opacity-30 uppercase">
+                  <p className="text-[10px] font-bold text-muted-foreground uppercase">
                     Sincroniza com Google Drive / Dropbox
                   </p>
                 </div>
@@ -1133,7 +1133,7 @@ function DiarioOficialTab() {
             </div>
 
             <div className="space-y-4">
-              <label className="text-[9px] font-black uppercase tracking-widest opacity-30 ml-1">
+              <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground ml-1">
                 Nome Completo para Monitoramento
               </label>
               <div className="flex flex-col sm:flex-row gap-3">
@@ -1156,7 +1156,7 @@ function DiarioOficialTab() {
 
             <div className="space-y-4">
               <div className="flex items-center justify-between ml-1">
-                <label className="text-[9px] font-black uppercase tracking-widest opacity-30">
+                <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
                   Ciclo de Varredura
                 </label>
                 <span className="text-[10px] font-black uppercase tracking-widest text-primary">
@@ -1173,7 +1173,7 @@ function DiarioOficialTab() {
                       setIntervalMinutes(p.value);
                       if (saved) douSaveConfig({ intervalMinutes: p.value });
                     }}
-                    className={`py-3 rounded-xl text-[9px] font-black uppercase tracking-widest border transition-all ${intervalMinutes === p.value ? "bg-primary/10 border-primary text-primary" : "bg-transparent border-border/70 text-muted-foreground/70 hover:bg-secondary/40"}`}
+                    className={`min-h-11 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest border transition-all ${intervalMinutes === p.value ? "bg-primary/10 border-primary text-primary" : "bg-transparent border-border/70 text-muted-foreground/70 hover:bg-secondary/40"}`}
                   >
                     {p.label}
                   </button>
@@ -1200,7 +1200,7 @@ function DiarioOficialTab() {
             <div className="lg:col-span-2 space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="p-8 rounded-[2rem] bg-secondary/20 border border-border/70 space-y-2">
-                  <p className="text-[9px] font-black uppercase tracking-[0.2em] opacity-30 text-primary">
+                  <p className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground text-primary">
                     Último Checkpoint
                   </p>
                   <p className="text-xl font-black">
@@ -1212,7 +1212,7 @@ function DiarioOficialTab() {
                 <div
                   className={`p-8 rounded-[2rem] border transition-all flex flex-col justify-center ${lastResult?.newCount ? "bg-emerald-500/10 border-emerald-500/20" : "bg-secondary/20 border-border/70"}`}
                 >
-                  <p className="text-[9px] font-black uppercase tracking-[0.2em] opacity-30">
+                  <p className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
                     Ocorrências
                   </p>
                   <div className="flex items-center justify-between">
@@ -1224,7 +1224,7 @@ function DiarioOficialTab() {
                         : "---"}
                     </p>
                     {lastResult?.newCount ? (
-                      <span className="px-3 py-1 rounded-full bg-emerald-500 text-white font-black text-[8px] uppercase tracking-widest animate-pulse">
+                      <span className="px-3 py-1 rounded-full bg-emerald-700 text-white font-black text-[8px] uppercase tracking-widest animate-pulse">
                         Novo!
                       </span>
                     ) : null}

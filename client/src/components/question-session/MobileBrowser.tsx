@@ -133,7 +133,7 @@ export function MobileBrowser({ pushToken }: { pushToken: string }) {
       : `/api/browser-proxy/proxy?url=${encodeURIComponent("https://www.tecconcursos.com.br/")}`;
 
   return (
-    <div className="fixed inset-0 z-[100] bg-black flex flex-col animate-in slide-in-from-bottom duration-500">
+    <div className="fixed inset-0 z-[100] bg-black flex flex-col soe-safe-y animate-in slide-in-from-bottom duration-500">
       <div className="h-16 shrink-0 bg-card text-foreground border-b border-border flex items-center justify-between px-3 sm:px-6">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-[var(--primary)] flex items-center justify-center shrink-0">
@@ -201,9 +201,9 @@ export function MobileBrowser({ pushToken }: { pushToken: string }) {
 
       {/* Banner de aviso se o servidor local estiver desconectado e não estiver no modo direto */}
       {connStatus === "error" && !useDirectMode && (
-        <div className="bg-amber-500/15 border-b border-amber-500/30 px-3 py-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 text-amber-200 text-xs">
+        <div className="bg-amber-500/15 border-b border-amber-500/30 px-3 py-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 text-[var(--accent-amber)] text-xs">
           <div className="flex items-center gap-2">
-            <WifiOff size={14} className="text-amber-400 shrink-0" />
+            <WifiOff size={14} className="text-[var(--accent-amber)] shrink-0" />
             <span>
               Servidor SOE não respondeu em{" "}
               <b>{effectiveBase || "localhost"}</b>.
@@ -223,7 +223,7 @@ export function MobileBrowser({ pushToken }: { pushToken: string }) {
                 setIframeKey((k) => k + 1);
                 toast.success("Tentando IP do PC (192.168.0.178:3000)...");
               }}
-              className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 rounded text-[11px] font-bold text-amber-200"
+              className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 rounded text-[11px] font-bold text-[var(--accent-amber)]"
             >
               Usar IP do PC
             </button>

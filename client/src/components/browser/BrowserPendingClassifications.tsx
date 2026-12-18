@@ -79,7 +79,7 @@ export function BrowserPendingClassifications() {
   return (
     <div className="soe-card border-amber-500/25 p-5">
       <div className="flex items-start gap-3">
-        <div className="rounded-md bg-amber-500/10 p-2 text-amber-500">
+        <div className="rounded-md bg-amber-500/10 p-2 text-[var(--accent-amber)]">
           <HelpCircle className="h-4 w-4" />
         </div>
         <div className="min-w-0 flex-1">

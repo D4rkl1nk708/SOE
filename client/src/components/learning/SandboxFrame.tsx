@@ -98,7 +98,7 @@ export function SandboxFrame({
       className={cn(
         "soe-card flex flex-col overflow-hidden",
         expanded
-          ? "fixed inset-0 z-[80] gap-3 rounded-none border-0 bg-background p-3 sm:p-4"
+          ? "fixed inset-0 z-[80] gap-3 rounded-none border-0 bg-background soe-overlay-safe"
           : "gap-3 p-4",
       )}
     >

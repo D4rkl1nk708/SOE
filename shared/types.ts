@@ -715,6 +715,14 @@ export interface QuestionError {
   supportText?: string; // NOVO: texto de apoio da questão
   source?: "manual" | "browser" | "mined"; // NOVO: origem da questão
   // IDEA 1: Mapeamento Psicológico de Distratores
+  /** Caderno vivo: estado de revisão e re-teste (shared/errorNotebook). */
+  reviewState?: "pendente" | "revisado" | "superado";
+  reviewStateUpdatedAt?: string | null;
+  /** Dia local do próximo re-teste; null quando superado. */
+  retestDueAt?: string | null;
+  retestCount?: number;
+  lastRetestAt?: string | null;
+  lastRetestResult?: "acertei" | "errei" | null;
   distractorPattern?:
     | "absolutist"
     | "partial"

@@ -196,7 +196,7 @@ export function GlobalSearch() {
 
   return (
     <div
-      className="fixed inset-0 z-[999] flex items-start justify-center pt-[10vh]"
+      className="fixed inset-0 z-[999] flex items-start justify-center px-[max(0px,env(safe-area-inset-left,0px))] pt-[max(10vh,calc(env(safe-area-inset-top,0px)+1rem))]"
       style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(4px)" }}
       onClick={(e) => e.target === e.currentTarget && setOpen(false)}
     >

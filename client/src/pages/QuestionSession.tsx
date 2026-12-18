@@ -1,4 +1,5 @@
 import { MobileBrowser } from "@/components/question-session/MobileBrowser";
+import { QueryError, QueryLoading } from "@/components/QueryState";
 import { readBrowserStorage } from "@/lib/browserStorage";
 import { formatDateForDb } from "@shared/scheduling";
 import { EssaysTab } from "@/components/question-session/EssaysTab";
@@ -317,13 +318,15 @@ export default function QuestionSession() {
   const [qSaved, setQSaved] = useState(false);
 
   const utils = trpc.useUtils();
-  const { data: disciplines } = trpc.discipline.list.useQuery();
-  const { data: topicsData } = trpc.topic.list.useQuery(
+  const disciplinesQuery = trpc.discipline.list.useQuery();
+  const { data: disciplines } = disciplinesQuery;
+  const topicsQuery = trpc.topic.list.useQuery(
     { disciplineId: selectedDisc ?? undefined },
     {
       enabled: !!selectedDisc || (urlTopicId != null && prefillDiscId == null),
     },
   );
+  const { data: topicsData } = topicsQuery;
   const topics = (topicsData as any)?.topics ?? [];
   const selectedTopicName =
     selectedTopic == null
@@ -401,7 +404,8 @@ export default function QuestionSession() {
     { completed: false },
     { enabled: !!selectedTopic },
   );
-  const { data: dashboardStats } = trpc.dashboard.getStats.useQuery();
+  const dashboardStatsQuery = trpc.dashboard.getStats.useQuery();
+  const { data: dashboardStats } = dashboardStatsQuery;
   const totalQuestions = (
     (dashboardStats?.disciplineStats || []) as any[]
   ).reduce(
@@ -952,7 +956,7 @@ export default function QuestionSession() {
                     setActiveTab("browser");
                     void openBrowser(pushTokenRef.current);
                   }}
-                  className="flex h-9 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                  className="flex min-h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
                 >
                   <Play size={14} /> Abrir Browser
                 </button>
@@ -968,7 +972,27 @@ export default function QuestionSession() {
           />
         )}
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {(disciplinesQuery.isLoading && !disciplines) ||
+        (dashboardStatsQuery.isLoading && !dashboardStats) ? (
+          <QueryLoading label="Carregando seus treinos..." />
+        ) : (disciplinesQuery.isError && !disciplines) ||
+          (dashboardStatsQuery.isError && !dashboardStats) ? (
+          <QueryError
+            message="Não foi possível carregar seus treinos."
+            onRetry={() => {
+              void disciplinesQuery.refetch();
+              void dashboardStatsQuery.refetch();
+            }}
+          />
+        ) : null}
+
+        <div
+          className={
+            dashboardStats
+              ? "grid grid-cols-2 gap-3 lg:grid-cols-4"
+              : "hidden"
+          }
+        >
           {[
             {
               label: "Questões resolvidas",
@@ -1019,13 +1043,13 @@ export default function QuestionSession() {
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setActiveTab("browser")}
-                  className="h-10 px-3 rounded-xl border border-border text-[9px] font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground"
+                  className="min-h-11 px-3 rounded-xl border border-border text-[9px] font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground"
                 >
                   Voltar ao Browser
                 </button>
                 <button
                   onClick={() => void openBrowser(pushTokenRef.current)}
-                  className="h-10 px-4 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2 hover:opacity-90 transition-all active:scale-95"
+                  className="min-h-11 px-4 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2 hover:opacity-90 transition-all active:scale-95"
                 >
                   <ExternalLink className="w-4 h-4" /> Abrir Browser
                 </button>
@@ -1097,6 +1121,7 @@ export default function QuestionSession() {
                         data-testid="discipline-select"
                         className="w-full px-4 py-3 rounded-2xl bg-secondary/40 border border-border font-bold text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)] focus:ring-offset-2 focus:ring-offset-background"
                         value={selectedDisc ?? ""}
+                        disabled={disciplinesQuery.isLoading && !disciplines}
                         onChange={(e) => {
                           setSelectedDisc(
                             e.target.value ? Number(e.target.value) : null,
@@ -1105,7 +1130,11 @@ export default function QuestionSession() {
                         }}
                       >
                         <option value="" className="bg-card text-foreground">
-                          Selecionar...
+                          {disciplinesQuery.isLoading && !disciplines
+                            ? "Carregando disciplinas..."
+                            : disciplinesQuery.isError && !disciplines
+                              ? "Erro ao carregar disciplinas"
+                              : "Selecionar..."}
                         </option>
                         {(disciplines as any[])?.map((d) => (
                           <option
@@ -1135,10 +1164,14 @@ export default function QuestionSession() {
                             e.target.value ? Number(e.target.value) : null,
                           )
                         }
-                        disabled={!selectedDisc}
+                        disabled={!selectedDisc || topicsQuery.isLoading}
                       >
                         <option value="" className="bg-card text-foreground">
-                          Selecionar...
+                          {selectedDisc && topicsQuery.isLoading
+                            ? "Carregando temas..."
+                            : selectedDisc && topicsQuery.isError
+                              ? "Erro ao carregar temas"
+                              : "Selecionar..."}
                         </option>
                         {topics.map((t: any) => (
                           <option
@@ -1162,7 +1195,7 @@ export default function QuestionSession() {
                         <button
                           key={n}
                           onClick={() => setTotalQ(n)}
-                          className={`py-2 rounded-xl text-xs font-black transition-all ${totalQ === n ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "bg-secondary/40 opacity-40 hover:opacity-100"}`}
+                          className={`min-h-11 py-2 rounded-xl text-xs font-black transition-all ${totalQ === n ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "bg-secondary/40 opacity-40 hover:opacity-100"}`}
                           style={{ color: "var(--app-fg)" }}
                         >
                           {n}

@@ -12,6 +12,10 @@
  */
 
 import { addLocalDays, localDayISO } from "./localDay";
+import {
+  findInventedVocatives,
+  mentorAddressFromFacts,
+} from "./mentorMemory";
 
 export type MentorSkipReason =
   | "vazio"
@@ -96,8 +100,84 @@ export interface MentorPolicyData {
     count?: number;
     total?: number;
   }>;
-  /** Sequência de estudo (sinal de risco v2). */
+  /** Sequência de estudo derivada de atividade real (sinal de risco v2). */
   streak?: { current: number; studiedToday: boolean };
+  /** Último dia local com estudo real (guard nativo do disparo). */
+  lastStudyDay?: string | null;
+  /** Re-testes do caderno de erros vencidos (sinal erro_reteste). */
+  errorRetests?: {
+    due: number;
+    topic?: string;
+    discipline?: string;
+    topicId?: number;
+    errorId?: number;
+    overdueDays?: number;
+  };
+  /** Último simulado concluído com respostas (contexto completo do Mentor). */
+  mockExam?: {
+    name?: string;
+    date?: string;
+    scorePct: number;
+    cutoffPct?: number;
+    weakestDiscipline?: string;
+    weakestAccuracy?: number;
+  };
+  /** Treino de discursiva/redação (contexto completo do Mentor). */
+  essayTraining?: {
+    count: number;
+    daysSinceLast?: number;
+    trendDelta?: number;
+    lastScore?: number;
+    weakestCriterion?: string;
+    editalHasDiscursiva?: boolean;
+  };
+  /** Cobertura do edital ativo (contexto completo do Mentor). */
+  editalCoverage?: {
+    coveragePercent: number;
+    rows: number;
+    rowsLinked: number;
+    emptyBlock?: string;
+    topPriority?: string;
+  };
+}
+
+/** Simulado abaixo da meta/corte, ou bloco fraco dentro dele. */
+export function mentorMockSignalApplies(data: MentorPolicyData = {}): boolean {
+  const mock = data.mockExam;
+  if (!mock) return false;
+  if (mock.cutoffPct != null && mock.scorePct < mock.cutoffPct) return true;
+  return Boolean(
+    mock.weakestDiscipline &&
+      mock.weakestAccuracy != null &&
+      mock.weakestAccuracy <= 50,
+  );
+}
+
+/** Discursiva sem treino recente, ou nota em queda. */
+export function mentorEssaySignalApplies(
+  data: MentorPolicyData = {},
+): boolean {
+  const essay = data.essayTraining;
+  if (!essay) return false;
+  if (essay.trendDelta != null && essay.trendDelta <= -0.5) return true;
+  const relevant =
+    essay.editalHasDiscursiva ||
+    (data.daysToExam != null && data.daysToExam >= 0 && data.daysToExam <= 90);
+  if (!relevant) return false;
+  return essay.count === 0 || (essay.daysSinceLast ?? 0) >= 14;
+}
+
+/** Cobertura do edital baixa com a prova perto. */
+export function mentorEditalSignalApplies(
+  data: MentorPolicyData = {},
+): boolean {
+  const edital = data.editalCoverage;
+  if (!edital || data.daysToExam == null) return false;
+  return (
+    data.daysToExam >= 0 &&
+    data.daysToExam <= 60 &&
+    edital.coveragePercent < 60
+  );
 }
 
 export interface MentorFactLite {
@@ -488,18 +568,23 @@ export function findCliches(
 ): string[] {
   if (!text) return [];
   const names = contextNames(ctx);
+  const address = mentorAddressFromFacts(ctx.facts ?? []);
   const hits: string[] = [];
   for (const pattern of CLICHE_PATTERNS) {
     const regex = new RegExp(pattern.source, pattern.flags);
     let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {
       const span = normalizedText(match[0]);
+      if (address && normalizedText(address) === span) continue;
       const insideName = names.some((name) =>
         normalizedText(name).includes(span),
       );
       if (!insideName) hits.push(match[0]);
     }
   }
+  // Vocativo inventado não passa no recado, mesmo com dado verificável ao
+  // lado; a única isenção é a forma que o aluno pediu explicitamente.
+  hits.push(...findInventedVocatives(text, address));
   return Array.from(new Set(hits));
 }
 
@@ -691,6 +776,9 @@ const MENTOR_UNIT_RULES: MentorUnitRule[] = [
     values: (data) => [
       ...(data.daysWithoutStudy != null ? [data.daysWithoutStudy] : []),
       ...(data.daysToExam != null ? [data.daysToExam] : []),
+      ...(data.essayTraining?.daysSinceLast != null
+        ? [data.essayTraining.daysSinceLast]
+        : []),
     ],
   },
   {
@@ -701,6 +789,18 @@ const MENTOR_UNIT_RULES: MentorUnitRule[] = [
       ...(data.weakDisciplines ?? []).flatMap((w) =>
         w.accuracy != null ? [w.accuracy] : [],
       ),
+      ...(data.mockExam
+        ? [
+            data.mockExam.scorePct,
+            ...(data.mockExam.cutoffPct != null
+              ? [data.mockExam.cutoffPct]
+              : []),
+            ...(data.mockExam.weakestAccuracy != null
+              ? [data.mockExam.weakestAccuracy]
+              : []),
+          ]
+        : []),
+      ...(data.editalCoverage ? [data.editalCoverage.coveragePercent] : []),
     ],
   },
   {
@@ -999,6 +1099,49 @@ export function assertIsSpecific(
     ]);
   }
 
+  if (data.mockExam) {
+    const mock = data.mockExam;
+    const value = `simulado ${mock.scorePct}%${mock.cutoffPct != null ? `, meta ${mock.cutoffPct}%` : ""}${mock.weakestDiscipline ? `, bloco fraco ${mock.weakestDiscipline}` : ""}`;
+    push("mockExam", "Último simulado", value, [
+      "simulado",
+      `${mock.scorePct}%`,
+      ...(mock.weakestDiscipline ? [mock.weakestDiscipline] : []),
+    ]);
+    if (mock.cutoffPct != null) {
+      push("mockExam.cutoffPct", "Meta do simulado", value, [
+        `${mock.cutoffPct}%`,
+      ]);
+    }
+    if (mock.weakestAccuracy != null) {
+      push("mockExam.weakestAccuracy", "Bloco fraco do simulado", value, [
+        `${mock.weakestAccuracy}%`,
+      ]);
+    }
+  }
+  if (data.essayTraining) {
+    const essay = data.essayTraining;
+    const value = `discursiva: ${essay.count} treinos${essay.daysSinceLast != null ? `, último há ${essay.daysSinceLast} dias` : ""}${essay.weakestCriterion ? `, critério fraco ${essay.weakestCriterion}` : ""}`;
+    push("essayTraining", "Discursivas", value, [
+      "discursiva",
+      "redação",
+      ...(essay.weakestCriterion ? [essay.weakestCriterion] : []),
+      ...(essay.daysSinceLast != null
+        ? [`${essay.daysSinceLast} dia`]
+        : []),
+    ]);
+  }
+  if (data.editalCoverage) {
+    const edital = data.editalCoverage;
+    const value = `edital com cobertura de ${edital.coveragePercent}% (${edital.rowsLinked} de ${edital.rows} linhas ligadas)`;
+    push("editalCoverage", "Cobertura do edital", value, [
+      "edital",
+      "cobertura",
+      `${edital.coveragePercent}%`,
+      ...(edital.emptyBlock ? [edital.emptyBlock] : []),
+      ...(edital.topPriority ? [edital.topPriority] : []),
+    ]);
+  }
+
   (data.minutesByDiscipline ?? []).forEach((row, index) => {
     if (!row.name || row.minutes == null) return;
     push(
@@ -1174,6 +1317,30 @@ export function mentorAnchors(
       row.name ?? "",
     );
   });
+  add(
+    "materia",
+    "mockExam.weakestDiscipline",
+    "Bloco fraco do simulado",
+    data.mockExam?.weakestDiscipline ?? "",
+  );
+  add(
+    "topico",
+    "essayTraining.weakestCriterion",
+    "Critério fraco da discursiva",
+    data.essayTraining?.weakestCriterion ?? "",
+  );
+  add(
+    "materia",
+    "editalCoverage.emptyBlock",
+    "Bloco do edital sem questões",
+    data.editalCoverage?.emptyBlock ?? "",
+  );
+  add(
+    "materia",
+    "editalCoverage.topPriority",
+    "Prioridade da semana no edital",
+    data.editalCoverage?.topPriority ?? "",
+  );
   (ctx.facts ?? []).forEach((fact, index) => {
     if (!factValueHasLetter(fact.value ?? "")) return;
     add("fato", `facts[${index}]`, `Memória (${fact.kind})`, fact.value ?? "");
@@ -1258,7 +1425,11 @@ const SPELLED_UNIT_RULES: SpelledUnitRule[] = [
     unit: "dias",
     word: /^\s*dias?\b/i,
     values: (data) =>
-      [data.daysWithoutStudy, data.daysToExam].filter(
+      [
+        data.daysWithoutStudy,
+        data.daysToExam,
+        data.essayTraining?.daysSinceLast,
+      ].filter(
         (value): value is number => value != null,
       ),
   },
@@ -1732,6 +1903,16 @@ export function computeContextHash(ctx: MentorPolicyContext): string {
       row.minutes,
     ]),
     essays: data.essays ?? 0,
+    streak: data.streak
+      ? [data.streak.current, data.streak.studiedToday ? 1 : 0]
+      : null,
+    errorRetests: data.errorRetests
+      ? [
+          data.errorRetests.due,
+          data.errorRetests.topic ?? "",
+          data.errorRetests.errorId ?? 0,
+        ]
+      : null,
     salt: ctx.contextSalt ?? "",
   };
   return stableHash(JSON.stringify(normalized));

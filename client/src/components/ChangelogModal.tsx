@@ -111,7 +111,7 @@ export function ChangelogModal() {
                       className={`p-2 rounded-xl bg-secondary/40 border border-border`}
                     >
                       {cat.type === "feature" ? (
-                        <Sparkles size={16} className="text-amber-400" />
+                        <Sparkles size={16} className="text-[var(--accent-amber)]" />
                       ) : cat.type === "fix" ? (
                         <ShieldCheck size={16} className="text-emerald-400" />
                       ) : (

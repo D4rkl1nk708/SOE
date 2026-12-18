@@ -6,6 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
+import { QueryError, QueryLoading } from "@/components/QueryState";
 import { PageShell } from "@/components/layout/PageShell";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -84,8 +85,10 @@ export default function Revisions() {
   }, [search]);
   // v6.9.11 (A1/4.2): entrar em /revisions reaplica o intervalo de 3 dias.
   useSpacingGuard(true);
-  const { data: revisions, isLoading } = trpc.revision.list.useQuery();
-  const { data: topicsData } = trpc.topic.list.useQuery();
+  const revisionsQuery = trpc.revision.list.useQuery();
+  const { data: revisions, isLoading } = revisionsQuery;
+  const topicsQuery = trpc.topic.list.useQuery();
+  const { data: topicsData } = topicsQuery;
   const { data: stats } = trpc.dashboard.getStats.useQuery();
 
   // Item 1 (v6.9.4): a fila mostra o top N e o resto fica em "Em espera".
@@ -303,8 +306,21 @@ export default function Revisions() {
     };
   }, [groups]);
 
-  if (isLoading)
-    return <div className="p-8 text-center">Carregando revisões...</div>;
+  if ((isLoading && !revisions) || (topicsQuery.isLoading && !topicsData))
+    return <QueryLoading label="Carregando revisões..." />;
+  if (
+    (revisionsQuery.isError && !revisions) ||
+    (topicsQuery.isError && !topicsData)
+  )
+    return (
+      <QueryError
+        message="Não foi possível carregar suas revisões."
+        onRetry={() => {
+          void revisionsQuery.refetch();
+          void topicsQuery.refetch();
+        }}
+      />
+    );
 
   const RevisionList = ({
     list,

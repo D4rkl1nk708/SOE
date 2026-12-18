@@ -979,7 +979,7 @@ Erros: ${errors}
         <div className="grid grid-cols-2 gap-3 px-2 lg:grid-cols-4">
           <div className="soe-card flex items-center gap-3 p-3">
             <ShieldCheck
-              className={`h-5 w-5 flex-shrink-0 ${dataHealth.healthy ? "text-emerald-500" : "text-amber-500"}`}
+              className={`h-5 w-5 flex-shrink-0 ${dataHealth.healthy ? "text-emerald-500" : "text-[var(--accent-amber)]"}`}
             />
             <div>
               <p className="text-[8px] font-bold uppercase tracking-wider text-muted-foreground">
@@ -1198,7 +1198,7 @@ Erros: ${errors}
                           selectedIp.startsWith("172.");
                         if (!isVirt) return null;
                         return (
-                          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-[var(--accent-amber)]">
                             <strong>⚠️ Aviso:</strong> Este IP é virtual
                             (WSL/Hyper-V). O celular não conseguirá conectar.
                             Selecione o IP da sua placa Wi-Fi física (geralmente
@@ -1345,7 +1345,7 @@ Erros: ${errors}
                 className={`ml-auto rounded-full px-2 py-0.5 text-[8px] font-bold uppercase tracking-wider ${
                   dataHealth?.healthy
                     ? "bg-emerald-500/10 text-emerald-500"
-                    : "bg-amber-500/10 text-amber-500"
+                    : "bg-amber-500/10 text-[var(--accent-amber)]"
                 }`}
               >
                 {dataHealth?.healthy ? "Consistente" : "Revisar"}
@@ -1756,7 +1756,7 @@ Erros: ${errors}
 
       <AnimatePresence>
         {delta && (
-          <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div className="fixed inset-0 z-[200] flex items-center justify-center soe-overlay-safe bg-black/80 backdrop-blur-md">
             <motion.div
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -1765,7 +1765,7 @@ Erros: ${errors}
             >
               <div className="flex items-center gap-4">
                 <div className="p-3 bg-amber-500/20 rounded-2xl border border-amber-500/30">
-                  <ShieldCheck className="w-6 h-6 text-amber-500" />
+                  <ShieldCheck className="w-6 h-6 text-[var(--accent-amber)]" />
                 </div>
                 <div>
                   <h2
@@ -1835,7 +1835,7 @@ Erros: ${errors}
       {/* Modal de Progresso com Porcentagem em Tempo Real */}
       <AnimatePresence>
         {syncProgress && syncProgress.active && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div className="fixed inset-0 z-50 flex items-center justify-center soe-overlay-safe bg-black/80 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.92, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}

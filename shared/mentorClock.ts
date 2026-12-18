@@ -152,8 +152,16 @@ export function mentorFollowUpLabel(
 ): string {
   const delta = at - now;
   if (delta <= 3_600_000) {
-    const minutes = Math.max(1, Math.round(delta / 60_000));
-    return `daqui a ${minutes} ${minutes === 1 ? "minuto" : "minutos"}`;
+    // Segundos são segundos: "daqui a 20 segundos" nunca vira "1 minuto".
+    const totalSeconds = Math.max(1, Math.round(delta / 1_000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    if (minutes === 0)
+      return `daqui a ${seconds} ${seconds === 1 ? "segundo" : "segundos"}`;
+    const minuteLabel = `${minutes} ${minutes === 1 ? "minuto" : "minutos"}`;
+    if (seconds === 0) return `daqui a ${minuteLabel}`;
+    if (seconds === 30) return `daqui a ${minuteLabel} e meio`;
+    return `daqui a ${minuteLabel} e ${seconds} ${seconds === 1 ? "segundo" : "segundos"}`;
   }
   const tz = mentorTimeZone(timeZone);
   const target = clockParts(at, tz);

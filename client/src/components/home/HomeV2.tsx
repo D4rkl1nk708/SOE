@@ -17,6 +17,7 @@ import {
   StatTile,
 } from "@/components/apple";
 import { Button } from "@/components/ui/button";
+import { QueryError, QueryLoading } from "@/components/QueryState";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -70,7 +71,8 @@ function Bar({
 export function HomeV2() {
   const [, navigate] = useLocation();
   const utils = trpc.useUtils();
-  const { data: stats } = trpc.dashboard.getStats.useQuery();
+  const statsQuery = trpc.dashboard.getStats.useQuery();
+  const { data: stats } = statsQuery;
   const { data: me } = trpc.auth.me.useQuery();
   const examState = useExams();
   const [examsOpen, setExamsOpen] = useState(false);
@@ -98,9 +100,10 @@ export function HomeV2() {
     window.addEventListener("soe-guided-finished", refresh);
     return () => window.removeEventListener("soe-guided-finished", refresh);
   }, []);
-  const { data: overview } = trpc.study.overview.useQuery({
+  const overviewQuery = trpc.study.overview.useQuery({
     minutes: Number((stats?.settings as any)?.dailyGoalMinutes) || 240,
   });
+  const { data: overview } = overviewQuery;
   const { data: weekly } = trpc.study.weeklyReview.useQuery();
   const { data: pushTokenData } = trpc.import.getICalUrl.useQuery();
   const updateSettings = trpc.v10.updateV10Settings.useMutation({
@@ -248,6 +251,24 @@ export function HomeV2() {
   );
   const scoreGap = overallAccuracy - targetScore;
 
+  if (
+    (statsQuery.isLoading && !stats) ||
+    (overviewQuery.isLoading && !overview)
+  ) {
+    return <QueryLoading label="Carregando seu dia..." />;
+  }
+  if ((statsQuery.isError && !stats) || (overviewQuery.isError && !overview)) {
+    return (
+      <QueryError
+        message="Não foi possível carregar a tela Hoje."
+        onRetry={() => {
+          void statsQuery.refetch();
+          void overviewQuery.refetch();
+        }}
+      />
+    );
+  }
+
   if (isFocus) {
     const todayBlocks = (overview?.plan?.blocks || []).slice(0, 3);
     const blocksDone = (overview?.plan?.blocks || []).filter(
@@ -292,14 +313,14 @@ export function HomeV2() {
               <button
                 type="button"
                 onClick={() => navigate("/plan")}
-                className="h-9 rounded-[10px] border border-border bg-card px-4 text-[12.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
+                className="min-h-11 rounded-[10px] border border-border bg-card px-4 text-[12.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
               >
                 Ver plano
               </button>
               <button
                 type="button"
                 onClick={startGuided}
-                className="flex h-9 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                className="flex min-h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
               >
                 <Play size={14} /> Começar sessão
               </button>
@@ -341,7 +362,7 @@ export function HomeV2() {
                 <button
                   type="button"
                   onClick={startGuided}
-                  className="flex h-9 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                  className="flex min-h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
                 >
                   <Play size={14} /> Continuar
                 </button>
@@ -386,7 +407,7 @@ export function HomeV2() {
               </div>
               {(overview?.plan?.overdueRevisions || 0) > 30 && (
                 <div className="mx-4 mb-2 rounded-[10px] border border-amber-500/25 bg-amber-500/10 px-3 py-2">
-                  <p className="text-[11px] leading-snug text-amber-500">
+                  <p className="text-[11px] leading-snug text-[var(--accent-amber)]">
                     <b>{overview?.plan?.overdueRevisions}</b> revisões vencidas
                     acumuladas. Fila desse tamanho faz o plano começar sempre
                     por dívida — vale uma triagem.
@@ -394,7 +415,7 @@ export function HomeV2() {
                   <button
                     type="button"
                     onClick={() => navigate("/revisions")}
-                    className="mt-1 text-[11px] font-medium text-amber-500 underline-offset-2 hover:underline"
+                    className="mt-1 inline-flex min-h-11 items-center text-[11px] font-medium text-[var(--accent-amber)] underline-offset-2 hover:underline"
                   >
                     Abrir revisões
                   </button>
@@ -606,7 +627,7 @@ export function HomeV2() {
               <button
                 type="button"
                 onClick={() => navigate("/statistics")}
-                className="mt-3 h-9 w-full rounded-[10px] border border-border bg-card text-[12.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
+                className="mt-3 min-h-11 w-full rounded-[10px] border border-border bg-card text-[12.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
               >
                 Ver estatísticas
               </button>
@@ -693,7 +714,7 @@ export function HomeV2() {
                 <Button
                   size="sm"
                   onClick={startGuided}
-                  className="h-8 text-[10px]"
+                  className="min-h-11 text-[11px]"
                 >
                   <Play size={12} className="mr-1.5" /> Começar sessão
                 </Button>
@@ -701,13 +722,13 @@ export function HomeV2() {
                   size="sm"
                   variant="outline"
                   onClick={explain}
-                  className="h-8 text-[10px]"
+                  className="min-h-11 text-[11px]"
                 >
                   <Sparkles size={12} className="mr-1.5" /> Me explicar
                 </Button>
                 <button
                   onClick={() => navigate("/plan")}
-                  className="text-[10px] text-muted-foreground underline-offset-2 hover:underline"
+                  className="inline-flex min-h-11 items-center text-[11px] text-muted-foreground underline-offset-2 hover:underline"
                 >
                   ver plano completo
                 </button>

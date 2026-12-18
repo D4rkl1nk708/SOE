@@ -208,6 +208,10 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     ),
   "mockExam.delete": (i) =>
     loadDb().then((db) => db.localMockExamDelete(i as { id: number })),
+  "officialExam.preview": (i) =>
+    loadDb().then((db) => db.localOfficialExamPreview(i as any)),
+  "officialExam.import": (i) =>
+    loadDb().then((db) => db.localOfficialExamImport(i as any)),
   "questionError.save": (i) =>
     loadDb().then((db) =>
       db.localSaveQuestionError(
@@ -227,6 +231,8 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "questionError.setCause": (i) =>
     loadDb().then((db) => db.localSetQuestionErrorCause(i as any)),
   "questionError.causes": () => loadDb().then((db) => db.localGetErrorCauses()),
+  "questionError.setReviewState": (i) =>
+    loadDb().then((db) => db.localSetQuestionErrorReviewState(i as any)),
   // Mentor / Flashcards (v10 Standalone)
   "mentor.chat": (i) => loadDb().then((db) => db.localMentorChat(i as any)),
   // 6.10.0: memória durável do Mentor (IndexedDB, nunca localStorage).
@@ -247,6 +253,8 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     loadDb().then((db) => db.localMentorThreadDelete(i as any)),
   "mentor.messageAppend": (i) =>
     loadDb().then((db) => db.localMentorMessageAppendProc(i as any)),
+  "mentor.contextOverview": () =>
+    loadDb().then((db) => db.localMentorContextOverview()),
   "mentor.memoryList": () => loadDb().then((db) => db.localMentorMemoryList()),
   "mentor.memoryUpsert": (i) =>
     loadDb().then((db) => db.localMentorFactUpsert(i as any)),
@@ -255,6 +263,7 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "mentor.memoryExtract": (i) =>
     loadDb().then((db) => db.localMentorMemoryExtract(i as any)),
   "mentor.beatPlan": () => loadDb().then((db) => db.localMentorBeatPlan()),
+  "mentor.efficacy": () => loadDb().then((db) => db.localMentorEfficacy()),
   "mentor.clearFutureAgenda": (i) =>
     loadDb().then((db) => db.localMentorClearFutureAgenda(i as any)),
   "mentor.proactiveTurn": (i) =>

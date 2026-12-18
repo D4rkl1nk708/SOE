@@ -11,6 +11,7 @@ import { editalRouter } from "./editalRouter";
 import { labRouter } from "./labRouter";
 import { learningRouter } from "./learningRouter";
 import { questionErrorRouter } from "./questionErrorRouter";
+import { officialExamRouter } from "./officialExamRouter";
 import { essayRouter } from "./essayRouter";
 import { studyRouter } from "./studyRouter";
 import { browserRouter } from "./browserRouter";
@@ -44,6 +45,7 @@ import {
 export const appRouter = router({
   system: systemRouter,
   edital: editalRouter,
+  officialExam: officialExamRouter,
   study: studyRouter,
   browser: browserRouter,
   auth: router({

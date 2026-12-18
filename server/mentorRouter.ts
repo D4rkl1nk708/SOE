@@ -34,9 +34,15 @@ import {
 import {
   activeFacts,
   extractDerivedFacts,
+  factFromAddressRequest,
   factFromRecadoReply,
   factsToPromptLines,
+  mentorAddressAck,
+  mentorAddressFromFacts,
+  mentorAddressPromptBlock,
+  parseMentorAddressRequest,
   parseModelFacts,
+  stripInventedVocative,
 } from "../shared/mentorMemory";
 import {
   buildMentorSignals,
@@ -56,6 +62,11 @@ import {
   planMentorWeek,
 } from "../shared/mentorWeek";
 import { mentorNotificationBody } from "../shared/mentorRecado";
+import {
+  buildMentorFullContext,
+  mentorContextPolicyFragment,
+  type MentorFullContext,
+} from "../shared/mentorContext";
 import {
   MENTOR_IGNORE_AFTER_MS,
   MENTOR_RECADO_VALIDITY_MS,
@@ -92,6 +103,17 @@ import {
   mentorCapabilitiesPromptBlock,
   type MentorPlatform,
 } from "../shared/mentorCapabilities";
+import { dueQuestionErrorRetests } from "../shared/errorNotebook";
+import {
+  collectStudyActivity,
+  deriveStudyStreakFromData,
+} from "../shared/studyStreak";
+import { aggregateMentorEfficacy } from "../shared/mentorEfficacy";
+import { buildMentorNativeGuard } from "../shared/mentorNativeGuard";
+import {
+  buildMentorNativeSnapshotBase,
+  finalizeMentorNativeSnapshot,
+} from "../shared/mentorNativeSnapshot";
 import {
   mentorReactionInvalidMessage,
   mentorReactionsPromptBlock,
@@ -181,7 +203,12 @@ async function learnFactsForUser(
         };
       }),
       studyDays: [
-        (stats as any)?.settings?.studyStreak?.lastStudyDate ?? null,
+        ...collectStudyActivity({
+          settings: (stats as any)?.settings,
+          revisions,
+          errors,
+          topics,
+        }),
         ...topics.map((topic: any) => topic.studyDate ?? null),
         ...revisions
           .filter((revision: any) => revision.completed)
@@ -392,11 +419,50 @@ export function extractJSON(text: string): unknown {
  * Servidor e plano da semana usam a MESMA derivação: sem isso o `beatPlan`
  * contaria sinais diferentes dos que o turno proativo usa para escrever.
  */
+/** Contexto completo do Mentor a partir do storage do servidor. */
+async function mentorFullContextFor(
+  userId: number,
+): Promise<MentorFullContext> {
+  const [
+    settings,
+    disciplines,
+    topics,
+    revisions,
+    errors,
+    mockExams,
+    essays,
+    flashcards,
+    notes,
+  ] = await Promise.all([
+    storage.getUserSettings(userId),
+    storage.getDisciplinesByUser(userId),
+    storage.getTopicsByUser(userId),
+    storage.getRevisionsByUser(userId),
+    storage.getQuestionErrorsByUser(userId, {}).then((rows) => rows.items),
+    storage.getMockExamsByUser(userId).catch(() => [] as any[]),
+    storage.getEssaysByUser(userId).catch(() => [] as any[]),
+    storage.getFlashcardsByUser(userId).catch(() => [] as any[]),
+    storage.getNotesByUser(userId).catch(() => [] as any[]),
+  ]);
+  return buildMentorFullContext({
+    settings,
+    disciplines,
+    topics,
+    revisions,
+    errors,
+    mockExams,
+    essays,
+    flashcards,
+    notes,
+  });
+}
+
 async function mentorPolicyDataFor(userId: number): Promise<{
   policyData: MentorPolicyData;
   facts: any[];
   agenda: any[];
   capChoice: unknown;
+  snapshotBase: ReturnType<typeof buildMentorNativeSnapshotBase>;
 }> {
   const [
     stats,
@@ -408,18 +474,22 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     facts,
     agenda,
     essays,
+    mockExams,
+    contextSettings,
   ] = await Promise.all([
     storage.getDashboardStats(userId),
     storage.getRevisionsByUser(userId),
     storage.getDisciplineRebalanceReport(userId),
     storage
-      .getQuestionErrorsByUser(userId, { limit: 30 })
+      .getQuestionErrorsByUser(userId, { limit: 200 })
       .then((rows) => rows.items),
     storage.getTopicsByUser(userId),
     storage.getDisciplinesByUser(userId),
     storage.listMentorFacts(userId),
     storage.listMentorAgenda(userId, { state: "pending" }),
     storage.getEssaysByUser(userId).catch(() => [] as any[]),
+    storage.getMockExamsByUser(userId).catch(() => [] as any[]),
+    storage.getUserSettings(userId),
   ]);
 
   const today = localDayISO();
@@ -468,13 +538,38 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     disciplines,
     today,
   });
-  const streakSettings = (stats as any)?.settings?.studyStreak;
-  const streak = streakSettings
-    ? {
-        current: Math.max(0, Math.round(streakSettings.current ?? 0)),
-        studiedToday: streakSettings.lastStudyDate === today,
-      }
+  // Sequência derivada de dias reais (sessões/questões/revisões/erros):
+  // settings.studyStreak não tinha escritor confiável.
+  const settings = (await storage.getUserSettings(userId)) as any;
+  const derivedStreak = deriveStudyStreakFromData({
+    settings,
+    revisions,
+    errors,
+    topics,
+  });
+  const streak = {
+    current: derivedStreak.current,
+    studiedToday: derivedStreak.studiedToday,
+  };
+  const dueRetests = dueQuestionErrorRetests(errors, today);
+  const topRetest = dueRetests[0];
+  const retestTopic = topRetest
+    ? topics.find((row: any) => row.id === topRetest.error.topicId)
     : undefined;
+  const retestDiscipline = topRetest
+    ? disciplines.find(
+        (row: any) =>
+          row.id === (retestTopic?.disciplineId ?? topRetest.error.disciplineId),
+      )
+    : undefined;
+  const errorRetests = {
+    due: dueRetests.length,
+    topic: retestTopic?.name,
+    discipline: retestDiscipline?.name,
+    topicId: topRetest?.error.topicId,
+    errorId: topRetest?.error.id,
+    overdueDays: topRetest?.overdueDays,
+  };
 
   const accuracyRows = rebalance.filter((row) => row.questionsResolved > 0);
   const totalResolved = accuracyRows.reduce(
@@ -505,9 +600,7 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     todayRevisions,
     weakDisciplines,
     recentErrors,
-    daysWithoutStudy: daysSinceLocalDay(
-      (stats as any)?.settings?.studyStreak?.lastStudyDate ?? null,
-    ),
+    daysWithoutStudy: daysSinceLocalDay(derivedStreak.lastStudyDate),
     accuracy,
     questionsResolved: totalResolved || undefined,
     daysToExam: nextExamInDays((stats as any)?.settings?.exams),
@@ -516,6 +609,19 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     revisionQueue,
     errorPattern,
     streak,
+    lastStudyDay: derivedStreak.lastStudyDate,
+    errorRetests,
+    ...mentorContextPolicyFragment(
+      buildMentorFullContext({
+        settings: contextSettings,
+        disciplines,
+        topics,
+        revisions,
+        errors,
+        mockExams,
+        essays,
+      }),
+    ),
   };
 
   return {
@@ -523,6 +629,13 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     facts,
     agenda: agenda as any[],
     capChoice: (stats as any)?.settings?.mentorDailyCap,
+    snapshotBase: buildMentorNativeSnapshotBase({
+      data: policyData,
+      revisions,
+      errors,
+      topics,
+      disciplines,
+    }),
   };
 }
 
@@ -1730,6 +1843,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         topics,
         observationsResult,
         essays,
+        mentorContext,
       ] = await Promise.all([
         storage.getDashboardStats(ctx.user.id),
         storage.getWeakTopicsFromSnapshot(ctx.user.id, 65),
@@ -1743,6 +1857,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         storage.getTopicsByUser(ctx.user.id),
         durableMemoryLines(ctx.user.id, 8),
         storage.getEssaysByUser(ctx.user.id),
+        mentorFullContextFor(ctx.user.id),
       ]);
 
       const observations = observationsResult as string[];
@@ -1832,6 +1947,34 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         content: input.message,
         read: true,
       });
+      // Forma de tratamento: pedido explícito vira fato durável antes de
+      // qualquer resposta; pedido isolado é confirmado sem chamar a IA.
+      const addressRequest = parseMentorAddressRequest(input.message);
+      if (addressRequest) {
+        try {
+          await storage.upsertMentorFacts(ctx.user.id, [
+            factFromAddressRequest(addressRequest) as any,
+          ]);
+        } catch {}
+        if (addressRequest.standalone) {
+          const ack = mentorAddressAck(addressRequest);
+          const savedAck = await storage.appendMentorMessage(ctx.user.id, {
+            threadId: thread.id,
+            role: "assistant",
+            content: ack,
+            kind: "briefing",
+          });
+          return {
+            reply: ack,
+            proposals: [],
+            sources: [],
+            threadId: thread.id,
+            messageId: savedAck.id,
+            userMessageId: savedUserMessage.id,
+            mentorReaction: null as string | null,
+          };
+        }
+      }
       // Leva A: relógio do aparelho no prompt (data, hora e fuso).
       const chatNow = Date.now();
       const chatTz = mentorTimeZone();
@@ -1864,6 +2007,13 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
           item.kind === "follow_up" &&
           localDayFrom(item.at) === mentorLocalDay(chatNow, chatTz),
       ).length;
+      // Anáfora ("essa frase novamente") resolve da conversa visível, o
+      // mesmo recorte da tela e do prompt: recado pendente não é antecedente.
+      const previousMessages = await visibleMentorMessages(
+        ctx.user.id,
+        thread.id,
+        20,
+      );
       const followUpDecision = decideMentorFollowUpChat({
         message: input.message,
         now: chatNow,
@@ -1873,6 +2023,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         disciplineNames: (disciplines as any[]).map((d: any) =>
           String(d?.name ?? ""),
         ),
+        previousMessages,
       });
       if (followUpDecision.action !== "none") {
         if (followUpDecision.action === "cancel") {
@@ -2025,6 +2176,27 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
       notes.slice(0, 2).forEach((note: any) => {
         addSource("anotacao", note.title, "Anotação do aluno");
       });
+      if (mentorContext.edital) {
+        addSource(
+          "edital",
+          mentorContext.exam?.name ?? "Edital ativo",
+          `Cobertura de ${mentorContext.edital.coveragePercent}% (${mentorContext.edital.rowsLinked} de ${mentorContext.edital.rows} linhas ligadas)`,
+        );
+      }
+      if (mentorContext.mockExams.last) {
+        addSource(
+          "simulado",
+          mentorContext.mockExams.last.name,
+          `Nota de ${mentorContext.mockExams.last.scorePct}%${mentorContext.mockExams.last.cutoffPct != null ? `, meta de ${mentorContext.mockExams.last.cutoffPct}%` : ""}`,
+        );
+      }
+      if (mentorContext.essays.corrected + mentorContext.essays.subjective > 0) {
+        addSource(
+          "discursiva",
+          "Discursivas e redações",
+          `${mentorContext.essays.corrected} corrigidas${mentorContext.essays.weakestCriterion ? `, critério mais fraco: ${mentorContext.essays.weakestCriterion}` : ""}`,
+        );
+      }
       const sourceBlock =
         sources.length > 0
           ? sources
@@ -2040,6 +2212,8 @@ Você recebe o resumo do SOE do aluno (Calendário, Editais, Anotações, Flashc
 
 RELÓGIO DO ALUNO (use para responder a hora e quanto tempo passou):
 - ${mentorClockLine(chatNow, chatTz)}
+
+${mentorContext.promptBlock}
 
 DADOS COMPLETOS DO ALUNO HOJE:
 - Estatísticas: ${totalResolved} questões resolvidas no total.
@@ -2061,6 +2235,7 @@ ${topicsStr || "Nenhum tópico em andamento."}
 ${observations.length > 0 ? observations.join("\n") : "Sem observações prévias."}
 - MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
 ${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
+- ${mentorAddressPromptBlock(mentorAddressFromFacts(durableFacts))}
 - COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto):
 ${capabilitiesBlock}
 
@@ -2198,7 +2373,10 @@ Mentor:`;
         // aluno. O bloco nunca aparece no texto visível; emoji fora da
         // allowlist é descartado em silêncio.
         const reactParsed = parseMentorReactBlocks(finalReply);
-        finalReply = reactParsed.text
+        finalReply = stripInventedVocative(
+          reactParsed.text,
+          mentorAddressFromFacts(durableFacts),
+        )
           .replace(/\[FLASHCARD\]([\s\S]*?)\[\/FLASHCARD\]/g, "")
           .replace(/\[RESCHEDULE\]([\s\S]*?)\[\/RESCHEDULE\]/g, "")
           .replace(/\[OBSERVATION\]([\s\S]*?)\[\/OBSERVATION\]/g, "")
@@ -2557,7 +2735,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
           durableMemoryLines(ctx.user.id, 8),
         ]);
 
-      const prompt = `Você é o Arquiteto de Aprendizagem SOE. Sua tarefa é realizar uma "Neuro-Análise" do perfil do aluno.
+      const prompt = `Você é o Mentor SOE. Sua tarefa é realizar uma "Neuro-Análise" do perfil do aluno.
       
       DADOS:
       - Memória durável (o que eu já sei de você): ${observations.join(" | ")}
@@ -2890,7 +3068,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
           ? `Padrão de Erro: ${distratorPattern.map((d) => `${d.pattern} ${d.percentage}%`).join(", ")} — Identifique se há viés cognitivo recorrente.`
           : "Sem padrão de distrator identificado.";
 
-      const prompt = `Você é o Arquiteto Estratégico SOE. Sua missão é analisar a "Nuvem de Dados" do aluno e definir a AÇÃO MESTRE para hoje.
+      const prompt = `Você é o Mentor SOE. Sua missão é analisar a "Nuvem de Dados" do aluno e definir a AÇÃO MESTRE para hoje.
       
       ANÁLISE DE PERFORMANCE:
       - ${peakHoursText}
@@ -3133,7 +3311,7 @@ Retorne um JSON:
         trap: input.results.filter((r) => r.errorOrigin === "trap").length,
       };
 
-      const prompt = `Você é um Mentor de Estudos de Elite (Arquiteto Estratégico).
+      const prompt = `Você é o Mentor SOE.
 Analise o resultado desta sessão de questões e gere um "Dossiê Post-Mortem".
 
 DADOS DA SESSÃO:
@@ -3412,6 +3590,13 @@ Retorne um JSON:
     })),
 
   /** Painel "O que eu lembro de você". */
+  /** Painel "O que o Mentor vê": fontes, contagens e atualização. */
+  contextOverview: protectedProcedure.query(async ({ ctx }) => {
+    const context = await mentorFullContextFor(ctx.user.id);
+    const { promptBlock: _promptBlock, ...overview } = context;
+    return overview;
+  }),
+
   memoryList: protectedProcedure.query(async ({ ctx }) => {
     const facts = await storage.listMentorFacts(ctx.user.id);
     const active = activeFacts(facts);
@@ -3514,9 +3699,8 @@ Retorne um JSON:
    * ligar a ignição sem gastar token.
    */
   beatPlan: protectedProcedure.query(async ({ ctx }) => {
-    const { policyData, agenda, capChoice } = await mentorPolicyDataFor(
-      ctx.user.id,
-    );
+    const { policyData, agenda, capChoice, snapshotBase } =
+      await mentorPolicyDataFor(ctx.user.id);
     const today = localDayISO();
     // Fase 0: pausa do dono cala o push. Sem pausa, o plano roda como sempre.
     const pausedUntil = mentorPausedUntil(
@@ -3536,6 +3720,19 @@ Retorne um JSON:
         slots: [],
         items: [],
         pausedUntil: new Date(pausedUntil).toISOString(),
+        guard: buildMentorNativeGuard(policyData, pausedUntil),
+        snapshot: finalizeMentorNativeSnapshot(snapshotBase, {
+          pausedUntil,
+          dailyCap: 0,
+          deliveredToday: 0,
+          scheduled: agenda
+            .filter((item) => item.kind !== "follow_up" && item.intent)
+            .map((item) => ({
+              intent: item.intent,
+              fingerprint: item.fingerprint ?? null,
+              at: Date.parse(item.at),
+            })),
+        }),
         feedback: learnMentorPreferences(await mentorFeedbackEvents(ctx.user.id)),
       };
     }
@@ -3600,6 +3797,9 @@ Retorne um JSON:
       (item) => item.kind !== "follow_up" && Date.parse(item.at) > now,
     );
 
+    const deliveredAgenda = await storage.listMentorAgenda(ctx.user.id, {
+      state: "delivered",
+    });
     return {
       today,
       // A janela entra na chave de ciclo: abrir dez vezes no mesmo dia não gera
@@ -3633,6 +3833,25 @@ Retorne um JSON:
           validUntil: item.validUntil ?? null,
         })),
       pausedUntil: null,
+      guard: buildMentorNativeGuard(policyData, null),
+      snapshot: finalizeMentorNativeSnapshot(snapshotBase, {
+        pausedUntil: null,
+        dailyCap,
+        deliveredToday,
+        history: deliveredAgenda
+          .filter((item) => item.fingerprint)
+          .map((item) => ({
+            fingerprint: item.fingerprint!,
+            at: Date.parse(item.deliveredAt ?? item.at),
+          })),
+        scheduled: futurePending
+          .filter((item) => item.state === "pending" && item.intent)
+          .map((item) => ({
+            intent: item.intent!,
+            fingerprint: item.fingerprint ?? null,
+            at: Date.parse(item.at),
+          })),
+      }),
       feedback: learned,
     };
   }),
@@ -3744,9 +3963,13 @@ Retorne um JSON:
             "revisao_vencendo",
             "sequencia_risco",
             "erro_recorrente",
+            "erro_reteste",
             "tempo_materia",
             "dias_parado",
             "redacao",
+            "simulado",
+            "discursiva",
+            "edital_cobertura",
             "prova_proxima",
           ])
           .optional(),
@@ -4001,9 +4224,11 @@ Retorne um JSON:
                 facts: factsToPromptLines(activeFactsList, 6),
                 historico,
                 formato,
+                address: mentorAddressFromFacts(activeFactsList),
               })
             : `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases para o aluno agora.
 Regras: use pelo menos um dado real abaixo (número, disciplina, tópico ou data), não invente nada, não use clichê ("foco", "disciplina", "não desista", "você consegue"), não repita recado anterior.
+${mentorAddressPromptBlock(mentorAddressFromFacts(activeFactsList))}
 ${mentorFormatInstruction(formato, Boolean(intent && historico?.trim()))}
 Responda só o texto, sem aspas e sem JSON.
 
@@ -4102,7 +4327,7 @@ DADOS:
           messageId: message.id,
           title: "Mentor SOE",
           body: notificationBody,
-          intent: signal?.intent,
+          intent: intent ?? signal?.intent,
           fingerprint: signal?.fingerprint,
           actionRoute: signal?.action.route,
           actionLabel: signal?.action.label,
@@ -4293,6 +4518,49 @@ DADOS:
         throw err;
       }
     }),
+
+  /** Painel de eficácia: entregue/aberto/ignorado/adiado/avaliado/virou estudo. */
+  efficacy: protectedProcedure.query(async ({ ctx }) => {
+    const [agenda, turns, feedback, settings, revisions, errors] =
+      await Promise.all([
+        storage.listMentorAgenda(ctx.user.id, { state: "delivered" }),
+        storage.listMentorTurns(ctx.user.id, { limit: 400 }),
+        mentorFeedbackEvents(ctx.user.id),
+        storage.getUserSettings(ctx.user.id) as Promise<any>,
+        storage.getRevisionsByUser(ctx.user.id),
+        storage
+          .getQuestionErrorsByUser(ctx.user.id, { limit: 200 })
+          .then((rows) => rows.items),
+      ]);
+    const delivered = [
+      ...agenda
+        .filter((item) => item.kind !== "follow_up")
+        .map((item) => ({
+          messageId: item.messageId,
+          intent: item.intent ?? null,
+          at: item.deliveredAt ?? item.at,
+        })),
+      ...turns
+        .filter(
+          (turn) =>
+            turn.delivered &&
+            turn.messageId != null &&
+            !String(turn.contextHash ?? "").startsWith("follow_up:") &&
+            !String(turn.contextHash ?? "").startsWith("agenda:"),
+        )
+        .map((turn) => ({
+          messageId: turn.messageId,
+          intent: null,
+          at: turn.at,
+        })),
+    ];
+    const studyAt = collectStudyActivity({
+      settings,
+      revisions,
+      errors,
+    }).filter((value): value is string => Boolean(value));
+    return aggregateMentorEfficacy({ delivered, feedback, studyAt });
+  }),
 
   /** Feedback de recado (abertura pela notificação etc.) → aprendizado v2. */
   proactiveFeedback: protectedProcedure

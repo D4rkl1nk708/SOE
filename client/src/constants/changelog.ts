@@ -11,6 +11,40 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.20",
+    date: "18/12/2026",
+    title: "O Mentor decide sozinho, vê tudo e entende você",
+    categories: [
+      {
+        title: "Agente proativo de verdade",
+        type: "feature",
+        items: [
+          "Mesmo com o app fechado, o Mentor acorda em segundo plano, olha seus dados do momento e decide na hora se chama ou cala — com o motivo registrado no status do Perfil.",
+          "Ele agora enxerga edital, questões, gabaritos e notas de simulado, discursivas, caderno de erros, revisões e plano. O painel \"O que o Mentor vê\", ao lado do chat, mostra as fontes e as prioridades da semana.",
+          "Novos recados a partir de simulado abaixo da meta, discursiva em queda ou sem treino, cobertura do edital baixa perto da prova e erro aguardando re-teste.",
+          "Caderno de erros vivo: cada erro avança de pendente para revisado e superado, com re-teste agendado. Painel de eficácia mostra quais recados viraram estudo.",
+        ],
+      },
+      {
+        title: "Compreensão e conversa",
+        type: "fix",
+        items: [
+          "\"Daqui a 20 segundos\" agora são 20 segundos, não 20h. Tempos por extenso, abreviações e combinações são entendidos de forma geral.",
+          "\"Me mande essa frase novamente\" repete a frase anterior de verdade. Sem antecedente claro, ele pergunta em vez de agendar errado.",
+          "Sem apelidos: o Mentor fala direto com você e só usa o nome que você pedir. Recado falado e ditado por voz disponíveis onde o aparelho suporta.",
+          "Importador de prova oficial em PDF com gabarito, com prévia e confirmação antes de salvar.",
+        ],
+      },
+      {
+        title: "Interface",
+        type: "improvement",
+        items: [
+          "Correções de UI/UX: reações visíveis no toque, estados de carregamento e erro honestos, alvos de toque maiores, contraste, safe-area e zoom liberado.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.19",
     date: "18/12/2026",
     title: "O Mentor aprende quando chamar — e quando calar",

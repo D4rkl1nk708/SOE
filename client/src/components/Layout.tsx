@@ -334,11 +334,16 @@ const FOCUSED_MOBILE_PRIMARY = [
   { path: "/", label: "Hoje", icon: LayoutDashboard },
   { path: "/plan", label: "Plano", icon: Target },
   { path: "/study", label: "Estudar", icon: BookOpen },
-  { path: "/calendar", label: "Calendário", icon: CalendarDays },
+  { path: "/mentor", label: "Mentor IA", icon: Sparkles },
 ];
 
 const FOCUSED_MOBILE_SECONDARY = [
-  { path: "/mentor", label: "Mentor IA", icon: Sparkles, color: "#6366f1" },
+  {
+    path: "/calendar",
+    label: "Calendário",
+    icon: CalendarDays,
+    color: "#0ea5e9",
+  },
   {
     path: "/mock-exams",
     label: "Simulados",
@@ -810,7 +815,7 @@ export function Layout({ children }: { children: ReactNode }) {
               <SearchButton />
               <button
                 onClick={toggleTheme}
-                className="p-2 rounded-xl hover:bg-secondary/40 active:scale-95 transition-all"
+                className="grid h-11 w-11 place-items-center rounded-xl hover:bg-secondary/40 active:scale-95 transition-all"
                 style={{ color: "var(--muted-text)" }}
               >
                 {theme === "light" ? (
@@ -821,7 +826,7 @@ export function Layout({ children }: { children: ReactNode }) {
               </button>
               <Link
                 href="/sync"
-                className="p-2 rounded-xl active:scale-95 transition-all"
+                className="grid h-11 w-11 place-items-center rounded-xl active:scale-95 transition-all"
                 style={{
                   color: isActivePath(location, "/sync")
                     ? "var(--primary)"
@@ -1063,12 +1068,12 @@ export function Layout({ children }: { children: ReactNode }) {
                 >
                   <Icon
                     className="w-[20px] h-[20px]"
-                    style={{ opacity: active ? 1 : 0.45 }}
+                    style={{ opacity: active ? 1 : 0.75 }}
                   />
                 </div>
                 <span
-                  className="text-[9px] leading-none tracking-tight font-bold"
-                  style={{ opacity: active ? 1 : 0.55 }}
+                  className="text-[11px] leading-none tracking-tight font-semibold"
+                  style={{ opacity: active ? 1 : 0.8 }}
                 >
                   {item.label}
                 </span>
@@ -1085,12 +1090,12 @@ export function Layout({ children }: { children: ReactNode }) {
                 <div className="p-1.5 rounded-lg">
                   <MoreHorizontal
                     className="w-[20px] h-[20px]"
-                    style={{ opacity: 0.45 }}
+                    style={{ opacity: 0.75 }}
                   />
                 </div>
                 <span
-                  className="text-[9px] leading-none tracking-tight font-bold"
-                  style={{ opacity: 0.55 }}
+                  className="text-[11px] leading-none tracking-tight font-semibold"
+                  style={{ opacity: 0.8 }}
                 >
                   Mais
                 </span>
@@ -1143,7 +1148,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 <DropdownMenu.Separator className="my-2 h-px bg-border" />
                 <DropdownMenu.Item
                   onSelect={toggleNavMode}
-                  className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-[11px] font-semibold text-muted-foreground outline-none data-[highlighted]:bg-secondary"
+                  className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-[12px] font-semibold text-muted-foreground outline-none data-[highlighted]:bg-secondary"
                 >
                   <LayoutGrid className="h-3.5 w-3.5" />
                   {navMode === "focused"

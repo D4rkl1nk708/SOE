@@ -2,7 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 // Universal table mock
-const tableMock = {
+const tableMock = vi.hoisted(() => ({
+  hook: vi.fn(),
   add: vi.fn().mockResolvedValue(1),
   put: vi.fn().mockResolvedValue(1),
   get: vi.fn().mockResolvedValue({ id: 1, name: "Test", settings: {} }),
@@ -18,7 +19,7 @@ const tableMock = {
   count: vi.fn().mockResolvedValue(0),
   clear: vi.fn().mockResolvedValue(1),
   bulkPut: vi.fn().mockResolvedValue(1),
-};
+}));
 
 vi.mock("dexie", () => {
   return {

@@ -203,6 +203,8 @@ export function decayFacts(
 
   return (Array.isArray(facts) ? facts : [])
     .map((fact) => {
+      // Forma de tratamento pedida pelo aluno não decai: só outro pedido muda.
+      if (normalizeFactKey(fact.key) === "forma_de_tratamento") return fact;
       const lastSeen = new Date(fact.lastSeen).getTime();
       if (!Number.isFinite(lastSeen) || lastSeen > limit) return fact;
 
@@ -514,4 +516,347 @@ export function mergeFacts(
     state = upsertFact(state, fact, now).facts;
   }
   return state;
+}
+
+// ─── Forma de tratamento (sem apelido/vocativo inventado) ───────────────────
+//
+// Regra geral: o Mentor fala direto com o aluno, em segunda pessoa, sem
+// vocativo. Apelido, título, profissão ou nome só entram como vocativo se o
+// aluno pedir explicitamente ("me chama de X"). O pedido vira fato durável de
+// preferência (mesma persistência servidor/Dexie e mesmo merge dos demais
+// fatos); remover grava "sem vocativo" em vez de apagar, para um fato antigo
+// vindo de outro aparelho não ressuscitar a forma recusada.
+
+export const MENTOR_ADDRESS_FACT_KEY = "forma_de_tratamento";
+const MENTOR_ADDRESS_NONE_VALUE = "sem vocativo";
+
+export type MentorAddressRequest =
+  | { type: "set"; name: string; standalone: boolean }
+  | { type: "clear"; rejected?: string; standalone: boolean };
+
+type MentorAddressRequestCore =
+  | { type: "set"; name: string }
+  | { type: "clear"; rejected?: string };
+
+/** Vocativos que o Mentor nunca inventa; só valem se o aluno pedir essa forma. */
+export const MENTOR_INVENTED_VOCATIVES: string[] = [
+  "futuro aprovado",
+  "futura aprovada",
+  "meu amigo",
+  "minha amiga",
+  "caro aluno",
+  "cara aluna",
+  "querido aluno",
+  "querida aluna",
+  "arquiteto",
+  "arquiteta",
+  "campeão",
+  "campeã",
+  "guerreiro",
+  "guerreira",
+  "mestre",
+  "chefe",
+  "fera",
+  "herói",
+  "heroína",
+  "vencedor",
+  "vencedora",
+  "lutador",
+  "lutadora",
+  "parceiro",
+  "parceira",
+  "concurseiro",
+  "concurseira",
+];
+
+function normalizeAddressWord(value: string): string {
+  return (value ?? "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+}
+
+const ADDRESS_STOP_WORDS = new Set([
+  "volta",
+  "atencao",
+  "aqui",
+  "depois",
+  "amanha",
+  "hoje",
+  "agora",
+  "madrugada",
+  "cedo",
+  "tarde",
+  "noite",
+  "qualquer",
+  "coisa",
+  "nada",
+  "isso",
+  "assim",
+  "desse",
+  "dessa",
+  "jeito",
+  "pelo",
+  "pela",
+  "nome",
+  "apelido",
+  "vocativo",
+  "titulo",
+  "quando",
+  "porque",
+  "pra",
+  "para",
+  "urgente",
+  "rapido",
+  "logo",
+  "sempre",
+  "nunca",
+  "voce",
+  "vc",
+  "ele",
+  "ela",
+  "eles",
+  "elas",
+  "quem",
+  "que",
+]);
+
+const ADDRESS_CONNECTORS = new Set(["de", "da", "do", "das", "dos", "e"]);
+
+/** Extrai a forma pedida do trecho após "de/por", cortando a frase seguinte. */
+function cleanAddressName(raw: string): string | null {
+  const cut = (raw ?? "")
+    .split(
+      /\s+(?:por favor|obrigad[oa]|valeu|quando|porque|pra|para|tá|ta|ok|beleza|entendeu|combinado)\b|\s+e\s+(?:me|n[ãa]o|fala|responde|ajuda|explica|mostra)\b/i,
+    )[0]
+    .replace(/^["'“”‘’\s]+|["'“”‘’\s.!?]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cut || cut.length > 40) return null;
+  const tokens = cut.split(" ");
+  if (tokens.length > 3) return null;
+  for (const [index, token] of tokens.entries()) {
+    if (!/^[\p{L}][\p{L}'-]*$/u.test(token)) return null;
+    const normalized = normalizeAddressWord(token);
+    const isConnector =
+      index > 0 &&
+      index < tokens.length - 1 &&
+      ADDRESS_CONNECTORS.has(normalized);
+    if (!isConnector && ADDRESS_STOP_WORDS.has(normalized)) return null;
+  }
+  if (ADDRESS_CONNECTORS.has(normalizeAddressWord(tokens[0]))) return null;
+  return cut;
+}
+
+const ADDRESS_SET_PATTERN =
+  /(?:^|[.!?;]\s*|,\s*)(?:(?:oi|olá|mentor|então|entao|aí|ai|por favor),?\s+)?(?:(?:pode|podes|consegue|quero que(?:\s+voc[êe]|\s+vc)?|prefiro que(?:\s+voc[êe]|\s+vc)?|a partir de agora,?|de agora em diante,?|doravante,?)\s+)?(?:me\s+cham(?:a|e|ar)|chama-me|me\s+trat(?:a|e|ar))\s+(?:só\s+)?(?:de|por)\s+["'“]?([^.!?;,\n]+)|\b(?:prefiro|quero)\s+ser\s+chamad[oa]\s+de\s+["'“]?([^.!?;,\n]+)/gi;
+
+const ADDRESS_CLEAR_PATTERN =
+  /(?:^|[.!?;]\s*|,\s*)(?:(?:oi|olá|mentor|então|entao|aí|ai|por favor),?\s+)?(?:(?:n[ãa]o|nunca)\s+(?:quero que(?:\s+voc[êe]|\s+vc)?\s+)?|par(?:a|e|ar)\s+de\s+)(?:me\s+cham(?:a|e|ar)|chama-me|me\s+trat(?:a|e|ar))\s+(?:só\s+)?(?:de|por)\s+["'“]?([^.!?;,\n]+)|\bn[ãa]o\s+quero\s+ser\s+chamad[oa]\s+de\s+["'“]?([^.!?;,\n]+)/gi;
+
+const ADDRESS_CLEAR_GENERIC_PATTERN =
+  /\b(?:sem|nada de|n[ãa]o\s+(?:quero|usa|use|precisa(?:\s+de)?))\s+(?:apelidos?|vocativos?|t[íi]tulos?)\b|\bfala comigo sem\s+(?:apelidos?|vocativos?)\b|\bn[ãa]o\s+me\s+cham(?:a|e)\s+de\s+nada\b/gi;
+
+const ADDRESS_FILLER =
+  /\b(?:por favor|obrigad[oa]|valeu|ok|tá|ta|beleza|entendeu|certo|combinado|e|mas|então|entao)\b/gi;
+
+function isStandaloneAddressRequest(text: string, matched: string): boolean {
+  const remainder = text
+    .replace(matched, " ")
+    .replace(ADDRESS_FILLER, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  return remainder.length === 0;
+}
+
+/**
+ * Pedido explícito de forma de tratamento na fala do aluno, ou null.
+ *
+ * Composicional: "pode me chamar de X", "quero que me chame de X",
+ * "não me chama de Y, me chama de X" (o pedido mais recente na frase vence),
+ * "para de me chamar de Y", "sem apelido". Não casa "me chama de volta",
+ * "me chama de madrugada" nem nome citado como conteúdo de estudo.
+ */
+export function parseMentorAddressRequest(
+  message: string,
+): MentorAddressRequest | null {
+  const text = (message ?? "").replace(/\s+/g, " ").trim();
+  if (!text) return null;
+
+  type Hit = {
+    index: number;
+    matched: string;
+    /** Sobra da captura além da forma pedida: outra oração na mesma frase. */
+    excess: string;
+    request: MentorAddressRequestCore;
+  };
+  const hits: Hit[] = [];
+
+  for (const match of text.matchAll(ADDRESS_SET_PATTERN)) {
+    const name = cleanAddressName(match[1] ?? match[2] ?? "");
+    if (!name) continue;
+    hits.push({
+      index: match.index ?? 0,
+      matched: match[0],
+      excess: (match[1] ?? match[2] ?? "").replace(name, " "),
+      request: { type: "set", name },
+    });
+  }
+  for (const match of text.matchAll(ADDRESS_CLEAR_PATTERN)) {
+    const rawRejected = match[1] ?? match[2] ?? "";
+    const rejected = cleanAddressName(rawRejected) ?? undefined;
+    // "não me chama de madrugada" é horário, não forma de tratamento.
+    if (!rejected && !/apelidos?|vocativos?/i.test(rawRejected)) continue;
+    hits.push({
+      index: match.index ?? 0,
+      matched: match[0],
+      excess: rejected ? rawRejected.replace(rejected, " ") : "",
+      request: { type: "clear", rejected },
+    });
+  }
+  for (const match of text.matchAll(ADDRESS_CLEAR_GENERIC_PATTERN)) {
+    hits.push({
+      index: match.index ?? 0,
+      matched: match[0],
+      excess: "",
+      request: { type: "clear" },
+    });
+  }
+  if (hits.length === 0) return null;
+
+  hits.sort((a, b) => a.index - b.index);
+  const last = hits[hits.length - 1];
+  const rest = hits.reduce(
+    (acc, hit) => `${acc.replace(hit.matched, " ")} ${hit.excess}`,
+    text,
+  );
+  const standalone = isStandaloneAddressRequest(rest, "");
+  return { ...last.request, standalone } as MentorAddressRequest;
+}
+
+/** Fato durável do pedido; remoção grava a sentinela, não apaga o fato. */
+export function factFromAddressRequest(
+  request: MentorAddressRequest,
+  now: number = Date.now(),
+): Partial<MentorFact> & { kind: "preference"; key: string; value: string } {
+  const nowIso = new Date(now).toISOString();
+  return {
+    kind: "preference",
+    key: MENTOR_ADDRESS_FACT_KEY,
+    value:
+      request.type === "set"
+        ? `chamar de ${request.name}`
+        : MENTOR_ADDRESS_NONE_VALUE,
+    confidence: 1,
+    source: "chat",
+    firstSeen: nowIso,
+    lastSeen: nowIso,
+    timesSeen: 1,
+    expiresAt: null,
+  };
+}
+
+/** Forma pedida pelo aluno, ou null para segunda pessoa direta sem vocativo. */
+export function mentorAddressFromFacts(
+  facts: Array<{
+    kind: string;
+    key: string;
+    value: string;
+    lastSeen?: string;
+  }>,
+): string | null {
+  const candidates = (Array.isArray(facts) ? facts : [])
+    .filter(
+      (fact) =>
+        fact.kind === "preference" &&
+        normalizeFactKey(fact.key) === MENTOR_ADDRESS_FACT_KEY,
+    )
+    .sort((a, b) =>
+      String(b.lastSeen ?? "").localeCompare(String(a.lastSeen ?? "")),
+    );
+  const value = candidates[0]?.value ?? "";
+  const match = /^chamar de\s+(.+)$/i.exec(value.trim());
+  if (!match) return null;
+  return cleanAddressName(match[1]);
+}
+
+/** Bloco de prompt com a regra; entra no chat e nos recados proativos. */
+export function mentorAddressPromptBlock(address: string | null): string {
+  if (address) {
+    return `FORMA DE TRATAMENTO (obrigatória): o aluno pediu explicitamente para ser chamado de "${address}". Use essa forma como vocativo quando fizer sentido, sem inventar apelido, título, profissão ou outra forma para se dirigir a ele.`;
+  }
+  return "FORMA DE TRATAMENTO (obrigatória): fale direto com o aluno, em segunda pessoa, sem vocativo. Não use apelido, título, profissão, cargo ou nome para se dirigir a ele, mesmo que esses dados apareçam no contexto ou na memória; só uma forma pedida explicitamente pelo aluno pode ser usada como vocativo.";
+}
+
+/** Confirmação determinística de pedido isolado, sem gastar chamada de IA. */
+export function mentorAddressAck(request: MentorAddressRequest): string {
+  return request.type === "set"
+    ? `Certo, chamo você de ${request.name}.`
+    : "Certo, falo com você sem vocativo.";
+}
+
+function vocativeAlternation(): string {
+  return [...MENTOR_INVENTED_VOCATIVES]
+    .sort((a, b) => b.length - a.length)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+}
+
+/**
+ * Vocativos inventados em posição de vocativo no texto dirigido ao aluno.
+ * A forma pedida explicitamente é isenta; uso como conteúdo de estudo
+ * ("o arquiteto de software projeta...") não casa, porque exige pontuação
+ * de vocativo colada na palavra.
+ */
+export function findInventedVocatives(
+  text: string,
+  address: string | null = null,
+): string[] {
+  if (!text) return [];
+  const words = vocativeAlternation();
+  const patterns = [
+    new RegExp(`(?:^|[.!?]\\s+)(${words})\\s*[,!]`, "gi"),
+    new RegExp(`\\b(?:olá|oi|e aí)\\s*[,!]?\\s+(${words})\\s*[,!]`, "gi"),
+    new RegExp(`,\\s+(${words})\\s*[.!?]?\\s*$`, "gi"),
+  ];
+  const preferred = address ? normalizeAddressWord(address) : null;
+  const hits: string[] = [];
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      const found = match[1];
+      if (preferred && normalizeAddressWord(found) === preferred) continue;
+      hits.push(found);
+    }
+  }
+  return Array.from(new Set(hits));
+}
+
+/** Remove vocativo inventado da abertura da resposta do chat, se houver. */
+export function stripInventedVocative(
+  text: string,
+  address: string | null = null,
+): string {
+  const clean = text ?? "";
+  const words = vocativeAlternation();
+  const greeting = new RegExp(
+    `^(\\s*(?:olá|oi|e aí))\\s*[,!]?\\s+(${words})\\s*[,!]\\s+`,
+    "i",
+  );
+  const opening = new RegExp(`^\\s*(${words})\\s*[,!]\\s+`, "i");
+  const preferred = address ? normalizeAddressWord(address) : null;
+  const exempt = (found: string) =>
+    preferred != null && normalizeAddressWord(found) === preferred;
+
+  const greetingMatch = greeting.exec(clean);
+  if (greetingMatch && !exempt(greetingMatch[2])) {
+    const rest = clean.slice(greetingMatch[0].length);
+    return `${greetingMatch[1].trim()}! ${rest.charAt(0).toUpperCase()}${rest.slice(1)}`;
+  }
+  const openingMatch = opening.exec(clean);
+  if (openingMatch && !exempt(openingMatch[1])) {
+    const rest = clean.slice(openingMatch[0].length);
+    return `${rest.charAt(0).toUpperCase()}${rest.slice(1)}`;
+  }
+  return clean;
 }

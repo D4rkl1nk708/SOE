@@ -84,6 +84,13 @@ beforeEach(async () => {
   // Sinal real para a frente 3: 5 dias sem estudar + 1 revisão vencida.
   await storage.updateUserSettings(userId, {
     theme: "dark",
+    // Último estudo real há 5 dias (streak derivada, sem contador falso).
+    studySessionLog: [
+      {
+        startedAt: `${addLocalDays(today, -5)}T09:00:00`,
+        endedAt: `${addLocalDays(today, -5)}T09:30:00`,
+      },
+    ],
     studyStreak: {
       current: 0,
       best: 9,
@@ -114,6 +121,15 @@ beforeEach(async () => {
       type: "revision",
     } as any,
   ]);
+  // Criar tópico/revisão grava evento de hoje; o cenário é 5 dias parado.
+  const exported = JSON.parse(await storage.exportDatabase());
+  for (const user of exported.users ?? []) {
+    for (const event of user.settings?.studyEvents ?? []) {
+      event.occurredAt = `${addLocalDays(today, -5)}T10:00:00`;
+    }
+  }
+  await storage.importDatabase(JSON.stringify(exported));
+  storage.resetCache();
 });
 
 afterEach(() => {

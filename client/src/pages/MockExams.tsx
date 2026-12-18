@@ -1,4 +1,5 @@
 import { trpc } from "@/lib/trpc";
+import OfficialExamImport from "@/components/OfficialExamImport";
 import { PageShell } from "@/components/layout/PageShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -269,6 +270,8 @@ export default function MockExams() {
           </span>
         </button>
       </div>
+
+      <OfficialExamImport />
 
       {(isAdding || editingId !== null) && (
         <div className="soe-card p-5">

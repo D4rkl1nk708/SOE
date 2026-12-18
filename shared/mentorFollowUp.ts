@@ -28,12 +28,23 @@ export type MentorFollowUpReason =
   | "alvo_no_passado"
   | "alvo_longe"
   | "topico_inexistente"
-  | "limite_diario";
+  | "limite_diario"
+  | "sem_antecedente"
+  | "antecedente_ambiguo";
+
+/** Mensagem visível da conversa, em ordem cronológica, para a anáfora. */
+export interface MentorFollowUpPreviousMessage {
+  role?: string;
+  content?: string;
+  kind?: string | null;
+}
 
 export type MentorFollowUpParse =
   | { kind: "none" }
   | { kind: "cancel" }
   | { kind: "invalid"; reason: MentorFollowUpReason }
+  /** "Repete isso" sem hora: repete já, sem agendar nada. */
+  | { kind: "repeat_now"; literalText: string }
   | {
       kind: "schedule";
       at: number;
@@ -128,19 +139,70 @@ const SPEECH_VERBS =
   "manda|mande|mandar|mandando|envia|envie|enviar|enviando|" +
   "responde|responda|responder|respondendo|diz|diga|dizer|dizendo|" +
   "fala|fale|falar|falando|escreve|escreva|escrever|escrevendo|" +
-  "pergunta|pergunte|perguntar|perguntando";
+  "pergunta|pergunte|perguntar|perguntando|repete|repita|repetir|repetindo|" +
+  "reenvia|reenvie|reenviar|digita|digite|digitar";
 const SPEECH_VERB_RE = new RegExp(`\\b(?:${SPEECH_VERBS})\\b`);
 
-const FOLLOW_UP_CUE = new RegExp(
-  "\\b(me\\s+(?:responde|responda|manda|mande|envia|envie|diz|diga|fala|fale|escreve|escreva|lembra|lembre|avisa|avise|chama|chame|pergunta|pergunte)" +
-    "|(?:responde|manda|envia|diz|fala|escreve|lembra|avisa|chama)\\s+(?:depois|mais\\s+tarde)" +
-    "|depois\\s+(?:me\\s+)?(?:responde|manda|envia|diz|fala|escreve|lembra|avisa|chama)" +
-    "|daqui\\s+(?:a\\s+)?\\d)\\b",
+/**
+ * Anáfora de repetição: o objeto aponta para a fala anterior do Mentor,
+ * não é conteúdo ditado. "essa frase novamente" entregue literal era o
+ * erro: o conteúdo certo é o antecedente ("headset"), resolvido da
+ * conversa visível. Só o objeto anafórico (com ou sem "de novo") conta;
+ * conteúdo de verdade no meio ("manda as questões de novo") não é anáfora.
+ */
+const ANAPHORIC_NOUN = "(?:frase|mensagem|msg|texto|palavra|coisa)";
+const ANAPHORIC_OBJECT =
+  `(?:isso|isto|ela|ele` +
+  `|o\\s+que\\s+voce\\s+(?:falou|disse|mandou|enviou|escreveu)` +
+  `|(?:essa|esse|esta|este|aquela|aquele)(?:\\s+mesm[ao])?\\s+${ANAPHORIC_NOUN}` +
+  `|[ao]\\s+mesm[ao]\\s+${ANAPHORIC_NOUN}` +
+  `|[ao]\\s+ultim[ao](?:\\s+${ANAPHORIC_NOUN})?` +
+  `|[ao]\\s+${ANAPHORIC_NOUN}(?:\\s+anterior)?)` +
+  `(?:\\s+que\\s+voce\\s+(?:falou|disse|mandou|enviou|escreveu))?`;
+const AGAIN_MARKER = "(?:de\\s+novo|novamente|outra\\s+vez|mais\\s+uma\\s+vez)";
+const ANAPHORIC_ONLY_RE = new RegExp(
+  `^${ANAPHORIC_OBJECT}(?:\\s+${AGAIN_MARKER})?$`,
 );
 
-/** Expressão de tempo relativa ("em 1 minuto", "daqui a 2 horas"). */
-const RELATIVE_TIME_RE =
-  /\b(?:daqui(?:\s+a)?|em|depois\s+de)\s+(\d{1,3}|um|uma|meia|dois|duas)\s*(minuto|min|m|hora|h|dia|d)(?:s)?\b/;
+const AMOUNT_WORDS =
+  "um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|" +
+  "treze|quatorze|catorze|quinze|vinte|trinta|quarenta|cinquenta|sessenta|" +
+  "meio|meia";
+const AMOUNT_NC =
+  `(?:\\d{1,3}(?:[.,]\\d+)?` +
+  `|(?:vinte|trinta|quarenta|cinquenta|sessenta)\\s+e\\s+` +
+  `(?:um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove)` +
+  `|${AMOUNT_WORDS})`;
+const RELATIVE_UNIT_NC =
+  "(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|dias?|semanas?|s|m|h|d)";
+
+const FOLLOW_UP_CUE = new RegExp(
+  "\\b(me\\s+(?:responde|responda|manda|mande|envia|envie|diz|diga|fala|fale|escreve|escreva|lembra|lembre|avisa|avise|chama|chame|pergunta|pergunte|repete|repita|reenvia|reenvie)" +
+    "|(?:responde|manda|envia|diz|fala|escreve|lembra|avisa|chama)\\s+(?:depois|mais\\s+tarde)" +
+    "|depois\\s+(?:me\\s+)?(?:responde|manda|envia|diz|fala|escreve|lembra|avisa|chama)" +
+    "|quero\\s+(?:receber|ouvir|ver)" +
+    `|daqui\\s+(?:(?:a|ha)\\s+)?(?:\\d+|${AMOUNT_WORDS})(?:\\s*${RELATIVE_UNIT_NC})?)\\b`,
+);
+
+/**
+ * Duração relativa composicional: preposição ("daqui a", "daqui", "em",
+ * "dentro de", "depois de", "após") ou sufixo ("20 segundos depois"),
+ * quantidade em número ou por extenso, unidade s/seg/min/h/dia/semana e
+ * rabicho composto ("1 minuto e meio", "2 min e 30s", "2min30s", "1h30").
+ * Número com unidade é duração, nunca hora do dia: "20 segundos" não é
+ * 20h; hora do dia é "às 20h"/"20:30", sem unidade de duração.
+ */
+const RELATIVE_TIME_RE = new RegExp(
+  "\\b(?:" +
+    `(?:daqui(?:\\s+(?:a|ha))?|em(?:\\s+ate)?|dentro\\s+de|depois\\s+de|apos)\\s+` +
+    `(?<amount>${AMOUNT_NC})\\s*(?<unit>${RELATIVE_UNIT_NC})(?![a-z])` +
+    `(?:\\s+e\\s+(?<half>meio|meia)\\b` +
+    `|\\s*(?:e\\s+)?(?<extraAmount>${AMOUNT_NC})\\s*(?<extraUnit>${RELATIVE_UNIT_NC})(?![a-z])` +
+    `|(?<clockMinutes>\\d{1,2})(?:\\s*(?:minutos?|mins?|m)\\b)?)?` +
+    `|(?<amountAfter>${AMOUNT_NC})\\s*(?<unitAfter>${RELATIVE_UNIT_NC})(?![a-z])` +
+    `\\s+depois\\b(?!\\s+(?:de|do|da|dos|das)\\b)` +
+    ")",
+);
 
 /**
  * Há cue temporal reconhecível na mensagem normalizada? É o portão do
@@ -156,13 +218,54 @@ function hasTemporalCue(normalized: string): boolean {
   );
 }
 
+const NUMBER_WORDS: Record<string, number> = {
+  um: 1,
+  uma: 1,
+  dois: 2,
+  duas: 2,
+  tres: 3,
+  quatro: 4,
+  cinco: 5,
+  seis: 6,
+  sete: 7,
+  oito: 8,
+  nove: 9,
+  dez: 10,
+  onze: 11,
+  doze: 12,
+  treze: 13,
+  quatorze: 14,
+  catorze: 14,
+  quinze: 15,
+  vinte: 20,
+  trinta: 30,
+  quarenta: 40,
+  cinquenta: 50,
+  sessenta: 60,
+  meio: 0.5,
+  meia: 0.5,
+};
+
 function understandNumber(token: string | undefined): number | null {
   if (!token) return null;
-  if (/^\d+$/.test(token)) return Number(token);
-  if (token === "um" || token === "uma") return 1;
-  if (token === "meia") return 0.5;
-  if (token === "dois" || token === "duas") return 2;
-  return null;
+  if (/^\d+(?:[.,]\d+)?$/.test(token)) return Number(token.replace(",", "."));
+  // Quantidade composta por extenso: "vinte e cinco".
+  const compound = token.match(/^([a-z]+)\s+e\s+([a-z]+)$/);
+  if (compound) {
+    const tens = NUMBER_WORDS[compound[1]];
+    const ones = NUMBER_WORDS[compound[2]];
+    if (tens != null && ones != null) return tens + ones;
+    return null;
+  }
+  return NUMBER_WORDS[token] ?? null;
+}
+
+function relativeUnitMs(unit: string): number {
+  if (unit.startsWith("seg") || unit === "s") return 1_000;
+  if (unit.startsWith("min") || unit === "m") return 60_000;
+  if (unit.startsWith("h")) return 3_600_000;
+  if (unit.startsWith("semana")) return 7 * 86_400_000;
+  return 86_400_000;
 }
 
 function parseRelative(
@@ -170,17 +273,23 @@ function parseRelative(
   now: number,
 ): { at: number } | { invalid: "alvo_no_passado" } | null {
   const m = msg.match(RELATIVE_TIME_RE);
-  if (!m) return null;
-  const amount = understandNumber(m[1]);
-  if (amount == null) return null;
-  const unit = m[2];
-  const unitMs =
-    unit.startsWith("min") || unit === "m"
-      ? 60_000
-      : unit.startsWith("h")
-        ? 3_600_000
-        : 86_400_000;
-  const at = now + Math.round(amount * unitMs);
+  if (!m?.groups) return null;
+  const g = m.groups;
+  const amount = understandNumber(g.amount ?? g.amountAfter);
+  const unit = g.unit ?? g.unitAfter;
+  if (amount == null || !unit) return null;
+  const unitMs = relativeUnitMs(unit);
+  let deltaMs = amount * unitMs;
+  // Rabicho composto: "1 minuto e meio", "2 min e 30s", "1h30".
+  if (g.half) {
+    deltaMs += unitMs / 2;
+  } else if (g.extraAmount && g.extraUnit) {
+    const extra = understandNumber(g.extraAmount);
+    if (extra != null) deltaMs += extra * relativeUnitMs(g.extraUnit);
+  } else if (g.clockMinutes && unitMs === 3_600_000) {
+    deltaMs += Number(g.clockMinutes) * 60_000;
+  }
+  const at = now + Math.round(deltaMs);
   if (at <= now) return { invalid: "alvo_no_passado" };
   return { at };
 }
@@ -189,10 +298,18 @@ function parseHourToken(msg: string): { hour: number; minute: number } | null {
   let m = msg.match(/\b(\d{1,2})h(\d{2})?\b/);
   if (!m) m = msg.match(/\b(\d{1,2}):(\d{2})\b/);
   if (!m) {
-    const alt = msg.match(
-      /\b(?:as|a|para|por\s+volta\s+das?)\s+(\d{1,2})(?:\s*(?:horas?|hs?))?\b/,
-    );
-    if (alt) m = alt;
+    // Hora pelada ("às 20", "para 20h") só vale sem quantidade relativa no
+    // meio: em "daqui a 20 segundos" o "a 20" é quantidade, não 20h, e em
+    // "daqui a 20" sem unidade a resposta certa é perguntar a hora.
+    const hasRelativeAmount = new RegExp(
+      `\\bdaqui(?:\\s+a)?\\s+(?:\\d+|${AMOUNT_WORDS})`,
+    ).test(msg);
+    if (!hasRelativeAmount) {
+      const alt = msg.match(
+        /\b(?:as|a|para|por\s+volta\s+das?)\s+(\d{1,2})(?:\s*(?:horas?|hs?))?\b(?!\s*(?:segundos?|seg|minutos?|min|dias?|semanas?)\b)/,
+      );
+      if (alt) m = alt;
+    }
   }
   if (!m) return null;
   let hour = Number(m[1]);
@@ -334,7 +451,7 @@ const REMINDER_MAX_CHARS = 200;
 const QUOTED_AFTER_SPEECH = new RegExp(
   "\\b(?:me\\s+)?(?:" +
     SPEECH_VERBS +
-    ")\\b(?:\\s+(?:me|um|uma|uns|umas|o|a|os|as|com|mensagem|texto|frase|palavra|seguinte|exatamente|s[oó]|apenas|isso|isto))*" +
+    ")\\b(?:\\s+(?:me|pra|para|mim|um|uma|uns|umas|o|a|os|as|com|mensagem|msg|texto|frase|palavra|coisa|seguinte|exatamente|s[oó]|apenas|isso|isto))*" +
     "\\s*[:\\-–—]?\\s*(?:'([^']+)'|\"([^\"]+)\"|‘([^’]+)’|“([^”]+)”|«([^»]+)»)",
   "i",
 );
@@ -348,8 +465,14 @@ const QUOTED_TRECHO =
 // Fronteira do conteúdo sem aspas: a expressão de tempo ou o fim da frase.
 // "em" só é fronteira quando vem com quantidade ("em 1 minuto"), senão
 // "fala eu estou em casa em 1 minuto" cortaria no primeiro "em".
+const AMOUNT_WORDS_ACCENT =
+  "um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|" +
+  "treze|quatorze|catorze|quinze|vinte|trinta|quarenta|cinquenta|sessenta|meio|meia";
 const TIME_BOUNDARY =
-  "(?=\\s+(?:daqui(?:\\s+a)?\\s+(?:\\d|um|uma|meia|dois|duas)|em\\s+(?:\\d|um|uma|meia|dois|duas)\\s*(?:minutos?|min|horas?|h|dias?|d)\\b|depois\\s+de\\s+(?:\\d|um|uma|meia|dois|duas)|hoje\\b|amanh[aã]\\b|[aà]s\\s+\\d)|[.!?\\n]|$)";
+  "(?=\\s+(?:daqui(?:\\s+(?:a|ha|há))?\\s+(?:\\d|[a-zà-ÿ]+)" +
+  `|(?:em|dentro\\s+de|depois\\s+de|ap[oó]s)\\s+(?:\\d+|${AMOUNT_WORDS_ACCENT})\\s*(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|dias?|semanas?|s|m|h|d)(?![a-zà-ÿ])` +
+  "|\\d+\\s*(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|s|min|h)\\s+depois\\b" +
+  "|hoje\\b|amanh[aã](?![a-zà-ÿ])|[aà]s\\s+\\d|\\d{1,2}h\\d{0,2}\\b|\\d{1,2}:\\d{2}\\b)|[.!?\\n]|$)";
 
 // Sem aspas, forma explícita: "responde só aloha", "me manda exatamente
 // boa noite daqui a 1 minuto".
@@ -366,7 +489,7 @@ const UNQUOTED_AFTER_SO = new RegExp(
 // verbos é a própria fala; as guardas em cleanUnquotedPayload é que separam
 // isso de "diz o que é crase" / "escreve uma redação".
 const UNQUOTED_SPEECH = new RegExp(
-  "\\b(?:me\\s+)?(?:diz|diga|dizer|fala|fale|falar|escreve|escreva|escrever|pergunta|pergunte|perguntar)\\s+([^.!?\\n]+?)" +
+  "\\b(?:me\\s+)?(?:diz|diga|dizer|fala|fale|falar|escreve|escreva|escrever|pergunta|pergunte|perguntar|digita|digite|digitar)\\s+([^.!?\\n]+?)" +
     TIME_BOUNDARY,
   "i",
 );
@@ -375,7 +498,7 @@ const UNQUOTED_SPEECH = new RegExp(
 // 1 minuto"). Conteúdo longo ou com artigo é pedido de material/assunto
 // ("me manda as questões de Crase…"), não literal.
 const UNQUOTED_SEND = new RegExp(
-  "\\b(?:me\\s+)?(?:manda|mande|mandar|envia|envie|enviar|responde|responda|responder)\\s+([^.!?\\n]+?)" +
+  "\\b(?:me\\s+)?(?:manda|mande|mandar|envia|envie|enviar|responde|responda|responder|repete|repita|repetir|reenvia|reenvie|reenviar)\\s+([^.!?\\n]+?)" +
     TIME_BOUNDARY,
   "i",
 );
@@ -410,8 +533,25 @@ function cleanUnquotedPayload(
     .replace(/\s+(?:por\s+favor|a[ií])$/i, "")
     .replace(/[,;:]+$/, "")
     .trim();
+  // "diz aloha de novo": o marcador de repetição é ordem, não conteúdo.
+  // "manda pra mim a palavra headset": destinatário e rótulo também não.
+  text = text
+    .replace(/\s+(?:de\s+novo|novamente|outra\s+vez|mais\s+uma\s+vez)$/i, "")
+    .replace(/^(?:pra|para)\s+mim\s+/i, "")
+    .replace(
+      /^(?:(?:a|o|uma|um)\s+(?:mensagem|msg|frase|palavra|texto)|msg)\s+/i,
+      "",
+    )
+    .trim();
   if (!text || /[?'"‘’“”«»]/.test(text)) return null;
   const normalized = normalize(text);
+  // Objeto anafórico puro ("essa frase novamente", "isso", "a mesma
+  // frase", "novamente") aponta para a fala anterior; nunca é o literal.
+  if (
+    ANAPHORIC_ONLY_RE.test(normalized) ||
+    new RegExp(`^${AGAIN_MARKER}$`).test(normalized)
+  )
+    return null;
   const words = normalized.split(/\s+/).filter(Boolean);
   if (words.length === 0 || words.length > maxWords) return null;
   if (UNQUOTED_REJECT_START.has(words[0])) return null;
@@ -437,7 +577,9 @@ function cleanUnquotedPayload(
  * comum sem follow-up ("o que significa \"aloha\"?") devolve null e segue
  * o caminho normal.
  */
-export function extractLiteralPayload(message: string): string | null {
+function extractLiteralPayloadInternal(
+  message: string,
+): { text: string; quoted: boolean } | null {
   const original = String(message ?? "");
   if (!original.trim()) return null;
   const normalized = normalize(original);
@@ -458,19 +600,32 @@ export function extractLiteralPayload(message: string): string | null {
         quoted[1] ?? quoted[2] ?? quoted[3] ?? quoted[4] ?? quoted[5],
         LITERAL_MAX_CHARS,
       );
-      if (literal) return literal;
+      if (literal) return { text: literal, quoted: true };
     }
-    // Fallback: follow-up (cue temporal reconhecida) + verbo de fala +
-    // trecho entre aspas => o trecho é o literal. Sem verbo de fala não
-    // vale: lembrete/assunto entre aspas continua lembrete/assunto.
-    if (hasTemporalCue(normalized) && SPEECH_VERB_RE.test(normalized)) {
+    // Fallback posicional: com cue temporal e ordem de conteúdo, o trecho
+    // entre aspas é o literal esteja onde estiver ("\"headset\" daqui a 20
+    // segundos", "daqui a 20 segundos me manda \"headset\""). Assunto entre
+    // aspas não é literal: "sobre 'crase'", lembrete e tópico ficam fora.
+    const topicQuote =
+      /\b(sobre|questoes?\s+de|topico|assunto|disciplina|revisar|estudar)\b[^.!?]*$/.test(
+        beforeQuote,
+      ) || /\bme\s+lembr(?:a|e)\b/.test(normalized);
+    if (
+      !topicQuote &&
+      hasTemporalCue(normalized) &&
+      (SPEECH_VERB_RE.test(normalized) ||
+        FOLLOW_UP_CUE.test(normalized) ||
+        // Aspas + prazo em mensagem curta é ordem mesmo sem verbo:
+        // "'headset' em 20 segundos, por favor".
+        normalized.split(/\s+/).filter(Boolean).length <= 12)
+    ) {
       const trecho = original.match(QUOTED_TRECHO);
       if (trecho) {
         const literal = cleanPayload(
           trecho[1] ?? trecho[2] ?? trecho[3] ?? trecho[4] ?? trecho[5],
           LITERAL_MAX_CHARS,
         );
-        if (literal) return literal;
+        if (literal) return { text: literal, quoted: true };
       }
     }
   }
@@ -478,28 +633,37 @@ export function extractLiteralPayload(message: string): string | null {
   const explicit = original.match(UNQUOTED_AFTER_SO);
   if (explicit) {
     const literal = cleanUnquotedPayload(explicit[1], 12);
-    if (literal) return literal;
+    if (literal) return { text: literal, quoted: false };
   }
   const speech = original.match(UNQUOTED_SPEECH);
   if (speech) {
     const literal = cleanUnquotedPayload(speech[1], 8);
-    if (literal) return literal;
+    if (literal) return { text: literal, quoted: false };
   }
   const send = original.match(UNQUOTED_SEND);
   if (send) {
     const literal = cleanUnquotedPayload(send[1], 3);
-    if (literal) return literal;
+    if (literal) return { text: literal, quoted: false };
   }
   return null;
+}
+
+export function extractLiteralPayload(message: string): string | null {
+  return extractLiteralPayloadInternal(message)?.text ?? null;
 }
 
 // "me lembra de revisar Crase daqui a 1h" / "me lembra daqui a 1h de revisar
 // Crase": o assunto é do aluno, então o disparo é "Lembrete: revisar Crase",
 // nunca template de estatística.
 const REMINDER_SUBJECT_FIRST =
-  /\bme\s+lembr(?:a|e)\s+(?:de\s+)?(.+?)(?=\s+(?:daqui|em|depois\s+de|hoje|amanh[aã]|[aà]s)(?![\wÀ-ÿ])|[.!?\n]|$)/i;
-const REMINDER_TIME_FIRST =
-  /\bme\s+lembr(?:a|e)\s+(?:daqui(?:\s+a)?|em|depois\s+de)\s+\S+\s*(?:minutos?|min|horas?|h|dias?|d)\s+(?:de\s+)?(.+?)(?=[.!?\n]|$)/i;
+  /\bme\s+lembr(?:a|e)\s+(?:de\s+)?(.+?)(?=\s+(?:daqui|em|dentro\s+de|depois\s+de|ap[oó]s|hoje|amanh[aã]|[aà]s)(?![\wÀ-ÿ])|\s+\d+\s*(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|s|min|h)\s+depois\b|[.!?\n]|$)/i;
+const REMINDER_TIME_FIRST = new RegExp(
+  "\\bme\\s+lembr(?:a|e)\\s+(?:daqui(?:\\s+(?:a|ha|há))?|em(?:\\s+at[eé])?|dentro\\s+de|depois\\s+de|ap[oó]s)" +
+    `\\s+(?:\\d+(?:[.,]\\d+)?|(?:vinte|trinta|quarenta|cinquenta|sessenta)\\s+e\\s+(?:um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove)|${AMOUNT_WORDS_ACCENT})\\s*(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|dias?|semanas?|s|m|h|d)(?![a-zà-ÿ])` +
+    "(?:\\s+e\\s+(?:meio|meia)\\b|\\s*(?:e\\s+)?\\d+\\s*(?:segundos?|segs?|minutos?|mins?|s|min|h)(?![a-zà-ÿ]))?" +
+    "\\s+(?:de\\s+)?(.+?)(?=[.!?\\n]|$)",
+  "i",
+);
 
 export function extractReminderSubject(message: string): string | null {
   const original = String(message ?? "");
@@ -512,7 +676,9 @@ export function extractReminderSubject(message: string): string | null {
   // "me lembra daqui a 10 minutos" sem assunto não é lembrete: o resto é só
   // a expressão de tempo, que o extrator não pode devolver como assunto.
   if (
-    /^(?:daqui|em|depois|hoje|amanh[aã]|[aà]s|\d)/i.test(subject) ||
+    /^(?:daqui|em|dentro|depois|ap[oó]s|hoje|amanh[aã]|[aà]s|\d)/i.test(
+      subject,
+    ) ||
     /^(?:revisar|estudar)$/i.test(subject)
   ) {
     return null;
@@ -541,6 +707,117 @@ export function mentorFollowUpUserText(item: {
   return null;
 }
 
+const SEND_VERB_NC =
+  "(?:manda|mande|mandar|envia|envie|enviar|fala|fale|falar|diz|diga|dizer|" +
+  "escreve|escreva|escrever|responde|responda|responder|digita|digite|digitar)";
+const ANAPHORIC_FILLER =
+  "(?:me\\s+|pra\\s+mim\\s+|para\\s+mim\\s+|exatamente\\s+|so\\s+|apenas\\s+)*";
+const ANAPHORIC_BOUNDARY =
+  `(?=\\s*(?:${AGAIN_MARKER}|por\\s+favor|daqui\\b|dentro\\s+de\\b|depois\\b|mais\\s+tarde\\b|` +
+  `(?:em|apos|dentro\\s+de)\\s+(?:\\d+|${AMOUNT_WORDS})\\s*${RELATIVE_UNIT_NC}(?![a-z])|hoje\\b|amanha\\b|as\\s+\\d+|` +
+  `\\d{1,2}h\\d{0,2}\\b|\\d{1,2}:\\d{2}\\b|pra\\s+mim\\b|para\\s+mim\\b|[.!?]|$))`;
+const ANAPHORIC_PATTERNS = [
+  // "repete isso", "repete a última", "pode repetir de novo em 2 minutos"
+  new RegExp(
+    `\\b(?:repete|repita|repetir|reenvia|reenvie|reenviar)\\b\\s*` +
+      `(?:me\\s+|pra\\s+mim\\s+|para\\s+mim\\s+)?` +
+      `(?:${ANAPHORIC_OBJECT}|${AGAIN_MARKER})?${ANAPHORIC_BOUNDARY}`,
+  ),
+  // "me mande essa frase novamente", "manda isso de novo em 1 minuto"
+  new RegExp(
+    `\\b${SEND_VERB_NC}\\s+${ANAPHORIC_FILLER}${ANAPHORIC_OBJECT}\\s+${AGAIN_MARKER}\\b`,
+  ),
+  // "manda de novo", "fala novamente essa frase daqui a 20 segundos"
+  new RegExp(
+    `\\b${SEND_VERB_NC}\\s+${ANAPHORIC_FILLER}${AGAIN_MARKER}\\b` +
+      `(?:\\s+${ANAPHORIC_OBJECT})?`,
+  ),
+  // "me manda a mesma frase em 2 minutos", "manda o que você falou daqui a…"
+  new RegExp(
+    `\\b${SEND_VERB_NC}\\s+${ANAPHORIC_FILLER}${ANAPHORIC_OBJECT}${ANAPHORIC_BOUNDARY}`,
+  ),
+  // "quero a mesma frase de novo", "quero ouvir isso em 1 minuto"
+  new RegExp(
+    `\\bquero\\s+(?:(?:ouvir|receber|ver)\\s+)?` +
+      `(?:${ANAPHORIC_OBJECT}(?:\\s+${AGAIN_MARKER})?|${AGAIN_MARKER})` +
+      ANAPHORIC_BOUNDARY,
+  ),
+  // "de novo em 2 minutos", "outra vez, por favor"
+  new RegExp(
+    `^\\s*${AGAIN_MARKER}(?:\\s+${ANAPHORIC_OBJECT})?${ANAPHORIC_BOUNDARY}`,
+  ),
+  // "essa frase de novo em 20 segundos, me manda", "isso em 1 minuto"
+  new RegExp(
+    `^\\s*${ANAPHORIC_OBJECT}(?:\\s+${AGAIN_MARKER})?${ANAPHORIC_BOUNDARY}`,
+  ),
+];
+
+/**
+ * A ordem é repetir a fala anterior do Mentor? Lembrete ("me lembra de…")
+ * e pergunta de significado nunca são anáfora, e conteúdo de verdade entre
+ * o verbo e o "de novo" ("manda as questões de novo") também não.
+ */
+export function isAnaphoricRepeatRequest(message: string): boolean {
+  const msg = normalize(message);
+  if (!msg.trim()) return false;
+  if (/\bme\s+lembr(?:a|e)\b/.test(msg)) return false;
+  if (
+    /\b(significa|quer\s+dizer|como\s+se\s+(?:fala|diz|escreve)|traducao\s+de)\b/.test(
+      msg,
+    )
+  )
+    return false;
+  return ANAPHORIC_PATTERNS.some((pattern) => pattern.test(msg));
+}
+
+export type MentorFollowUpAntecedent =
+  | { text: string }
+  | { ambiguous: true }
+  | null;
+
+/**
+ * Antecedente da anáfora, regra única nos dois lados: a última mensagem
+ * visível do Mentor na conversa (literal entregue é mensagem, então entra
+ * aqui). Ack de agendamento não é fala: pula, salvo quando confirma um
+ * literal ("eu te mando exatamente: X"), que é o último literal combinado.
+ * Mensagem longa demais para ser "essa frase" é ambígua: pergunta em vez
+ * de truncar ou repetir a anterior errada.
+ */
+export function resolveMentorFollowUpAntecedent(
+  previousMessages: MentorFollowUpPreviousMessage[] | undefined,
+): MentorFollowUpAntecedent {
+  const messages = previousMessages ?? [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role && message.role !== "assistant") continue;
+    const content = String(message?.content ?? "").trim();
+    if (!content) continue;
+    if (message?.kind === MENTOR_FOLLOWUP_ACK_KIND) {
+      const ackLiteral = content.match(/eu te mando exatamente:\s*(.+)$/s)?.[1];
+      const text = ackLiteral
+        ? cleanPayload(ackLiteral.replace(/\.$/, ""), LITERAL_MAX_CHARS)
+        : null;
+      if (text) return { text };
+      continue;
+    }
+    const normalized = normalize(content);
+    // Avisos do sistema e o lixo anafórico de versões antigas não são fala
+    // repetível; e não se pula para uma fala mais antiga fingindo que era ela.
+    if (
+      normalized.startsWith("cadastre sua chave de ia") ||
+      normalized.startsWith("nao entendi a hora") ||
+      normalized.startsWith("qual frase voce quer") ||
+      ANAPHORIC_ONLY_RE.test(normalized)
+    ) {
+      return null;
+    }
+    const text = cleanPayload(content, LITERAL_MAX_CHARS);
+    if (!text) return { ambiguous: true };
+    return { text };
+  }
+  return null;
+}
+
 export function parseFollowUpRequest(
   message: string,
   now: number,
@@ -548,26 +825,32 @@ export function parseFollowUpRequest(
     timeZone?: string;
     topicNames?: string[];
     disciplineNames?: string[];
+    previousMessages?: MentorFollowUpPreviousMessage[];
   },
 ): MentorFollowUpParse {
   const msg = normalize(message);
   if (!msg) return { kind: "none" };
   if (CANCEL_VERB.test(msg) && CANCEL_NOUN.test(msg)) return { kind: "cancel" };
 
-  const literalText = extractLiteralPayload(message) ?? undefined;
+  const literal = extractLiteralPayloadInternal(message);
+  const anaphoric = isAnaphoricRepeatRequest(message);
+  // Literal entre aspas é ditado explícito e vence a anáfora ("me manda
+  // \"essa frase novamente\" em 1 minuto" entrega essa string mesmo).
+  const anaphoraApplies = anaphoric && !literal?.quoted;
   const relative = parseRelative(msg, now);
   const absoluteLook = !relative
     ? parseAbsolute(msg, now, mentorTimeZone(opts?.timeZone))
     : null;
-  // Cue clássica ("me manda…", "daqui a 5…") ou ordem de conteúdo com hora:
-  // verbo de fala sem "me" só agenda quando há literal ditado, senão
-  // "escreve uma redação em 10 minutos" viraria compromisso em vez de
+  // Cue clássica ("me manda…", "daqui a 5…"), anáfora, ou ordem de conteúdo
+  // com hora: verbo de fala sem "me" só agenda quando há literal ditado,
+  // senão "escreve uma redação em 10 minutos" viraria compromisso em vez de
   // pedido para o modelo responder agora.
   const hasCue =
     FOLLOW_UP_CUE.test(msg) ||
-    (literalText !== undefined &&
+    anaphoraApplies ||
+    (literal !== null &&
       (relative !== null || absoluteLook !== null) &&
-      SPEECH_VERB_RE.test(msg));
+      (literal.quoted || SPEECH_VERB_RE.test(msg)));
   if (!hasCue) {
     // "em 10 minutos" sem verbo de pedido não vira compromisso.
     return { kind: "none" };
@@ -579,6 +862,32 @@ export function parseFollowUpRequest(
   if (absoluteLook && "needsHour" in absoluteLook)
     return { kind: "invalid", reason: "sem_hora" };
   const found = relative ?? absoluteLook;
+
+  if (anaphoraApplies) {
+    const antecedent = resolveMentorFollowUpAntecedent(opts?.previousMessages);
+    if (!antecedent) return { kind: "invalid", reason: "sem_antecedente" };
+    if ("ambiguous" in antecedent)
+      return { kind: "invalid", reason: "antecedente_ambiguo" };
+    if (!found || !("at" in found)) {
+      // Sem hora, "repete isso" é agora. Com futuro vago ("depois", "mais
+      // tarde", "daqui a pouco", "amanhã") pergunta a hora em vez de
+      // repetir já ou agendar chute.
+      if (
+        /\b(depois|mais\s+tarde|daqui\s+a\s+pouco|logo\s+mais|hoje|amanha)\b/.test(
+          msg,
+        )
+      ) {
+        return { kind: "invalid", reason: "sem_hora" };
+      }
+      return { kind: "repeat_now", literalText: antecedent.text };
+    }
+    if (found.at <= now) return { kind: "invalid", reason: "alvo_no_passado" };
+    if (found.at > now + MENTOR_FOLLOWUP_MAX_MS)
+      return { kind: "invalid", reason: "alvo_longe" };
+    return { kind: "schedule", at: found.at, literalText: antecedent.text };
+  }
+
+  const literalText = literal?.text;
   if (!found || !("at" in found))
     return { kind: "invalid", reason: "sem_hora" };
 
@@ -612,7 +921,11 @@ export function parseFollowUpRequest(
 export type MentorFollowUpDecision =
   | { action: "none" }
   | { action: "cancel"; reply: string }
-  | { action: "reply"; reason: MentorFollowUpReason; reply: string }
+  | {
+      action: "reply";
+      reason: MentorFollowUpReason | "repeticao_imediata";
+      reply: string;
+    }
   | {
       action: "schedule";
       at: number;
@@ -625,7 +938,7 @@ export type MentorFollowUpDecision =
 /** Frases determinísticas: o modelo não decide hora nem promete o que não cabe. */
 export const MENTOR_FOLLOWUP_REPLIES: Record<MentorFollowUpReason, string> = {
   sem_hora:
-    'Não entendi a hora. Me diz assim: "daqui a 10 minutos", "hoje às 21h30" ou "amanhã às 8h".',
+    'Não entendi a hora. Me diz assim: "daqui a 20 segundos", "daqui a 10 minutos", "hoje às 21h30" ou "amanhã às 8h".',
   alvo_no_passado:
     "Essa hora já passou. Me diz um horário daqui pra frente, por exemplo: daqui a 5 minutos.",
   alvo_longe:
@@ -634,6 +947,10 @@ export const MENTOR_FOLLOWUP_REPLIES: Record<MentorFollowUpReason, string> = {
     "Não achei esse tópico ou disciplina no seu plano, então não agendei. Confere o nome e me pede de novo.",
   limite_diario:
     "Já tenho 3 respostas agendadas para hoje. Cancela uma ou me pede outra depois.",
+  sem_antecedente:
+    "Qual frase você quer que eu repita? Não achei uma mensagem minha anterior aqui para repetir, então não agendei nada. Me manda o texto exato que eu mando na hora combinada.",
+  antecedente_ambiguo:
+    "Minha última mensagem foi longa e não sei qual frase dela você quer repetir, então não agendei nada. Copia aqui a frase exata que eu mando na hora combinada.",
 };
 
 export const MENTOR_FOLLOWUP_CANCEL_REPLY =
@@ -646,15 +963,23 @@ export function decideMentorFollowUpChat(input: {
   timeZone?: string;
   topicNames?: string[];
   disciplineNames?: string[];
+  previousMessages?: MentorFollowUpPreviousMessage[];
 }): MentorFollowUpDecision {
   const parsed = parseFollowUpRequest(input.message, input.now, {
     timeZone: input.timeZone,
     topicNames: input.topicNames,
     disciplineNames: input.disciplineNames,
+    previousMessages: input.previousMessages,
   });
   if (parsed.kind === "none") return { action: "none" };
   if (parsed.kind === "cancel")
     return { action: "cancel", reply: MENTOR_FOLLOWUP_CANCEL_REPLY };
+  if (parsed.kind === "repeat_now")
+    return {
+      action: "reply",
+      reason: "repeticao_imediata",
+      reply: parsed.literalText,
+    };
   if (parsed.kind === "invalid")
     return {
       action: "reply",

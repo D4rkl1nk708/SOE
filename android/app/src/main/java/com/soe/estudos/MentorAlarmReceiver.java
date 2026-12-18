@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
+import org.json.JSONObject;
+
 /**
  * Dispara o recado do Mentor no horario agendado. Nao abre o app, nao carrega
  * o WebView: apenas posta a notificacao com o texto que ja veio pronto do JS.
@@ -11,6 +13,11 @@ import android.content.Intent;
  * Recado proativo vencido (validUntil no passado, ex.: aparelho desligado
  * alem das 6h de validade) nao notifica e sai da fila guardada. Follow-up
  * pedido no chat nunca vence: canal audivel e toque para /mentor, como sempre.
+ *
+ * Decisao fresca no disparo: antes de notificar, revalida o motivo contra o
+ * snapshot persistido (atualizado a cada escrita relevante e abertura).
+ * Motivo morto cala com log, fato mais forte troca texto/rota, motivo vivo
+ * entrega o original. Sem snapshot, vale o guard antigo.
  */
 public class MentorAlarmReceiver extends BroadcastReceiver {
 
@@ -26,11 +33,36 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
         long validUntil = intent.getLongExtra(MentorScheduler.EXTRA_VALID_UNTIL, 0L);
         String mentorIntent = intent.getStringExtra(MentorScheduler.EXTRA_INTENT);
         if (notificationId == 0 || body == null || body.isEmpty()) return;
+        String fingerprint = MentorScheduler.storedFingerprint(context, notificationId);
         // Sai da fila nos dois caminhos: entregue ou vencido, nao fica fantasma.
         MentorScheduler.removeStored(context, notificationId);
-        if (MentorScheduler.recadoExpired(
-                kind, validUntil, System.currentTimeMillis())) {
+        long now = System.currentTimeMillis();
+        if (MentorScheduler.recadoExpired(kind, validUntil, now)) {
             return;
+        }
+        boolean proactive = !MentorScheduler.KIND_FOLLOWUP.equals(kind)
+                && !MentorScheduler.KIND_TEST.equals(kind)
+                && mentorIntent != null && !mentorIntent.isEmpty();
+        String deliveredFingerprint = fingerprint;
+        if (proactive) {
+            JSONObject snapshot = MentorScheduler.storedSnapshot(context);
+            if (snapshot != null) {
+                JSONObject decision = MentorDecision.decide(
+                        snapshot, now, "scheduled", mentorIntent, fingerprint);
+                MentorScheduler.recordDecision(context, decision);
+                String action = decision.optString("action", "skip");
+                if ("skip".equals(action)) return;
+                if ("swap".equals(action)) {
+                    String fact = decision.optString("fact", "");
+                    if (!fact.isEmpty()) body = fact;
+                    String swappedRoute = decision.optString("route", "");
+                    if (!swappedRoute.isEmpty()) route = swappedRoute;
+                    mentorIntent = decision.optString("intent", mentorIntent);
+                }
+                deliveredFingerprint = decision.optString("fingerprint", fingerprint);
+            } else if (MentorScheduler.guardBlocks(context, mentorIntent, kind, now)) {
+                return;
+            }
         }
         MentorScheduler.notifyNow(
                 context,
@@ -43,5 +75,8 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
                 validUntil,
                 mentorIntent == null ? "" : mentorIntent
         );
+        if (proactive) {
+            MentorScheduler.markNativeDelivered(context, deliveredFingerprint, now);
+        }
     }
 }

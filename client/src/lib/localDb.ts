@@ -65,6 +65,19 @@ import {
   summarizeLeiSecaDeck,
 } from "@shared/leiSeca";
 import { summarizeDuplicates } from "@shared/disciplineDuplicates";
+import {
+  buildOfficialExamPreview,
+  existingSignaturesFrom,
+  matchDisciplineLabel,
+  parseAnswerKey,
+  parseExamQuestions,
+  statementSignatures,
+  titleCaseLabel,
+  validateAiQuestions,
+  type DisciplineAssignment,
+  type OfficialExamPreview,
+} from "@shared/officialExamImport";
+import { bancaPaceSeconds } from "@shared/examPace";
 import { masteryFromRecalls, type Recall } from "@shared/mastery";
 import { MIN_RECALL_GAP_DAYS, planSpacingFixes } from "@shared/spacingGuard";
 import {
@@ -78,9 +91,15 @@ import { buildContrastPairs } from "@shared/confusable";
 import { expectedGainPerMinute } from "@shared/expectedGain";
 import {
   extractDerivedFacts,
+  factFromAddressRequest,
   factFromRecadoReply,
   factsToPromptLines,
+  mentorAddressAck,
+  mentorAddressFromFacts,
+  mentorAddressPromptBlock,
+  parseMentorAddressRequest,
   parseModelFacts,
+  stripInventedVocative,
   upsertFact,
 } from "@shared/mentorMemory";
 import {
@@ -119,6 +138,11 @@ import {
 } from "@shared/mentorWeek";
 import { mentorNotificationBody } from "@shared/mentorRecado";
 import {
+  buildMentorFullContext,
+  mentorContextPolicyFragment,
+  type MentorFullContext,
+} from "@shared/mentorContext";
+import {
   MENTOR_IGNORE_AFTER_MS,
   MENTOR_RECADO_VALIDITY_MS,
   buildMentorErrorPattern,
@@ -133,6 +157,24 @@ import {
   type MentorLearnedPreferences,
 } from "@shared/mentorProactiveV2";
 import { mentorCapabilitiesPromptBlock } from "@shared/mentorCapabilities";
+import {
+  dueQuestionErrorRetests,
+  initialQuestionErrorReview,
+  normalizeQuestionErrorReview,
+  transitionQuestionErrorReview,
+  type QuestionErrorReviewAction,
+} from "@shared/errorNotebook";
+import {
+  collectStudyActivity,
+  deriveStudyStreakFromData,
+} from "@shared/studyStreak";
+import { aggregateMentorEfficacy } from "@shared/mentorEfficacy";
+import { buildMentorNativeGuard } from "@shared/mentorNativeGuard";
+import {
+  buildMentorNativeSnapshotBase,
+  finalizeMentorNativeSnapshot,
+  type MentorNativeSnapshot,
+} from "@shared/mentorNativeSnapshot";
 import {
   applyMentorReaction,
   mentorReactionsPromptBlock,
@@ -330,6 +372,18 @@ interface QuestionError {
   explanation?: string;
   cause?: "conceito" | "literalidade" | "leitura" | "desatencao" | "banca";
   causeUpdatedAt?: string;
+  reviewState?: "pendente" | "revisado" | "superado";
+  reviewStateUpdatedAt?: string | null;
+  retestDueAt?: string | null;
+  retestCount?: number;
+  lastRetestAt?: string | null;
+  lastRetestResult?: "acertei" | "errei" | null;
+  statementPending?: boolean;
+  resolution?: string;
+  aiAnalysis?: string;
+  aiRevisionTip?: string;
+  aiSimilarQuestions?: string;
+  aiFlashcardGenerated?: boolean;
   createdAt: string;
 }
 
@@ -684,6 +738,55 @@ class LocalDb extends Dexie {
 }
 
 const db = new LocalDb();
+
+// Snapshot do worker nativo: qualquer escrita relevante (revisão, erro,
+// tópico, settings/pausa/teto/feedback, agenda, turno) reagenda a gravação
+// do retrato no Android, para a decisão com o app fechado enxergar o dado
+// novo. Debounce de 2s; só no nativo; leitura do snapshot não escreve nas
+// tabelas observadas além de garantir o usuário, e a flag evita laço.
+let mentorSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
+let mentorSnapshotBuilding = false;
+function scheduleMentorNativeSnapshotSync(): void {
+  if (mentorSnapshotBuilding) return;
+  try {
+    if (!Capacitor.isNativePlatform()) return;
+  } catch {
+    return;
+  }
+  if (mentorSnapshotTimer) clearTimeout(mentorSnapshotTimer);
+  mentorSnapshotTimer = setTimeout(() => {
+    mentorSnapshotTimer = null;
+    void (async () => {
+      if (mentorSnapshotBuilding) return;
+      mentorSnapshotBuilding = true;
+      try {
+        const snapshot = await localMentorNativeSnapshot();
+        const { syncMentorNativeSnapshot } = await import("./mentorBeat");
+        await syncMentorNativeSnapshot(snapshot);
+      } catch {
+        // Snapshot é aproximação do background; falha não quebra a escrita.
+      } finally {
+        mentorSnapshotBuilding = false;
+      }
+    })();
+  }, 2000);
+}
+for (const table of [
+  db.revisions,
+  db.questionErrors,
+  db.topics,
+  db.users,
+  db.mentorAgenda,
+  db.mentorTurn,
+] as Array<any>) {
+  try {
+    table.hook("creating", () => scheduleMentorNativeSnapshotSync());
+    table.hook("updating", () => scheduleMentorNativeSnapshotSync());
+    table.hook("deleting", () => scheduleMentorNativeSnapshotSync());
+  } catch {
+    // Tabela sem hook não bloqueia o app; beatPlan continua sincronizando.
+  }
+}
 
 async function getCounters(): Promise<Counters> {
   const rows = await db.counters.toArray();
@@ -2145,14 +2248,12 @@ export async function localDashboardGetStats(): Promise<
       questionsResolved: row.performance?.questionsResolved ?? 0,
       studyMinutes: Math.round((row.studyTimeSeconds ?? 0) / 60),
     })),
-    studyDays: [
-      (u.settings as any)?.studyStreak?.lastStudyDate ?? null,
-      ...topics.map((topic) => topic.studyDate ?? null),
-      ...revisions
-        .filter((revision) => revision.completed)
-        .map((revision) => revision.completedAt ?? null),
-      ...mentorErrors.map((error) => error.createdAt ?? null),
-    ],
+    studyDays: collectStudyActivity({
+      settings: u.settings as any,
+      revisions,
+      errors: mentorErrors,
+      topics,
+    }),
     exams: (u.settings as any)?.exams,
   });
 
@@ -2161,7 +2262,23 @@ export async function localDashboardGetStats(): Promise<
     totalDisciplines: disciplines.length,
     pendingRevisions,
     completedRevisions,
-    settings: u.settings,
+    settings: {
+      ...u.settings,
+      // Sequência derivada da atividade real na leitura (paridade servidor).
+      studyStreak: (() => {
+        const derived = deriveStudyStreakFromData({
+          settings: u.settings as any,
+          revisions,
+          errors: mentorErrors,
+          topics,
+        });
+        return {
+          current: derived.current,
+          best: derived.best,
+          lastStudyDate: derived.lastStudyDate,
+        };
+      })(),
+    },
     disciplineStats,
     // Extras do 6.10.0 (usados pela extração de fatos e pelo link local).
     signals: mentorSignals,
@@ -3046,6 +3163,238 @@ export async function localMockExamDelete(input: {
   return { success: true };
 }
 
+// ============ PROVA OFICIAL (caderno + gabarito) ============
+// Mesmo núcleo compartilhado do servidor (`@shared/officialExamImport`);
+// no aparelho a extração do PDF roda no WebView e a classificação de
+// disciplina usa o matcher local, sem IA.
+interface LocalOfficialExamSource {
+  examText?: string;
+  examPdfBase64?: string;
+  answerKeyText?: string;
+  answerKeyPdfBase64?: string;
+  useAi?: boolean;
+}
+
+async function localOfficialSourceText(
+  text: string | undefined,
+  pdfBase64: string | undefined,
+  label: string,
+): Promise<string> {
+  if (pdfBase64) {
+    const { extractPagesFromBase64 } = await import("./pdfText");
+    const pages = await extractPagesFromBase64(pdfBase64);
+    const extracted = pages.join("\n\n");
+    if (extracted.trim().length < 20) {
+      throw new Error(
+        `O PDF ${label} não tem texto selecionável (parece digitalizado). Cole o texto ou use outro arquivo.`,
+      );
+    }
+    return extracted;
+  }
+  return text || "";
+}
+
+async function localExistingStatements(): Promise<string[]> {
+  const [exams, errors] = await Promise.all([
+    db.mockExams.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.questionErrors.where("userId").equals(LOCAL_USER_ID).toArray(),
+  ]);
+  const statements: string[] = [];
+  for (const exam of exams) {
+    for (const question of exam.questions || []) {
+      if (question?.statement) statements.push(question.statement);
+    }
+  }
+  for (const error of errors) {
+    if (error.statement) statements.push(error.statement);
+  }
+  return statements;
+}
+
+async function localClassifyLabels(
+  questions: Array<{ disciplineLabel?: string }>,
+): Promise<Map<string, DisciplineAssignment>> {
+  const assignments = new Map<string, DisciplineAssignment>();
+  const disciplines = await localDisciplineList();
+  for (const question of questions) {
+    const label = question.disciplineLabel;
+    if (!label || assignments.has(label)) continue;
+    const matched = matchDisciplineLabel(label, disciplines);
+    if (matched) {
+      assignments.set(label, {
+        disciplineId: matched.discipline.id,
+        disciplineName: matched.discipline.name,
+        confidence: matched.confidence,
+      });
+    }
+  }
+  return assignments;
+}
+
+export async function localOfficialExamPreview(
+  input: LocalOfficialExamSource,
+): Promise<OfficialExamPreview & { usedAiExtraction: boolean }> {
+  const [examText, answerKeyText] = await Promise.all([
+    localOfficialSourceText(input.examText, input.examPdfBase64, "do caderno"),
+    localOfficialSourceText(
+      input.answerKeyText,
+      input.answerKeyPdfBase64,
+      "do gabarito",
+    ),
+  ]);
+  if (examText.trim().length < 50) {
+    throw new Error(
+      "Envie o PDF do caderno de questões ou cole o texto da prova.",
+    );
+  }
+  if (answerKeyText.trim().length < 3) {
+    throw new Error("Envie o PDF do gabarito ou cole o gabarito definitivo.");
+  }
+  const parsedKey = parseAnswerKey(answerKeyText);
+  const parsed = parseExamQuestions(examText);
+  const warnings = [...parsed.warnings];
+  if (input.useAi) {
+    warnings.push(
+      "No aparelho a extração é só determinística; o fallback por IA roda na versão desktop/servidor.",
+    );
+  }
+  if (parsedKey.format === "empty") {
+    warnings.push(
+      "Não reconheci o formato do gabarito. Cole como pares numerados (1 A 2 B 3 C...) ou sequência de letras.",
+    );
+  }
+  if (parsedKey.conflicts.length > 0) {
+    warnings.push(
+      `O gabarito traz respostas conflitantes para a(s) questão(ões) ${parsedKey.conflicts.join(", ")}; valeu a primeira ocorrência.`,
+    );
+  }
+  const [assignments, statements] = await Promise.all([
+    localClassifyLabels(parsed.questions),
+    localExistingStatements(),
+  ]);
+  const preview = buildOfficialExamPreview({
+    questions: parsed.questions,
+    answerKey: parsedKey.key,
+    existingSignatures: existingSignaturesFrom(statements),
+    disciplineByLabel: assignments,
+    warnings,
+  });
+  return { ...preview, usedAiExtraction: false };
+}
+
+export async function localOfficialExamImport(
+  input: LocalOfficialExamSource & {
+    name: string;
+    banca?: string;
+    date?: string;
+    questions: unknown[];
+  },
+): Promise<{
+  examId: number;
+  imported: number;
+  skipped: number;
+  createdDisciplines: string[];
+  mode: "cebraspe" | "multiple";
+}> {
+  const name = String(input.name || "").trim();
+  if (!name) throw new Error("Dê um nome à prova importada.");
+  const answerKeyText = await localOfficialSourceText(
+    input.answerKeyText,
+    input.answerKeyPdfBase64,
+    "do gabarito",
+  );
+  const parsedKey = parseAnswerKey(answerKeyText);
+  const validated = validateAiQuestions(input.questions || []);
+  if (validated.length === 0) {
+    throw new Error("Nenhuma questão válida para importar.");
+  }
+  const [assignments, statements] = await Promise.all([
+    localClassifyLabels(validated),
+    localExistingStatements(),
+  ]);
+  const preview = buildOfficialExamPreview({
+    questions: validated,
+    answerKey: parsedKey.key,
+    existingSignatures: existingSignaturesFrom(statements),
+    disciplineByLabel: assignments,
+  });
+  const importable = preview.questions.filter(
+    (question) => question.importable,
+  );
+  if (importable.length === 0) {
+    throw new Error(
+      "Nada para importar: confira o gabarito e as duplicadas na prévia.",
+    );
+  }
+
+  const createdDisciplines: string[] = [];
+  const disciplineIdByName = new Map<string, number>();
+  const questions = [];
+  for (const question of importable) {
+    let disciplineId = question.disciplineId ?? 0;
+    if (!disciplineId && question.disciplineLabel) {
+      const displayName = titleCaseLabel(question.disciplineLabel);
+      const cached = disciplineIdByName.get(displayName);
+      if (cached) {
+        disciplineId = cached;
+      } else {
+        const before = await localDisciplineList();
+        const created = await localDisciplineCreate({
+          name: displayName,
+          color: "#3B82F6",
+          weight: 1,
+        });
+        disciplineId = created.id;
+        disciplineIdByName.set(displayName, disciplineId);
+        if (!before.some((item) => item.id === disciplineId)) {
+          createdDisciplines.push(displayName);
+        }
+      }
+    }
+    const signature = statementSignatures(question.statement)[0] || "";
+    questions.push({
+      id: `oficial-${question.number}-${signature.replace(/[^a-z0-9]/gi, "")}`,
+      number: question.number,
+      disciplineId,
+      disciplineName: question.disciplineName,
+      topicName: question.topicName,
+      banca: input.banca?.trim() || undefined,
+      statement: question.supportText
+        ? `${question.supportText}\n\n${question.statement}`
+        : question.statement,
+      alternatives: question.alternatives,
+      correctAnswer: question.correctAnswer as string,
+      source: "bank" as const,
+    });
+  }
+
+  const date =
+    input.date && /^\d{4}-\d{2}-\d{2}$/.test(input.date)
+      ? input.date
+      : localDayISO();
+  const pace = bancaPaceSeconds(input.banca);
+  const exam = await localMockExamCreate({
+    name,
+    date,
+    correct: 0,
+    wrong: 0,
+    blank: questions.length,
+    totalQuestions: questions.length,
+    questions,
+    answers: {},
+    status: "in_progress",
+    mode: preview.mode,
+    durationMinutes: Math.max(1, Math.ceil((questions.length * pace) / 60)),
+  });
+  return {
+    examId: exam.id,
+    imported: questions.length,
+    skipped: preview.questions.length - questions.length,
+    createdDisciplines,
+    mode: preview.mode,
+  };
+}
+
 export async function localNoteDelete(input: {
   id: number;
 }): Promise<{ success: boolean }> {
@@ -3143,11 +3492,13 @@ export async function localSaveQuestionError(input: {
   errorOrigin?: "attention" | "forgetting" | "theory" | "trap";
 }): Promise<QuestionError> {
   const id = await incCounter("questionErrors");
+  const createdAt = now();
   const record: QuestionError = {
     ...input,
+    ...initialQuestionErrorReview(createdAt),
     id,
     userId: LOCAL_USER_ID,
-    createdAt: now(),
+    createdAt,
   };
   await db.questionErrors.add(record);
   return record;
@@ -3178,7 +3529,9 @@ export async function localGetQuestionErrors(opts?: {
   const total = results.length;
   const limit = Math.min(opts?.limit ?? 50, 200);
   const offset = opts?.offset ?? 0;
-  const items = results.slice(offset, offset + limit);
+  const items = results
+    .slice(offset, offset + limit)
+    .map((error) => ({ ...error, ...normalizeQuestionErrorReview(error) }));
   return {
     items,
     total,
@@ -3508,6 +3861,32 @@ export async function localMentorChat(input: {
     content: input.message,
     read: true,
   });
+  // Forma de tratamento: pedido explícito vira fato durável antes de
+  // qualquer resposta; pedido isolado é confirmado sem chamar a IA.
+  const addressRequest = parseMentorAddressRequest(input.message);
+  if (addressRequest) {
+    try {
+      await localMentorFactUpsert({
+        facts: [factFromAddressRequest(addressRequest) as any],
+      });
+    } catch {}
+    if (addressRequest.standalone) {
+      const ack = mentorAddressAck(addressRequest);
+      const savedAck = await localMentorMessageAppend({
+        threadId: thread.id,
+        role: "assistant",
+        content: ack,
+        kind: "briefing",
+      });
+      return {
+        reply: ack,
+        threadId: thread.id,
+        messageId: savedAck.id,
+        userMessageId: savedUser.id,
+        mentorReaction: null,
+      };
+    }
+  }
   // Leva A: relógio do aparelho no prompt (data, hora e fuso). No celular a
   // data deixa de ser chutada.
   const chatNow = Date.now();
@@ -3536,6 +3915,12 @@ export async function localMentorChat(input: {
       item.kind === "follow_up" &&
       localDayFrom(item.at) === mentorLocalDay(chatNow, chatTz),
   ).length;
+  // Anáfora ("essa frase novamente") resolve da conversa visível, o mesmo
+  // recorte da tela e do prompt: recado pendente não é antecedente.
+  const previousMessages = await localMentorVisibleMessages({
+    threadId: thread.id,
+    limit: 20,
+  });
   const followUpDecision = decideMentorFollowUpChat({
     message: input.message,
     now: chatNow,
@@ -3543,6 +3928,7 @@ export async function localMentorChat(input: {
     timeZone: chatTz,
     topicNames: topics.map((t: any) => String(t?.name ?? "")),
     disciplineNames: disciplines.map((d: any) => String(d?.name ?? "")),
+    previousMessages,
   });
   if (followUpDecision.action !== "none") {
     if (followUpDecision.action === "cancel") {
@@ -3627,6 +4013,7 @@ export async function localMentorChat(input: {
     }
   } catch {}
   const memoryLines = await localMentorFactsForPrompt();
+  const durableFacts = await localMentorFactList();
   // A fala atual entra uma vez só, no fim: o transcript não a repete.
   const historyMessages = threadMessages.filter(
     (m) => Number(m.id) !== Number(savedUser?.id),
@@ -3639,11 +4026,14 @@ export async function localMentorChat(input: {
     )
     .join("\n\n");
 
+  const mentorContext = await localMentorFullContext();
   const prompt = `Você é o Mentor SOE — professor particular de concursos. Responda ao aluno baseado no contexto:
+${mentorContext.promptBlock}
 RELÓGIO DO ALUNO (use para responder a hora e quanto tempo passou):
 - ${mentorClockLine(chatNow, chatTz)}
 MEMÓRIA DURÁVEL (fatos confirmados sobre o aluno, use sem inventar):
 ${memoryLines.length > 0 ? memoryLines.join("\n") : "Nenhum fato confirmado ainda."}
+${mentorAddressPromptBlock(mentorAddressFromFacts(durableFacts))}
 COMO VOCÊ FUNCIONA DE VERDADE (não contradiga isto): ${mentorCapabilitiesPromptBlock("android")}
 DADOS:
 - Resolvidas: ${totalResolved}
@@ -3742,7 +4132,10 @@ Mentor:`;
   // O bloco nunca aparece no texto visível; emoji fora da allowlist é
   // descartado em silêncio.
   const reactParsed = parseMentorReactBlocks(finalReply);
-  finalReply = reactParsed.text
+  finalReply = stripInventedVocative(
+    reactParsed.text,
+    mentorAddressFromFacts(durableFacts),
+  )
     .replace(/\[FLASHCARD\][\s\S]*?\[\/FLASHCARD\]/g, "")
     .replace(/\[RESCHEDULE\][\s\S]*?\[\/RESCHEDULE\]/g, "")
     .trim();
@@ -5528,6 +5921,20 @@ export async function localSetQuestionErrorCause(input: {
   return { success: true, changed: true };
 }
 
+/** Paridade offline do caderno vivo (estado/re-teste). */
+export async function localSetQuestionErrorReviewState(input: {
+  id: number;
+  action: QuestionErrorReviewAction;
+}): Promise<{ success: boolean; error: QuestionError | null }> {
+  const error = await db.questionErrors.get(input.id);
+  if (!error || error.userId !== LOCAL_USER_ID) {
+    return { success: false, error: null };
+  }
+  const next = transitionQuestionErrorReview(error, input.action);
+  await db.questionErrors.update(input.id, next as any);
+  return { success: true, error: { ...error, ...next } };
+}
+
 export async function localGetErrorCauses(): Promise<{ rows: any[] }> {
   const errors = await db.questionErrors
     .where("userId")
@@ -6341,23 +6748,81 @@ ${messages
  * servidor: o plano da semana e o turno proativo têm que contar os mesmos
  * sinais, senão o celular agenda um assunto e escreve outro.
  */
+
+/** Contexto completo do Mentor a partir do Dexie (mesma conta do servidor). */
+export async function localMentorFullContext(): Promise<MentorFullContext> {
+  const [
+    user,
+    catalog,
+    revisions,
+    errors,
+    mockExams,
+    essays,
+    subjectiveAnswers,
+    flashcards,
+    notes,
+  ] = await Promise.all([
+    db.users.get(LOCAL_USER_ID),
+    localTopicList().catch(() => ({ topics: [], disciplines: [] }) as any),
+    localRevisionList(),
+    localGetQuestionErrors({}).then((rows) => rows.items),
+    localMockExamList().catch(() => [] as any[]),
+    localEssayList().catch(() => [] as any[]),
+    localGetSubjectiveAnswers().catch(() => [] as any[]),
+    localFlashcardList().catch(() => [] as any[]),
+    localNoteList().catch(() => [] as any[]),
+  ]);
+  return buildMentorFullContext({
+    settings: (user?.settings as any) ?? {},
+    disciplines: catalog.disciplines ?? [],
+    topics: catalog.topics ?? [],
+    revisions,
+    errors,
+    mockExams,
+    essays,
+    subjectiveAnswers,
+    flashcards,
+    notes,
+  });
+}
+
+/** Painel "O que o Mentor vê" no celular. */
+export async function localMentorContextOverview() {
+  const context = await localMentorFullContext();
+  const { promptBlock: _promptBlock, ...overview } = context;
+  return overview;
+}
+
 export async function localMentorPolicyDataFor(): Promise<{
   policyData: MentorPolicyData;
   facts: MentorFactRecord[];
   agenda: MentorAgendaItem[];
   capChoice: unknown;
+  snapshotBase: ReturnType<typeof buildMentorNativeSnapshotBase>;
 }> {
-  const [stats, revisions, errors, facts, agenda, essays, user, catalog] =
-    await Promise.all([
-      localDashboardGetStats(),
-      localRevisionList(),
-      localGetQuestionErrors({ limit: 30 }),
-      localMentorFactList(),
-      localMentorAgendaList({ state: "pending" }),
-      localEssayList().catch(() => [] as any[]),
-      db.users.get(LOCAL_USER_ID),
-      localTopicList().catch(() => ({ topics: [], disciplines: [] }) as any),
-    ]);
+  const [
+    stats,
+    revisions,
+    errors,
+    facts,
+    agenda,
+    essays,
+    user,
+    catalog,
+    mockExams,
+    subjectiveAnswers,
+  ] = await Promise.all([
+    localDashboardGetStats(),
+    localRevisionList(),
+    localGetQuestionErrors({ limit: 200 }),
+    localMentorFactList(),
+    localMentorAgendaList({ state: "pending" }),
+    localEssayList().catch(() => [] as any[]),
+    db.users.get(LOCAL_USER_ID),
+    localTopicList().catch(() => ({ topics: [], disciplines: [] }) as any),
+    localMockExamList().catch(() => [] as any[]),
+    localGetSubjectiveAnswers().catch(() => [] as any[]),
+  ]);
 
   const today = localDayISO();
   const pending = revisions.filter(
@@ -6448,7 +6913,26 @@ export async function localMentorPolicyDataFor(): Promise<{
     disciplines: catalog.disciplines ?? [],
     today,
   });
-  const streakSettings = (user?.settings as any)?.studyStreak;
+  const derivedStreak = deriveStudyStreakFromData({
+    settings: user?.settings as any,
+    revisions,
+    errors: errors.items,
+    topics: catalog.topics ?? [],
+  });
+  const dueRetests = dueQuestionErrorRetests(errors.items, today);
+  const topRetest = dueRetests[0];
+  const retestTopic = topRetest
+    ? (catalog.topics ?? []).find(
+        (row: any) => row.id === topRetest.error.topicId,
+      )
+    : undefined;
+  const retestDiscipline = topRetest
+    ? (catalog.disciplines ?? []).find(
+        (row: any) =>
+          row.id ===
+          (retestTopic?.disciplineId ?? topRetest.error.disciplineId),
+      )
+    : undefined;
   const policyData: MentorPolicyData = {
     pendingRevisions: pending.length,
     todayRevisions,
@@ -6461,12 +6945,19 @@ export async function localMentorPolicyDataFor(): Promise<{
     })),
     revisionQueue,
     errorPattern,
-    streak: streakSettings
-      ? {
-          current: Math.max(0, Math.round(streakSettings.current ?? 0)),
-          studiedToday: streakSettings.lastStudyDate === today,
-        }
-      : undefined,
+    streak: {
+      current: derivedStreak.current,
+      studiedToday: derivedStreak.studiedToday,
+    },
+    lastStudyDay: derivedStreak.lastStudyDate,
+    errorRetests: {
+      due: dueRetests.length,
+      topic: retestTopic?.name,
+      discipline: retestDiscipline?.name,
+      topicId: topRetest?.error.topicId,
+      errorId: topRetest?.error.id,
+      overdueDays: topRetest?.overdueDays,
+    },
     daysWithoutStudy:
       signals.daysWithoutStudy ?? (stats as any)?.daysWithoutStudy,
     accuracy,
@@ -6474,6 +6965,18 @@ export async function localMentorPolicyDataFor(): Promise<{
     daysToExam: signals.daysToExam ?? (stats as any)?.daysToExam,
     minutesByDiscipline: minutesByDiscipline.slice(0, 5),
     essays: Array.isArray(essays) ? essays.length : 0,
+    ...mentorContextPolicyFragment(
+      buildMentorFullContext({
+        settings: (user?.settings as any) ?? {},
+        disciplines: catalog.disciplines ?? [],
+        topics: catalog.topics ?? [],
+        revisions,
+        errors: errors.items,
+        mockExams,
+        essays,
+        subjectiveAnswers,
+      }),
+    ),
   };
 
   return {
@@ -6481,7 +6984,59 @@ export async function localMentorPolicyDataFor(): Promise<{
     facts,
     agenda,
     capChoice: ((user?.settings as any) ?? {}).mentorDailyCap,
+    snapshotBase: buildMentorNativeSnapshotBase({
+      data: policyData,
+      revisions,
+      errors: errors.items,
+      topics: catalog.topics ?? [],
+      disciplines: catalog.disciplines ?? [],
+    }),
   };
+}
+
+/**
+ * Snapshot fresco para o worker nativo decidir com o app fechado.
+ * Chamado a cada escrita relevante (hooks do Dexie) e no beatPlan.
+ */
+export async function localMentorNativeSnapshot(): Promise<MentorNativeSnapshot> {
+  const { policyData, agenda, capChoice, snapshotBase } =
+    await localMentorPolicyDataFor();
+  const user = await ensureLocalUser();
+  const pausedUntil = mentorPausedUntil(
+    {
+      mentorPausedUntil: user.settings?.mentorPausedUntil as string | null,
+    },
+    Date.now(),
+  );
+  const learned = learnMentorPreferences(await localMentorFeedbackEvents());
+  const intents = mentorIntentsWithData(policyData);
+  const dailyCap =
+    pausedUntil != null
+      ? 0
+      : mentorEffectiveDailyCap(
+          mentorDailyCapForDay(capChoice, intents.length),
+          learned,
+        );
+  const turns = await localMentorTurnList({ limit: 100 });
+  const deliveredAgenda = await localMentorAgendaList({ state: "delivered" });
+  return finalizeMentorNativeSnapshot(snapshotBase, {
+    pausedUntil,
+    dailyCap,
+    deliveredToday: mentorProactiveDeliveredCount(turns.turns),
+    history: deliveredAgenda
+      .filter((item) => item.fingerprint)
+      .map((item) => ({
+        fingerprint: item.fingerprint!,
+        at: Date.parse(item.deliveredAt ?? item.at),
+      })),
+    scheduled: agenda
+      .filter((item) => item.kind !== "follow_up" && item.intent)
+      .map((item) => ({
+        intent: item.intent!,
+        fingerprint: item.fingerprint ?? null,
+        at: Date.parse(item.at),
+      })),
+  });
 }
 
 /**
@@ -6517,9 +7072,12 @@ export async function localMentorBeatPlan(): Promise<{
     validUntil?: string | null;
   }>;
   pausedUntil: string | null;
+  guard: ReturnType<typeof buildMentorNativeGuard>;
+  snapshot: MentorNativeSnapshot;
   feedback: MentorLearnedPreferences;
 }> {
-  const { policyData, agenda, capChoice } = await localMentorPolicyDataFor();
+  const { policyData, agenda, capChoice, snapshotBase } =
+    await localMentorPolicyDataFor();
   const today = localDayISO();
   // Fase 0: pausa do dono cala o push também no aparelho.
   const planUser = await ensureLocalUser();
@@ -6542,6 +7100,19 @@ export async function localMentorBeatPlan(): Promise<{
       slots: [],
       items: [],
       pausedUntil: new Date(pausedUntil).toISOString(),
+      guard: buildMentorNativeGuard(policyData, pausedUntil),
+      snapshot: finalizeMentorNativeSnapshot(snapshotBase, {
+        pausedUntil,
+        dailyCap: 0,
+        deliveredToday: 0,
+        scheduled: agenda
+          .filter((item) => item.kind !== "follow_up" && item.intent)
+          .map((item) => ({
+            intent: item.intent!,
+            fingerprint: item.fingerprint ?? null,
+            at: Date.parse(item.at),
+          })),
+      }),
       feedback: learnMentorPreferences(await localMentorFeedbackEvents()),
     };
   }
@@ -6596,6 +7167,7 @@ export async function localMentorBeatPlan(): Promise<{
     item.state = "cancelled";
   }
 
+  const deliveredAgenda = await localMentorAgendaList({ state: "delivered" });
   return {
     today,
     window: `${today}:${MENTOR_WEEK_DAYS}`,
@@ -6635,8 +7207,72 @@ export async function localMentorBeatPlan(): Promise<{
         validUntil: item.validUntil ?? null,
       })),
     pausedUntil: null,
+    guard: buildMentorNativeGuard(policyData, null),
+    snapshot: finalizeMentorNativeSnapshot(snapshotBase, {
+      pausedUntil: null,
+      dailyCap,
+      deliveredToday,
+      history: deliveredAgenda
+        .filter((item) => item.fingerprint)
+        .map((item) => ({
+          fingerprint: item.fingerprint!,
+          at: Date.parse(item.deliveredAt ?? item.at),
+        })),
+      scheduled: agenda
+        .filter(
+          (item) =>
+            item.kind !== "follow_up" &&
+            item.state === "pending" &&
+            item.intent,
+        )
+        .map((item) => ({
+          intent: item.intent!,
+          fingerprint: item.fingerprint ?? null,
+          at: Date.parse(item.at),
+        })),
+    }),
     feedback: learned,
   };
+}
+
+/** Painel de eficácia no celular: mesma agregação do servidor. */
+export async function localMentorEfficacy() {
+  const [agenda, turns, feedback, user, revisions, errors] = await Promise.all([
+    localMentorAgendaList({ state: "delivered" }),
+    localMentorTurnHistory({ limit: 400 }),
+    localMentorFeedbackEvents(),
+    ensureLocalUser(),
+    localRevisionList(),
+    localGetQuestionErrors({ limit: 200 }).then((rows) => rows.items),
+  ]);
+  const delivered = [
+    ...agenda
+      .filter((item) => item.kind !== "follow_up")
+      .map((item) => ({
+        messageId: item.messageId,
+        intent: item.intent ?? null,
+        at: item.deliveredAt ?? item.at,
+      })),
+    ...turns
+      .filter(
+        (turn) =>
+          turn.delivered &&
+          turn.messageId != null &&
+          !String(turn.contextHash ?? "").startsWith("follow_up:") &&
+          !String(turn.contextHash ?? "").startsWith("agenda:"),
+      )
+      .map((turn) => ({
+        messageId: turn.messageId,
+        intent: null,
+        at: turn.at,
+      })),
+  ];
+  const studyAt = collectStudyActivity({
+    settings: user.settings as any,
+    revisions,
+    errors,
+  }).filter((value): value is string => Boolean(value));
+  return aggregateMentorEfficacy({ delivered, feedback, studyAt });
 }
 
 /** 6.10.2: cancela só o futuro ainda não entregue e apaga os rascunhos. */
@@ -6903,9 +7539,11 @@ export async function localMentorProactiveTurn(input: {
             facts: factsToPromptLines(facts, 6),
             historico,
             formato,
+            address: mentorAddressFromFacts(facts),
           })
         : `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases.
 Use pelo menos um dado real abaixo, não invente, não use clichê, não repita.
+${mentorAddressPromptBlock(mentorAddressFromFacts(facts))}
 ${mentorFormatInstruction(formato, Boolean(intent && historico?.trim()))}
 Responda só o texto.
 
@@ -7000,7 +7638,7 @@ DADOS:
         messageId: message.id,
         title: "Mentor SOE",
         body: notificationBody,
-        intent: signal?.intent,
+        intent: intent ?? signal?.intent,
         fingerprint: signal?.fingerprint,
         actionRoute: signal?.action.route,
         actionLabel: signal?.action.label,

@@ -133,7 +133,7 @@ export function DataHealthCard({ className = "" }: { className?: string }) {
               className="flex flex-col gap-2 rounded-md border border-amber-500/25 bg-amber-500/5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-amber-500" />
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-[var(--accent-amber)]" />
                 <p className="text-[11.5px] leading-snug">
                   {action.label}
                   <span className="ml-1 text-muted-foreground">

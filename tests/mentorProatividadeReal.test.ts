@@ -20,13 +20,18 @@ import * as os from "os";
 import * as path from "path";
 import Dexie from "dexie";
 import { addLocalDays, localDayISO } from "@shared/localDay";
-import { mentorClockLine, mentorHistoryLine } from "@shared/mentorClock";
+import {
+  mentorClockLine,
+  mentorFollowUpLabel,
+  mentorHistoryLine,
+} from "@shared/mentorClock";
 import {
   MENTOR_FOLLOWUP_DAILY_LIMIT,
   buildMentorFollowUpText,
   decideMentorFollowUpChat,
   extractLiteralPayload,
   extractReminderSubject,
+  isAnaphoricRepeatRequest,
   mentorFollowUpUserText,
   parseFollowUpRequest,
 } from "@shared/mentorFollowUp";
@@ -427,6 +432,354 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
     });
     if (decision.action === "schedule") {
       expect(decision.reply).toContain("eu te lembro: revisar Crase");
+    }
+  });
+});
+
+describe("(3c) anáfora e tempo composicional, sem frase pronta", () => {
+  const base = { now: NOW, timeZone: TZ, pendingToday: 0 };
+  const headsetAntes = [
+    { role: "user", content: "oi" },
+    { role: "assistant", content: "headset" },
+  ];
+
+  it("print: 'daqui 2 minutos me mande essa frase novamente' repete 'headset'", () => {
+    const decision = decideMentorFollowUpChat({
+      ...base,
+      previousMessages: headsetAntes,
+      message: "daqui 2 minutos me mande essa frase novamente",
+    });
+    expect(decision).toMatchObject({
+      action: "schedule",
+      at: NOW + 120_000,
+      literalText: "headset",
+    });
+    if (decision.action === "schedule") {
+      expect(decision.reply).toBe(
+        "Combinado: daqui a 2 minutos eu te mando exatamente: headset.",
+      );
+    }
+  });
+
+  it("print: 'me mande a msg \"headset\" daqui a 20 segundos' é 20s, não 20h", () => {
+    const decision = decideMentorFollowUpChat({
+      ...base,
+      message: 'me mande a msg "headset" daqui a 20 segundos',
+    });
+    expect(decision).toMatchObject({
+      action: "schedule",
+      at: NOW + 20_000,
+      literalText: "headset",
+    });
+    if (decision.action === "schedule") {
+      expect(decision.reply).toBe(
+        "Combinado: daqui a 20 segundos eu te mando exatamente: headset.",
+      );
+    }
+    expect(mentorFollowUpLabel(NOW + 20_000, NOW, TZ)).toBe(
+      "daqui a 20 segundos",
+    );
+    expect(mentorFollowUpLabel(NOW + 90_000, NOW, TZ)).toBe(
+      "daqui a 1 minuto e meio",
+    );
+    expect(mentorFollowUpLabel(NOW + 1_000, NOW, TZ)).toBe(
+      "daqui a 1 segundo",
+    );
+  });
+
+  it("bateria de durações: unidade, preposição, posição e composto", () => {
+    const cases: Array<[string, number]> = [
+      ["me manda headset daqui a 45 seg", 45],
+      ["me manda headset em 45s", 45],
+      ["me manda headset em 30 segundos", 30],
+      ["dentro de 3 minutos me manda headset", 180],
+      ["me manda headset dentro de 3 minutos", 180],
+      ["3 minutos depois, me manda headset", 180],
+      ["me manda headset 3 minutos depois", 180],
+      ["daqui a 2 horas me manda headset", 7_200],
+      ["em 2h me manda headset", 7_200],
+      ["daqui a 1 dia me manda headset", 86_400],
+      ["daqui a meio minuto me manda headset", 30],
+      ["em meia hora me manda headset", 1_800],
+      ["daqui a 90 segundos me manda headset", 90],
+      ["em um minuto e meio me manda headset", 90],
+      ["daqui a 1 minuto e meio me manda headset", 90],
+      ["daqui a uma hora e meia me manda headset", 5_400],
+      ["daqui a 2 min e 30s me manda headset", 150],
+      ["daqui a 2min30s me manda headset", 150],
+      ["daqui a 1 min 30 s me manda headset", 90],
+      ["daqui a 1h30 me manda headset", 5_400],
+      ["daqui a cinco minutos me manda headset", 300],
+      ["daqui a vinte segundos me manda headset", 20],
+      ["daqui a vinte e cinco segundos me manda headset", 25],
+      ["daqui a trinta e dois segundos me manda headset", 32],
+      ["em 1,5 minutos me manda headset", 90],
+      ["daqui 2 minutos me manda headset", 120],
+      ["daqui a um minuto me manda headset", 60],
+      ["em até 2 minutos me manda headset", 120],
+      ["após 2 minutos me manda headset", 120],
+      ["daqui há 2 minutos me manda headset", 120],
+      ["daqui a uma semana me manda headset", 604_800],
+    ];
+    for (const [message, seconds] of cases) {
+      const decision = decideMentorFollowUpChat({ ...base, message });
+      expect(decision, message).toMatchObject({
+        action: "schedule",
+        at: NOW + seconds * 1_000,
+        literalText: "headset",
+      });
+    }
+  });
+
+  it("hora do dia continua hora do dia, nunca duração", () => {
+    const noite = decideMentorFollowUpChat({
+      ...base,
+      message: "me manda headset hoje às 22h",
+    });
+    expect(noite).toMatchObject({
+      action: "schedule",
+      at: NOW + 47 * 60_000,
+      literalText: "headset",
+    });
+    const relogio = decideMentorFollowUpChat({
+      ...base,
+      message: "me manda headset às 22:00",
+    });
+    expect(relogio).toMatchObject({
+      action: "schedule",
+      at: NOW + 47 * 60_000,
+      literalText: "headset",
+    });
+    const amanha = decideMentorFollowUpChat({
+      ...base,
+      message: "me manda headset amanhã às 8h",
+    });
+    expect(amanha).toMatchObject({ action: "schedule", literalText: "headset" });
+    if (amanha.action === "schedule") {
+      expect(amanha.reply).toContain("amanhã às 08h");
+    }
+    // Número sem unidade depois de "daqui a" não vira hora: pergunta.
+    const semUnidade = decideMentorFollowUpChat({
+      ...base,
+      message: "daqui a 20 me manda headset",
+    });
+    expect(semUnidade).toMatchObject({ action: "reply", reason: "sem_hora" });
+  });
+
+  it("bateria de anáfora: verbo, objeto e posição variam, antecedente é o mesmo", () => {
+    const cases = [
+      "repete isso em 20 segundos",
+      "manda de novo em 20 segundos",
+      "me manda a mesma frase em 20 segundos",
+      "repete a última em 20 segundos",
+      "me manda isso de novo em 20 segundos",
+      "fala novamente daqui a 20 segundos",
+      "repete a frase em 20 segundos",
+      "manda a frase de novo em 20 segundos",
+      "fala isso outra vez daqui a 20 segundos",
+      "me envia a mesma mensagem em 20 segundos",
+      "repete a última mensagem em 20 segundos",
+      "quero ouvir isso de novo em 20 segundos",
+      "quero a mesma frase em 20 segundos",
+      "outra vez daqui a 20 segundos",
+      "de novo em 20 segundos",
+      "me repete isso em 20 segundos",
+      "pode repetir isso em 20 segundos?",
+      "manda o mesmo texto em 20 segundos",
+      "repete o que você disse em 20 segundos",
+      "manda o que você falou de novo em 20 segundos",
+      "manda ela de novo em 20 segundos",
+      "essa frase de novo em 20 segundos, me manda",
+      "isso em 20 segundos",
+    ];
+    for (const message of cases) {
+      expect(isAnaphoricRepeatRequest(message), message).toBe(true);
+      const decision = decideMentorFollowUpChat({
+        ...base,
+        previousMessages: headsetAntes,
+        message,
+      });
+      expect(decision, message).toMatchObject({
+        action: "schedule",
+        at: NOW + 20_000,
+        literalText: "headset",
+      });
+    }
+  });
+
+  it("antecedente: última fala do Mentor, ack com literal, e pergunta sem clareza", () => {
+    const ultimaVence = decideMentorFollowUpChat({
+      ...base,
+      previousMessages: [
+        { role: "assistant", content: "headset" },
+        { role: "user", content: "e aí?" },
+        { role: "assistant", content: "bora revisar" },
+      ],
+      message: "repete isso em 20 segundos",
+    });
+    expect(ultimaVence).toMatchObject({ literalText: "bora revisar" });
+
+    const doAck = decideMentorFollowUpChat({
+      ...base,
+      previousMessages: [
+        {
+          role: "assistant",
+          kind: "follow_up_ack",
+          content:
+            "Combinado: daqui a 20 segundos eu te mando exatamente: headset.",
+        },
+      ],
+      message: "manda de novo em 20 segundos",
+    });
+    expect(doAck).toMatchObject({ literalText: "headset" });
+
+    for (const previousMessages of [
+      [],
+      [{ role: "user", content: "headset" }],
+      [
+        {
+          role: "assistant",
+          kind: "follow_up_ack",
+          content: "Combinado: eu te respondo daqui a 10 minutos.",
+        },
+      ],
+    ]) {
+      const decision = decideMentorFollowUpChat({
+        ...base,
+        previousMessages,
+        message: "daqui 2 minutos me mande essa frase novamente",
+      });
+      expect(decision).toMatchObject({
+        action: "reply",
+        reason: "sem_antecedente",
+      });
+    }
+
+    const ambiguo = decideMentorFollowUpChat({
+      ...base,
+      previousMessages: [
+        { role: "assistant", content: "explicação longa ".repeat(60) },
+      ],
+      message: "repete essa frase em 20 segundos",
+    });
+    expect(ambiguo).toMatchObject({
+      action: "reply",
+      reason: "antecedente_ambiguo",
+    });
+  });
+
+  it("sem hora repete já; futuro vago pergunta a hora sem agendar", () => {
+    for (const message of [
+      "repete isso",
+      "me manda essa frase novamente",
+      "manda de novo",
+    ]) {
+      const decision = decideMentorFollowUpChat({
+        ...base,
+        previousMessages: headsetAntes,
+        message,
+      });
+      expect(decision, message).toMatchObject({
+        action: "reply",
+        reason: "repeticao_imediata",
+        reply: "headset",
+      });
+    }
+    for (const message of ["repete isso depois", "manda isso mais tarde"]) {
+      const decision = decideMentorFollowUpChat({
+        ...base,
+        previousMessages: headsetAntes,
+        message,
+      });
+      expect(decision, message).toMatchObject({
+        action: "reply",
+        reason: "sem_hora",
+      });
+    }
+  });
+
+  it("literal explícito, lembrete e assunto não viram anáfora", () => {
+    const explicito = decideMentorFollowUpChat({
+      ...base,
+      previousMessages: headsetAntes,
+      message: 'me manda "essa frase novamente" em 20 segundos',
+    });
+    expect(explicito).toMatchObject({ literalText: "essa frase novamente" });
+
+    const ditadoDeNovo = decideMentorFollowUpChat({
+      ...base,
+      previousMessages: headsetAntes,
+      message: "diz aloha de novo em 20 segundos",
+    });
+    expect(ditadoDeNovo).toMatchObject({ literalText: "aloha" });
+
+    const lembrete = decideMentorFollowUpChat({
+      ...base,
+      previousMessages: headsetAntes,
+      message: "me lembra de revisar Crase em 20 segundos",
+    });
+    expect(lembrete).toMatchObject({
+      action: "schedule",
+      reminderText: "revisar Crase",
+    });
+
+    const material = decideMentorFollowUpChat({
+      ...base,
+      previousMessages: headsetAntes,
+      message: "me manda as questões de Crase de novo em 20 segundos",
+    });
+    expect(material.action).toBe("schedule");
+    if (material.action === "schedule") {
+      expect(material.literalText).toBeUndefined();
+    }
+
+    expect(isAnaphoricRepeatRequest("o que significa 'repete isso'?")).toBe(
+      false,
+    );
+    expect(
+      decideMentorFollowUpChat({
+        ...base,
+        previousMessages: headsetAntes,
+        message: "repete a explicação de crase em 20 segundos",
+      }).action,
+    ).toBe("none");
+    expect(extractLiteralPayload("daqui 2 minutos me mande essa frase novamente")).toBeNull();
+  });
+
+  it("literal entre aspas em qualquer posição natural, e sem aspas com verbo de fala", () => {
+    const cases = [
+      "em 20 segundos, diz 'headset'",
+      "diz 'headset' em 20 segundos",
+      "'headset' em 20 segundos, por favor",
+      "'headset' daqui a 20 segundos",
+      'pode me enviar "headset" daqui a 20 segundos?',
+      'quero que você me mande "headset" daqui a 20 segundos',
+      'quero receber "headset" em 20 segundos',
+      "escreve headset daqui a 20 segundos",
+      "fala headset em 20 segundos",
+      "digita headset em 20 segundos",
+      "me responde só headset em 20 segundos",
+      "manda exatamente headset em 20 segundos",
+      "manda a palavra headset em 20 segundos",
+      "manda pra mim headset em 20 segundos",
+      "daqui a 20 segundos me fala headset",
+    ];
+    for (const message of cases) {
+      const decision = decideMentorFollowUpChat({ ...base, message });
+      expect(decision, message).toMatchObject({
+        action: "schedule",
+        at: NOW + 20_000,
+        literalText: "headset",
+      });
+    }
+    // Assunto entre aspas continua assunto, não literal.
+    const assunto = decideMentorFollowUpChat({
+      ...base,
+      message: "me responde em 20 segundos sobre 'crase'",
+    });
+    expect(assunto.action).toBe("schedule");
+    if (assunto.action === "schedule") {
+      expect(assunto.literalText).toBeUndefined();
     }
   });
 });
@@ -1010,6 +1363,87 @@ it("literal do Patrick: chat grava literalText e o despacho entrega só 'aloha'"
     expect(delivered!.content).toBe("Yousef");
   });
 
+  it("anáfora do print ponta a ponta no servidor: 'headset', não 'essa frase novamente'", async () => {
+    const thread = await storage.getOrCreateMentorThread(userId);
+    await storage.appendMentorMessage(userId, {
+      threadId: thread.id,
+      role: "assistant",
+      content: "headset",
+      kind: "follow_up",
+    });
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const result = await caller.mentor.chat({
+      message: "daqui 2 minutos me mande essa frase novamente",
+      threadId: thread.id,
+      history: [],
+      apiKey: "chave-teste",
+      provider: "gemini",
+      platform: "web",
+    });
+    expect(result.reply).toBe(
+      "Combinado: daqui a 2 minutos eu te mando exatamente: headset.",
+    );
+    expect(captured.length).toBe(0);
+    const agenda = await storage.listMentorAgenda(userId, { state: "pending" });
+    const item = agenda.find((row) => row.kind === "follow_up");
+    expect(item!.literalText).toBe("headset");
+    expect(item!.body).toBe("headset");
+    const dispatched = await caller.mentor.followUpDispatch({
+      now: Date.parse(item!.at) + 1_000,
+    });
+    expect(dispatched.delivered).toBe(1);
+    const messages = await storage.listMentorMessages(userId, thread.id, 50);
+    const delivered = messages.filter((m) => m.kind === "follow_up");
+    expect(delivered[delivered.length - 1].content).toBe("headset");
+  });
+
+  it("20 segundos no servidor: ack em segundos, nextAt exato e entrega no horário", async () => {
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const before = Date.now();
+    const result = await caller.mentor.chat({
+      message: 'me mande a msg "headset" daqui a 20 segundos',
+      history: [],
+      apiKey: "chave-teste",
+      provider: "gemini",
+      platform: "web",
+    });
+    expect(result.reply).toBe(
+      "Combinado: daqui a 20 segundos eu te mando exatamente: headset.",
+    );
+    const agenda = await storage.listMentorAgenda(userId, { state: "pending" });
+    const item = agenda.find((row) => row.kind === "follow_up");
+    expect(item!.literalText).toBe("headset");
+    const at = Date.parse(item!.at);
+    expect(at).toBeGreaterThanOrEqual(before + 20_000 - 2_000);
+    expect(at).toBeLessThanOrEqual(Date.now() + 20_000);
+    // Antes da hora não entrega e devolve o nextAt em escala de segundos
+    // para o timer exato do cliente armar.
+    const early = await caller.mentor.followUpDispatch({ now: at - 1_000 });
+    expect(early.delivered).toBe(0);
+    expect(early.nextAt).toBe(at);
+    const dispatched = await caller.mentor.followUpDispatch({ now: at });
+    expect(dispatched.delivered).toBe(1);
+    const messages = await storage.listMentorMessagesForUser(userId, 50);
+    expect(messages.find((m) => m.kind === "follow_up")!.content).toBe(
+      "headset",
+    );
+  });
+
+  it("anáfora sem antecedente no servidor pergunta e não agenda", async () => {
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    const result = await caller.mentor.chat({
+      message: "daqui 2 minutos me mande essa frase novamente",
+      history: [],
+      apiKey: "chave-teste",
+      provider: "gemini",
+      platform: "web",
+    });
+    expect(result.reply).toMatch(/Qual frase você quer que eu repita/);
+    expect(
+      (await storage.listMentorAgenda(userId, { state: "pending" })).length,
+    ).toBe(0);
+  });
+
   it("item antigo só com question deriva o literal no despacho", async () => {
     const thread = await storage.getOrCreateMentorThread(userId);
     await storage.scheduleMentorAgenda(userId, [
@@ -1401,6 +1835,83 @@ it("literal local: chat grava literalText e o despacho entrega só 'aloha'", asy
     expect(dispatched.delivered).toBe(1);
     const messages = await local.localMentorMessagesForUser({ limit: 50 });
     expect(messages.find((m) => m.kind === "follow_up")!.content).toBe("aloha");
+  });
+
+  it("anáfora do print ponta a ponta no celular: 'headset', não 'essa frase novamente'", async () => {
+    const thread = await local.localMentorThreadEnsure({});
+    await local.localMentorMessageAppend({
+      threadId: thread.id,
+      role: "assistant",
+      content: "headset",
+      kind: "follow_up",
+    });
+    const result = await local.localMentorChat({
+      message: "daqui 2 minutos me mande essa frase novamente",
+      threadId: thread.id,
+      history: [],
+      apiKey: "chave-teste",
+      provider: "gemini",
+    });
+    expect(result.reply).toBe(
+      "Combinado: daqui a 2 minutos eu te mando exatamente: headset.",
+    );
+    const agenda = await local.localMentorAgendaList({ state: "pending" });
+    const item = agenda.find((row) => row.kind === "follow_up");
+    expect(item!.literalText).toBe("headset");
+    expect(item!.body).toBe("headset");
+    const dispatched = await followUpLocal.dispatchMentorAgendaLocal({
+      now: Date.parse(item!.at) + 1_000,
+    });
+    expect(dispatched.delivered).toBe(1);
+    const messages = await local.localMentorMessagesForUser({ limit: 50 });
+    const delivered = messages.filter((m) => m.kind === "follow_up");
+    expect(delivered[delivered.length - 1].content).toBe("headset");
+  });
+
+  it("20 segundos no celular: ack em segundos, nextAt exato e entrega no horário", async () => {
+    const before = Date.now();
+    const result = await local.localMentorChat({
+      message: 'me mande a msg "headset" daqui a 20 segundos',
+      history: [],
+      apiKey: "chave-teste",
+      provider: "gemini",
+    });
+    expect(result.reply).toBe(
+      "Combinado: daqui a 20 segundos eu te mando exatamente: headset.",
+    );
+    const agenda = await local.localMentorAgendaList({ state: "pending" });
+    const item = agenda.find((row) => row.kind === "follow_up");
+    expect(item!.literalText).toBe("headset");
+    expect(item!.body).toBe("headset");
+    const at = Date.parse(item!.at);
+    expect(at).toBeGreaterThanOrEqual(before + 20_000 - 2_000);
+    expect(at).toBeLessThanOrEqual(Date.now() + 20_000);
+    const early = await followUpLocal.dispatchMentorAgendaLocal({
+      now: at - 1_000,
+    });
+    expect(early.delivered).toBe(0);
+    expect(early.nextAt).toBe(at);
+    const dispatched = await followUpLocal.dispatchMentorAgendaLocal({
+      now: at,
+    });
+    expect(dispatched.delivered).toBe(1);
+    const messages = await local.localMentorMessagesForUser({ limit: 50 });
+    expect(messages.find((m) => m.kind === "follow_up")!.content).toBe(
+      "headset",
+    );
+  });
+
+  it("anáfora sem antecedente no celular pergunta e não agenda", async () => {
+    const result = await local.localMentorChat({
+      message: "daqui 2 minutos me mande essa frase novamente",
+      history: [],
+      apiKey: "chave-teste",
+      provider: "gemini",
+    });
+    expect(result.reply).toMatch(/Qual frase você quer que eu repita/);
+    expect(
+      (await local.localMentorAgendaList({ state: "pending" })).length,
+    ).toBe(0);
   });
 
   it("despacho local entrega follow-up com o mesmo texto-base do servidor", async () => {

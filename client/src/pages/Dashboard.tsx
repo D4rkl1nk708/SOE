@@ -445,21 +445,21 @@ function ClassicDashboard() {
           onClick={() => exams.openCreate()}
         >
           <div className="absolute top-4 right-4 opacity-10 group-hover:opacity-20 transition-opacity">
-            <Target size={40} className="text-amber-500" />
+            <Target size={40} className="text-[var(--accent-amber)]" />
           </div>
           <div>
             <div className="flex items-center justify-between mb-2">
               <p className="text-[10px] font-bold tracking-wider uppercase text-muted-foreground opacity-60">
                 Próxima Prova
               </p>
-              <span className="text-[9px] font-semibold text-amber-500/80 group-hover:text-amber-400 transition-colors">
+              <span className="text-[9px] font-semibold text-[var(--accent-amber)] group-hover:text-[var(--accent-amber)] transition-colors">
                 {exams.exams && exams.exams.length > 0
                   ? "Gerenciar"
                   : "+ Adicionar"}
               </span>
             </div>
             <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-bold tabular-nums text-amber-500">
+              <span className="text-3xl font-bold tabular-nums text-[var(--accent-amber)]">
                 {daysToExam !== null && daysToExam >= 0 ? daysToExam : "—"}
               </span>
               <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest opacity-40">
@@ -513,8 +513,8 @@ function ClassicDashboard() {
                     }
                     className={`flex-shrink-0 rounded p-0.5 transition-colors ${
                       baseDisciplineIds.includes(d.disciplineId)
-                        ? "text-amber-400"
-                        : "text-muted-foreground/30 hover:text-amber-400"
+                        ? "text-[var(--accent-amber)]"
+                        : "text-muted-foreground/30 hover:text-[var(--accent-amber)]"
                     }`}
                   >
                     <Star
@@ -668,7 +668,7 @@ function ClassicDashboard() {
         <DialogContent className="rounded-xl border-border bg-card max-w-lg">
           <DialogHeader>
             <DialogTitle className="text-lg font-bold flex items-center gap-2">
-              <Target size={18} className="text-amber-500" />
+              <Target size={18} className="text-[var(--accent-amber)]" />
               {exams.editingId
                 ? "Editar Prova"
                 : "Gerenciar Provas / Concursos"}
@@ -787,7 +787,7 @@ function ClassicDashboard() {
               </Button>
             )}
             <Button
-              className="flex-1 h-10 rounded-md font-bold text-xs uppercase tracking-wider bg-amber-600 hover:bg-amber-500 text-white"
+              className="flex-1 h-10 rounded-md font-bold text-xs uppercase tracking-wider bg-amber-600 hover:bg-amber-700 text-white"
               onClick={exams.handleSave}
               disabled={exams.isSaving}
             >

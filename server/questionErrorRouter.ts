@@ -54,6 +54,22 @@ export const questionErrorRouter = router({
       return storage.setQuestionErrorCause(ctx.user.id, input.id, input.cause);
     }),
 
+  /** Caderno vivo: estado (pendente/revisado/superado) e re-teste do erro. */
+  setReviewState: protectedProcedure
+    .input(
+      z.object({
+        id: z.number(),
+        action: z.enum(["pendente", "revisado", "superado", "acertei", "errei"]),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      return storage.setQuestionErrorReviewState(
+        ctx.user.id,
+        input.id,
+        input.action,
+      );
+    }),
+
   /** v6.9.11 (B6/4.10): distribuição de causas por disciplina. */
   causes: protectedProcedure.query(async ({ ctx }) => {
     return storage.getErrorCauseSummary(ctx.user.id);
