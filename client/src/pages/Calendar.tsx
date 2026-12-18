@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { readJson } from "@/lib/safeStorage";
+import { readBrowserStorage } from "@/lib/browserStorage";
 import {
   ChevronLeft,
   ChevronRight,
@@ -56,9 +57,10 @@ import { useScheduleSettings } from "@/hooks/useDashboard";
 import { ScheduleDialog } from "@/components/ScheduleDialog";
 import { formatDateForDb } from "@shared/scheduling";
 
-const LS_LINKS = "soe_tec_links";
+const LS_LINKS = "soe_browser_links";
 function getLinks(): Record<number, string> {
   try {
+    readBrowserStorage(LS_LINKS); // migra chave antiga, se houver
     return readJson(LS_LINKS, {});
   } catch {
     return {};
@@ -180,7 +182,6 @@ export default function Calendar() {
     setModalVisibleCount(60);
   }, [selectedDay, dayFilter, isDayDetailOpen]);
 
-  // Subjective Modal State
   const [subjectiveOpen, setSubjectiveOpen] = useState(false);
   const [activeSubjective, setActiveSubjective] = useState<any>(null);
 
@@ -551,7 +552,6 @@ export default function Calendar() {
             : "grid grid-cols-1 gap-6 items-start"
         }
       >
-        {/* Main Calendar View */}
         <div className="space-y-4">
           <div className="soe-card overflow-hidden">
             <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
@@ -837,7 +837,6 @@ export default function Calendar() {
         <DialogContent className="!bg-card !border-border !w-[95vw] !max-w-6xl rounded-[2.5rem] p-0 overflow-hidden shadow-[0_0_80px_rgba(0,0,0,0.9)] border-[0.5px] [&>button]:hidden">
           {selectedDay && (
             <div className="flex flex-col h-[85vh] md:h-auto max-h-[90vh]">
-              {/* Ultra-Compact Header */}
               <div className="px-10 py-8 border-b border-border/60 bg-gradient-to-b from-secondary/20 to-transparent flex items-end justify-between">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
@@ -866,7 +865,6 @@ export default function Calendar() {
                 </div>
               </div>
 
-              {/* Activity Timeline List */}
               <div
                 className="p-10 overflow-y-auto custom-scrollbar flex-1 bg-[#0a0a0a] flex flex-col gap-6"
                 onScroll={(e) => {
@@ -877,7 +875,6 @@ export default function Calendar() {
                   }
                 }}
               >
-                {/* Filtros Rápidos */}
                 {getDayActivities(selectedDay).length > 0 && (
                   <div className="flex flex-wrap gap-2 pb-4 border-b border-border/60">
                     {[
@@ -994,7 +991,6 @@ export default function Calendar() {
                                 </div>
                               </button>
 
-                              {/* Content Wrapper */}
                               <div className="flex-1 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
                                 <div className="space-y-2 flex-1">
                                   <div className="flex items-center gap-3">
@@ -1199,7 +1195,6 @@ export default function Calendar() {
         </DialogContent>
       </Dialog>
 
-      {/* Configuration Modals */}
       <ScheduleDialog
         open={schedule.scheduleDialogOpen}
         onOpenChange={schedule.setScheduleDialogOpen}

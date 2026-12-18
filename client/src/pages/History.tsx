@@ -113,7 +113,6 @@ export default function History() {
       return;
     }
 
-    // Create CSV content
     const headers = ["Data", "Tipo", "Número", "Tema", "Disciplina", "Status"];
     const rows = exportData.schedule.map((item: any) => [
       item.date,
@@ -129,7 +128,6 @@ export default function History() {
       ...rows.map((row: any) => row.map((cell: any) => `"${cell}"`).join(",")),
     ].join("\n");
 
-    // Create and download file
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
@@ -145,7 +143,6 @@ export default function History() {
       return;
     }
 
-    // Group by date
     const groupedByDate = exportData.schedule.reduce(
       (acc: any, item: any) => {
         if (!acc[item.date]) acc[item.date] = [];
@@ -155,7 +152,6 @@ export default function History() {
       {} as Record<string, typeof exportData.schedule>,
     );
 
-    // Create printable HTML
     const htmlContent = `
       <!DOCTYPE html>
       <html>
@@ -214,7 +210,6 @@ export default function History() {
       </html>
     `;
 
-    // Open in new window for printing
     const printWindow = window.open("", "_blank");
     if (printWindow) {
       printWindow.document.write(htmlContent);
@@ -264,7 +259,6 @@ export default function History() {
         </div>
       }
     >
-      {/* Filters */}
       <div className="soe-card grid grid-cols-2 gap-3 p-3 lg:grid-cols-5">
         <div className="col-span-2 lg:col-span-1 relative">
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 opacity-30" />
@@ -355,7 +349,6 @@ export default function History() {
         </div>
       </div>
 
-      {/* Tabs */}
       {ledger?.events?.length ? (
         <section className="soe-card p-4">
           <div className="flex items-center justify-between">

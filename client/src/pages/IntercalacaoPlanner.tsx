@@ -71,7 +71,6 @@ export default function IntercalacaoPlanner() {
         if (dayCells[i] === dayCells[i + 1]) issues++;
       }
     }
-    // Check consecutive days
     for (let day = 0; day < 6; day++) {
       for (const slot of SLOTS) {
         const c1 = getCell(day, slot);
@@ -131,7 +130,6 @@ export default function IntercalacaoPlanner() {
         </div>
       )}
 
-      {/* Controls */}
       <div className="flex flex-wrap gap-2 items-center">
         <Button size="sm" onClick={autoFill} disabled={disciplines.length === 0}>
           <Shuffle className="h-3.5 w-3.5 mr-1" /> Auto-intercalar
@@ -158,7 +156,6 @@ export default function IntercalacaoPlanner() {
         )}
       </div>
 
-      {/* Legend */}
       {disciplines.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {disciplines.map(d => (
@@ -170,7 +167,6 @@ export default function IntercalacaoPlanner() {
         </div>
       )}
 
-      {/* Grid */}
       <div className="overflow-x-auto">
         <table className="w-full border-collapse" style={{ minWidth: 560 }}>
           <thead>
@@ -212,7 +208,6 @@ export default function IntercalacaoPlanner() {
                         ) : (
                           <span className="text-xs" style={{ color: "var(--muted-text)" }}>+</span>
                         )}
-                        {/* Dropdown on click */}
                         <select
                           className="absolute inset-0 opacity-0 cursor-pointer"
                           value={disciplineId || ""}
@@ -237,7 +232,6 @@ export default function IntercalacaoPlanner() {
         </table>
       </div>
 
-      {/* Summary */}
       <div className="grid grid-cols-2 gap-3">
         <div className="p-3 rounded-xl border text-center" style={{ background: "var(--stat-bg)", borderColor: "var(--card-border)" }}>
           <p className="text-2xl font-black" style={{ color: "var(--primary)" }}>{filledCount}/{totalSlots}</p>

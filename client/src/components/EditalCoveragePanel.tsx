@@ -1,14 +1,14 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
-import { openTecBrowser } from "@/lib/openTecBrowser";
+import { openBrowser } from "@/lib/openBrowser";
 import { normalizeString } from "@shared/utils";
 
 /**
  * Item 5 (v6.9.4): o edital é o que o usuário escolhe/importa — cada concurso
  * tem o seu. Este painel mostra a cobertura real (tópicos ligados, questões,
  * acerto, blocos sem questão), sugere vínculos por similaridade e permite
- * ajustar à mão. Nunca abre nada no TEC além da URL do caderno já sincronizado.
+ * ajustar à mão. Nunca abre nada no Browser além da URL do caderno já sincronizado.
  */
 export function EditalCoveragePanel() {
   const utils = trpc.useUtils();
@@ -182,11 +182,11 @@ export function EditalCoveragePanel() {
                     <button
                       type="button"
                       onClick={() =>
-                        void openTecBrowser("", caderno.cadernoUrl)
+                        void openBrowser("", caderno.cadernoUrl)
                       }
                       className="mt-1 text-[9.5px] font-semibold text-primary hover:underline"
                     >
-                      Abrir caderno no TEC ({caderno.topicsCount} tópicos)
+                      Abrir caderno no Browser ({caderno.topicsCount} tópicos)
                     </button>
                   )}
                 </div>

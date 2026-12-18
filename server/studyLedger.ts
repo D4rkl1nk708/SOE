@@ -5,7 +5,7 @@ export type StudyEventType =
   | "answer"
   | "error"
   | "session"
-  | "tec"
+  | "browser"
   | "lesson"
   | "spacing";
 
@@ -35,7 +35,7 @@ const emptyCounts = (): Record<StudyEventType, number> => ({
   answer: 0,
   error: 0,
   session: 0,
-  tec: 0,
+  browser: 0,
   lesson: 0,
   spacing: 0,
 });
@@ -139,7 +139,7 @@ export async function getStudyLedger(
       disciplineName: discipline?.name,
       topicName: topic?.name,
       correct: false,
-      source: "tec",
+      source: "browser",
     });
   }
 

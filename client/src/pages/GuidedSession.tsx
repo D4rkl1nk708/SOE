@@ -5,7 +5,7 @@ import { invalidateStudyState } from "@/lib/studyState";
 import { notify } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
-import { openTecBrowser } from "@/lib/openTecBrowser";
+import { openBrowser } from "@/lib/openBrowser";
 import { toast } from "sonner";
 import {
   buildSessionReport,
@@ -14,8 +14,8 @@ import {
   type SessionReport,
   type TopicSnapshot,
 } from "@shared/sessionReport";
-import { TecSessionLivePanel } from "@/components/tec/TecSessionLivePanel";
-import { TecPendingClassifications } from "@/components/tec/TecPendingClassifications";
+import { BrowserSessionLivePanel } from "@/components/browser/BrowserSessionLivePanel";
+import { BrowserPendingClassifications } from "@/components/browser/BrowserPendingClassifications";
 import { CalibrationCard } from "@/components/apple/CalibrationCard";
 import { calibrationAdvice, summarizeCalibration } from "@shared/calibration";
 import { decideNextBlock, decideReviewGap } from "@shared/decisions";
@@ -114,9 +114,9 @@ export default function GuidedSession() {
   const [closeIncludeBacklog, setCloseIncludeBacklog] = useState(true);
   const [closeTheory, setCloseTheory] = useState(false);
   const [closing, setClosing] = useState(false);
-  // Quando o usuário abriu o TEC nesta sessão: base do aviso "nenhuma resposta
+  // Quando o usuário abriu o Browser nesta sessão: base do aviso "nenhuma resposta
   // detectada há X min".
-  const [tecOpenedAt, setTecOpenedAt] = useState<number | null>(null);
+  const [browserOpenedAt, setBrowserOpenedAt] = useState<number | null>(null);
   const [feynmanText, setFeynmanText] = useState("");
   const [feynmanSave, setFeynmanSave] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -181,7 +181,7 @@ export default function GuidedSession() {
   );
   const backlogPrevious = backlogQuery.data?.previous ?? 0;
   // A revisão de TEORIA pendente deixou de ser toast solto: virou checkbox.
-  const theoryQuery = trpc.tec.liveActivity.useQuery(
+  const theoryQuery = trpc.browser.liveActivity.useQuery(
     {
       since: startedAt
         ? new Date(startedAt).toISOString()
@@ -229,9 +229,9 @@ export default function GuidedSession() {
         JSON.stringify({ block: activeBlock, startedAt: Date.now() }),
       );
     } catch {}
-    setTecOpenedAt(Date.now());
+    setBrowserOpenedAt(Date.now());
     setTimeout(() => {
-      void openTecBrowser(pushTokenData?.token || "");
+      void openBrowser(pushTokenData?.token || "");
     }, 250);
   };
 
@@ -258,7 +258,7 @@ export default function GuidedSession() {
     });
     let sessionReport: SessionReport = deltaReport;
     try {
-      const live = (await utils.tec.liveActivity.fetch({
+      const live = (await utils.browser.liveActivity.fetch({
         since: startedIso,
         until: endedIso,
       })) as any;
@@ -589,7 +589,7 @@ export default function GuidedSession() {
     "Vamos organizar o próximo passo.";
   const actionPlan =
     rec?.actionPlan ||
-    "Abra o TEC, resolva questões do tema e volte para registrar o que mudou.";
+    "Abra o Browser, resolva questões do tema e volte para registrar o que mudou.";
   const prediction =
     rec?.prediction ||
     "Sem uma sessão curta e focada, o esquecimento reduz o retorno do que você já estudou.";
@@ -663,7 +663,7 @@ export default function GuidedSession() {
               </div>
               <p className="text-sm font-semibold">Começar sessão</p>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Marca o início, abre o TEC e mede o que mudou.
+                Marca o início, abre o Browser e mede o que mudou.
               </p>
               <span className="mt-3 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-primary">
                 Iniciar <ArrowRight className="h-3 w-3" />
@@ -749,17 +749,17 @@ export default function GuidedSession() {
                 <Button
                   variant="outline"
                   onClick={() => {
-                    setTecOpenedAt(Date.now());
-                    void openTecBrowser(pushTokenData?.token || "");
+                    setBrowserOpenedAt(Date.now());
+                    void openBrowser(pushTokenData?.token || "");
                   }}
                 >
-                  <ExternalLink className="mr-2 h-3.5 w-3.5" /> Abrir TEC
+                  <ExternalLink className="mr-2 h-3.5 w-3.5" /> Abrir Browser
                 </Button>
               </div>
             </div>
           </div>
 
-          <TecSessionLivePanel
+          <BrowserSessionLivePanel
             since={startedAt ? new Date(startedAt).toISOString() : null}
             sessionTopicId={activeBlock?.topicId ?? null}
             sessionTopicName={
@@ -771,14 +771,14 @@ export default function GuidedSession() {
                 name: topic.name,
               }),
             )}
-            tecOpenedAt={tecOpenedAt}
+            browserOpenedAt={browserOpenedAt}
             onChanged={() => {
               void masteryQuery.refetch();
               void refetchStats();
             }}
           />
 
-          <TecPendingClassifications />
+          <BrowserPendingClassifications />
 
           <div className="grid gap-4 sm:grid-cols-3">
             {[
@@ -817,7 +817,7 @@ export default function GuidedSession() {
               Como executar
             </p>
             <ol className="mt-3 space-y-2 text-xs text-muted-foreground">
-              <li>1. Abra o TEC pelo botão acima.</li>
+              <li>1. Abra o Browser pelo botão acima.</li>
               <li>
                 2. Resolva questões do tema até o tempo ou até sentir o padrão.
               </li>
@@ -1050,12 +1050,12 @@ export default function GuidedSession() {
             </div>
           </div>
 
-          <TecPendingClassifications />
+          <BrowserPendingClassifications />
 
           {report && ((report as any).unclassified || 0) > 0 && (
             <p className="rounded-md border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-muted-foreground">
               {(report as any).unclassified as number} resposta(s) entraram sem
-              tópico porque o rótulo do TEC está pendente de classificação —
+              tópico porque o rótulo do Browser está pendente de classificação —
               resolva no cartão acima para elas aparecerem no tópico certo.
             </p>
           )}
@@ -1069,8 +1069,8 @@ export default function GuidedSession() {
                     Nenhuma questão nova detectada.
                   </p>
                   <p className="mt-1 text-[11px] text-muted-foreground">
-                    As questões do TEC entram pela captura automática: confira a
-                    linha “Última captura TEC” no Treino e se o app está
+                    As questões do Browser entram pela captura automática: confira a
+                    linha “Última captura Browser” no Treino e se o app está
                     atualizado. Sessão sem questão não gera análise — só tempo.
                   </p>
                   <Button
@@ -1334,13 +1334,13 @@ export default function GuidedSession() {
                 <Button
                   variant="outline"
                   onClick={() =>
-                    void openTecBrowser(
+                    void openBrowser(
                       pushTokenData?.token || "",
                       cadernoQuery.data?.url || undefined,
                     )
                   }
                 >
-                  <ExternalLink className="mr-2 h-3.5 w-3.5" /> TEC do caderno
+                  <ExternalLink className="mr-2 h-3.5 w-3.5" /> Browser do caderno
                 </Button>
               )}
               <Button
@@ -1350,13 +1350,13 @@ export default function GuidedSession() {
                   if (!tema) return;
                   try {
                     await navigator.clipboard.writeText(tema);
-                    toast.success("Tema copiado — cole na busca do TEC.");
+                    toast.success("Tema copiado — cole na busca do Browser.");
                   } catch {
                     toast.error("Não foi possível copiar o tema.");
                   }
                 }}
               >
-                <ExternalLink className="mr-2 h-3.5 w-3.5" /> Copiar tema p/ TEC
+                <ExternalLink className="mr-2 h-3.5 w-3.5" /> Copiar tema p/ Browser
               </Button>
               <Button
                 variant="outline"

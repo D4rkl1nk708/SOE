@@ -141,7 +141,6 @@ function ConfigScreen({
         </a>
       </div>
 
-      {/* Discipline selection */}
       <div
         className="rounded-2xl p-5 space-y-3"
         style={{
@@ -218,7 +217,6 @@ function ConfigScreen({
         )}
       </div>
 
-      {/* Config */}
       <div
         className="rounded-2xl p-5 space-y-4"
         style={{
@@ -333,7 +331,6 @@ function ConfigScreen({
           />
         </div>
 
-        {/* Presets */}
         <div>
           <p className="text-xs mb-2" style={{ color: "var(--muted-text)" }}>
             Presets rápidos:
@@ -512,7 +509,6 @@ function RunningScreen({
 
   return (
     <div className="max-w-2xl mx-auto space-y-4 py-4">
-      {/* Header with timer */}
       <div
         className="rounded-2xl p-4 flex items-center justify-between gap-4"
         style={{
@@ -588,7 +584,6 @@ function RunningScreen({
         </div>
       </div>
 
-      {/* Question card */}
       <div
         className="rounded-2xl p-6 space-y-5"
         style={{
@@ -792,7 +787,6 @@ function ResultsScreen({
 
   return (
     <div className="max-w-2xl mx-auto space-y-5">
-      {/* Score card */}
       <div
         className="rounded-2xl p-6 text-center space-y-3"
         style={{
@@ -811,7 +805,6 @@ function ResultsScreen({
           {correct} de {answered} questões corretas · {formatTime(totalTime)} de{" "}
           {config.timeLimitMinutes}min
         </p>
-        {/* Progress bar */}
         <div
           className="h-4 rounded-full overflow-hidden"
           style={{ background: "var(--stat-bg)" }}
@@ -823,7 +816,6 @@ function ResultsScreen({
         </div>
       </div>
 
-      {/* Stats grid */}
       <div className="grid grid-cols-3 gap-3">
         {[
           { label: "Corretas", value: correct, color: "var(--accent-green)" },
@@ -862,7 +854,6 @@ function ResultsScreen({
       {/* v6.9.7 (item 4): bloco de ritmo */}
       <PaceCard summary={paceSummary} />
 
-      {/* By discipline */}
       {byDisc.length > 1 && (
         <div
           className="rounded-2xl p-5 space-y-3"

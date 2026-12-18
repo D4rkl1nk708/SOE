@@ -1,10 +1,10 @@
 /**
- * SOE Content Script v2 — roda no contexto da página TEC Concursos (MAIN world).
+ * SOE Content Script v2 — roda no contexto da página do Browser (MAIN world).
  *
  * Novidades v2:
  * - Captura incidência, total de questões e banca dominante por assunto
  * - Varre automaticamente a lista de cadernos do usuário na página /cadernos
- * - Envia stats de banca por questão via SOE_TEC_BANCA_INCREMENT
+ * - Envia stats de banca por questão via SOE_BROWSER_BANCA_INCREMENT
  * - Captura filtros ativos (banca, ano, concurso) para enriquecer contexto
  */
 
@@ -14,10 +14,10 @@
   if (window.__SOE_INJECTED_V2__) return;
   window.__SOE_INJECTED_V2__ = true;
 
-  // ─── Núcleo canônico de captura (gerado de shared/tecCaptureCore.ts) ─────
-  // >>> SOE_TEC_CORE (gerado de shared/tecCaptureCore.ts — não editar à mão)
+  // ─── Núcleo canônico de captura (gerado de shared/browserCaptureCore.ts) ─────
+  // >>> SOE_BROWSER_CORE (gerado de shared/browserCaptureCore.ts — não editar à mão)
 "use strict";
-var SOE_TEC_CORE = (() => {
+var SOE_BROWSER_CORE = (() => {
   var __defProp = Object.defineProperty;
   var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
   var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -36,9 +36,9 @@ var SOE_TEC_CORE = (() => {
   };
   var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-  // shared/tecCaptureCore.ts
-  var tecCaptureCore_exports = {};
-  __export(tecCaptureCore_exports, {
+  // shared/browserCaptureCore.ts
+  var browserCaptureCore_exports = {};
+  __export(browserCaptureCore_exports, {
     buildQuestionSignature: () => buildQuestionSignature,
     cleanLabel: () => cleanLabel,
     createCaptureEngine: () => createCaptureEngine,
@@ -47,17 +47,17 @@ var SOE_TEC_CORE = (() => {
     extractAnswerResult: () => extractAnswerResult,
     extractQuestionId: () => extractQuestionId,
     extractStatement: () => extractStatement,
-    installTecCapture: () => installTecCapture,
+    installBrowserCapture: () => installBrowserCapture,
     isGenericLabel: () => isGenericLabel,
     normalizeLabel: () => normalizeLabel,
     normalizeSnippet: () => normalizeSnippet,
-    parseTecHeader: () => parseTecHeader,
+    parseBrowserHeader: () => parseBrowserHeader,
     scrapeWrongQuestion: () => scrapeWrongQuestion,
     stableHash: () => stableHash
   });
 
-  // shared/tecLabels.ts
-  var GENERIC_TEC_LABELS = [
+  // shared/browserLabels.ts
+  var GENERIC_BROWSER_LABELS = [
     // navegação / site
     "blog",
     "desenvolvimento",
@@ -70,6 +70,7 @@ var SOE_TEC_CORE = (() => {
     "principal",
     "painel",
     "dashboard",
+    "browser",
     "tec concursos",
     "tecconcursos",
     "concursos",
@@ -111,20 +112,20 @@ var SOE_TEC_CORE = (() => {
     "t\xF3pico",
     "conteudo",
     "conte\xFAdo",
-    "questao tec",
-    "quest\xE3o tec",
+    "questao browser",
+    "quest\xE3o browser",
     "nao informado",
     "n\xE3o informado",
     "sem assunto",
     "sem disciplina"
   ];
-  var GENERIC_SET = new Set(GENERIC_TEC_LABELS.map(normalizeLabel));
+  var GENERIC_SET = new Set(GENERIC_BROWSER_LABELS.map(normalizeLabel));
   function normalizeLabel(value) {
-    return String(value != null ? value : "").replace(/\u00a0/g, " ").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/^tec(?:\s+concursos)?\s*[-–—:]\s*/, "").replace(/[×✕✖⨯]/g, " ").replace(/[.,;:!?]+$/g, "").replace(/\s+/g, " ").trim();
+    return String(value != null ? value : "").replace(/\u00a0/g, " ").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/^(?:browser|tec)(?:\s+concursos)?\s*[-–—:]\s*/, "").replace(/[×✕✖⨯]/g, " ").replace(/[.,;:!?]+$/g, "").replace(/\s+/g, " ").trim();
   }
   function cleanLabel(value) {
     let text = String(value != null ? value : "").replace(/\u00a0/g, " ").replace(/[×✕✖⨯]/g, " ").replace(/\s+/g, " ").trim();
-    text = text.replace(/^tec(?:\s+concursos)?\s*[-–—:]\s+/i, "");
+    text = text.replace(/^(?:browser|tec)(?:\s+concursos)?\s*[-–—:]\s+/i, "");
     text = text.replace(
       /^(?:mat[eé]ria|disciplina|assunto|t[oó]pico|conte[uú]do)\s*:\s*/i,
       ""
@@ -150,7 +151,7 @@ var SOE_TEC_CORE = (() => {
     return false;
   }
 
-  // shared/tecCaptureCore.ts
+  // shared/browserCaptureCore.ts
   var BLOCK_TAGS = /* @__PURE__ */ new Set([
     "ADDRESS",
     "ARTICLE",
@@ -247,7 +248,7 @@ var SOE_TEC_CORE = (() => {
   }
   var LABEL_LINE = /(?:^|\n)\s*(?:mat[eé]ria|disciplina)\s*:\s*([^\n]+)/i;
   var TOPIC_LINE = /(?:^|\n)\s*(?:assunto|t[oó]pico|conte[uú]do)\s*:\s*([^\n]+)/i;
-  function parseTecHeader(bodyText, doc) {
+  function parseBrowserHeader(bodyText, doc) {
     var _a, _b, _c, _d, _e, _f, _g;
     const text = normalizeNewlines(bodyText);
     const candidates = [];
@@ -597,7 +598,7 @@ var SOE_TEC_CORE = (() => {
       const bodyText = String((_a2 = snapshot.bodyText) != null ? _a2 : "");
       const doc = (_b = snapshot.doc) != null ? _b : null;
       const loc = (_c = snapshot.location) != null ? _c : { pathname: "", search: "", href: "" };
-      const header = parseTecHeader(bodyText, doc);
+      const header = parseBrowserHeader(bodyText, doc);
       const idInfo = extractQuestionId(bodyText, doc, loc);
       const statement = extractStatement(doc, bodyText);
       const result = extractAnswerResult(bodyText, doc);
@@ -782,7 +783,7 @@ var SOE_TEC_CORE = (() => {
       return "";
     }
   }
-  function installTecCapture(options) {
+  function installBrowserCapture(options) {
     var _a, _b, _c, _d, _e, _f, _g;
     const win = options.win;
     const doc = options.doc;
@@ -815,7 +816,7 @@ var SOE_TEC_CORE = (() => {
       var _a2;
       const last = String((_a2 = loc == null ? void 0 : loc.pathname) != null ? _a2 : "").split("/").filter(Boolean).pop();
       const cleaned = last ? last.replace(/-/g, " ") : "";
-      if (!cleaned || /^\d+$/.test(cleaned)) return "Quest\xE3o TEC";
+      if (!cleaned || /^\d+$/.test(cleaned)) return "Quest\xE3o Browser";
       return cleaned;
     };
     function scrape() {
@@ -846,7 +847,7 @@ var SOE_TEC_CORE = (() => {
       const assunto = event.assunto || fallbackAssunto();
       const isError = event.kind === "wrong";
       post({
-        type: "SOE_TEC_INCREMENT_STATS",
+        type: "SOE_BROWSER_INCREMENT_STATS",
         payload: {
           cadernoId: options.cadernoId || String((_c2 = loc == null ? void 0 : loc.pathname) != null ? _c2 : "").split("/").filter(Boolean).pop() || "unknown",
           cadernoUrl: String((_d2 = loc == null ? void 0 : loc.href) != null ? _d2 : ""),
@@ -869,9 +870,9 @@ var SOE_TEC_CORE = (() => {
       } catch (_) {
         activeBanca = null;
       }
-      if (activeBanca && disciplina && assunto !== "Quest\xE3o TEC") {
+      if (activeBanca && disciplina && assunto !== "Quest\xE3o Browser") {
         post({
-          type: "SOE_TEC_BANCA_INCREMENT",
+          type: "SOE_BROWSER_BANCA_INCREMENT",
           payload: {
             disciplina,
             assunto,
@@ -910,7 +911,7 @@ var SOE_TEC_CORE = (() => {
           wrong.timeSpentSeconds = event.timeSpentSeconds;
           if (wrong.statement || wrong.questionId) {
             post({
-              type: "SOE_TEC_WRONG_QUESTION",
+              type: "SOE_BROWSER_WRONG_QUESTION",
               payload: wrong,
               _soe_internal: true
             });
@@ -995,20 +996,20 @@ var SOE_TEC_CORE = (() => {
     }
     const handle = { scrape, engine, stop };
     try {
-      win.__SOE_TEC_CAPTURE__ = handle;
+      win.__SOE_BROWSER_CAPTURE__ = handle;
     } catch (_) {
     }
     return handle;
   }
-  return __toCommonJS(tecCaptureCore_exports);
+  return __toCommonJS(browserCaptureCore_exports);
 })();
-// <<< SOE_TEC_CORE
+// <<< SOE_BROWSER_CORE
 
   const CADERNO_ID = location.pathname.match(/\/cadernos\/(\d+)/)?.[1] || null;
 
   // ─── Captura de incidência e metadados enriquecidos ───────────────────────
 
-  function parseTecResponse(data) {
+  function parseBrowserResponse(data) {
     const rows = [];
     let disciplinaAtual = '';
 
@@ -1032,7 +1033,7 @@ var SOE_TEC_CORE = (() => {
         disciplinaAtual = item.nome || item.name || item.disciplina || '';
         continue;
       }
-      const disc    = item.disciplina || item.materia || item.discipline || item.categoria || disciplinaAtual || nomePayload || 'TEC Concursos';
+      const disc    = item.disciplina || item.materia || item.discipline || item.categoria || disciplinaAtual || nomePayload || 'Browser';
       const acertos = item.acertos ?? item.corretas ?? item.correct ?? item.hits ?? item.certas ?? 0;
       const erros   = item.erros   ?? item.incorretas ?? item.wrong  ?? item.errors ?? item.erradas ?? 0;
       const nome    = item.assunto || item.nome || item.name || item.topico || item.titulo || '';
@@ -1097,7 +1098,7 @@ var SOE_TEC_CORE = (() => {
 
   function scrapeCadernosFromDOM() {
     const cadernos = [];
-    // TEC renders cadernos in cards/list items
+    // Browser renders cadernos in cards/list items
     const cards = document.querySelectorAll(
       '[class*="caderno-item"], [class*="CadernoItem"], [class*="caderno_card"], ' +
       '[data-caderno-id], a[href*="/cadernos/"]'
@@ -1113,7 +1114,7 @@ var SOE_TEC_CORE = (() => {
     }
     if (cadernos.length > 0) {
       console.log('[SOE v2] Cadernos detectados via DOM:', cadernos.length);
-      window.postMessage({ type: 'SOE_TEC_CADERNOS_LIST', payload: { cadernos }, _soe_internal: true }, '*');
+      window.postMessage({ type: 'SOE_BROWSER_CADERNOS_LIST', payload: { cadernos }, _soe_internal: true }, '*');
     }
   }
 
@@ -1121,7 +1122,7 @@ var SOE_TEC_CORE = (() => {
 
   function getActiveBanca() {
     const text = document.body?.innerText || '';
-    // TEC shows active filters as chips: "CEBRASPE (CESPE)" etc.
+    // Browser shows active filters as chips: "CEBRASPE (CESPE)" etc.
     const filterArea = document.querySelector('[class*="filtro"], [class*="filter"], [class*="tag-banca"]');
     if (filterArea) {
       const bancaChip = filterArea.querySelector('[class*="banca"], [class*="organizadora"]');
@@ -1158,11 +1159,11 @@ var SOE_TEC_CORE = (() => {
     // NOTE: We intentionally do NOT capture the "N Acertos e M Erros" stats here.
     // Those are CADERNO-level totals (across all topics), not per-topic stats.
     // Using them would inflate individual topic counts massively.
-    // Real-time per-question tracking is handled by SOE_TEC_INCREMENT_STATS (+1 per answer).
-    // Absolute per-topic stats come from parseTecResponse (TEC API JSON with per-topic breakdown).
+    // Real-time per-question tracking is handled by SOE_BROWSER_INCREMENT_STATS (+1 per answer).
+    // Absolute per-topic stats come from parseBrowserResponse (Browser API JSON with per-topic breakdown).
     const cleanBtns = s => s.replace(/[\u2715\u2716\u2297\u2A2F\u00D7]/g, '').trim();
 
-    // Strategy 1: Text labels "Matéria:" / "Assunto:" (classic TEC layout)
+    // Strategy 1: Text labels "Matéria:" / "Assunto:" (classic Browser layout)
     const materiaMatch = text.match(/Mat[eé]ria:\s*([^\n]+)/i);
     const assuntoMatch = text.match(/Assunto:\s*([^\n]+)/i);
     if (materiaMatch && assuntoMatch) {
@@ -1173,7 +1174,7 @@ var SOE_TEC_CORE = (() => {
       }
     }
 
-    // Strategy 2: CSS selectors (TEC React/Vue components)
+    // Strategy 2: CSS selectors (Browser React/Vue components)
     try {
       const selMateria = document.querySelector(
         '[class*="materia"], [class*="disciplina"], [class*="subject"], ' +
@@ -1192,14 +1193,14 @@ var SOE_TEC_CORE = (() => {
       }
     } catch (_) {}
 
-    // Strategy 3: Breadcrumb / navigation trail (TEC often shows "Disc > Topic")
+    // Strategy 3: Breadcrumb / navigation trail (Browser often shows "Disc > Topic")
     try {
       const breadcrumbs = document.querySelectorAll(
         '[class*="breadcrumb"] a, [class*="breadcrumb"] span, nav a, [aria-label*="breadcrumb"] a'
       );
       const crumbs = Array.from(breadcrumbs)
         .map(el => cleanBtns(el.textContent || ''))
-        .filter(t => t.length > 2 && t !== 'Início' && t !== 'Home' && t !== 'TEC');
+        .filter(t => t.length > 2 && t !== 'Início' && t !== 'Home' && t !== 'Browser');
       if (crumbs.length >= 2) {
         return [{ disciplina: crumbs[0], assunto: crumbs[crumbs.length - 1], acertos: 0, erros: 0 }];
       }
@@ -1219,11 +1220,11 @@ var SOE_TEC_CORE = (() => {
     return [];
   }
 
-  // ─── Núcleo canônico de captura (shared/tecCaptureCore.ts) ───────────────
+  // ─── Núcleo canônico de captura (shared/browserCaptureCore.ts) ───────────────
   // Identidade, detecção do banner e tempo vivem no núcleo compartilhado
-  // (bloco SOE_TEC_CORE acima, gerado por scripts/sync-tec-core.mjs).
+  // (bloco SOE_BROWSER_CORE acima, gerado por scripts/sync-browser-core.mjs).
   // 100% passivo: lê o DOM; nunca faz requisição, clique, scroll ou navegação.
-  const capture = SOE_TEC_CORE.installTecCapture({
+  const capture = SOE_BROWSER_CORE.installBrowserCapture({
     win: window,
     doc: document,
     loc: location,
@@ -1293,7 +1294,7 @@ var SOE_TEC_CORE = (() => {
   function dispatch(rows, sourceUrl) {
     if (!rows || rows.length === 0) return;
     window.postMessage({
-      type: 'SOE_TEC_DATA',
+      type: 'SOE_BROWSER_DATA',
       payload: {
         cadernoId:  CADERNO_ID || location.pathname.split('/').filter(Boolean).pop() || 'unknown',
         cadernoUrl: location.href,
@@ -1323,7 +1324,7 @@ var SOE_TEC_CORE = (() => {
         const ct = response.headers.get('content-type') || '';
         if (ct.includes('json')) {
           response.clone().json().then(data => {
-            const rows = parseTecResponse(data);
+            const rows = parseBrowserResponse(data);
             if (rows.length > 0) {
               console.log('[SOE v2] capturados', rows.length, 'assuntos via fetch (com metadados enriquecidos)');
               dispatch(rows, url);
@@ -1333,7 +1334,7 @@ var SOE_TEC_CORE = (() => {
               const cadernos = parseCadernosList(data);
               if (cadernos.length > 0) {
                 console.log('[SOE v2] Lista de cadernos capturada via API:', cadernos.length);
-                window.postMessage({ type: 'SOE_TEC_CADERNOS_LIST', payload: { cadernos }, _soe_internal: true }, '*');
+                window.postMessage({ type: 'SOE_BROWSER_CADERNOS_LIST', payload: { cadernos }, _soe_internal: true }, '*');
               }
             }
           }).catch(() => {});
@@ -1360,7 +1361,7 @@ var SOE_TEC_CORE = (() => {
         const ct = this.getResponseHeader('content-type') || '';
         if (!ct.includes('json')) return;
         const data = JSON.parse(this.responseText);
-        const rows = parseTecResponse(data);
+        const rows = parseBrowserResponse(data);
         if (rows.length > 0) {
           console.log('[SOE v2] capturados', rows.length, 'assuntos via XHR');
           dispatch(rows, url);
@@ -1368,7 +1369,7 @@ var SOE_TEC_CORE = (() => {
         if (isCadernosListUrl(url)) {
           const cadernos = parseCadernosList(data);
           if (cadernos.length > 0) {
-            window.postMessage({ type: 'SOE_TEC_CADERNOS_LIST', payload: { cadernos }, _soe_internal: true }, '*');
+            window.postMessage({ type: 'SOE_BROWSER_CADERNOS_LIST', payload: { cadernos }, _soe_internal: true }, '*');
           }
         }
       } catch (_) {}
@@ -1498,7 +1499,7 @@ var SOE_TEC_CORE = (() => {
       } catch (e) {}
 
       try {
-        const data = await sendBgMessage('SOE_TEC_AI_MENTOR', {
+        const data = await sendBgMessage('SOE_BROWSER_AI_MENTOR', {
           questionId: headerMatch ? headerMatch[1] : '',
           questionText: text,
           subject: subjectName,

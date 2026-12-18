@@ -5,13 +5,13 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("electron", {
   ipcRenderer: {
     on: (channel, func) => {
-      const validChannels = ["app-closing", "dou-new-results", "soe-tec-message"];
+      const validChannels = ["app-closing", "dou-new-results", "soe-browser-message"];
       if (validChannels.includes(channel)) {
         ipcRenderer.on(channel, (event, ...args) => func(...args));
       }
     },
     send: (channel, ...args) => {
-      const validChannels = ["soe-tec-reply", "open-tec-browser"];
+      const validChannels = ["soe-browser-reply", "open-browser"];
       if (validChannels.includes(channel)) {
         ipcRenderer.send(channel, ...args);
       }
@@ -30,8 +30,8 @@ contextBridge.exposeInMainWorld("electron", {
     getPreference: () => ipcRenderer.invoke("get-tray-preference"),
     setPreference: (val) => ipcRenderer.invoke("set-tray-preference", val),
   },
-  tec: {
-    getPreloadPath: () => ipcRenderer.invoke("get-tec-preload-path")
+  browser: {
+    getPreloadPath: () => ipcRenderer.invoke("get-browser-preload-path")
   },
   // API do monitor DOU (chama o processo main via IPC)
   dou: {

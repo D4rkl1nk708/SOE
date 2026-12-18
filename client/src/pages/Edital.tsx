@@ -783,7 +783,7 @@ function EditalTab({
               </div>
               <div className="space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-widest text-primary flex items-center gap-2">
-                  <CheckCircle2 size={14} /> 2. Colunas Padrão (TEC)
+                  <CheckCircle2 size={14} /> 2. Colunas Padrão (Browser)
                 </h4>
                 <p className="text-sm opacity-70 leading-relaxed">
                   A primeira coluna deve ser o **% de Acerto**. A coluna de
@@ -821,7 +821,7 @@ function EditalTab({
           <div className="space-y-2">
             <h3 className="text-xl font-bold">Sua jornada começa aqui.</h3>
             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
-              Importe sua planilha do TEC Concursos ou utilize nossa IA para
+              Importe sua planilha do Browser ou utilize nossa IA para
               mapear o conteúdo do seu edital automaticamente.
             </p>
           </div>
@@ -1100,7 +1100,6 @@ function EditalTab({
         </div>
       )}
 
-      {/* Register Study Modal */}
       <Dialog
         open={studyModal.open}
         onOpenChange={(o) => !o && setStudyModal({ open: false, topic: null })}
@@ -1191,7 +1190,6 @@ function EditalTab({
         </DialogContent>
       </Dialog>
 
-      {/* Import Modal */}
       <Dialog
         open={importModalOpen}
         onOpenChange={(open) => {
@@ -1447,7 +1445,7 @@ function EditalTab({
                   </h4>
                   <p className="text-xs text-muted-foreground max-w-xs">
                     Use este método se você já possui a planilha estruturada do
-                    TEC Concursos.
+                    Browser.
                   </p>
                 </div>
                 <Button

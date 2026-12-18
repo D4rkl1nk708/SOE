@@ -3,7 +3,7 @@ import { RetentionCard } from "@/components/apple/RetentionCard";
 import { formatDateForDb } from "@shared/scheduling";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
-import { openTecBrowser } from "@/lib/openTecBrowser";
+import { openBrowser } from "@/lib/openBrowser";
 import {
   Card,
   EmptyState,
@@ -874,9 +874,9 @@ export function HomeV2() {
           <div className="mt-2 grid grid-cols-2 gap-1.5">
             {[
               {
-                label: "Treino TEC",
+                label: "Treino Browser",
                 icon: Globe,
-                action: () => void openTecBrowser(pushTokenData?.token || ""),
+                action: () => void openBrowser(pushTokenData?.token || ""),
               },
               {
                 label: "Simulado 10q",

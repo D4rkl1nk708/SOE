@@ -21,6 +21,11 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Locale;
+import java.util.TimeZone;
+
 /**
  * Camada nativa de entrega dos recados do Mentor (SOE).
  *
@@ -50,7 +55,26 @@ final class MentorScheduler {
     static final String EXTRA_BODY = "body";
     static final String EXTRA_ROUTE = "soeRoute";
     static final String EXTRA_KIND = "kind";
+    /** Epoch ms em que o recado vence (disparo + 6h); vencido nao notifica. */
+    static final String EXTRA_VALID_UNTIL = "validUntil";
+    /** Intencao do sinal proativo, devolvida no toque para o feedback. */
+    static final String EXTRA_INTENT = "intent";
     static final String KIND_FOLLOWUP = "follow_up";
+    /** Notificacao de diagnostico: toque nao vira feedback de recado. */
+    static final String KIND_TEST = "test";
+
+    /**
+     * Prefixos de rota interna do app (espelho de MENTOR_ACTION_ROUTE_PREFIXES
+     * em mentorNativeQueue.ts). Rota fora daqui nunca abre pelo toque.
+     */
+    private static final String[] ACTION_ROUTE_PREFIXES = {
+            "/study", "/plan", "/guided", "/disciplines", "/topics",
+            "/revisions", "/statistics", "/calendar", "/mock-exams", "/notes",
+            "/flashcards", "/simulado-inteligente", "/simulado", "/topic-stats",
+            "/edital", "/history", "/sync", "/question-session",
+            "/question-errors", "/lab", "/ler", "/sessions", "/profile",
+            "/ciencia-dos-estudos", "/intercalacao", "/mentor"
+    };
     static final String KEY_PENDING = "pendingTap";
     static final String KEY_TEST_ITEMS = "testItems";
 
@@ -61,9 +85,87 @@ final class MentorScheduler {
     }
 
     /**
+     * Rota da acao do recado, validada: so rota interna conhecida passa
+     * (comeca com "/", sem esquema/host, caminho casa um prefixo da
+     * allowlist numa fronteira). Invalida/ausente cai na conversa rolada
+     * ate a mensagem: /mentor?m=<messageId>.
+     */
+    static String validateRoute(String route, long messageId) {
+        String fallback = messageId > 0 ? "/mentor?m=" + messageId : "/mentor";
+        if (route == null) return fallback;
+        String clean = route.trim();
+        if (!clean.startsWith("/") || clean.startsWith("//")) return fallback;
+        if (clean.contains("://") || clean.contains("\\")) return fallback;
+        for (int i = 0; i < clean.length(); i++) {
+            char c = clean.charAt(i);
+            if (c <= ' ' || c == 0x7f) return fallback;
+        }
+        String path = clean;
+        int cut = path.length();
+        int query = path.indexOf('?');
+        int hash = path.indexOf('#');
+        if (query >= 0) cut = Math.min(cut, query);
+        if (hash >= 0) cut = Math.min(cut, hash);
+        path = path.substring(0, cut);
+        if (path.isEmpty() || path.contains("//")) return fallback;
+        for (String segment : path.split("/")) {
+            if ("..".equals(segment)) return fallback;
+        }
+        if ("/".equals(path)) return clean;
+        for (String prefix : ACTION_ROUTE_PREFIXES) {
+            if (path.equals(prefix) || path.startsWith(prefix + "/")) {
+                return clean;
+            }
+        }
+        return fallback;
+    }
+
+    /** validUntil do item: epoch ms (numero) ou ISO-8601 (string do plano). */
+    static long parseValidUntil(JSONObject item) {
+        if (item == null) return 0L;
+        long numeric = item.optLong("validUntil", 0L);
+        if (numeric > 0) return numeric;
+        String raw = item.optString("validUntil", "");
+        if (raw.isEmpty()) return 0L;
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException ignored) {
+            // Segue para o parse ISO abaixo.
+        }
+        String[] patterns = {
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        };
+        for (String pattern : patterns) {
+            try {
+                SimpleDateFormat format = new SimpleDateFormat(pattern, Locale.US);
+                format.setTimeZone(TimeZone.getTimeZone("UTC"));
+                format.setLenient(false);
+                return format.parse(raw.trim()).getTime();
+            } catch (ParseException | NullPointerException ignored) {
+                // Tenta o proximo formato; sem validade legivel, 0 (sem vencimento).
+            }
+        }
+        return 0L;
+    }
+
+    /** String do item sem o "null" textual que o JSON nulo vira no optString. */
+    private static String optCleanString(JSONObject item, String key) {
+        if (item == null || item.isNull(key)) return "";
+        String value = item.optString(key, "");
+        return "null".equals(value) ? "" : value;
+    }
+
+    /** Recado vencido no disparo? Follow-up explicito e legado nunca vencem. */
+    static boolean recadoExpired(String kind, long validUntil, long now) {
+        return !KIND_FOLLOWUP.equals(kind) && validUntil > 0 && now > validUntil;
+    }
+
+    /**
      * Guarda a fila proativa semanal e (re)agenda as entradas no futuro.
      * Nao toca na fila de follow-ups.
-     * Item: { id (notificationId), messageId, at (epoch ms), title, body, kind }.
+     * Item: { id (notificationId), messageId, at (epoch ms), title, body,
+     * kind, route (acao do recado), validUntil (epoch ms), intent }.
      */
     static int schedule(Context context, JSONArray items) {
         return scheduleInto(context, KEY_ITEMS, items);
@@ -102,12 +204,30 @@ final class MentorScheduler {
             if (id == 0 || at <= 0 || body.isEmpty()) continue;
             if (at <= now) continue;
 
+            // Recado carrega rota da acao + validade + intencao ate o
+            // disparo; follow-up explicito abre /mentor e nunca vence.
+            boolean followUp = KIND_FOLLOWUP.equals(kind);
+            String rawRoute = optCleanString(item, "route");
+            String route = followUp || rawRoute.isEmpty()
+                    ? null
+                    : validateRoute(rawRoute, messageId);
+            long validUntil = followUp ? 0L : parseValidUntil(item);
+            String intent = followUp ? "" : optCleanString(item, "intent");
+
             try {
                 item.put("kind", kind);
+                if (route == null) item.remove("route");
+                else item.put("route", route);
+                if (validUntil > 0) item.put("validUntil", validUntil);
+                else item.remove("validUntil");
+                if (intent.isEmpty()) item.remove("intent");
+                else item.put("intent", intent);
             } catch (JSONException ignored) {
-                // kind e derivado da chave na entrega; nao bloqueia o alarme.
+                // Extras do alarme carregam os mesmos campos; nao bloqueia.
             }
-            setAlarm(context, at, alarmIntent(context, id, messageId, title, body, kind));
+            setAlarm(context, at, alarmIntent(
+                    context, id, messageId, title, body, kind,
+                    route, validUntil, intent));
             future.put(item);
             count++;
         }
@@ -120,7 +240,8 @@ final class MentorScheduler {
     static boolean cancelFollowUp(Context context, int notificationId) {
         if (notificationId == 0) return false;
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        PendingIntent pi = alarmIntent(context, notificationId, 0L, "", "", KIND_FOLLOWUP);
+        PendingIntent pi = alarmIntent(
+                context, notificationId, 0L, "", "", KIND_FOLLOWUP, null, 0L, "");
         if (am != null && pi != null) am.cancel(pi);
         if (pi != null) pi.cancel();
         removeStoredFrom(context, KEY_FOLLOWUP_ITEMS, notificationId);
@@ -137,7 +258,8 @@ final class MentorScheduler {
             long messageId = item.optLong("messageId", 0L);
             if (id == 0) continue;
             PendingIntent pi = alarmIntent(
-                    context, id, messageId, "", "", item.optString("kind", ""));
+                    context, id, messageId, "", "", item.optString("kind", ""),
+                    null, 0L, "");
             if (am != null && pi != null) am.cancel(pi);
             if (pi != null) pi.cancel();
         }
@@ -185,6 +307,9 @@ final class MentorScheduler {
                     item.optLong("messageId", 0L),
                     item.optString("title", "Mentor SOE"),
                     item.optString("body", ""),
+                    KIND_TEST,
+                    null,
+                    0L,
                     ""
             ));
             futureTests.put(item);
@@ -234,7 +359,7 @@ final class MentorScheduler {
         String title = "Mentor SOE";
         String body = "Teste do Mentor SOE: notificacoes funcionando.";
         if (delayMs <= 0) {
-            notifyNow(context, id, 0L, title, body);
+            notifyNow(context, id, 0L, title, body, KIND_TEST, null, 0L, "");
         } else {
             JSONObject item = new JSONObject();
             item.put("id", id);
@@ -245,7 +370,8 @@ final class MentorScheduler {
             JSONArray tests = storedTestItems(context);
             tests.put(item);
             prefs(context).edit().putString(KEY_TEST_ITEMS, tests.toString()).apply();
-            setAlarm(context, at, alarmIntent(context, id, 0L, title, body, ""));
+            setAlarm(context, at, alarmIntent(
+                    context, id, 0L, title, body, KIND_TEST, null, 0L, ""));
         }
         JSONObject result = new JSONObject();
         result.put("scheduled", canNotify(context));
@@ -264,7 +390,8 @@ final class MentorScheduler {
             if (item == null) continue;
             int id = item.optInt("id", 0);
             if (id == 0) continue;
-            PendingIntent pi = alarmIntent(context, id, 0L, "", "", "");
+            PendingIntent pi = alarmIntent(
+                    context, id, 0L, "", "", "", null, 0L, "");
             if (am != null && pi != null) am.cancel(pi);
             if (pi != null) pi.cancel();
         }
@@ -393,8 +520,27 @@ final class MentorScheduler {
             String body,
             String kind
     ) {
-        if (!canNotify(context)) return;
+        notifyNow(context, notificationId, messageId, title, body, kind,
+                null, 0L, "");
+    }
+
+    static void notifyNow(
+            Context context,
+            int notificationId,
+            long messageId,
+            String title,
+            String body,
+            String kind,
+            String route,
+            long validUntil,
+            String intent
+    ) {
         boolean followUp = KIND_FOLLOWUP.equals(kind);
+        // Recado vencido (aparelho desligado alem da validade) nao notifica:
+        // aviso velho como se fosse de agora seria mentira. Quem chamou ja
+        // tirou o item da fila guardada.
+        if (recadoExpired(kind, validUntil, System.currentTimeMillis())) return;
+        if (!canNotify(context)) return;
         ensureChannel(context);
         ensureFollowUpChannel(context);
 
@@ -410,8 +556,13 @@ final class MentorScheduler {
             open.putExtra(EXTRA_MESSAGE_ID, messageId);
             open.putExtra(EXTRA_TITLE, title);
             open.putExtra(EXTRA_BODY, body);
-            open.putExtra(EXTRA_ROUTE, "/mentor");
+            // Toque abre a rota da acao do recado (validada); follow-up e
+            // recado sem rota valida abrem a conversa (/mentor?m=<id>).
+            open.putExtra(EXTRA_ROUTE, followUp
+                    ? "/mentor"
+                    : validateRoute(route, messageId));
             open.putExtra(EXTRA_KIND, kind == null ? "" : kind);
+            open.putExtra(EXTRA_INTENT, intent == null ? "" : intent);
             tap = PendingIntent.getActivity(
                     context,
                     notificationId,
@@ -471,7 +622,10 @@ final class MentorScheduler {
             long messageId,
             String title,
             String body,
-            String kind
+            String kind,
+            String route,
+            long validUntil,
+            String mentorIntent
     ) {
         Intent intent = new Intent(context, MentorAlarmReceiver.class);
         // data + action definem a identidade do PendingIntent (extras nao contam),
@@ -483,6 +637,9 @@ final class MentorScheduler {
         intent.putExtra(EXTRA_TITLE, title);
         intent.putExtra(EXTRA_BODY, body);
         intent.putExtra(EXTRA_KIND, kind == null ? "" : kind);
+        intent.putExtra(EXTRA_ROUTE, route == null ? "" : route);
+        intent.putExtra(EXTRA_VALID_UNTIL, validUntil);
+        intent.putExtra(EXTRA_INTENT, mentorIntent == null ? "" : mentorIntent);
         return PendingIntent.getBroadcast(
                 context,
                 notificationId,

@@ -20,7 +20,6 @@ export function getUploadsDir(): string {
   return UPLOADS_DIR;
 }
 
-// Ensure uploads dir exists
 if (!fs.existsSync(UPLOADS_DIR)) {
   try {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });

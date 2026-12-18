@@ -1,4 +1,5 @@
-import { MobileTecBrowser } from "@/components/question-session/MobileTecBrowser";
+import { MobileBrowser } from "@/components/question-session/MobileBrowser";
+import { readBrowserStorage } from "@/lib/browserStorage";
 import { formatDateForDb } from "@shared/scheduling";
 import { EssaysTab } from "@/components/question-session/EssaysTab";
 import { AiPostMortem } from "@/components/question-session/AiPostMortem";
@@ -56,8 +57,8 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { initTecBrowserListener } from "@/lib/tecBrowser";
-import { openTecBrowser } from "@/lib/openTecBrowser";
+import { initBrowserListener } from "@/lib/browser";
+import { openBrowser } from "@/lib/openBrowser";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, PageTitle, SegmentedControl } from "@/components/apple";
@@ -79,9 +80,7 @@ import {
   variantDefaultFeedbackMode,
 } from "@shared/experiment";
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Tipos
-// ─────────────────────────────────────────────────────────────────────────────
 type ErrorOrigin = "attention" | "forgetting" | "theory" | "trap" | null;
 type Phase = "setup" | "session" | "summary";
 
@@ -151,10 +150,8 @@ const ERROR_ORIGINS = [
   },
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Parser TEC
-// ─────────────────────────────────────────────────────────────────────────────
-function parseTEC(
+// Parser Browser
+function parseBrowser(
   raw: string,
 ): { ok: true; q: ParsedQuestion } | { ok: false; error: string } {
   const text = raw.trim();
@@ -211,9 +208,7 @@ function parseTEC(
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Componente
-// ─────────────────────────────────────────────────────────────────────────────
 export default function QuestionSession() {
   const [, navigate] = useLocation();
   const search = useSearch();
@@ -247,7 +242,7 @@ export default function QuestionSession() {
   const urlBootRef = useRef(false);
   useEffect(() => {
     if (pushTokenData?.token) pushTokenRef.current = pushTokenData.token;
-    initTecBrowserListener(pushTokenData?.token || "");
+    initBrowserListener(pushTokenData?.token || "");
   }, [pushTokenData?.token]);
 
   const prefill = (() => {
@@ -436,15 +431,15 @@ export default function QuestionSession() {
       ? `${hours}h${minutes > 0 ? `${minutes}m` : ""}`
       : `${minutes}min`;
   })();
-  const lastTecEventLabel = (() => {
+  const lastBrowserEventLabel = (() => {
     try {
-      const raw = localStorage.getItem("soe_tec_last_event");
+      const raw = readBrowserStorage("soe_browser_last_event");
       const last = raw ? JSON.parse(raw) : null;
       return last?.at
         ? `Última captura: ${new Date(last.at).toLocaleString("pt-BR")}`
-        : "Nenhum evento TEC recebido ainda.";
+        : "Nenhum evento Browser recebido ainda.";
     } catch {
-      return "Captura TEC pronta para receber eventos.";
+      return "Captura Browser pronta para receber eventos.";
     }
   })();
 
@@ -916,7 +911,7 @@ export default function QuestionSession() {
   const TabNav = () => (
     <div className="flex gap-1 p-1.5 rounded-2xl bg-secondary/40 border border-border w-full overflow-x-auto no-scrollbar">
       {[
-        { id: "browser", label: "TEC", icon: Globe },
+        { id: "browser", label: "Browser", icon: Globe },
         { id: "errors", label: "Erros", icon: ClipboardX },
         { id: "subjetivas", label: "Subjetivas", icon: PenLine },
         { id: "essays", label: "Redações", icon: FileText },
@@ -939,7 +934,7 @@ export default function QuestionSession() {
         {isFocus ? (
           <PageTitle
             title="Treinos"
-            subtitle="Abra o TEC, responda e deixe o SOE registrar cada acerto e erro."
+            subtitle="Abra o Browser, responda e deixe o SOE registrar cada acerto e erro."
             actions={
               <>
                 <SegmentedControl
@@ -955,11 +950,11 @@ export default function QuestionSession() {
                   type="button"
                   onClick={() => {
                     setActiveTab("browser");
-                    void openTecBrowser(pushTokenRef.current);
+                    void openBrowser(pushTokenRef.current);
                   }}
                   className="flex h-9 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
                 >
-                  <Play size={14} /> Abrir TEC
+                  <Play size={14} /> Abrir Browser
                 </button>
               </>
             }
@@ -968,7 +963,7 @@ export default function QuestionSession() {
           <PageHeader
             eyebrow="Execução"
             title="Treinos"
-            description="Abra o TEC, responda e deixe o SOE registrar cada acerto e erro."
+            description="Abra o Browser, responda e deixe o SOE registrar cada acerto e erro."
             actions={<TabNav />}
           />
         )}
@@ -1013,10 +1008,10 @@ export default function QuestionSession() {
                 </div>
                 <div>
                   <p className="text-xs font-black uppercase tracking-wider">
-                    Fluxo principal: TEC Browser
+                    Fluxo principal: Browser
                   </p>
                   <p className="text-[11px] text-muted-foreground">
-                    Abra o TEC dentro do SOE. Cada acerto/erro volta
+                    Abra o Browser dentro do SOE. Cada acerto/erro volta
                     automaticamente para o seu histórico.
                   </p>
                 </div>
@@ -1026,13 +1021,13 @@ export default function QuestionSession() {
                   onClick={() => setActiveTab("browser")}
                   className="h-10 px-3 rounded-xl border border-border text-[9px] font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground"
                 >
-                  Voltar ao TEC
+                  Voltar ao Browser
                 </button>
                 <button
-                  onClick={() => void openTecBrowser(pushTokenRef.current)}
+                  onClick={() => void openBrowser(pushTokenRef.current)}
                   className="h-10 px-4 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2 hover:opacity-90 transition-all active:scale-95"
                 >
-                  <ExternalLink className="w-4 h-4" /> Abrir TEC
+                  <ExternalLink className="w-4 h-4" /> Abrir Browser
                 </button>
               </div>
             </div>
@@ -1317,7 +1312,7 @@ export default function QuestionSession() {
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <h2 className="text-base font-semibold">
-                            Treino TEC
+                            Treino Browser
                           </h2>
                           <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--accent-green)_30%,var(--border))] bg-[color-mix(in_srgb,var(--accent-green)_8%,var(--card))] px-2 py-0.5 text-[8px] font-bold uppercase tracking-wider text-[var(--accent-green)]">
                             <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-green)]" />
@@ -1325,22 +1320,22 @@ export default function QuestionSession() {
                           </span>
                         </div>
                         <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-muted-foreground">
-                          Abra o TEC pelo SOE, responda normalmente e cada
+                          Abra o Browser pelo SOE, responda normalmente e cada
                           acerto/erro volta automaticamente para seu histórico.
                           O aluno só estuda; o sistema registra.
                         </p>
                       </div>
                     </div>
                     <Button
-                      onClick={() => void openTecBrowser(pushTokenRef.current)}
+                      onClick={() => void openBrowser(pushTokenRef.current)}
                       className="h-9 flex-shrink-0 text-[10px]"
                     >
-                      <ExternalLink className="mr-2 h-3.5 w-3.5" /> Abrir TEC
+                      <ExternalLink className="mr-2 h-3.5 w-3.5" /> Abrir Browser
                     </Button>
                   </div>
                   <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3 text-[9px] text-muted-foreground">
                     <span className="inline-flex items-center gap-1">
-                      <Wifi className="h-3 w-3" /> {lastTecEventLabel}
+                      <Wifi className="h-3 w-3" /> {lastBrowserEventLabel}
                     </span>
                     <button
                       onClick={() => setActiveTab("session")}
@@ -1364,7 +1359,7 @@ export default function QuestionSession() {
                     {[
                       {
                         n: "1",
-                        title: "Abra o TEC",
+                        title: "Abra o Browser",
                         text: "Use o botão acima. O SOE mantém sua sessão e o token de captura.",
                       },
                       {
@@ -1444,7 +1439,7 @@ export default function QuestionSession() {
                       Sessão de hoje
                     </h2>
                     <span className="text-[9px] text-muted-foreground">
-                      TEC
+                      Browser
                     </span>
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-2">
@@ -1479,23 +1474,23 @@ export default function QuestionSession() {
 
                 <div className="soe-card p-4">
                   <h2 className="text-[9px] font-bold uppercase tracking-widest text-muted-foreground">
-                    Captura TEC
+                    Captura Browser
                   </h2>
                   <p className="mt-2 text-[9.5px] leading-relaxed text-muted-foreground">
-                    {lastTecEventLabel}
+                    {lastBrowserEventLabel}
                   </p>
                   <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-secondary">
                     <div className="h-full w-full rounded-full bg-[var(--accent-green)] opacity-40" />
                   </div>
                   <p className="mt-2 text-[8.5px] text-muted-foreground">
-                    Se a data não atualizar, abra o TEC por este botão e
+                    Se a data não atualizar, abra o Browser por este botão e
                     verifique a extensão.
                   </p>
                 </div>
               </aside>
             </div>
 
-            <MobileTecBrowser pushToken={pushTokenData?.token || ""} />
+            <MobileBrowser pushToken={pushTokenData?.token || ""} />
           </div>
         )}
 
@@ -1515,7 +1510,6 @@ export default function QuestionSession() {
 
     return (
       <div className="max-w-2xl mx-auto space-y-6 pb-20">
-        {/* Header imersivo */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="space-y-1">
             <p className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--primary)]">
@@ -1636,7 +1630,7 @@ export default function QuestionSession() {
               <p className="text-[9px] text-muted-foreground/70">
                 {sawResult
                   ? "Marcado como pós-gabarito: não entra na calibração."
-                  : "Ideal: marcar antes de ver o resultado no TEC."}
+                  : "Ideal: marcar antes de ver o resultado no Browser."}
               </p>
             </div>
 
@@ -1807,7 +1801,7 @@ export default function QuestionSession() {
             {!parsed ? (
               <div className="space-y-4">
                 <p className="text-xs opacity-50 leading-relaxed">
-                  Cole o texto da questão do TEC para análise posterior da IA.
+                  Cole o texto da questão do Browser para análise posterior da IA.
                 </p>
                 <textarea
                   rows={5}
@@ -1828,7 +1822,7 @@ export default function QuestionSession() {
                   </button>
                   <button
                     onClick={() => {
-                      const r = parseTEC(pasteText);
+                      const r = parseBrowser(pasteText);
                       if (!r.ok) {
                         setParseError(r.error);
                         return;
@@ -2176,7 +2170,6 @@ export default function QuestionSession() {
         </div>
       </div>
 
-      {/* AI Post-Mortem Section */}
       <AiPostMortem
         topic={selectedTopic}
         accuracy={finalAccuracy}
@@ -2213,9 +2206,8 @@ export default function QuestionSession() {
           </button>
         </div>
       </div>
-      <MobileTecBrowser pushToken={pushTokenData?.token || ""} />
+      <MobileBrowser pushToken={pushTokenData?.token || ""} />
     </div>
   );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────

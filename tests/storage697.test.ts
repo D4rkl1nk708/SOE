@@ -176,7 +176,7 @@ function writeRealisticDatabase() {
     flashcards: [],
     mockExams: [],
     essays: [],
-    cadernosTec: {},
+    cadernosBrowser: {},
     counters: {
       users: 1,
       disciplines: id,
@@ -410,7 +410,7 @@ describe("ritmo do simulado persistido (item 4)", () => {
   });
 });
 
-describe("confiança da captura do TEC chega à tentativa (item 1.3)", () => {
+describe("confiança da captura do Browser chega à tentativa (item 1.3)", () => {
   it("o eco com confidence anota a tentativa existente em vez de duplicar", async () => {
     writeRealisticDatabase();
     storage.resetCache();
@@ -423,7 +423,7 @@ describe("confiança da captura do TEC chega à tentativa (item 1.3)", () => {
       correct: true,
       confidence: null,
       confidencePhase: null,
-      source: "tec",
+      source: "browser",
     });
 
     const annotated = await storage.recordQuestionAttempt(1, {
@@ -434,7 +434,7 @@ describe("confiança da captura do TEC chega à tentativa (item 1.3)", () => {
       correct: true,
       confidence: "chute",
       confidencePhase: "after_result",
-      source: "tec",
+      source: "browser",
     });
 
     expect(annotated.id).toBe(captured.id);
@@ -444,7 +444,7 @@ describe("confiança da captura do TEC chega à tentativa (item 1.3)", () => {
     expect(db.questionAttempts?.[0].confidencePhase).toBe("after_result");
   });
 
-  it("sem tópico casado, a confiança é anotada na resposta recente do TEC", async () => {
+  it("sem tópico casado, a confiança é anotada na resposta recente do Browser", async () => {
     writeRealisticDatabase();
     storage.resetCache();
 
@@ -455,9 +455,9 @@ describe("confiança da captura do TEC chega à tentativa (item 1.3)", () => {
       correct: false,
       confidence: null,
       confidencePhase: null,
-      source: "tec",
+      source: "browser",
     });
-    const attached = await storage.attachConfidenceToLatestTecAttempt(
+    const attached = await storage.attachConfidenceToLatestBrowserAttempt(
       1,
       false,
       "certeza",

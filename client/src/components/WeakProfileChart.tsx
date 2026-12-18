@@ -36,7 +36,6 @@ export function WeakProfileChart({ onSelectTopic }: WeakProfileChartProps) {
 
   return (
     <div>
-      {/* Discipline overview */}
       <div style={{ marginBottom: "1.5rem" }}>
         <div style={{ fontSize: 13, fontWeight: 600, marginBottom: "0.75rem", opacity: 0.7 }}>
           Vulnerabilidade por disciplina
@@ -89,7 +88,6 @@ export function WeakProfileChart({ onSelectTopic }: WeakProfileChartProps) {
         </div>
       </div>
 
-      {/* Worst topics */}
       <div>
         <div style={{ fontSize: 13, fontWeight: 600, marginBottom: "0.75rem", opacity: 0.7 }}>
           Tópicos mais críticos

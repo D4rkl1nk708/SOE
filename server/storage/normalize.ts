@@ -1,4 +1,5 @@
 import { normalizeString } from "../../shared/merge";
+import { migrateLegacyBrowserData } from "../../shared/legacyBrowserData";
 import type {
   Database,
   Discipline,
@@ -62,7 +63,7 @@ export function getEmptyCounters() {
     flashcards: 0,
     questionErrors: 0,
     essays: 0,
-    tecSnapshots: 0,
+    browserSnapshots: 0,
     questionAttempts: 0,
   };
 }
@@ -209,6 +210,9 @@ export function normalizeDatabase(raw: unknown): {
   }
 
   const db = raw;
+  // Renomeação para "Browser": chaves antigas viram as novas na leitura e
+  // só as novas são gravadas de volta (compatibilidade silenciosa).
+  const legacyRenamed = migrateLegacyBrowserData(db);
   const wasEncodingFixed = Boolean(
     (db as { _encodingFixed?: boolean })._encodingFixed,
   );
@@ -225,15 +229,15 @@ export function normalizeDatabase(raw: unknown): {
   if (!db.flashcards) db.flashcards = [];
   if (!db.questionErrors) db.questionErrors = [];
   if (!db.essays) db.essays = [];
-  if (!db.tecSnapshots) db.tecSnapshots = [];
-  if (!db.cadernosTec) db.cadernosTec = {};
+  if (!db.browserSnapshots) db.browserSnapshots = [];
+  if (!db.cadernosBrowser) db.cadernosBrowser = {};
   if (!db.questionAttempts) db.questionAttempts = [];
   if (!db.counters.mockExams) db.counters.mockExams = 0;
   if (!db.counters.notes) db.counters.notes = 0;
   if (!db.counters.flashcards) db.counters.flashcards = 0;
   if (!db.counters.questionErrors) db.counters.questionErrors = 0;
   if (!db.counters.essays) db.counters.essays = 0;
-  if (!db.counters.tecSnapshots) db.counters.tecSnapshots = 0;
+  if (!db.counters.browserSnapshots) db.counters.browserSnapshots = 0;
   if (!db.counters.questionAttempts)
     db.counters.questionAttempts = db.questionAttempts.length || 0;
 
@@ -370,7 +374,8 @@ export function normalizeDatabase(raw: unknown): {
     migrations.push("questionAttempts");
   if (migrateEditalPerExam(db)) migrations.push("editalPerExam");
 
-  const changed = dedupeChanged || !wasEncodingFixed || migrations.length > 0;
+  const changed =
+    dedupeChanged || legacyRenamed || !wasEncodingFixed || migrations.length > 0;
   db._encodingFixed = true;
 
   return { db, changed, migrations };

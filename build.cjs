@@ -1,13 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 
-// Read the tec-content.js script
-const content = fs.readFileSync('electron/tec-content.js', 'utf8');
+// Read the browser-content.js script
+const content = fs.readFileSync('electron/browser-content.js', 'utf8');
 
-// 1. Build electron/tec-preload.cjs
+// 1. Build electron/browser-preload.cjs
 const preloadBody = `const { ipcRenderer } = require("electron");
 
-// Prevent third-party web libraries (like jQuery on TEC) from detecting CommonJS module exports
+// Prevent third-party web libraries (like jQuery on Browser) from detecting CommonJS module exports
 if (typeof window !== "undefined") {
   try {
     delete window.module;
@@ -17,7 +17,7 @@ if (typeof window !== "undefined") {
 
 window.__SOE_ELECTRON__ = true;
 
-// Só aceita mensagens da própria página do TEC (mesma origem): um iframe ou
+// Só aceita mensagens da própria página do Browser (mesma origem): um iframe ou
 // anúncio injetado não pode acionar o IPC autenticado do app.
 function isTrustedRelayMessage(event) {
   if (!event.data || !event.data._soe_internal) return false;
@@ -30,12 +30,12 @@ function isTrustedRelayMessage(event) {
 window.addEventListener("message", (e) => {
   if (!isTrustedRelayMessage(e)) return;
   if (e.data.type && !e.data.type.endsWith("_RESPONSE")) {
-    ipcRenderer.send("soe-tec-message", e.data);
+    ipcRenderer.send("soe-browser-message", e.data);
   }
 });
 
 // Relay from React host -> content.js (isolated window)
-ipcRenderer.on("soe-tec-reply", (_, { type, messageId, response, error }) => {
+ipcRenderer.on("soe-browser-reply", (_, { type, messageId, response, error }) => {
   window.postMessage({
     type: type + "_RESPONSE",
     messageId,
@@ -50,15 +50,15 @@ ipcRenderer.on("soe-tec-reply", (_, { type, messageId, response, error }) => {
 ${content}
 `;
 
-fs.writeFileSync('electron/tec-preload.cjs', preloadBody);
-console.log('[build.cjs] electron/tec-preload.cjs gerado.');
+fs.writeFileSync('electron/browser-preload.cjs', preloadBody);
+console.log('[build.cjs] electron/browser-preload.cjs gerado.');
 
-// 2. Always copy tec-content.js to android assets (create directory if needed)
+// 2. Always copy browser-content.js to android assets (create directory if needed)
 // This is tracked in git so the APK build on CI also gets the script.
 const assetsDir = path.join('android', 'app', 'src', 'main', 'assets');
 fs.mkdirSync(assetsDir, { recursive: true });
-const targetAsset = path.join(assetsDir, 'tec-content.js');
+const targetAsset = path.join(assetsDir, 'browser-content.js');
 fs.writeFileSync(targetAsset, content, 'utf8');
-console.log('[build.cjs] android/app/src/main/assets/tec-content.js atualizado (' + content.length + ' bytes).');
+console.log('[build.cjs] android/app/src/main/assets/browser-content.js atualizado (' + content.length + ' bytes).');
 
 console.log('[build.cjs] Preload built.');

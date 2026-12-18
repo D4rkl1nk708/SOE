@@ -278,7 +278,7 @@ describe("jsonStorage Exhaustive Coverage V2", () => {
     expect(comparison.current.questions).toBe(10);
   });
 
-  it("should handle TEC Snapshots and Regressions", async () => {
+  it("should handle Browser Snapshots and Regressions", async () => {
     const topicA = {
       topicName: "T1",
       disciplineName: "D1",
@@ -296,18 +296,18 @@ describe("jsonStorage Exhaustive Coverage V2", () => {
       questionsResolved: 10,
     };
 
-    await storage.saveTecSnapshot(userId, [topicA]);
+    await storage.saveBrowserSnapshot(userId, [topicA]);
     await new Promise((r) => setTimeout(r, 100));
-    await storage.saveTecSnapshot(userId, [topicB]);
+    await storage.saveBrowserSnapshot(userId, [topicB]);
 
-    const snapshots = await storage.getTecSnapshots(userId);
+    const snapshots = await storage.getBrowserSnapshots(userId);
     expect(snapshots).toHaveLength(2);
     expect(snapshots[0].totalQuestions).toBe(10);
 
-    const prev = await storage.getPreviousTecSnapshot(userId);
+    const prev = await storage.getPreviousBrowserSnapshot(userId);
     expect(prev?.overallAccuracy).toBe(100);
 
-    const regressions = await storage.getTecRegressions(userId, 5);
+    const regressions = await storage.getBrowserRegressions(userId, 5);
     expect(regressions).toHaveLength(1);
     expect(regressions[0].delta).toBe(-50);
 
@@ -375,14 +375,14 @@ describe("jsonStorage Exhaustive Coverage V2", () => {
   });
 
   it("should handle Cadernos and Error Analysis", async () => {
-    await storage.saveCadernoTec(userId, {
+    await storage.saveCadernoBrowser(userId, {
       cadernoId: "c1",
       cadernoUrl: "https://www.tecconcursos.com.br/cadernos/c1",
       disciplina: "Caderno 1",
       lastSync: "2024-01-01T00:00:00.000Z",
       topicsCount: 10,
     });
-    // Cadernos are stored in db.cadernosTec[userId]
+    // Cadernos are stored in db.cadernosBrowser[userId]
     const dbStr = await storage.exportDatabase();
     expect(dbStr).toContain("Caderno 1");
 

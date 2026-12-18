@@ -36,7 +36,6 @@ export function StudyHeatmap({
     const start = subDays(end, 18 * 7 - 1); // 18 weeks
     const interval = eachDayOfInterval({ start, end });
 
-    // Group logs by date
     const logMap: Record<string, { minutes: number; count: number }> = {};
     logs.forEach((l) => {
       if (!l?.date) return;
@@ -61,7 +60,7 @@ export function StudyHeatmap({
         else if (duration < 300) level = 3;
         else level = 4;
       } else if (count > 0) {
-        // Dias sem minutos medidos (ex.: revisões concluídas no TEC):
+        // Dias sem minutos medidos (ex.: revisões concluídas no Browser):
         // a intensidade passa a refletir o volume de atividades.
         if (count === 1) level = 1;
         else if (count <= 3) level = 2;

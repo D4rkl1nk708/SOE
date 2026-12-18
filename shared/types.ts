@@ -52,13 +52,13 @@ export interface Topic {
       accuracy: number;
       questionsResolved: number;
     }>;
-    // TEC — dados enriquecidos de incidência e banca
+    // Browser — dados enriquecidos de incidência e banca
     incidencia?: number; // 0.0–1.0 — percentual de incidência do assunto na banca/concurso
-    totalQuestoesBanca?: number; // total de questões disponíveis no TEC para este assunto
+    totalQuestoesBanca?: number; // total de questões disponíveis no Browser para este assunto
     bancaDominante?: string; // banca com mais questões neste assunto (ex: "CESPE")
     bancaStats?: Record<string, { correct: number; wrong: number }>; // desempenho por banca
-    dificuldade?: number; // 0.0–1.0 — dificuldade média do assunto no TEC
-    lastImportedAt?: string; // ISO datetime da última importação TEC
+    dificuldade?: number; // 0.0–1.0 — dificuldade média do assunto no Browser
+    lastImportedAt?: string; // ISO datetime da última importação Browser
     lastStudied?: string;
     [key: string]: any;
   };
@@ -81,7 +81,7 @@ export interface Revision {
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
-  link?: string; // Link opcional para caderno de questões (TEC, etc.)
+  link?: string; // Link opcional para caderno de questões (Browser, etc.)
   // F04 - Índice de Dificuldade de Evocação
   recallRating?: 1 | 2 | 3 | 4 | 5; // 1=não lembrei nada, 5=lembrei fácil
   // F01 - Free Recall Mode
@@ -246,8 +246,8 @@ export type ConfidenceLevel = "chute" | "acho" | "certeza";
 
 /** Classificação que o usuário ainda precisa confirmar (v6.9.5). */
 export interface PendingClassification {
-  tecLabel: string;
-  tecDiscipline: string;
+  browserLabel: string;
+  browserDiscipline: string;
   /** Sugestão da heurística/IA — nunca aplicada sozinha. */
   suggestion?: {
     disciplineId?: number | null;
@@ -265,7 +265,7 @@ export interface QuestionAttempt {
   id: string;
   /** Dono da tentativa (a coleção é global desde a v6.9.4). */
   userId?: number;
-  /** `null` = rótulo do TEC ainda não classificado (ver pendingClassification). */
+  /** `null` = rótulo do Browser ainda não classificado (ver pendingClassification). */
   topicId: number | null;
   disciplineId?: number;
   questionId?: string;
@@ -279,7 +279,7 @@ export interface QuestionAttempt {
    * v6.9.11: contexto da tentativa. `pretest` é diagnóstico — entra como
    * linha de base, NUNCA em acurácia, proficiência ou domínio.
    */
-  context?: "practice" | "pretest" | "simulado" | "tec" | null;
+  context?: "practice" | "pretest" | "simulado" | "browser" | null;
   /** v6.9.11 (B3): frase do aluno explicando por que a marcada está errada. */
   errorExplanation?: string;
   /** v6.9.11 (A2/4.9): questão nunca vista pelo aluno antes desta tentativa. */
@@ -287,12 +287,12 @@ export interface QuestionAttempt {
   /** v6.9.11 (B4): tentativa corrigida por hipercorreção (certeza + erro). */
   hypercorrected?: boolean;
   seconds?: number;
-  source?: "manual" | "tec" | "simulado";
-  /** Assinatura estável da questão no TEC (qid:/stmt:/dom:). */
+  source?: "manual" | "browser" | "simulado";
+  /** Assinatura estável da questão no Browser (qid:/stmt:/dom:). */
   questionSignature?: string;
-  /** Rótulo ("Assunto:") e disciplina ("Matéria:") brutos vindos do TEC. */
-  tecLabel?: string;
-  tecDiscipline?: string;
+  /** Rótulo ("Assunto:") e disciplina ("Matéria:") brutos vindos do Browser. */
+  browserLabel?: string;
+  browserDiscipline?: string;
   /** Trecho do enunciado usado na classificação (até 600 chars). */
   statementSnippet?: string;
   /** Presente quando a tentativa ainda espera classificação do usuário. */
@@ -318,7 +318,7 @@ export interface StudyEventRecord {
     | "answer"
     | "error"
     | "session"
-    | "tec"
+    | "browser"
     | "lesson"
     | "spacing";
   occurredAt: string;
@@ -387,6 +387,14 @@ export interface UserSettings {
    * desligar volta ao mudo do 6.10.5, sem migração e sem perder dado.
    */
   mentorOpportunityDelivery?: boolean;
+  /** Feedback de recados proativos (abriu/ignorou/adiou/👍/👎) — aprendizado v2. */
+  mentorProactiveFeedback?: Array<{
+    type: string;
+    at: string;
+    messageId?: number | null;
+    intent?: string | null;
+    hour?: number | null;
+  }>;
   /** Meta diária de estudo em minutos */
   dailyGoalMinutes?: number;
   /** Teto diário de revisões exibidas na fila (padrão 25; 0 = sem limite) */
@@ -505,14 +513,14 @@ export interface UserSettings {
   }>;
   /** F10 - Horário de pico registrado (horas com melhor desempenho) */
   peakHours?: Array<{ hour: number; avgAccuracy: number; sessions: number }>;
-  /** Configurações de sincronização inteligente do TEC */
-  tecSmartDisciplineMatching?: boolean;
-  tecAskBeforeCreatingDiscipline?: boolean;
-  tecDisciplineAliases?: Record<string, number>;
-  /** Rótulo normalizado do TEC -> topicId (uma decisão do usuário por rótulo). */
-  tecTopicAliases?: Record<string, number>;
+  /** Configurações de sincronização inteligente do Browser */
+  browserSmartDisciplineMatching?: boolean;
+  browserAskBeforeCreatingDiscipline?: boolean;
+  browserDisciplineAliases?: Record<string, number>;
+  /** Rótulo normalizado do Browser -> topicId (uma decisão do usuário por rótulo). */
+  browserTopicAliases?: Record<string, number>;
   /** Sugestão de IA por rótulo: cada rótulo custa no máximo UMA chamada. */
-  tecLabelAiCache?: Record<
+  browserLabelAiCache?: Record<
     string,
     {
       disciplineId?: number | null;
@@ -523,11 +531,11 @@ export interface UserSettings {
       reason: string;
     }
   >;
-  /** Limite de chamadas de IA por hora para classificar rótulos do TEC. */
-  tecAiClassifyPerHour?: number;
+  /** Limite de chamadas de IA por hora para classificar rótulos do Browser. */
+  browserAiClassifyPerHour?: number;
   /** Conclui a revisão de teste vencida a cada N questões do tópico (0 = off). */
   autoCompleteTestAfter?: number;
-  pendingTecDisciplines?: Array<{
+  pendingBrowserDisciplines?: Array<{
     id: string;
     disciplineName: string;
     topicName: string;
@@ -614,8 +622,8 @@ export interface UserSettings {
   studyEvents?: StudyEventRecord[];
   /** Agendador de revisão: clássico 25/50 por padrão */
   scheduler?: "classic" | "fsrs";
-  /** Modo de captura do TEC: manual é o padrão seguro */
-  tecCaptureMode?: "manual" | "assisted" | "import";
+  /** Modo de captura do Browser: manual é o padrão seguro */
+  browserCaptureMode?: "manual" | "assisted" | "import";
   /** F31 - Matriz de Confusão Conceitual (Tópicos que o aluno confunde entre si) */
   conceptConfusions?: Array<{
     id: string;
@@ -675,7 +683,7 @@ export interface QuestionError {
   userId: number;
   topicId: number;
   disciplineId: number;
-  // Parsed from TEC paste
+  // Parsed from Browser paste
   questionId?: string; // e.g. "#3872741"
   banca?: string; // e.g. "CEBRASPE (CESPE)"
   year?: number;
@@ -703,9 +711,9 @@ export interface QuestionError {
   aiSimilarQuestionsAt?: string;
   // AI flashcard generated
   aiFlashcardGenerated?: boolean;
-  resolution?: string; // NOVO: comentário da resolução importado do TEC
+  resolution?: string; // NOVO: comentário da resolução importado do Browser
   supportText?: string; // NOVO: texto de apoio da questão
-  source?: "manual" | "tec" | "mined"; // NOVO: origem da questão
+  source?: "manual" | "browser" | "mined"; // NOVO: origem da questão
   // IDEA 1: Mapeamento Psicológico de Distratores
   distractorPattern?:
     | "absolutist"
@@ -744,8 +752,8 @@ export interface Essay {
   updatedAt: string;
 }
 
-// ============ TEC SNAPSHOT — histórico de performance por importação ============
-export interface TecTopicSnapshot {
+// ============ Browser SNAPSHOT — histórico de performance por importação ============
+export interface BrowserTopicSnapshot {
   topicName: string;
   disciplineName: string;
   questionsResolved: number;
@@ -754,7 +762,7 @@ export interface TecTopicSnapshot {
   accuracy: number;
 }
 
-export interface TecSnapshot {
+export interface BrowserSnapshot {
   id: number;
   userId: number;
   importedAt: string; // ISO datetime
@@ -762,10 +770,10 @@ export interface TecSnapshot {
   totalCorrect: number;
   totalErrors: number;
   overallAccuracy: number;
-  topics: TecTopicSnapshot[];
+  topics: BrowserTopicSnapshot[];
 }
 
-export interface CadernoTec {
+export interface CadernoBrowser {
   cadernoId: string;
   cadernoUrl: string;
   disciplina: string;
@@ -846,6 +854,13 @@ export interface MentorMessage {
     state: MentorOpportunityState;
   } | null;
   read?: boolean;
+  /** Recado proativo v2: motivo, fato e ação de um toque (botão no chat). */
+  proactive?: {
+    intent: string;
+    fingerprint: string;
+    actionRoute: string;
+    actionLabel: string;
+  } | null;
   /** Reações de emoji do aluno e do Mentor a esta fala (ver MentorReaction). */
   reactions?: MentorMessageReactions;
 }
@@ -943,6 +958,13 @@ export interface MentorAgendaItem {
   reason?: string | null;
   /** Conversa onde o aluno fez o pedido (follow-up entra no fim dela). */
   threadId?: number;
+  /** Recado proativo v2: motivo/fato/ação para revalidar na entrega. */
+  intent?: string;
+  fingerprint?: string;
+  actionRoute?: string;
+  actionLabel?: string;
+  /** Validade do recado pré-gerado (ISO): depois disso não entrega vencido. */
+  validUntil?: string;
 }
 
 /**
@@ -1139,7 +1161,7 @@ export interface Database {
   flashcards: Flashcard[];
   questionErrors: QuestionError[];
   essays: Essay[];
-  tecSnapshots: TecSnapshot[];
+  browserSnapshots: BrowserSnapshot[];
   /** Histórico por questão — coleção própria desde a v6.9.4 (fora de settings). */
   questionAttempts?: QuestionAttempt[];
   /**
@@ -1164,7 +1186,7 @@ export interface Database {
    * chave não significa nada em outro aparelho.
    */
   aiKeyStat?: AiKeyStatRecord[];
-  cadernosTec: Record<string | number, any>;
+  cadernosBrowser: Record<string | number, any>;
   mentorSessions?: any[];
   subjectiveAnswers?: any[];
   conceptConfusions?: any[];
@@ -1179,7 +1201,7 @@ export interface Database {
     flashcards: number;
     questionErrors: number;
     essays: number;
-    tecSnapshots: number;
+    browserSnapshots: number;
     [key: string]: number;
   };
   _encodingFixed?: boolean;

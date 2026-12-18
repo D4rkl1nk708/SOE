@@ -92,7 +92,7 @@ describe("lei seca (item 3)", () => {
     expect(cards).toHaveLength(0);
   });
 
-  it("enunciado placeholder do TEC não vira cartão (não é material do aluno)", () => {
+  it("enunciado placeholder do Browser não vira cartão (não é material do aluno)", () => {
     const cards = buildCardsFromErrors(
       [
         {
@@ -100,7 +100,7 @@ describe("lei seca (item 3)", () => {
           topicId: 1,
           disciplineId: 1,
           statement:
-            "[Enunciado não capturado pelo TEC] #3944669 CEBRASPE (CESPE) - 2026",
+            "[Enunciado não capturado pelo Browser] #3944669 CEBRASPE (CESPE) - 2026",
           correctAnswer: "E",
         },
         {

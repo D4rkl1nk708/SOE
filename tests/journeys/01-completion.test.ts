@@ -3,7 +3,7 @@
  * Jornada 1 (v6.9.8, item 2.3): concluir revisão pelos caminhos da UI.
  *
  * No cliente existem seis telas que concluem revisão:
- *   Revisions, History, QuestionSession, GuidedSession, TecSessionLivePanel e
+ *   Revisions, History, QuestionSession, GuidedSession, BrowserSessionLivePanel e
  *   Calendar. Cinco falam com `revision.markCompleted`; Calendar fala com
  *   `calendar.markCompleted`. Aqui cada caminho é exercitado pelo router real
  *   contra SQLite temporário e, depois de concluir, plano, fila, calendário e
@@ -52,7 +52,7 @@ const PATHS: Array<{
       caller.revision.markCompleted({ id: revisionId, completed: true }),
   },
   {
-    screen: "TecSessionLivePanel",
+    screen: "BrowserSessionLivePanel",
     call: (caller, revisionId) =>
       caller.revision.markCompleted({ id: revisionId, completed: true }),
   },

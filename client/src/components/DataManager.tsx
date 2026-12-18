@@ -52,7 +52,6 @@ export function DataManager() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Validate file
     if (!file.name.endsWith(".json")) {
       toast.error("Por favor, selecione um arquivo JSON válido");
       return;
@@ -69,7 +68,6 @@ export function DataManager() {
     reader.onload = (event) => {
       try {
         const json = event.target?.result as string;
-        // Validate JSON
         JSON.parse(json);
         importMutation.mutate({ json });
         setShowImportWarning(false);

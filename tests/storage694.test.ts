@@ -170,7 +170,7 @@ describe("questionAttempts — coleção própria (item 2)", () => {
       correct: true,
       confidence: null,
       confidencePhase: null,
-      source: "tec" as const,
+      source: "browser" as const,
     };
     const first = await storage.recordQuestionAttempt(1, input);
     const second = await storage.recordQuestionAttempt(1, input);

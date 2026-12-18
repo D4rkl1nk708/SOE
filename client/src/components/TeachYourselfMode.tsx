@@ -81,7 +81,6 @@ export function TeachYourselfMode({ open, onClose, topicName, disciplineName }: 
 
         {!submitted ? (
           <div className="space-y-4">
-            {/* Prompt */}
             <div className="p-3 rounded-lg" style={{ background: "color-mix(in srgb, var(--primary) 8%, transparent)", border: "1px solid color-mix(in srgb, var(--primary) 25%, transparent)" }}>
               <p className="text-sm font-medium" style={{ color: "var(--primary)" }}>
                 📌 {PROMPTS[promptIdx]}

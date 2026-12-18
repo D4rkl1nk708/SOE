@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "SOE — Sync TEC Concursos",
+  "name": "SOE — Sync Browser",
   "version": "1.0.1",
-  "description": "Sincroniza automaticamente seu desempenho no TEC Concursos com o SOE (Sistema de Organização de Estudos).",
+  "description": "Sincroniza automaticamente seu desempenho no Browser com o SOE (Sistema de Organização de Estudos).",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

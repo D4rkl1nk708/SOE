@@ -13,13 +13,13 @@ window.addEventListener('message', (event) => {
   if (!event.data || !event.data._soe_internal) return;
   
   const validTypes = [
-    'SOE_TEC_DATA',
-    'SOE_TEC_INCREMENT_STATS',
-    'SOE_TEC_WRONG_QUESTION',
-    'SOE_TEC_AI_MENTOR',
+    'SOE_BROWSER_DATA',
+    'SOE_BROWSER_INCREMENT_STATS',
+    'SOE_BROWSER_WRONG_QUESTION',
+    'SOE_BROWSER_AI_MENTOR',
     'SOE_GENERATE_FLASHCARD',
-    'SOE_TEC_CADERNOS_LIST',
-    'SOE_TEC_BANCA_INCREMENT',
+    'SOE_BROWSER_CADERNOS_LIST',
+    'SOE_BROWSER_BANCA_INCREMENT',
   ];
   
   if (!validTypes.includes(event.data.type)) return;

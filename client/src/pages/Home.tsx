@@ -71,7 +71,6 @@ export default function Home() {
 
   return (
     <div className="space-y-6">
-      {/* Welcome / Exam Banner */}
       <div className="bg-gradient-to-r from-primary to-accent rounded-lg p-6 text-primary-foreground">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -108,7 +107,6 @@ export default function Home() {
         )}
       </div>
 
-      {/* Quick Stats */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard
           title="Temas Estudados"
@@ -192,7 +190,7 @@ export default function Home() {
               (d) => (d.performance?.questionsResolved ?? 0) === 0,
             ) && (
               <p className="text-sm text-muted-foreground text-center py-2">
-                Nenhuma questão registrada ainda. Importe dados do TEC ou
+                Nenhuma questão registrada ainda. Importe dados do Browser ou
                 registre manualmente no Dashboard.
               </p>
             )}
@@ -200,7 +198,6 @@ export default function Home() {
         </Card>
       )}
 
-      {/* Quick Actions */}
       <Card>
         <CardHeader>
           <CardTitle>Ações Rápidas</CardTitle>

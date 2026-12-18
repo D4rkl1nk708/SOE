@@ -29,7 +29,8 @@ import org.json.JSONObject;
 public class MentorBeatPlugin extends Plugin {
 
     /**
-     * items: [{ id (notificationId), messageId, at (epochMillis), title, body, kind }]
+     * items: [{ id (notificationId), messageId, at (epochMillis), title, body,
+     * kind, route (acao do recado), validUntil (epochMillis), intent }]
      * Substitui so a fila proativa semanal; follow-ups ficam.
      */
     @PluginMethod
@@ -216,12 +217,14 @@ public class MentorBeatPlugin extends Plugin {
         String title = intent.getStringExtra(MentorScheduler.EXTRA_TITLE);
         String route = intent.getStringExtra(MentorScheduler.EXTRA_ROUTE);
         String kind = intent.getStringExtra(MentorScheduler.EXTRA_KIND);
+        String mentorIntent = intent.getStringExtra(MentorScheduler.EXTRA_INTENT);
         intent.removeExtra(MentorScheduler.EXTRA_ID);
         intent.removeExtra(MentorScheduler.EXTRA_MESSAGE_ID);
         intent.removeExtra(MentorScheduler.EXTRA_TITLE);
         intent.removeExtra(MentorScheduler.EXTRA_BODY);
         intent.removeExtra(MentorScheduler.EXTRA_ROUTE);
         intent.removeExtra(MentorScheduler.EXTRA_KIND);
+        intent.removeExtra(MentorScheduler.EXTRA_INTENT);
         if (bridge == null) return;
 
         JSONObject payload = new JSONObject();
@@ -231,8 +234,15 @@ public class MentorBeatPlugin extends Plugin {
             payload.put("recadoId", notificationId);
             payload.put("title", title == null ? "Mentor SOE" : title);
             payload.put("body", body == null ? "" : body);
-            payload.put("route", route == null ? "/mentor" : route);
+            // Rota da acao ja validada na notificacao; o JS revalida e cai
+            // em /mentor?m=<id> se algo nao casar a allowlist dele.
+            payload.put("route", route == null || route.isEmpty()
+                    ? "/mentor"
+                    : route);
             payload.put("kind", kind == null ? "" : kind);
+            if (mentorIntent != null && !mentorIntent.isEmpty()) {
+                payload.put("intent", mentorIntent);
+            }
             payload.put("at", System.currentTimeMillis());
         } catch (JSONException error) {
             return;

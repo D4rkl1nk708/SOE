@@ -18,8 +18,17 @@ import {
   onRecadoTapped,
 } from "./mentorBeat";
 import { recadoIdentity, type MentorRecadoPayload } from "@shared/mentorRecado";
+import { validateMentorActionRoute } from "./mentorNativeQueue";
 
-export type MentorTap = MentorRecadoPayload;
+export { validateMentorActionRoute };
+
+/** Toque vindo do Android: payload do recado + tipo e intenção (v2). */
+export type MentorTap = MentorRecadoPayload & {
+  /** "follow_up" = lembrete pedido no chat; resto = recado proativo. */
+  kind?: string;
+  /** Intenção do sinal proativo, para o feedback de abertura. */
+  intent?: string;
+};
 
 type TapHandler = (tap: MentorTap) => void;
 
@@ -35,6 +44,20 @@ export function tapIdentity(tap: MentorTap): string {
 export function mentorChatRoute(tap: MentorTap): string {
   const identity = tapIdentity(tap);
   return identity ? `/mentor?m=${encodeURIComponent(identity)}` : "/mentor";
+}
+
+/**
+ * Rota que o toque abre (v2): a rota da ação do recado, se for interna e
+ * conhecida; senão a conversa rolada até a mensagem (/mentor?m=<id>).
+ * "/mentor" puro é o padrão legado do Android, não uma ação: vira a rota
+ * da mensagem para não perder o destaque do recado. Follow-up explícito
+ * abre a conversa, como sempre.
+ */
+export function mentorTapRoute(tap: MentorTap): string {
+  if (tap?.kind === "follow_up") return mentorChatRoute(tap);
+  const route = validateMentorActionRoute(tap?.route);
+  if (route && route !== "/mentor") return route;
+  return mentorChatRoute(tap);
 }
 
 function enqueue(tap: MentorTap | null | undefined): void {

@@ -7,7 +7,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        registerPlugin(TecBrowserPlugin.class);
+        registerPlugin(BrowserPlugin.class);
         registerPlugin(ExamPdfPlugin.class);
         registerPlugin(MentorBeatPlugin.class);
         super.onCreate(savedInstanceState);

@@ -49,6 +49,10 @@ import {
   type MentorOpportunityMeta,
   type MentorOpportunityReaction,
 } from "@/components/mentor/MentorOpportunityActions";
+import {
+  MentorProactiveActions,
+  type MentorProactiveMeta,
+} from "@/components/mentor/MentorProactiveActions";
 
 /*
  * Texto do mentor: usa os tokens do tema (antes era `prose-invert`, que no
@@ -138,8 +142,12 @@ export default function MentorTab() {
     readFocusedMessageId(),
   );
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const { data: stats } = trpc.dashboard.getStats.useQuery();
+  const { data: stats, isSuccess: statsLoaded } =
+    trpc.dashboard.getStats.useQuery();
   const apiKey = (stats?.settings as any)?.aiApiKey ?? "";
+  // Só bloqueia depois que stats resolve: durante a carga/falha, a conversa
+  // (inclusive recados proativos gravados) continua visível.
+  const mentorBlocked = statsLoaded && !apiKey;
   const daysToExam = (() => {
     const exams = ((stats?.settings as any)?.exams || []) as Array<{
       date?: string;
@@ -163,7 +171,7 @@ export default function MentorTab() {
     ((stats?.settings as any)?.uiMode ?? "focused") !== "complete";
   const provider = (stats?.settings as any)?.aiProvider ?? "gemini";
 
-  const { data: regressionData } = trpc.mentor.getTecRegressions.useQuery({
+  const { data: regressionData } = trpc.mentor.getBrowserRegressions.useQuery({
     thresholdPp: 5,
   });
   const regressions = (regressionData as any)?.regressions ?? [];
@@ -210,6 +218,11 @@ export default function MentorTab() {
     opportunity:
       m.opportunity && typeof m.opportunity === "object"
         ? (m.opportunity as MentorOpportunityMeta)
+        : null,
+    // Recado proativo v2: botão de ação + 👍/👎 dentro da mensagem.
+    proactive:
+      m.proactive && typeof m.proactive === "object"
+        ? (m.proactive as MentorProactiveMeta)
         : null,
     sources: Array.isArray(m.citations)
       ? m.citations.map((c: any, index: number) => ({
@@ -1011,7 +1024,7 @@ export default function MentorTab() {
           className="relative z-10 min-h-0 flex-1 overflow-y-auto px-4 py-4 custom-scrollbar md:px-6 md:py-7"
         >
           <div className="mx-auto w-full max-w-[50rem]">
-            {!apiKey ? (
+            {mentorBlocked ? (
               <div className="flex min-h-[45vh] flex-col items-center justify-center gap-5 text-center">
                 <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-border bg-secondary/50 text-muted-foreground">
                   <Lock size={26} />
@@ -1147,6 +1160,15 @@ export default function MentorTab() {
                           onReact={(reaction) =>
                             handleOpportunityReact(m.opportunity, reaction)
                           }
+                        />
+                      )}
+
+                      {!isUser && m.proactive?.actionRoute && (
+                        <MentorProactiveActions
+                          proactive={m.proactive}
+                          userEmoji={reactions?.user?.emoji ?? null}
+                          onNavigate={(route) => navigate(route)}
+                          onReact={(emoji) => handleMessageReact(m, emoji)}
                         />
                       )}
 

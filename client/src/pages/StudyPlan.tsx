@@ -114,7 +114,7 @@ export default function StudyPlan() {
       return;
     }
     // Todo bloco do plano começa na sessão guiada: é ela que cronometra,
-    // explica, abre o TEC do tema e fecha com o recibo. Antes, bloco de
+    // explica, abre o Browser do tema e fecha com o recibo. Antes, bloco de
     // revisão caía em /revisions e o usuário perdia a sessão inteira.
     sessionStorage.setItem("soe_guided_block", JSON.stringify(block));
     navigate("/guided");
@@ -546,7 +546,7 @@ export default function StudyPlan() {
           </div>
           {!errorIntel?.total ? (
             <p className="text-[11px] text-muted-foreground opacity-70">
-              Registre erros no TEC ou no treino manual para o SOE encontrar
+              Registre erros no Browser ou no treino manual para o SOE encontrar
               padrões.
             </p>
           ) : (

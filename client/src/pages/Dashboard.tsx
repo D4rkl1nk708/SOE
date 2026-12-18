@@ -2,7 +2,7 @@ import { trpc } from "@/lib/trpc";
 import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
-import { openTecBrowser } from "@/lib/openTecBrowser";
+import { openBrowser } from "@/lib/openBrowser";
 import { Input } from "@/components/ui/input";
 import {
   Dialog,
@@ -49,7 +49,7 @@ import { PlateauRadarWidget } from "@/components/PlateauRadarWidget";
 import {
   useExams,
   useScheduleSettings,
-  useTecImport,
+  useBrowserImport,
   useQuestionsDialog,
   useDragReorder,
   useDashboardWidgets,
@@ -81,7 +81,7 @@ function ClassicDashboard() {
   const schedule = useScheduleSettings(() =>
     utils.dashboard.getStats.invalidate(),
   );
-  const tec = useTecImport();
+  const browser = useBrowserImport();
   const questions = useQuestionsDialog();
   const drag = useDragReorder(
     (stats?.disciplineStats ?? []) as DisciplineStat[],
@@ -214,18 +214,18 @@ function ClassicDashboard() {
             <Button
               variant="outline"
               className="h-9 rounded-md bg-secondary/50 border-border text-[10px] font-bold uppercase tracking-wider"
-              disabled={tec.isImporting}
-              onClick={() => tec.setDialogOpen(true)}
+              disabled={browser.isImporting}
+              onClick={() => browser.setDialogOpen(true)}
             >
               <Upload size={14} className="mr-2 opacity-60" />{" "}
-              {tec.isImporting ? "..." : "Importar"}
+              {browser.isImporting ? "..." : "Importar"}
             </Button>
             <input
-              ref={tec.fileInputRef}
+              ref={browser.fileInputRef}
               type="file"
               className="hidden"
               accept=".xlsx,.xls"
-              onChange={tec.handleFileUpload}
+              onChange={browser.handleFileUpload}
             />
           </>
         }
@@ -274,9 +274,9 @@ function ClassicDashboard() {
                 size="sm"
                 variant="outline"
                 className="h-9 rounded-md text-[10px] font-bold uppercase tracking-wider"
-                onClick={() => void openTecBrowser(pushTokenData?.token || "")}
+                onClick={() => void openBrowser(pushTokenData?.token || "")}
               >
-                <Globe size={13} className="mr-2" /> Abrir TEC
+                <Globe size={13} className="mr-2" /> Abrir Browser
               </Button>
               <Button
                 size="sm"
@@ -349,7 +349,6 @@ function ClassicDashboard() {
       {widgets.showExtra("recommendation") && <RecommendationCard />}
 
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
-        {/* Aproveitamento */}
         <div className="soe-card p-5 flex flex-col justify-between relative group">
           <div className="absolute top-4 right-4 opacity-5">
             <Trophy size={40} />
@@ -381,7 +380,6 @@ function ClassicDashboard() {
           </div>
         </div>
 
-        {/* Revisões */}
         <div className="soe-card p-5 flex flex-col justify-between relative group">
           <div className="absolute top-4 right-4 opacity-5">
             <CheckCircle2 size={40} />
@@ -415,7 +413,6 @@ function ClassicDashboard() {
           </div>
         </div>
 
-        {/* Tempo de Estudo */}
         <div className="flex flex-col gap-4">
           <div
             className={`soe-card p-5 flex flex-col justify-between relative group ${widgets.showExtra("dailyGoal") ? "" : "h-full"}`}
@@ -443,7 +440,6 @@ function ClassicDashboard() {
           {widgets.showExtra("dailyGoal") && <DailyGoalWidget />}
         </div>
 
-        {/* Próxima Prova */}
         <div
           className="soe-card p-5 flex flex-col justify-between relative group cursor-pointer hover:bg-secondary/30 transition-all border-amber-500/10"
           onClick={() => exams.openCreate()}
@@ -683,7 +679,6 @@ function ClassicDashboard() {
             </DialogDescription>
           </DialogHeader>
 
-          {/* Lista de provas cadastradas */}
           {exams.exams && exams.exams.length > 0 && !exams.editingId && (
             <div className="space-y-2 mb-3">
               <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground opacity-70">

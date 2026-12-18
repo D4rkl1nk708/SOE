@@ -19,20 +19,17 @@ export function RouteFallback() {
     >
       <span className="sr-only">Carregando a tela…</span>
 
-      {/* Cabeçalho */}
       <div className="mb-6 space-y-3">
         <Skeleton className="h-7 w-48 rounded-lg" />
         <Skeleton className="h-3.5 w-72 max-w-full rounded-md" />
       </div>
 
-      {/* Cartões de resumo */}
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <Skeleton className="h-28 rounded-2xl" />
         <Skeleton className="h-28 rounded-2xl" />
         <Skeleton className="hidden h-28 rounded-2xl sm:block" />
       </div>
 
-      {/* Bloco de conteúdo principal */}
       <div className="space-y-3">
         <Skeleton className="h-4 w-40 rounded-md" />
         <Skeleton className="h-40 rounded-2xl" />

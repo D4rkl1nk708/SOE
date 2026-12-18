@@ -33,6 +33,8 @@ export const MENTOR_WEEK_FUTURE_HOURS = [10, 20];
 
 export type MentorIntent =
   | "revisao_vencida"
+  | "revisao_vencendo"
+  | "sequencia_risco"
   | "erro_recorrente"
   | "tempo_materia"
   | "dias_parado"
@@ -43,7 +45,9 @@ export type MentorIntent =
 export const MENTOR_INTENTS: MentorIntent[] = [
   "revisao_vencida",
   "prova_proxima",
+  "sequencia_risco",
   "erro_recorrente",
+  "revisao_vencendo",
   "dias_parado",
   "tempo_materia",
   "redacao",
@@ -55,6 +59,14 @@ export function mentorIntentsWithData(
 ): MentorIntent[] {
   const available = new Set<MentorIntent>();
   if ((data.pendingRevisions ?? 0) > 0) available.add("revisao_vencida");
+  if (
+    (data.revisionQueue ?? []).some(
+      (row) => (row.dueInDays ?? -1) >= 1 && (row.dueInDays ?? 99) <= 1,
+    )
+  )
+    available.add("revisao_vencendo");
+  if (data.streak && data.streak.current >= 3 && !data.streak.studiedToday)
+    available.add("sequencia_risco");
   if ((data.daysToExam ?? NaN) >= 0 && data.daysToExam != null)
     available.add("prova_proxima");
   if (
@@ -121,6 +133,8 @@ export interface MentorWeekPlanInput {
   pendingToday?: number;
   /** Tipos com dado real, em ordem de prioridade. */
   intents: MentorIntent[];
+  /** Hora local preferida aprendida do feedback (v2); puxa dias futuros. */
+  preferredHour?: number | null;
 }
 
 function startOfLocalDay(dayIso: string): number {
@@ -136,7 +150,12 @@ export function mentorWeekDayStart(now: number, dayOffset: number): number {
 }
 
 /** Horários de um dia: hoje começa em agora+5min; futuro usa 10h e 20h. */
-function dayTimes(now: number, dayOffset: number, count: number): number[] {
+function dayTimes(
+  now: number,
+  dayOffset: number,
+  count: number,
+  preferredHour?: number | null,
+): number[] {
   if (count <= 0) return [];
   const start = mentorWeekDayStart(now, dayOffset);
   const end = start + 24 * 60 * 60 * 1000;
@@ -159,8 +178,13 @@ function dayTimes(now: number, dayOffset: number, count: number): number[] {
     );
   }
 
-  // Um recado no dia futuro sai de manhã; dois, manhã e noite.
-  const hours = MENTOR_WEEK_FUTURE_HOURS.slice(0, Math.min(count, 2));
+  // Um recado no dia futuro sai de manhã; dois, manhã e noite. Com horário
+  // preferido aprendido (feedback v2), o primeiro slot puxa para ele.
+  const baseHours =
+    preferredHour != null && preferredHour >= 6 && preferredHour <= 21
+      ? [preferredHour, preferredHour < 14 ? 20 : 10]
+      : MENTOR_WEEK_FUTURE_HOURS;
+  const hours = baseHours.slice(0, Math.min(count, 2));
   return hours
     .map((hour) => start + hour * 60 * 60 * 1000)
     .filter((time) => time > now)
@@ -225,7 +249,12 @@ export function planMentorWeek(input: MentorWeekPlanInput): MentorWeekSlot[] {
     if (count <= 0) continue;
 
     const chosen = dayIntents(intents, dayOffset, count, previous);
-    const times = dayTimes(input.now, dayOffset, chosen.length);
+    const times = dayTimes(
+      input.now,
+      dayOffset,
+      chosen.length,
+      input.preferredHour,
+    );
     const day = addLocalDays(localDayISO(new Date(input.now)), dayOffset);
 
     chosen.slice(0, times.length).forEach((intent, index) => {
@@ -260,6 +289,10 @@ export function mentorIntentLabel(intent: MentorIntent): string {
   switch (intent) {
     case "revisao_vencida":
       return "revisão vencida";
+    case "revisao_vencendo":
+      return "revisão vencendo";
+    case "sequencia_risco":
+      return "sequência em risco";
     case "erro_recorrente":
       return "erro que se repete";
     case "tempo_materia":
@@ -505,6 +538,17 @@ export function mentorIntentPrompt(input: {
     );
   }
   if (data.essays != null) lines.push(`- Redações entregues: ${data.essays}`);
+  const dueSoon = (data.revisionQueue ?? []).filter(
+    (row) => (row.dueInDays ?? -1) >= 1 && (row.dueInDays ?? 99) <= 1,
+  );
+  if (dueSoon.length > 0)
+    lines.push(
+      `- Revisões vencendo amanhã: ${dueSoon.length}${dueSoon[0]?.topic ? ` (${dueSoon[0].topic})` : ""}`,
+    );
+  if (data.streak && data.streak.current > 0)
+    lines.push(
+      `- Sequência de estudo: ${data.streak.current} dias${data.streak.studiedToday ? " (hoje já estudou)" : " (hoje ainda não estudou)"}`,
+    );
   const facts = (input.facts ?? []).slice(0, 6);
   if (facts.length > 0) lines.push(`- Fatos do aluno: ${facts.join(" | ")}`);
 
@@ -656,6 +700,34 @@ export function mentorIntentFallback(
       return `A prova é em ${days} e a redação ainda pesa. Quer treinar argumento em vez de texto novo?`;
     }
     return `${plural(d.essays!, "redação", "redações")} entregues e faltam ${days}. A reescrita da última ensina mais que uma nova. Comece por ela.`;
+  }
+
+  if (intent === "revisao_vencendo") {
+    const dueSoon = (d.revisionQueue ?? []).filter(
+      (row) => (row.dueInDays ?? -1) >= 1 && (row.dueInDays ?? 99) <= 1,
+    );
+    if (dueSoon.length === 0) return null;
+    const top = dueSoon[0];
+    if (conversa) {
+      return top.topic
+        ? `${top.topic} vence amanhã. Quer revisar hoje em um bloco curto?`
+        : null;
+    }
+    return top.topic
+      ? `${top.topic} vence amanhã (${plural(dueSoon.length, "revisão", "revisões")} no total). Revisar hoje segura a retenção. Comece por ela.`
+      : `${plural(dueSoon.length, "revisão vence", "revisões vencem")} amanhã. Revisar hoje segura a retenção.`;
+  }
+
+  if (
+    intent === "sequencia_risco" &&
+    d.streak &&
+    d.streak.current >= 3 &&
+    !d.streak.studiedToday
+  ) {
+    const days = plural(d.streak.current, "dia", "dias");
+    if (conversa)
+      return `Sua sequência está em ${days} e hoje ainda não entrou estudo. Uma revisão curta resolve?`;
+    return `Sua sequência está em ${days} e hoje ainda não entrou estudo. Uma revisão curta mantém ela viva. Comece por ela.`;
   }
 
   return null;

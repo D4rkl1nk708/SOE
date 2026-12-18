@@ -455,7 +455,6 @@ export default function Disciplines() {
         </div>
       )}
 
-      {/* Edit Dialog */}
       <Dialog
         open={!!editingDiscipline}
         onOpenChange={(open) => !open && setEditingDiscipline(null)}

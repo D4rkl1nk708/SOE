@@ -92,7 +92,7 @@ const EMPTY_BUCKETS: Record<CalibrationLevel, CalibrationBucket> = {
   },
 };
 
-/** "acho" (rótulo antigo do TEC) e "dúvida" são o mesmo nível. */
+/** "acho" (rótulo antigo do Browser) e "dúvida" são o mesmo nível. */
 export function normalizeCalibrationLevel(
   confidence: string | null | undefined,
 ): CalibrationLevel {
@@ -227,7 +227,7 @@ export function calibrationAdvice(summary: CalibrationSummary): string[] {
 
   if (!summary.calibrated) {
     return [
-      "Passe a marcar certeza, dúvida ou chute ao responder no TEC: sem isso não há como cruzar o que você sentiu com o que acertou.",
+      "Passe a marcar certeza, dúvida ou chute ao responder no Browser: sem isso não há como cruzar o que você sentiu com o que acertou.",
     ];
   }
 

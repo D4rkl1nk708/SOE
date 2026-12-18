@@ -22,7 +22,7 @@ import { computeDisciplineTrends } from "../shared/attemptTrends";
 import {
   findBestDisciplineMatch,
   findBestTopicMatch,
-} from "./tecDisciplineMatcher";
+} from "./browserDisciplineMatcher";
 import {
   getDataHealth,
   getErrorIntelligence,
@@ -193,7 +193,7 @@ export const studyRouter = router({
           .nullable()
           .optional(),
         seconds: z.number().min(0).max(86400).optional(),
-        source: z.enum(["manual", "tec", "simulado"]).optional(),
+        source: z.enum(["manual", "browser", "simulado"]).optional(),
         /** v6.9.15 (B): experimento que decidiu o padrão desta tentativa. */
         experiment: z
           .object({
@@ -214,10 +214,10 @@ export const studyRouter = router({
     }),
 
   /**
-   * Registra a resposta vinda da captura do TEC com o grau de confiança
+   * Registra a resposta vinda da captura do Browser com o grau de confiança
    * informado pelo usuário (chute / dúvida / certeza).
    */
-  recordTecAnswer: protectedProcedure
+  recordBrowserAnswer: protectedProcedure
     .input(
       z.object({
         disciplina: z.string().min(1),
@@ -240,14 +240,14 @@ export const studyRouter = router({
         disciplines,
         input.disciplina,
         input.assunto,
-        settings?.tecDisciplineAliases,
+        settings?.browserDisciplineAliases,
         topics,
       );
       const discipline = discMatch.discipline;
       if (!discipline) {
         // v6.9.7 (item 1.3): sem disciplina classificada a confiança ainda é
         // anotada na resposta capturada — perder o dado era o bug do item.
-        const attached = await storage.attachConfidenceToLatestTecAttempt(
+        const attached = await storage.attachConfidenceToLatestBrowserAttempt(
           ctx.user.id,
           input.correct,
           input.confidence,
@@ -265,7 +265,7 @@ export const studyRouter = router({
       );
       const topic = topicMatch.topic;
       if (!topic) {
-        const attached = await storage.attachConfidenceToLatestTecAttempt(
+        const attached = await storage.attachConfidenceToLatestBrowserAttempt(
           ctx.user.id,
           input.correct,
           input.confidence,
@@ -286,7 +286,7 @@ export const studyRouter = router({
         seconds: input.seconds,
         questionId: input.questionId,
         banca: input.banca,
-        source: "tec",
+        source: "browser",
       });
 
       return {
@@ -298,7 +298,7 @@ export const studyRouter = router({
     }),
 
   /**
-   * Importação explícita de um caderno do TEC (opcional, iniciada pelo usuário).
+   * Importação explícita de um caderno do Browser (opcional, iniciada pelo usuário).
    * Só grava totais absolutos por tópico — nunca sobrescreve para baixo.
    */
   importCaderno: protectedProcedure
@@ -339,7 +339,7 @@ export const studyRouter = router({
           disciplines,
           row.disciplina,
           row.assunto,
-          settings?.tecDisciplineAliases,
+          settings?.browserDisciplineAliases,
           topics,
         );
         const discipline = discMatch.discipline;

@@ -28,7 +28,7 @@ const COLLECTIONS = [
   "flashcards",
   "questionErrors",
   "essays",
-  "tecSnapshots",
+  "browserSnapshots",
   "questionAttempts",
   "mentorThread",
   "mentorMessage",
@@ -202,8 +202,8 @@ export function getEmptyDatabase(): Database {
     flashcards: [],
     questionErrors: [],
     essays: [],
-    tecSnapshots: [],
-    cadernosTec: {},
+    browserSnapshots: [],
+    cadernosBrowser: {},
     questionAttempts: [],
     mentorThread: [],
     mentorMessage: [],
@@ -357,7 +357,7 @@ function rowsOf(db: Database): Map<Collection, Map<string, string>> {
 function metaOf(db: Database): Map<string, string> {
   return new Map<string, string>([
     ["counters", JSON.stringify(db.counters ?? getEmptyCounters())],
-    ["cadernosTec", JSON.stringify(db.cadernosTec ?? {})],
+    ["cadernosBrowser", JSON.stringify(db.cadernosBrowser ?? {})],
     [
       "encodingFixed",
       String(
@@ -401,6 +401,12 @@ function persist(handle: SqliteDatabase, db: Database): void {
     for (const [key, value] of meta) {
       if (_persistedMeta.get(key) !== value) upsertMeta.run(key, value);
     }
+    // Limpeza das chaves anteriores à renomeação para "Browser" (já lidas e
+    // migradas em readDatabase): não sobra nome antigo gravado.
+    handle
+      .prepare("DELETE FROM records WHERE collection = ?")
+      .run("tecSnapshots");
+    handle.prepare("DELETE FROM meta WHERE key = ?").run("cadernosTec");
 
     handle.exec("COMMIT");
   } catch (error) {
@@ -436,6 +442,21 @@ export function readDatabase(): Database {
     );
   }
 
+  // Coleção anterior à renomeação para "Browser": entra na coleção nova.
+  const legacySnapshotRows = handle
+    .prepare("SELECT data FROM records WHERE collection = ?")
+    .all("tecSnapshots") as Array<{ data: string }>;
+  if (legacySnapshotRows.length > 0) {
+    const byId = new Map(
+      (db.browserSnapshots || []).map((s: any) => [String(s.id), s]),
+    );
+    for (const row of legacySnapshotRows) {
+      const parsed = JSON.parse(row.data);
+      if (!byId.has(String(parsed.id))) byId.set(String(parsed.id), parsed);
+    }
+    db.browserSnapshots = Array.from(byId.values()) as typeof db.browserSnapshots;
+  }
+
   const metaRows = handle
     .prepare("SELECT key, value FROM meta")
     .all() as Array<{
@@ -445,7 +466,9 @@ export function readDatabase(): Database {
   for (const { key, value } of metaRows) {
     try {
       if (key === "counters") db.counters = JSON.parse(value);
-      else if (key === "cadernosTec") db.cadernosTec = JSON.parse(value);
+      else if (key === "cadernosBrowser") db.cadernosBrowser = JSON.parse(value);
+      else if (key === "cadernosTec" && !db.cadernosBrowser)
+        db.cadernosBrowser = JSON.parse(value);
       else if (key === "encodingFixed") {
         (db as unknown as { _encodingFixed?: boolean })._encodingFixed =
           value === "true";

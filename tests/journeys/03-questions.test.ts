@@ -2,7 +2,7 @@
 /**
  * Jornada 3 (v6.9.8, item 2.3): responder N questões em sequência.
  *
- * Contador do TEC, relatório da sessão e performance do tópico têm que falar o
+ * Contador do Browser, relatório da sessão e performance do tópico têm que falar o
  * mesmo número — e um eco do mesmo clique não pode contar duas vezes.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -107,7 +107,7 @@ describe("Jornada 3 — N questões em sequência sem contagem dupla", () => {
     ).filter((attempt) => attempt.topicId === topicId);
     expect(attempts).toHaveLength(total);
 
-    const live = await ctx.caller.tec.liveActivity({
+    const live = await ctx.caller.browser.liveActivity({
       since: startedAt,
       until: endedAt,
     });

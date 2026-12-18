@@ -11,7 +11,7 @@ import {
 import {
   findBestDisciplineMatch,
   normalizeDisciplineKey,
-} from "../server/tecDisciplineMatcher";
+} from "../server/browserDisciplineMatcher";
 
 describe("simulado entregue em branco (item 4)", () => {
   const blankExam = {
@@ -90,7 +90,7 @@ describe("simulado entregue em branco (item 4)", () => {
   });
 });
 
-describe("normalização de disciplina do TEC (item 3)", () => {
+describe("normalização de disciplina do Browser (item 3)", () => {
   it("remove prefixo, parênteses e acento", () => {
     expect(
       normalizeDisciplineKey(
@@ -115,7 +115,7 @@ describe("matcher não cria disciplina duplicada (item 3)", () => {
     { id: 2, name: "Desenvolvimento de Sistemas" },
   ];
 
-  it("casa a disciplina existente apesar do prefixo/parênteses do TEC", () => {
+  it("casa a disciplina existente apesar do prefixo/parênteses do Browser", () => {
     const match = findBestDisciplineMatch(
       disciplines,
       "Matéria: Direito Administrativo (Doutrina e Leis Federais)",

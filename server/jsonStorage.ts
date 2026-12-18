@@ -12,9 +12,9 @@ import type {
   QuestionError,
   EssayCorrection,
   Essay,
-  TecTopicSnapshot,
-  TecSnapshot,
-  CadernoTec,
+  BrowserTopicSnapshot,
+  BrowserSnapshot,
+  CadernoBrowser,
   Database,
   StudyEventRecord,
   EditalRow,
@@ -44,9 +44,9 @@ export type {
   QuestionError,
   EssayCorrection,
   Essay,
-  TecTopicSnapshot,
-  TecSnapshot,
-  CadernoTec,
+  BrowserTopicSnapshot,
+  BrowserSnapshot,
+  CadernoBrowser,
   Database,
   StudyEventRecord,
 };
@@ -379,8 +379,8 @@ export async function recordQuestionAttempt(
       return Math.abs(createdMs - existingMs) <= 10 * 60 * 1000;
     });
     if (duplicate) {
-      // v6.9.7 (item 1.3): a confiança chega DEPOIS da captura do TEC (o prompt
-      // abre no evento soe-tec-answer). Antes o eco era descartado e o
+      // v6.9.7 (item 1.3): a confiança chega DEPOIS da captura do Browser (o prompt
+      // abre no evento soe-browser-answer). Antes o eco era descartado e o
       // `confidence` nunca era gravado; agora ele anota a tentativa original.
       if (record.confidence && !duplicate.confidence) {
         duplicate.confidence = record.confidence;
@@ -398,7 +398,7 @@ export async function recordQuestionAttempt(
     }
   }
 
-  // Sem questionId o TEC não dá como casar o eco: se o usuário está apenas
+  // Sem questionId o Browser não dá como casar o eco: se o usuário está apenas
   // declarando a confiança de uma resposta recém-capturada (mesma disciplina,
   // mesmo resultado, até 10 min, ainda sem confiança), anota nela em vez de
   // criar uma tentativa fantasma que dobraria a contagem.
@@ -406,7 +406,7 @@ export async function recordQuestionAttempt(
     const createdMs = Date.parse(record.createdAt);
     const recent = [...db.questionAttempts].reverse().find((existing) => {
       if (existing.confidence) return false;
-      if (existing.source !== "tec" || record.source !== "tec") return false;
+      if (existing.source !== "browser" || record.source !== "browser") return false;
       if (existing.correct !== record.correct) return false;
       if (existing.topicId !== record.topicId) return false;
       const existingMs = Date.parse(String(existing.createdAt || ""));
@@ -474,11 +474,11 @@ export async function recordQuestionAttempt(
 }
 
 /**
- * v6.9.7 (item 1.3): anota certeza/dúvida/chute na resposta do TEC mais recente
+ * v6.9.7 (item 1.3): anota certeza/dúvida/chute na resposta do Browser mais recente
  * que ainda está sem confiança. É o caminho de segurança para quando o rótulo
  * do prompt não casa com nenhum tópico: a confiança não pode se perder.
  */
-export async function attachConfidenceToLatestTecAttempt(
+export async function attachConfidenceToLatestBrowserAttempt(
   userId: number,
   correct: boolean,
   confidence: QuestionAttempt["confidence"],
@@ -489,7 +489,7 @@ export async function attachConfidenceToLatestTecAttempt(
   const nowMs = Date.parse(now());
   const recent = [...db.questionAttempts].reverse().find((attempt) => {
     if (attempt.confidence) return false;
-    if (attempt.source !== "tec") return false;
+    if (attempt.source !== "browser") return false;
     if (Boolean(attempt.correct) !== Boolean(correct)) return false;
     const createdMs = Date.parse(String(attempt.createdAt || ""));
     if (!Number.isFinite(createdMs) || !Number.isFinite(nowMs)) return false;
@@ -593,16 +593,16 @@ export async function logTopicStudiedToday(
   const day = localDayFrom(occurredAt) || localDayISO();
   const context = eventContext(db, topicId);
   pushStudyEvent(user, {
-    id: `tec-day-${topicId}-${day}`,
-    type: "tec",
+    id: `browser-day-${topicId}-${day}`,
+    type: "browser",
     occurredAt,
     title: `Estudou hoje: ${context.topicName || "tópico"}`,
-    detail: "Questões respondidas no TEC",
+    detail: "Questões respondidas no Browser",
     topicId,
     disciplineId: context.disciplineId,
     topicName: context.topicName,
     disciplineName: context.disciplineName,
-    source: "tec",
+    source: "browser",
   });
   writeDatabase(db);
 }
@@ -637,7 +637,7 @@ export async function isLessonStudiedToday(
 
 /**
  * "Aula interativa estudada": um evento por (tópico, dia), como o "estudou hoje"
- * do TEC. Reabrir a aula no mesmo dia não duplica o evento — o id do evento é a
+ * do Browser. Reabrir a aula no mesmo dia não duplica o evento — o id do evento é a
  * própria chave de idempotência (upsert no ledger).
  */
 export async function logLessonStudiedToday(
@@ -825,7 +825,7 @@ const DISCIPLINE_STOPWORDS = new Set([
 /**
  * Chave de comparação usada nas sugestões de mescla (item 3 da 6.9.4).
  * Ignora "Matéria:", "TI - ", parênteses e cauda de doutrina — o mesmo
- * tratamento que o matcher do TEC usa para não criar disciplina nova.
+ * tratamento que o matcher do Browser usa para não criar disciplina nova.
  */
 function disciplineKey(name: string): string {
   let value = String(name || "");
@@ -2037,7 +2037,7 @@ export async function exportDatabaseForUser(userId: number): Promise<string> {
     flashcards: db.flashcards?.filter((f) => f.userId === userId) || [],
     questionErrors: db.questionErrors?.filter((q) => q.userId === userId) || [],
     essays: db.essays?.filter((e) => e.userId === userId) || [],
-    tecSnapshots: db.tecSnapshots?.filter((t) => t.userId === userId) || [],
+    browserSnapshots: db.browserSnapshots?.filter((t) => t.userId === userId) || [],
     mentorSessions: db.mentorSessions || [],
     questionAttempts: (db.questionAttempts || []).filter(
       (attempt) => !attempt.userId || attempt.userId === userId,
@@ -2047,8 +2047,8 @@ export async function exportDatabaseForUser(userId: number): Promise<string> {
     mentorFact: (db.mentorFact || []).filter((f) => f.userId === userId),
     mentorAgenda: (db.mentorAgenda || []).filter((a) => a.userId === userId),
     mentorTurn: (db.mentorTurn || []).filter((t) => t.userId === userId),
-    cadernosTec: db.cadernosTec?.[userId]
-      ? { [userId]: db.cadernosTec[userId] }
+    cadernosBrowser: db.cadernosBrowser?.[userId]
+      ? { [userId]: db.cadernosBrowser[userId] }
       : {},
   };
 
@@ -2364,7 +2364,7 @@ export interface TopicPerformanceData {
   errorByTrap?: number;
   fastErrors?: number;
   slowErrors?: number;
-  // TEC enriched fields
+  // Browser enriched fields
   incidencia?: number;
   totalQuestoesBanca?: number;
   bancaDominante?: string;
@@ -3130,7 +3130,7 @@ export async function saveQuestionError(
         topicName: context.topicName,
         disciplineName: context.disciplineName,
         correct: false,
-        source: "tec",
+        source: "browser",
       },
     );
     writeDatabase(db);
@@ -3690,20 +3690,20 @@ export async function getForgettingVelocityByDiscipline(
   });
 }
 
-// ============ TEC SNAPSHOTS — histórico de importações ============
+// ============ Browser SNAPSHOTS — histórico de importações ============
 
-/** Salva um snapshot completo após importação TEC (XLSX ou scraping) */
-export async function saveTecSnapshot(
+/** Salva um snapshot completo após importação Browser (XLSX ou scraping) */
+export async function saveBrowserSnapshot(
   userId: number,
-  topics: TecTopicSnapshot[],
-): Promise<TecSnapshot> {
+  topics: BrowserTopicSnapshot[],
+): Promise<BrowserSnapshot> {
   const db = readDatabase();
-  db.counters.tecSnapshots++;
+  db.counters.browserSnapshots++;
   const totalCorrect = topics.reduce((s, t) => s + t.correctCount, 0);
   const totalErrors = topics.reduce((s, t) => s + t.errorCount, 0);
   const totalQuestions = totalCorrect + totalErrors;
-  const snapshot: TecSnapshot = {
-    id: db.counters.tecSnapshots,
+  const snapshot: BrowserSnapshot = {
+    id: db.counters.browserSnapshots,
     userId,
     importedAt: now(),
     totalQuestions,
@@ -3715,39 +3715,39 @@ export async function saveTecSnapshot(
         : 0,
     topics,
   };
-  if (!db.tecSnapshots) db.tecSnapshots = [];
-  db.tecSnapshots.push(snapshot);
+  if (!db.browserSnapshots) db.browserSnapshots = [];
+  db.browserSnapshots.push(snapshot);
   // Keep max 60 snapshots per user
-  const userSnaps = db.tecSnapshots.filter((s) => s.userId === userId);
+  const userSnaps = db.browserSnapshots.filter((s) => s.userId === userId);
   if (userSnaps.length > 60) {
     const oldest = userSnaps
       .sort((a, b) => (a.importedAt || "").localeCompare(b.importedAt || ""))
       .slice(0, userSnaps.length - 60);
     const oldestIds = new Set(oldest.map((s) => s.id));
-    db.tecSnapshots = db.tecSnapshots.filter((s) => !oldestIds.has(s.id));
+    db.browserSnapshots = db.browserSnapshots.filter((s) => !oldestIds.has(s.id));
   }
   writeDatabase(db);
   return snapshot;
 }
 
 /** Retorna os últimos N snapshots do usuário, mais recentes primeiro */
-export async function getTecSnapshots(
+export async function getBrowserSnapshots(
   userId: number,
   limit = 10,
-): Promise<TecSnapshot[]> {
+): Promise<BrowserSnapshot[]> {
   const db = readDatabase();
-  if (!db.tecSnapshots) return [];
-  return db.tecSnapshots
+  if (!db.browserSnapshots) return [];
+  return db.browserSnapshots
     .filter((s) => s.userId === userId)
     .sort((a, b) => (b.importedAt || "").localeCompare(a.importedAt || ""))
     .slice(0, limit);
 }
 
 /** Retorna o snapshot mais recente antes do atual (para comparação de delta) */
-export async function getPreviousTecSnapshot(
+export async function getPreviousBrowserSnapshot(
   userId: number,
-): Promise<TecSnapshot | null> {
-  const snaps = await getTecSnapshots(userId, 2);
+): Promise<BrowserSnapshot | null> {
+  const snaps = await getBrowserSnapshots(userId, 2);
   return snaps[1] || null;
 }
 
@@ -3755,7 +3755,7 @@ export async function getPreviousTecSnapshot(
  * Detecta regressões: tópicos que pioraram ≥ threshold pp entre o penúltimo e o último snapshot.
  * Retorna lista ordenada por queda de acerto (maior queda primeiro).
  */
-export async function getTecRegressions(
+export async function getBrowserRegressions(
   userId: number,
   thresholdPp = 5,
 ): Promise<
@@ -3768,7 +3768,7 @@ export async function getTecRegressions(
     currentErrors: number;
   }>
 > {
-  const snaps = await getTecSnapshots(userId, 2);
+  const snaps = await getBrowserSnapshots(userId, 2);
   if (snaps.length < 2) return [];
   const [current, previous] = snaps;
   const regressions: Array<{
@@ -3808,8 +3808,8 @@ export async function getTecRegressions(
 export async function getWeakTopicsFromSnapshot(
   userId: number,
   accuracyThreshold = 65,
-): Promise<TecTopicSnapshot[]> {
-  const snaps = await getTecSnapshots(userId, 1);
+): Promise<BrowserTopicSnapshot[]> {
+  const snaps = await getBrowserSnapshots(userId, 1);
   if (!snaps[0]) return [];
   return snaps[0].topics
     .filter(
@@ -3818,39 +3818,39 @@ export async function getWeakTopicsFromSnapshot(
     .sort((a: any, b: any) => a.accuracy - b.accuracy);
 }
 
-// ============ CADERNOS TEC (tempo real via userscript) ============
+// ============ CADERNOS Browser (tempo real via userscript) ============
 
-export async function saveCadernoTec(
+export async function saveCadernoBrowser(
   userId: number,
-  caderno: CadernoTec,
+  caderno: CadernoBrowser,
 ): Promise<void> {
   const db = readDatabase();
-  if (!db.cadernosTec) db.cadernosTec = {};
-  if (!db.cadernosTec[userId]) db.cadernosTec[userId] = [];
-  const existing = db.cadernosTec[userId].findIndex(
-    (c: CadernoTec) => c.cadernoId === caderno.cadernoId,
+  if (!db.cadernosBrowser) db.cadernosBrowser = {};
+  if (!db.cadernosBrowser[userId]) db.cadernosBrowser[userId] = [];
+  const existing = db.cadernosBrowser[userId].findIndex(
+    (c: CadernoBrowser) => c.cadernoId === caderno.cadernoId,
   );
-  if (existing >= 0) db.cadernosTec[userId][existing] = caderno;
-  else db.cadernosTec[userId].push(caderno);
+  if (existing >= 0) db.cadernosBrowser[userId][existing] = caderno;
+  else db.cadernosBrowser[userId].push(caderno);
   writeDatabase(db);
 }
 
-export async function getCadernosTec(userId: number): Promise<CadernoTec[]> {
+export async function getCadernosBrowser(userId: number): Promise<CadernoBrowser[]> {
   const db = readDatabase();
-  return (db.cadernosTec?.[userId] ?? []).sort(
+  return (db.cadernosBrowser?.[userId] ?? []).sort(
     (a: any, b: any) =>
       new Date(b.lastSync).getTime() - new Date(a.lastSync).getTime(),
   );
 }
 
-export async function deleteCadernoTec(
+export async function deleteCadernoBrowser(
   userId: number,
   cadernoId: string,
 ): Promise<void> {
   const db = readDatabase();
-  if (!db.cadernosTec?.[userId]) return;
-  db.cadernosTec[userId] = db.cadernosTec[userId].filter(
-    (c: CadernoTec) => c.cadernoId !== cadernoId,
+  if (!db.cadernosBrowser?.[userId]) return;
+  db.cadernosBrowser[userId] = db.cadernosBrowser[userId].filter(
+    (c: CadernoBrowser) => c.cadernoId !== cadernoId,
   );
   writeDatabase(db);
 }
@@ -4048,6 +4048,7 @@ export async function appendMentorMessage(
     citations?: Array<{ field: string; label: string; value: string }>;
     opportunityId?: number;
     opportunity?: MentorMessage["opportunity"];
+    proactive?: MentorMessage["proactive"];
     read?: boolean;
     createdAt?: string;
   },
@@ -4086,6 +4087,7 @@ export async function appendMentorMessage(
     ...(input.citations?.length ? { citations: input.citations } : {}),
     ...(input.opportunityId ? { opportunityId: input.opportunityId } : {}),
     ...(input.opportunity ? { opportunity: input.opportunity } : {}),
+    ...(input.proactive ? { proactive: input.proactive } : {}),
     read: input.read ?? input.role === "user",
   };
   db.mentorMessage!.push(message);
@@ -4556,6 +4558,11 @@ export async function scheduleMentorAgenda(
     literalText?: string;
     reminderText?: string;
     threadId?: number;
+    intent?: string;
+    fingerprint?: string;
+    actionRoute?: string;
+    actionLabel?: string;
+    validUntil?: string;
   }>,
 ): Promise<MentorAgendaItem[]> {
   const db = mentorDb(readDatabase());
@@ -4582,6 +4589,11 @@ export async function scheduleMentorAgenda(
       ...(item.literalText ? { literalText: item.literalText } : {}),
       ...(item.reminderText ? { reminderText: item.reminderText } : {}),
       ...(item.threadId ? { threadId: item.threadId } : {}),
+      ...(item.intent ? { intent: item.intent } : {}),
+      ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
+      ...(item.actionRoute ? { actionRoute: item.actionRoute } : {}),
+      ...(item.actionLabel ? { actionLabel: item.actionLabel } : {}),
+      ...(item.validUntil ? { validUntil: item.validUntil } : {}),
     };
     db.mentorAgenda!.push(row);
     created.push(row);
@@ -5106,16 +5118,16 @@ export async function getMinedQuestionsCountByTopic(): Promise<
   return counts;
 }
 
-export async function getRandomTecJsonQuestions(limit = 5): Promise<any[]> {
+export async function getRandomBrowserJsonQuestions(limit = 5): Promise<any[]> {
   const db = readDatabase();
-  // Filtramos por questões que vieram do TEC (geralmente via scraper ou importação massiva no banco)
-  const tecQuestions = db.questionErrors.filter(
-    (q) => (q as any).source === "tec" || q.contest?.includes("TEC"),
+  // Filtramos por questões que vieram do Browser (geralmente via scraper ou importação massiva no banco)
+  const browserQuestions = db.questionErrors.filter(
+    (q) => (q as any).source === "browser" || q.contest?.includes("Browser"),
   );
 
-  if (tecQuestions.length === 0) return [];
+  if (browserQuestions.length === 0) return [];
 
-  const shuffled = [...tecQuestions].sort(() => 0.5 - Math.random());
+  const shuffled = [...browserQuestions].sort(() => 0.5 - Math.random());
   return shuffled.slice(0, limit).map((q) => ({
     id: q.id,
     statement: q.statement,
@@ -5123,7 +5135,7 @@ export async function getRandomTecJsonQuestions(limit = 5): Promise<any[]> {
     correctAnswer: q.correctAnswer || "",
     topic: q.contest || "Geral",
     discipline: "Geral",
-    banca: q.banca || "TEC",
+    banca: q.banca || "Browser",
   }));
 }
 

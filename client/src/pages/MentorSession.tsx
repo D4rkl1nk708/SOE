@@ -421,7 +421,7 @@ export default function MentorSession() {
                   Simulado Fogo Cruzado
                 </h2>
                 <p className="text-sm text-muted-foreground leading-relaxed max-w-xl">
-                  O teste definitivo: misturamos questões reais (TEC), questões
+                  O teste definitivo: misturamos questões reais (Browser), questões
                   da sua biblioteca (Lab) e armadilhas inéditas da IA (Banca
                   Mirror) em um único desafio aleatório.
                 </p>

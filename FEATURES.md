@@ -28,8 +28,8 @@ O SOE (Strategic Optimization of Education) é um ecossistema de alto desempenho
 
 ## 📱 4. Mobilidade e Integração (Sync Engine)
 
-- **Bridge TEC Concursos**: Navegador embutido que sincroniza acertos/erros automaticamente sem necessidade de digitação manual.
-- **Importação Inteligente (.xlsx)**: Leitor de planilhas do TEC que cria disciplinas e temas automaticamente se não existirem.
+- **Bridge Browser**: Navegador embutido que sincroniza acertos/erros automaticamente sem necessidade de digitação manual.
+- **Importação Inteligente (.xlsx)**: Leitor de planilhas do Browser que cria disciplinas e temas automaticamente se não existirem.
 - **Sincronização QR Code**: Transferência instantânea de progresso entre Desktop e Mobile sem necessidade de nuvem centralizada.
 - **Modo Offline Total**: Banco de dados local (SQLite/JSON) que garante funcionamento mesmo sem internet.
 
@@ -37,7 +37,7 @@ O SOE (Strategic Optimization of Education) é um ecossistema de alto desempenho
 
 - **Study Timer (Deep Work)**: Cronômetro com detecção de perda de foco e avisos de fadiga.
 - **Subjective Essay Modal**: Sistema de correção de redações via IA com análise gramatical e estrutural.
-- **Flashcards Auto-Gerados**: Criação de cartões de memória a partir de erros cometidos no TEC Concursos.
+- **Flashcards Auto-Gerados**: Criação de cartões de memória a partir de erros cometidos no Browser.
 - **Mnemônicos IA**: Gerador de gatilhos mentais criativos para temas complexos.
 
 ---

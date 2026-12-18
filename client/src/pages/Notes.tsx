@@ -151,7 +151,6 @@ function RichEditor({
         onChange={insertImage}
       />
 
-      {/* Premium Toolbar */}
       <div
         id="tour-notes-toolbar"
         className="flex items-center gap-1 px-2 md:px-6 py-2 border-b border-border/70 bg-secondary/20 relative"
@@ -413,7 +412,6 @@ export default function Notes() {
 
   return (
     <div className="flex h-[calc(100vh-10.5rem)] md:h-[calc(100vh-4rem)] -mx-3 -mb-3 md:-mx-6 md:-mb-6 overflow-hidden bg-[var(--app-bg)] relative">
-      {/* Sidebar */}
       <div
         id="tour-notes-sidebar"
         className={`${activeNoteId ? "hidden md:flex" : "flex"} flex flex-col w-full md:w-[320px] shrink-0 border-r border-border/70 bg-secondary/20 backdrop-blur-3xl transition-all`}
@@ -533,7 +531,6 @@ export default function Notes() {
         </div>
       </div>
 
-      {/* Main Area / Editor */}
       <main className="flex-1 flex flex-col min-w-0 bg-transparent overflow-hidden">
         {activeNote ? (
           <>
@@ -644,7 +641,6 @@ export default function Notes() {
         )}
       </main>
 
-      {/* Creation Modal */}
       <AnimatePresence>
         {isCreating && (
           <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/80 backdrop-blur-lg">

@@ -18,7 +18,7 @@ export default [
       "android/app/src/main/assets/public/**",
       "**/*.js",
       "**/*.cjs",
-      "electron/tec-content.js"
+      "electron/browser-content.js"
     ],
   },
   {

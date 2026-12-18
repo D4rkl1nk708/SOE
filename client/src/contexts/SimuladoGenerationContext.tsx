@@ -514,7 +514,7 @@ export function SimuladoGenerationProvider({
       }
 
       // v6.9.4 (item 2): cada questão respondida também vira tentativa com
-      // horário, para a evolução por questão deixar de ser só total do TEC.
+      // horário, para a evolução por questão deixar de ser só total do Browser.
       await Promise.all(
         questions
           .filter(

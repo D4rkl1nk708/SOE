@@ -124,16 +124,16 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     loadDb().then((db) => db.localImportExportBackup()),
   "import.importBackup": (i) =>
     loadDb().then((db) => db.localImportImportBackup(i as { json: string })),
-  "import.tecConcursos": () =>
+  "import.browser": () =>
     Promise.reject(
       new Error(
-        "Importação TEC disponível apenas na versão web. Use Exportar/Importar Banco para backup.",
+        "Importação Browser disponível apenas na versão web. Use Exportar/Importar Banco para backup.",
       ),
     ),
-  "import.tecConcursosScrape": () =>
+  "import.browserScrape": () =>
     Promise.reject(
       new Error(
-        "Importação TEC via URL disponível apenas na versão web. Use a importação XLSX para o modo offline.",
+        "Importação Browser via URL disponível apenas na versão web. Use a importação XLSX para o modo offline.",
       ),
     ),
   "import.generatePushToken": () =>
@@ -292,6 +292,8 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
       return { updated: Boolean(opportunity), opportunity };
     }),
   // Reação de emoji do aluno à mensagem (não é o react do card acima).
+  "mentor.proactiveFeedback": (i) =>
+    loadDb().then((db) => db.localMentorFeedbackRecord(i as any)),
   "mentor.messageReact": (i) =>
     loadDb().then((db) =>
       db.localMentorMessageReact(
@@ -335,10 +337,10 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
         i as Parameters<typeof db.localRecordQuestionAttempt>[0],
       ),
     ),
-  "study.recordTecAnswer": (i) =>
+  "study.recordBrowserAnswer": (i) =>
     loadDb().then((db) =>
-      db.localRecordTecAnswer(
-        i as Parameters<typeof db.localRecordTecAnswer>[0],
+      db.localRecordBrowserAnswer(
+        i as Parameters<typeof db.localRecordBrowserAnswer>[0],
       ),
     ),
   "study.importCaderno": (i) =>
@@ -347,8 +349,8 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     ),
   "study.errorPatterns": () =>
     loadDb().then((db) => db.localStudyErrorPatterns()),
-  "mentor.getTecRegressions": (i) =>
-    loadDb().then((db) => db.localGetTecRegressions(i as any)),
+  "mentor.getBrowserRegressions": (i) =>
+    loadDb().then((db) => db.localGetBrowserRegressions(i as any)),
   "flashcard.list": () => loadDb().then((db) => db.localFlashcardList()),
   "flashcard.create": (i) =>
     loadDb().then((db) => db.localFlashcardCreate(i as any)),
@@ -417,26 +419,26 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "v10.updateV10Settings": (i) =>
     loadDb().then((db) => db.localUpdateSettings(i as Record<string, unknown>)),
   "v10.saveRecallRating": (i) => Promise.resolve({ success: true }),
-  // v6.9.5: paridade offline da captura do TEC na Sessão Guiada.
-  "tec.liveActivity": (i) =>
+  // v6.9.5: paridade offline da captura do Browser na Sessão Guiada.
+  "browser.liveActivity": (i) =>
     loadDb().then((db) =>
-      db.localTecLiveActivity(
+      db.localBrowserLiveActivity(
         i as { since: string; until?: string; limit?: number },
       ),
     ),
-  "tec.addManualAnswer": (i) =>
+  "browser.addManualAnswer": (i) =>
     loadDb().then((db) =>
-      db.localTecAddManualAnswer(
+      db.localBrowserAddManualAnswer(
         i as { correct: boolean; topicId?: number | null },
       ),
     ),
-  "tec.undoLastAnswer": (i) =>
-    loadDb().then((db) => db.localTecUndoLastAnswer(i as { since: string })),
-  "tec.pendingClassifications": () =>
-    loadDb().then((db) => db.localTecPendingClassifications()),
-  "tec.resolvePending": (i) =>
-    loadDb().then((db) => db.localTecResolvePending(i)),
-  "tec.setAutoCompleteAfter": () => Promise.resolve({ ok: true, value: 0 }),
+  "browser.undoLastAnswer": (i) =>
+    loadDb().then((db) => db.localBrowserUndoLastAnswer(i as { since: string })),
+  "browser.pendingClassifications": () =>
+    loadDb().then((db) => db.localBrowserPendingClassifications()),
+  "browser.resolvePending": (i) =>
+    loadDb().then((db) => db.localBrowserResolvePending(i)),
+  "browser.setAutoCompleteAfter": () => Promise.resolve({ ok: true, value: 0 }),
   // v6.9.6: Caderno Vivo no APK — lê/cria o que é dado do aluno; o que depende
   // do servidor (PDF e IA) responde com uma explicação clara.
   "learning.list": () => loadDb().then((db) => db.localLearningList()),

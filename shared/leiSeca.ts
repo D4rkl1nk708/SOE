@@ -196,7 +196,7 @@ export function buildCardsFromErrors(
 
     const front = shorten(error.statement, 320);
     if (!front) continue;
-    // Enunciado placeholder ("[Enunciado não capturado pelo TEC]") não é fonte.
+    // Enunciado placeholder ("[Enunciado não capturado pelo Browser]") não é fonte.
     if (isPlaceholderStatement(front)) continue;
 
     const parts: string[] = [];

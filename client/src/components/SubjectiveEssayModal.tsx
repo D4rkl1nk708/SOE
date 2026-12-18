@@ -1,6 +1,5 @@
 /**
  * SubjectiveEssayModal
- * --------------------
  * Fluxo completo de correção de redação/dissertativa subjetiva:
  *  1. Câmera (Android/mobile) ou Upload de foto (desktop)
  *  2. Recorte/ajuste da imagem (canvas drag+pinch)
@@ -582,7 +581,6 @@ export default function SubjectiveEssayModal({
         score: parsed.nota_final,
       });
 
-      // Delete from drafts if it exists
       try {
         const saved = localStorage.getItem("soe_subjective_drafts");
         if (saved) {
@@ -599,7 +597,6 @@ export default function SubjectiveEssayModal({
         console.error("Error clearing draft:", e);
       }
 
-      // Mark revision as completed
       onMarkCompleted();
       setStep("result");
       toast.success("Redação corrigida e revisão marcada como concluída!");
@@ -645,7 +642,6 @@ export default function SubjectiveEssayModal({
           </DialogDescription>
         </DialogHeader>
 
-        {/* Step indicator */}
         <div className="flex items-center gap-1.5 text-[10px] font-medium py-1 overflow-x-auto no-scrollbar">
           {(["capture", "crop", "review", "banca", "result"] as Step[]).map(
             (s, i) => {

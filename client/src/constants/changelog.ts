@@ -11,6 +11,32 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.19",
+    date: "18/12/2026",
+    title: "O Mentor aprende quando chamar — e quando calar",
+    categories: [
+      {
+        title: "Mentor proativo",
+        type: "feature",
+        items: [
+          "Antes de entregar um recado, o Mentor confere se o motivo ainda existe: se você já estudou, ele cala em vez de mandar aviso vencido; se surgiu algo mais importante, ele troca o recado.",
+          "Novos sinais: revisão vencendo amanhã, sequência de estudos em risco e padrão de erros por tópico, sempre com o fato concreto.",
+          "Ele aprende com você: recados ignorados ou com avaliação negativa reduzem a frequência e deixam o tom mais direto; os horários em que você abre ensinam o melhor momento. O que ele aprendeu aparece no status do Perfil.",
+          "Tocar na notificação abre direto a ação — a revisão vencida ou o treino do tópico fraco — e o mesmo fato não se repete sem novidade.",
+        ],
+      },
+      {
+        title: "Browser e limpeza",
+        type: "improvement",
+        items: [
+          "A integração de questões pelo navegador agora se chama Browser em todo o app, com seus dados preservados.",
+          "Código limpo de comentários desnecessários e README resumido.",
+          "Correções de interface: recados do Mentor não somem mais enquanto as estatísticas carregam e as abas de Revisões ganharam rótulos visíveis.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.18",
     date: "17/12/2026",
     title:
@@ -737,7 +763,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
           'A tela de questão ganhou "Me dá uma dica": o tutor responde com o movimento da coleira (dica → princípio → explicação) e, sem chave de IA, devolve a pergunta socrática padrão — inclusive no APK.',
           'No leitor, os dois seletores do topo mostravam o mesmo texto. Agora o da esquerda é o documento ("Doc · …") e o da direita é a seção ("Seção 1 · …"), sem mudar o layout.',
           "Página curta (menos de 60% do orçamento de palavras) não fica mais boiando num quadro alto: a altura mínima encolhe, e o paginador continua igual.",
-          "Sobraram duas datas UTC: o tópico criado pelo TEC e o criado pelo classificador gravavam `studyDate` com ISO completo e podiam nascer no dia seguinte depois das 21h. Agora é dia local.",
+          "Sobraram duas datas UTC: o tópico criado pelo Browser e o criado pelo classificador gravavam `studyDate` com ISO completo e podiam nascer no dia seguinte depois das 21h. Agora é dia local.",
         ],
       },
     ],
@@ -955,7 +981,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         type: "feature",
         items: [
           "Novo card em Estatísticas e no relatório da sessão: quantas questões você acertou por nível (certeza, dúvida, chute), a taxa de chute e o índice de confiança.",
-          "A confiança que você marca no TEC passou a ser gravada de verdade na tentativa — antes o eco da captura era descartado e o dado se perdia.",
+          "A confiança que você marca no Browser passou a ser gravada de verdade na tentativa — antes o eco da captura era descartado e o dado se perdia.",
           "Frase de risco objetiva: quantos acertos vieram de chute e quantas certezas você errou. Nada de IA aqui: é contagem.",
           "Com mais de 80% das tentativas sem confiança declarada, o card vira um convite curto em vez de um gráfico vazio.",
         ],
@@ -1052,7 +1078,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
   {
     version: "6.9.5",
     date: "19/11/2026",
-    title: "Captura do TEC que não perde questão e classificação sem achismo",
+    title: "Captura do Browser que não perde questão e classificação sem achismo",
     categories: [
       {
         title: "🔑 IA e rodízio de chaves",
@@ -1062,15 +1088,15 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
           "O app lembra qual chave/modelo esgotou e pula direto, em vez de começar sempre pela chave 1.",
           "Rodízio entre as chaves a cada chamada, espalhando o limite por minuto.",
           "Toda chamada ao Gemini tem timeout (o gemini-3.5 chegou a travar mais de 20s).",
-          "Classificação de questões do TEC pede JSON sem 'thinking' — antes a resposta vinha truncada.",
+          "Classificação de questões do Browser pede JSON sem 'thinking' — antes a resposta vinha truncada.",
         ],
       },
       {
-        title: "🎯 Captura do TEC",
+        title: "🎯 Captura do Browser",
         type: "fix",
         items: [
-          'A resposta passa a ser detectada pelo próprio DOM (MutationObserver + checagem a cada 1,5 s): o banner "Você acertou/errou" não precisa mais de uma requisição para aparecer. Continua 100% passivo — o app só lê a página aberta, sem clique, rolagem ou requisição ao TEC.',
-          'Cada questão tem identidade estável: #id do TEC → id na URL/atributo → hash do enunciado → hash do assunto com contador de transição. Nunca mais "a URL é a questão": 10 questões seguidas na mesma página contam 10.',
+          'A resposta passa a ser detectada pelo próprio DOM (MutationObserver + checagem a cada 1,5 s): o banner "Você acertou/errou" não precisa mais de uma requisição para aparecer. Continua 100% passivo — o app só lê a página aberta, sem clique, rolagem ou requisição ao Browser.',
+          'Cada questão tem identidade estável: #id do Browser → id na URL/atributo → hash do enunciado → hash do assunto com contador de transição. Nunca mais "a URL é a questão": 10 questões seguidas na mesma página contam 10.',
           "O tempo por questão vai de quando ela aparece até o resultado, com teto de 600 s — acabou o registro de 443 s.",
           "O Caderno de Erros guarda o enunciado e as alternativas de verdade; quando o texto não é capturado, fica marcado como enunciado pendente em vez de um texto de mentira.",
         ],
@@ -1080,8 +1106,8 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         type: "feature",
         items: [
           "A matéria do cabeçalho é procurada primeiro nas suas disciplinas e tópicos (com alias). A IA só entra quando não bate, uma única vez por rótulo novo, com limite por hora e sem quebrar quando a cota acaba.",
-          "Cabeçalho genérico do site (Blog, Guias, TEC Concursos) não vira mais disciplina nem joga o acerto no tópico errado.",
-          'Quando a certeza é baixa, nada é criado sozinho: o app mostra "N questões do TEC aguardam classificação" e você escolhe o tópico, cria um novo ou ignora. A decisão vira alias e reatribui as questões antigas daquele rótulo.',
+          "Cabeçalho genérico do site (Blog, Guias, Browser) não vira mais disciplina nem joga o acerto no tópico errado.",
+          'Quando a certeza é baixa, nada é criado sozinho: o app mostra "N questões do Browser aguardam classificação" e você escolhe o tópico, cria um novo ou ignora. A decisão vira alias e reatribui as questões antigas daquele rótulo.',
         ],
       },
       {
@@ -1089,7 +1115,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         type: "feature",
         items: [
           'Contador ao vivo na Sessão Guiada ("Contabilizadas: N") com as últimas respostas: hora, #id, acerto/erro e tópico — e botões +Acertei / +Errei / Desfazer última.',
-          "Aviso discreto quando passa de 4 min sem nenhuma captura com o TEC aberto.",
+          "Aviso discreto quando passa de 4 min sem nenhuma captura com o Browser aberto.",
           "O relatório da sessão sai das tentativas com horário dentro de [início, fim]; o delta de performance virou só fallback.",
           "Ao treinar um tópico que tem revisão de teste vencida, o SOE conclui no máximo uma a cada N questões (padrão 5, configurável, 0 desliga) com Desfazer no aviso. Revisão de teoria nunca é concluída sozinha: o app pergunta.",
         ],
@@ -1113,7 +1139,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "📈 Evolução",
         type: "feature",
         items: [
-          "Cada resposta (TEC, sessão, simulado) vira uma tentativa com data, tópico e disciplina; o histórico saiu de settings para a coleção própria, com migração e backup automáticos.",
+          "Cada resposta (Browser, sessão, simulado) vira uma tentativa com data, tópico e disciplina; o histórico saiu de settings para a coleção própria, com migração e backup automáticos.",
           "Estatísticas mostram acerto por disciplina nos últimos 7 dias contra os 30 dias anteriores, com seta e sem dados suficientes quando há menos de 10 tentativas.",
         ],
       },
@@ -1121,7 +1147,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "🧹 Organização",
         type: "improvement",
         items: [
-          "Matéria:, TI - e parênteses deixam de criar disciplina duplicada na captura do TEC.",
+          "Matéria:, TI - e parênteses deixam de criar disciplina duplicada na captura do Browser.",
           "Disciplinas ganharam mescla manual (origem → destino) que leva tópicos homônimos, revisões, tentativas, flashcards, erros e notas, somando a performance, com backup antes.",
           "Edital agora pertence ao concurso: escolha o concurso ativo, ligue cada linha a tópicos (sugestão por similaridade + ajuste manual) e veja cobertura, questões e blocos sem nenhuma questão.",
           "Simulado entregue com zero respostas pede confirmação de descarte e não entra mais em média; modo C/E mostra a nota líquida e quantas erradas teriam sido melhores em branco.",
@@ -1134,15 +1160,15 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
   {
     version: "6.9.3",
     date: "16/11/2026",
-    title: "Contagem exata no TEC",
+    title: "Contagem exata no Browser",
     categories: [
       {
-        title: "🎯 Captura do TEC",
+        title: "🎯 Captura do Browser",
         type: "fix",
         items: [
           "Cada resposta conta uma vez só: a identificação da questão passou a usar o número da questão ou o início do enunciado, em vez da URL — que muda depois de responder e fazia a mesma resposta contar duas vezes.",
           "O servidor descarta, por 10 minutos, resposta repetida da mesma questão — segunda barreira contra contagem dupla.",
-          "Nenhuma requisição extra ao TEC: a captura continua sendo só leitura da página que você já abriu.",
+          "Nenhuma requisição extra ao Browser: a captura continua sendo só leitura da página que você já abriu.",
         ],
       },
     ],
@@ -1150,7 +1176,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
   {
     version: "6.9.2",
     date: "16/11/2026",
-    title: "Sessão que analisa de verdade, Feynman e o TEC do tema",
+    title: "Sessão que analisa de verdade, Feynman e o Browser do tema",
     categories: [
       {
         title: "🎯 Sessão guiada",
@@ -1160,7 +1186,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
           "Pontos fortes e pontos fracos saem da acurácia desta sessão, cruzada com a prontidão de cada tema.",
           "Revisão vencida do plano ganhou o botão de concluir: o plano avança e o mesmo tema para de voltar.",
           "O próximo bloco sugerido nunca é o que você acabou de fazer.",
-          "Se a captura do TEC chegar atrasada, o botão Atualizar análise refaz o relatório.",
+          "Se a captura do Browser chegar atrasada, o botão Atualizar análise refaz o relatório.",
         ],
       },
       {
@@ -1188,7 +1214,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
           "Árvores de decisão explícitas: qual bloco pegar, o que fazer depois de cada resposta, como atacar cada tipo de conteúdo e quando revisar.",
           "Cada sessão termina com a próxima revisão sugerida e o motivo.",
           "A sessão passou a ser registrada como dado (início, fim, tópico, acertos) — base do histórico por sessão.",
-          "Cada questão incrementada pelo TEC agora vira tentativa com horário, o que permite atribuir acerto ao tópico certo.",
+          "Cada questão incrementada pelo Browser agora vira tentativa com horário, o que permite atribuir acerto ao tópico certo.",
         ],
       },
       {
@@ -1200,7 +1226,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
           "Ao encerrar a sessão você pode reagendar a revisão do tema para a data sugerida, com um clique.",
           "Analogias escolhidas ficam salvas no tema (com o seu porquê) e voltam nas próximas leituras.",
           "Micro-mundos gerados ficam salvos no tópico — um por tema.",
-          "Botão TEC do caderno: quando a disciplina do tema casa com um caderno sincronizado, a janela do TEC abre já nele.",
+          "Botão Browser do caderno: quando a disciplina do tema casa com um caderno sincronizado, a janela do Browser abre já nele.",
         ],
       },
       {
@@ -1236,7 +1262,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
           "Removida a execução de código (new Function) sobre respostas da IA.",
           "O servidor local escuta apenas em 127.0.0.1; acesso pela rede exige token.",
           "Exportação e sync não levam mais chave de IA nem token de sincronização.",
-          "A janela do TEC Concursos roda com contextIsolation e valida a origem das mensagens.",
+          "A janela do Browser roda com contextIsolation e valida a origem das mensagens.",
           "Rotas de arquivo protegidas contra path traversal.",
         ],
       },
@@ -1377,13 +1403,13 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
   {
     version: "6.7.7",
     date: "29/10/2026",
-    title: "Importação opcional de caderno do TEC",
+    title: "Importação opcional de caderno do Browser",
     categories: [
       {
-        title: "📥 TEC",
+        title: "📥 Browser",
         type: "feature",
         items: [
-          "Nova opção em Estudar → Mais ferramentas: importar caderno colando as linhas que você já vê no TEC.",
+          "Nova opção em Estudar → Mais ferramentas: importar caderno colando as linhas que você já vê no Browser.",
           "Nada é lido do site automaticamente — é uma importação manual, sem risco para a conta.",
           "Os totais são absolutos e só aumentam: o SOE nunca reduz o seu histórico.",
           "Tópicos com nome diferente do cadastro aparecem como ignorados.",
@@ -1409,7 +1435,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         type: "fix",
         items: [
           "Plano passa a funcionar no modo offline: revisão semanal implementada no banco local.",
-          "Registro de respostas e o prompt de confiança do TEC também ganharam versão offline.",
+          "Registro de respostas e o prompt de confiança do Browser também ganharam versão offline.",
         ],
       },
     ],
@@ -1417,7 +1443,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
   {
     version: "6.7.5",
     date: "29/10/2026",
-    title: "Dia em modal, confiança no TEC e fim da contagem inflada",
+    title: "Dia em modal, confiança no Browser e fim da contagem inflada",
     categories: [
       {
         title: "📅 Calendário",
@@ -1429,7 +1455,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         ],
       },
       {
-        title: "🐞 Contagem do TEC",
+        title: "🐞 Contagem do Browser",
         type: "fix",
         items: [
           "Cada resposta agora registra no máximo uma questão por requisição — um payload com +300 é rejeitado.",
@@ -1440,7 +1466,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "🎯 Calibração",
         type: "feature",
         items: [
-          "Depois de cada resposta capturada do TEC, o app pergunta como foi: sabia, ficou na dúvida ou chutou.",
+          "Depois de cada resposta capturada do Browser, o app pergunta como foi: sabia, ficou na dúvida ou chutou.",
           "A resposta é gravada no histórico com o grau de confiança, alimentando a calibração e o Mentor.",
         ],
       },
@@ -1548,7 +1574,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
           "Topbar focado com breadcrumb SOE / página, busca, estatísticas e avatar; no mobile, avatar, SOE e busca.",
           "Sidebar focado sem o cartão de foco, com subtítulo do produto e rótulos discretos.",
           "Home refeita: missão compacta com prontidão, ritmo do dia, Para hoje com horário sugerido, matérias e coluna direita com anel, rotina base, edital, acerto geral e faixa da semana.",
-          "Estudar refeito: hero do TEC, Praticar em 6 ferramentas e Conteúdo em 3 áreas.",
+          "Estudar refeito: hero do Browser, Praticar em 6 ferramentas e Conteúdo em 3 áreas.",
           "Treinos com seletor Questões / Sessões / Erros, cartões de métrica e atalhos reorganizados.",
           "Mentor IA com cabeçalho da conversa no padrão do print, dias restantes no contexto e sessões na coluna da direita.",
           "Ajustes alinhados à largura do layout focado, com navegação mais discreta.",
@@ -1567,14 +1593,14 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
   {
     version: "6.6.4",
     date: "29/10/2026",
-    title: "Layout focado, calendário com trilho do dia e TEC principal",
+    title: "Layout focado, calendário com trilho do dia e Browser principal",
     categories: [
       {
         title: "🧭 Novo layout focado",
         type: "feature",
         items: [
           "Sidebar curta com Hoje, Aprender e Sistema; ferramentas agrupadas no hub Estudar.",
-          "TEC em destaque como ferramenta principal do estudo.",
+          "Browser em destaque como ferramenta principal do estudo.",
           "Grid do hub Estudar ajustado para desktop e mobile.",
           "Ajustes ganhou cabeçalho e navegação em grid no layout focado.",
           "Home focado reorganizado em missão, Para hoje e matérias, sem o vazio do layout antigo.",
@@ -1665,7 +1691,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "📊 Rastreamento Resiliente",
         type: "improvement",
         items: [
-          "Algoritmo de Fuzzy Matching aprimorado: Contabilização inteligente de questões mesmo com divergências de nomes entre TEC e SOE.",
+          "Algoritmo de Fuzzy Matching aprimorado: Contabilização inteligente de questões mesmo com divergências de nomes entre Browser e SOE.",
           "Fallback de Disciplina: Registro garantido de progresso mesmo quando a disciplina não é detectada automaticamente.",
           "Deduplicação de Requisições: Proteção contra registros duplicados em conexões instáveis.",
         ],
@@ -1690,7 +1716,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "🧠 Mentor de Elite",
         type: "improvement",
         items: [
-          "Recomendações Granulares: A IA agora analisa platôs, regressões e erros do TEC para sugerir ações reais.",
+          "Recomendações Granulares: A IA agora analisa platôs, regressões e erros do Browser para sugerir ações reais.",
           "Botão 'Recalcular Rota': Force uma nova análise tática do Mentor a qualquer momento.",
           "Diagnósticos Técnicos: Chega de dicas genéricas; agora o Mentor diz exatamente onde você está perdendo pontos.",
         ],
@@ -1732,7 +1758,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "📱 Mobile Experience",
         type: "fix",
         items: [
-          "Correção definitiva dos erros 404 no TEC Browser em dispositivos Android.",
+          "Correção definitiva dos erros 404 no Browser em dispositivos Android.",
           "Interface do navegador adaptada com botões de controle e saída resilientes.",
           "Suporte a subdomínios mobile e reescrita de URLs dinâmica.",
         ],

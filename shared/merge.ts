@@ -9,6 +9,7 @@
 
 import { localDayFrom } from "./localDay";
 import { mergeMentorReactions } from "./mentorReactions";
+import { migrateLegacyBrowserData } from "./legacyBrowserData";
 
 export const normalizeString = (s: string | null | undefined): string => {
   if (!s) return "";
@@ -31,8 +32,8 @@ export interface Database {
   flashcards?: any[];
   questionErrors?: any[];
   essays?: any[];
-  tecSnapshots?: any[];
-  cadernosTec?: Record<string, any>;
+  browserSnapshots?: any[];
+  cadernosBrowser?: Record<string, any>;
   subjectiveAnswers?: any[];
   conceptConfusions?: any[];
   extraCollections?: any[];
@@ -74,6 +75,10 @@ export function smartMergeDatabases(
   dbB: Database | null | undefined,
   targetUserId?: number,
 ): Database {
+  // Export antigo (antes da renomeação para "Browser") entra pelas chaves
+  // novas; o resultado do merge só carrega os nomes novos.
+  migrateLegacyBrowserData(dbA);
+  migrateLegacyBrowserData(dbB);
   const safeA: Database =
     dbA && typeof dbA === "object"
       ? dbA
@@ -97,7 +102,6 @@ export function smartMergeDatabases(
   const settingsA = (userA?.settings as Record<string, any>) || {};
   const settingsB = (userB?.settings as Record<string, any>) || {};
 
-  // Merge exams in settings
   const examsA = Array.isArray(settingsA.exams) ? settingsA.exams : [];
   const examsB = Array.isArray(settingsB.exams) ? settingsB.exams : [];
   const examMap = new Map<string, any>();
@@ -106,7 +110,6 @@ export function smartMergeDatabases(
     if (k && !examMap.has(k)) examMap.set(k, ex);
   }
 
-  // Merge streak
   const streakA = settingsA.studyStreak || {
     current: 0,
     best: 0,
@@ -331,7 +334,6 @@ export function smartMergeDatabases(
           const curErr = Number(curPerf.errorCount) || 0;
           const newErr = Number(newPerf.errorCount) || 0;
 
-          // Merge history by date
           const mergedHistMap = new Map<string, any>();
           for (const h of curPerf.history || [])
             if (h && h.date) mergedHistMap.set(h.date, h);
@@ -792,14 +794,14 @@ export function smartMergeDatabases(
   processConfusions(safeA.conceptConfusions || []);
   processConfusions(safeB.conceptConfusions || []);
 
-  // 10. TecSnapshots
+  // 10. BrowserSnapshots
   const canonicalSnapshots = new Map<string, any>();
   let nextSnapId = 1;
   const processSnapshots = (list: any[]) => {
     if (!Array.isArray(list)) return;
     for (const s of list) {
       if (!s) continue;
-      // TecSnapshot é um retrato agregado por importação (importedAt + topics),
+      // BrowserSnapshot é um retrato agregado por importação (importedAt + topics),
       // não possui disciplineId/topicId. A chave anterior (0::0::data) colapsava
       // todos os snapshots em um só.
       const importedAt = s.importedAt || s.createdAt || s.date || "";
@@ -815,8 +817,8 @@ export function smartMergeDatabases(
       }
     }
   };
-  processSnapshots(safeA.tecSnapshots || []);
-  processSnapshots(safeB.tecSnapshots || []);
+  processSnapshots(safeA.browserSnapshots || []);
+  processSnapshots(safeB.browserSnapshots || []);
 
   // 11. Mentor Sessions & AI Conversations
   const canonicalMentorSessions = new Map<string, any>();
@@ -925,11 +927,11 @@ export function smartMergeDatabases(
   const finalRevisions = Array.from(canonicalRevisions.values());
   const finalErrors = Array.from(canonicalErrors.values());
 
-  // Cadernos TEC: unir por cadernoId e reatribuir ao usuário efetivo. O merge
+  // Cadernos Browser: unir por cadernoId e reatribuir ao usuário efetivo. O merge
   // anterior sobrescrevia a lista inteira quando os dois lados usavam a mesma
   // chave de usuário.
   const cadernoMap = new Map<string, any>();
-  for (const source of [safeA.cadernosTec, safeB.cadernosTec]) {
+  for (const source of [safeA.cadernosBrowser, safeB.cadernosBrowser]) {
     for (const list of Object.values(source || {})) {
       for (const c of Array.isArray(list) ? list : []) {
         const id = String(c?.cadernoId || "");
@@ -1234,7 +1236,7 @@ export function smartMergeDatabases(
     flashcards: Array.from(canonicalFlashcards.values()),
     questionErrors: finalErrors,
     essays: Array.from(canonicalEssays.values()),
-    tecSnapshots: Array.from(canonicalSnapshots.values()),
+    browserSnapshots: Array.from(canonicalSnapshots.values()),
     questionAttempts: finalAttempts,
     subjectiveAnswers: Array.from(canonicalSubjective.values()),
     conceptConfusions: Array.from(canonicalConfusions.values()),
@@ -1244,7 +1246,7 @@ export function smartMergeDatabases(
     mentorFact: mergedMentorFacts,
     mentorAgenda: mergedMentorAgenda,
     mentorTurn: mergedMentorTurns,
-    cadernosTec: mergedCadernos,
+    cadernosBrowser: mergedCadernos,
     counters: {
       users: 1,
       disciplines: nextDiscId - 1,
@@ -1255,7 +1257,7 @@ export function smartMergeDatabases(
       flashcards: nextFlashId - 1,
       questionErrors: nextErrId - 1,
       essays: nextEssayId - 1,
-      tecSnapshots: nextSnapId - 1,
+      browserSnapshots: nextSnapId - 1,
       questionAttempts: finalAttempts.length,
       mentorThread: mergedMentorThreads.length,
       mentorMessage: mergedMentorMessages.length,

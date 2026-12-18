@@ -145,7 +145,7 @@ describe("Revisions Component - Simple", () => {
       getActivities: { invalidate: invalidateAll() },
     },
     history: { get: { invalidate: invalidateAll() } },
-    tec: { liveActivity: { invalidate: invalidateAll() } },
+    browser: { liveActivity: { invalidate: invalidateAll() } },
   };
 
   beforeEach(() => {

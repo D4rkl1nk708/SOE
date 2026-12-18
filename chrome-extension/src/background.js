@@ -48,9 +48,9 @@ async function syncToSOE(payload, tabId) {
 
   setBadge('...', '#6366f1');
 
-  console.log('[SOE BG] Tentando sincronizar com:', `${soeUrl}/api/tec/caderno-push`);
+  console.log('[SOE BG] Tentando sincronizar com:', `${soeUrl}/api/browser/caderno-push`);
   try {
-    const resp = await fetch(`${soeUrl}/api/tec/caderno-push`, {
+    const resp = await fetch(`${soeUrl}/api/browser/caderno-push`, {
       method: 'POST',
       headers: {
         'Content-Type':  'application/json',
@@ -97,7 +97,7 @@ async function syncToSOE(payload, tabId) {
 // o segundo listener recebe a mensagem mas nunca retorna `true`, fazendo o
 // canal fechar antes de sendResponse ser chamado.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'SOE_TEC_DATA') {
+  if (message.type === 'SOE_BROWSER_DATA') {
     console.log('[SOE BG] Dados absolutos recebidos:', message.payload?.rows?.length, 'assuntos');
     syncToSOE(message.payload, sender.tab?.id)
       .then(result => sendResponse(result))
@@ -105,7 +105,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'SOE_TEC_INCREMENT_STATS') {
+  if (message.type === 'SOE_BROWSER_INCREMENT_STATS') {
     console.log('[SOE BG] Incremento recebido:', message.payload?.assunto);
     syncIncrementToSOE(message.payload)
       .then(result => sendResponse(result))
@@ -113,7 +113,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'SOE_TEC_WRONG_QUESTION') {
+  if (message.type === 'SOE_BROWSER_WRONG_QUESTION') {
     console.log('[SOE BG] Questão errada recebida:', message.payload?.questionId);
     syncWrongQuestionToSOE(message.payload)
       .then(result => sendResponse(result))
@@ -121,7 +121,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'SOE_TEC_AI_MENTOR') {
+  if (message.type === 'SOE_BROWSER_AI_MENTOR') {
     syncAIMentorToSOE(message.payload)
       .then(result => sendResponse(result))
       .catch(err => sendResponse({ ok: false, error: err.message }));
@@ -135,7 +135,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'SOE_TEC_CADERNOS_LIST') {
+  if (message.type === 'SOE_BROWSER_CADERNOS_LIST') {
     console.log('[SOE BG] Lista de cadernos recebida:', message.payload?.cadernos?.length);
     syncCadernosListToSOE(message.payload)
       .then(result => sendResponse(result))
@@ -143,7 +143,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'SOE_TEC_BANCA_INCREMENT') {
+  if (message.type === 'SOE_BROWSER_BANCA_INCREMENT') {
     syncBancaIncrementToSOE(message.payload)
       .then(result => sendResponse(result))
       .catch(err  => sendResponse({ ok: false, error: err.message }));
@@ -152,7 +152,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'SOE_TEST_CONNECTION') {
     const { soeUrl, soeToken } = message;
-    fetch(`${soeUrl.replace(/\/$/, '')}/api/tec/status`, {
+    fetch(`${soeUrl.replace(/\/$/, '')}/api/browser/status`, {
       headers: { 'X-SOE-Token': soeToken },
     })
       .then(r => r.json())
@@ -167,7 +167,7 @@ async function syncGenerateFlashcardToSOE(payload) {
   if (!soeToken) return { ok: false, error: 'Token não configurado' };
 
   try {
-    const resp = await fetch(`${soeUrl}/api/tec/generate-flashcard`, {
+    const resp = await fetch(`${soeUrl}/api/browser/generate-flashcard`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-SOE-Token': soeToken },
       body: JSON.stringify(payload),
@@ -188,7 +188,7 @@ async function syncAIMentorToSOE(payload) {
   if (!soeToken) return { ok: false, error: 'Token não configurado' };
 
   try {
-    const resp = await fetch(`${soeUrl}/api/tec/ai-mentor`, {
+    const resp = await fetch(`${soeUrl}/api/browser/ai-mentor`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-SOE-Token': soeToken },
       body: JSON.stringify(payload),
@@ -208,9 +208,9 @@ async function syncWrongQuestionToSOE(payload) {
   const { soeUrl, soeToken } = await getConfig();
   if (!soeToken) return { ok: false, error: 'Token não configurado' };
 
-  console.log('[SOE BG] Enviando questão errada para:', `${soeUrl}/api/tec/wrong-question`);
+  console.log('[SOE BG] Enviando questão errada para:', `${soeUrl}/api/browser/wrong-question`);
   try {
-    const resp = await fetch(`${soeUrl}/api/tec/wrong-question`, {
+    const resp = await fetch(`${soeUrl}/api/browser/wrong-question`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-SOE-Token': soeToken },
       body: JSON.stringify(payload),
@@ -242,9 +242,9 @@ async function syncIncrementToSOE(payload) {
   const { soeUrl, soeToken } = await getConfig();
   if (!soeToken) return { ok: false, error: 'Token não configurado' };
 
-  console.log('[SOE BG] Incrementando stats em:', `${soeUrl}/api/tec/increment`);
+  console.log('[SOE BG] Incrementando stats em:', `${soeUrl}/api/browser/increment`);
   try {
-    const resp = await fetch(`${soeUrl}/api/tec/increment`, {
+    const resp = await fetch(`${soeUrl}/api/browser/increment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-SOE-Token': soeToken },
       body: JSON.stringify(payload),
@@ -270,7 +270,7 @@ async function syncCadernosListToSOE(payload) {
   const { soeUrl, soeToken } = await getConfig();
   if (!soeToken) return { ok: false, error: 'Token não configurado' };
   try {
-    const resp = await fetch(`${soeUrl}/api/tec/cadernos-list`, {
+    const resp = await fetch(`${soeUrl}/api/browser/cadernos-list`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-SOE-Token': soeToken },
       body: JSON.stringify(payload),
@@ -298,7 +298,7 @@ async function syncBancaIncrementToSOE(payload) {
   const { soeUrl, soeToken } = await getConfig();
   if (!soeToken) return { ok: false, error: 'Token não configurado' };
   try {
-    const resp = await fetch(`${soeUrl}/api/tec/banca-increment`, {
+    const resp = await fetch(`${soeUrl}/api/browser/banca-increment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-SOE-Token': soeToken },
       body: JSON.stringify(payload),

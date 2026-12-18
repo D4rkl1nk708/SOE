@@ -8,7 +8,9 @@ import {
   dedupeNativeQueue,
   mentorChannelForKind,
   mentorFollowUpNativeText,
+  mentorRecadoExpired,
   nextNativeDeliveryAt,
+  validateMentorActionRoute,
   type MentorNativeQueueItem,
 } from "@/lib/mentorNativeQueue";
 
@@ -36,7 +38,12 @@ function item(
 describe("composição das filas nativas", () => {
   test("semana proativa e follow-ups coexistem sem um apagar o outro", () => {
     const proactive = [
-      item({ id: 1, kind: "recado", body: "recado da semana", at: NOW + 60 * MIN }),
+      item({
+        id: 1,
+        kind: "recado",
+        body: "recado da semana",
+        at: NOW + 60 * MIN,
+      }),
     ];
     const followUps = [item({ id: 2, body: "aloha", at: NOW + 10 * MIN })];
 
@@ -91,16 +98,14 @@ describe("texto final pré-gerado do follow-up", () => {
 
   test("literal e lembrete entregam o texto do aluno", () => {
     expect(
-      mentorFollowUpNativeText(
-        agendaItem({ literalText: "aloha" }),
-        { now: NOW },
-      ),
+      mentorFollowUpNativeText(agendaItem({ literalText: "aloha" }), {
+        now: NOW,
+      }),
     ).toBe("aloha");
     expect(
-      mentorFollowUpNativeText(
-        agendaItem({ reminderText: "revisar Crase" }),
-        { now: NOW },
-      ),
+      mentorFollowUpNativeText(agendaItem({ reminderText: "revisar Crase" }), {
+        now: NOW,
+      }),
     ).toBe("Lembrete: revisar Crase");
     // Item antigo só com question deriva do pedido.
     expect(
@@ -154,5 +159,54 @@ describe("texto final pré-gerado do follow-up", () => {
     expect(
       buildFollowUpNativeQueue(agenda, { now: NOW, isExamDay: () => true }),
     ).toEqual([]);
+  });
+});
+
+describe("rota de ação e validade do recado (v2)", () => {
+  test("rota interna conhecida passa, com query e subcaminho", () => {
+    expect(validateMentorActionRoute("/revisions?topicId=4")).toBe(
+      "/revisions?topicId=4",
+    );
+    expect(
+      validateMentorActionRoute(
+        "/question-session?topicId=9&topicName=Direito%20Penal",
+      ),
+    ).toBe("/question-session?topicId=9&topicName=Direito%20Penal");
+    expect(validateMentorActionRoute("/question-errors")).toBe(
+      "/question-errors",
+    );
+    expect(validateMentorActionRoute("/mentor?m=91")).toBe("/mentor?m=91");
+    expect(validateMentorActionRoute("/")).toBe("/");
+  });
+
+  test("rota externa, esquema ou prefixo parecido não passa", () => {
+    for (const route of [
+      "https://evil.example/revisions",
+      "//evil.example/revisions",
+      "revisions",
+      "/revisionsx",
+      "/admin",
+      "/revisions/../profile",
+      "/revisions\\@evil.example",
+      "/revisions topicId=4",
+      "",
+      null,
+      undefined,
+    ]) {
+      expect(validateMentorActionRoute(route as any)).toBeNull();
+    }
+  });
+
+  test("recado vence depois do validUntil; sem validade nunca vence", () => {
+    const at = NOW + 60 * MIN;
+    const validUntil = at + 6 * 60 * MIN;
+    expect(mentorRecadoExpired(validUntil, at)).toBe(false);
+    expect(mentorRecadoExpired(validUntil, validUntil)).toBe(false);
+    expect(mentorRecadoExpired(validUntil, validUntil + 1)).toBe(true);
+    expect(
+      mentorRecadoExpired(new Date(validUntil).toISOString(), validUntil + 1),
+    ).toBe(true);
+    expect(mentorRecadoExpired(null, validUntil + 1)).toBe(false);
+    expect(mentorRecadoExpired(undefined, validUntil + 1)).toBe(false);
   });
 });

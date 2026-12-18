@@ -11,13 +11,13 @@ import { createContext } from "./context";
 import * as storage from "../jsonStorage";
 import { syncCors } from "./syncCors";
 import { gzipResponses } from "./compress";
-import { handleTecAnswer } from "../tecCaptureService";
+import { handleBrowserAnswer } from "../browserCaptureService";
 import {
   findBestDisciplineMatch,
   findBestTopicMatch,
   analyzeDisciplineOrTopicWithAI,
-} from "../tecDisciplineMatcher";
-import tecProxy from "../tecProxy";
+} from "../browserDisciplineMatcher";
+import browserProxy from "../browserProxy";
 import { setFallbackApiKeyResolver } from "../aiProviders";
 import { readDatabase as readDatabaseSync } from "../jsonStorage";
 import { normalizeString, isFuzzyMatch } from "../../shared/utils";
@@ -66,7 +66,7 @@ export async function configureApp(): Promise<{
   server: Server;
 }> {
   installAiKeyFallback();
-  // Garante que existe pelo menos um usuário no banco (necessário para TEC no Electron)
+  // Garante que existe pelo menos um usuário no banco (necessário para Browser no Electron)
   try {
     await storage.upsertUser({
       openId: "local-user",
@@ -144,9 +144,20 @@ export async function configureApp(): Promise<{
     }
   };
 
+  // Compatibilidade silenciosa: extensão antiga instalada ainda chama as
+  // rotas anteriores à renomeação para "Browser"; reescreve para as novas.
+  app.use((req: any, _res: any, next: any) => {
+    if (req.url.startsWith("/api/tec-browser/") || req.url === "/api/tec-browser") {
+      req.url = "/api/browser-proxy" + req.url.slice("/api/tec-browser".length);
+    } else if (req.url.startsWith("/api/tec/") || req.url === "/api/tec") {
+      req.url = "/api/browser" + req.url.slice("/api/tec".length);
+    }
+    next();
+  });
+
   app.use("/api/sync", requireTokenIfRemote);
   app.use("/api/backup", requireTokenIfRemote);
-  app.use("/api/tec", requireTokenIfRemote);
+  app.use("/api/browser", requireTokenIfRemote);
 
   // CSRF: um <form> de site malicioso consegue POSTar text/plain mesmo sem
   // CORS. Exigimos JSON (ou o header X-SOE-Sync, que dispara preflight).
@@ -163,16 +174,16 @@ export async function configureApp(): Promise<{
     next();
   });
 
-  // CORS for TEC real-time push (userscript Tampermonkey / extensão).
-  // Antes era "*", o que deixava qualquer site disparar /api/tec/ai-mentor
+  // CORS for Browser real-time push (userscript Tampermonkey / extensão).
+  // Antes era "*", o que deixava qualquer site disparar /api/browser/ai-mentor
   // (gasto de créditos de IA) e gravar dados. Agora só origens conhecidas.
-  const TEC_ALLOWED_ORIGINS = new Set([
+  const BROWSER_ALLOWED_ORIGINS = new Set([
     "https://www.tecconcursos.com.br",
     "https://tecconcursos.com.br",
   ]);
 
-  const isAllowedTecOrigin = (origin: string): boolean => {
-    if (TEC_ALLOWED_ORIGINS.has(origin)) return true;
+  const isAllowedBrowserOrigin = (origin: string): boolean => {
+    if (BROWSER_ALLOWED_ORIGINS.has(origin)) return true;
     return (
       origin.startsWith("chrome-extension://") ||
       origin.startsWith("moz-extension://") ||
@@ -183,10 +194,10 @@ export async function configureApp(): Promise<{
     );
   };
 
-  app.use("/api/tec", (req: any, res: any, next: any) => {
+  app.use("/api/browser", (req: any, res: any, next: any) => {
     const origin = req.headers.origin as string | undefined;
     if (origin) {
-      if (!isAllowedTecOrigin(origin)) {
+      if (!isAllowedBrowserOrigin(origin)) {
         return res.status(403).json({ error: "Origem não autorizada." });
       }
       res.setHeader("Access-Control-Allow-Origin", origin);
@@ -206,10 +217,10 @@ export async function configureApp(): Promise<{
 
   // OAuth callback under /api/oauth/callback
   // ── Proxy Diário Oficial da União (evita CORS no browser) ─────────────────
-  // Route for capturing debug logs from the TEC content script
+  // Route for capturing debug logs from the Browser content script
   app.post("/api/_debug_log", (req: any, res: any) => {
-    // Log opcional (SOE_DEBUG_TEC=1). Sem isso, não grava nada em disco.
-    if (process.env.SOE_DEBUG_TEC === "1") {
+    // Log opcional (SOE_DEBUG_BROWSER=1). Sem isso, não grava nada em disco.
+    if (process.env.SOE_DEBUG_BROWSER === "1") {
       try {
         fs.appendFileSync(
           path.join(os.tmpdir(), "soe_webview.log"),
@@ -296,8 +307,8 @@ export async function configureApp(): Promise<{
     }
   });
 
-  // ── Proxy TEC para Mobile (Navegador Integrado) ───────────────────────────
-  app.use("/api/tec-browser", tecProxy);
+  // ── Proxy Browser para Mobile (Navegador Integrado) ───────────────────────────
+  app.use("/api/browser-proxy", browserProxy);
 
   // ── Proxy DOU via API de pesquisa JSON ─────────────────────────────────────
   // O portal in.gov.br usa uma API REST interna. Este endpoint a chama
@@ -439,13 +450,13 @@ export async function configureApp(): Promise<{
   registerOAuthRoutes(app);
 
   /**
-   * POST /api/tec/caderno-push
-   * Recebe estatísticas de um caderno TEC enviadas pelo userscript.
+   * POST /api/browser/caderno-push
+   * Recebe estatísticas de um caderno Browser enviadas pelo userscript.
    * Autenticado via header X-SOE-Token (gerado em import.generatePushToken).
    *
    * Body: { cadernoId, cadernoUrl, disciplina, rows: [{ disciplina, assunto, acertos, erros }] }
    */
-  app.post("/api/tec/caderno-push", async (req: any, res: any) => {
+  app.post("/api/browser/caderno-push", async (req: any, res: any) => {
     try {
       // Só a importação explícita pode escrever totais absolutos por tópico.
       // A captura automática (assistida) conta uma resposta por incremento.
@@ -484,7 +495,7 @@ export async function configureApp(): Promise<{
           acertos: number;
           erros: number;
           total?: number;
-          incidencia?: number; // 0–100 ou 0.0–1.0 do TEC
+          incidencia?: number; // 0–100 ou 0.0–1.0 do Browser
           totalQuestoesBanca?: number;
           bancaDominante?: string;
           dificuldade?: number;
@@ -579,7 +590,7 @@ export async function configureApp(): Promise<{
         const discName = (
           row.disciplina ||
           disciplinaHint ||
-          "TEC Concursos"
+          "Browser"
         ).trim();
         const assuntoName = (row.assunto || "").trim();
         if (!assuntoName) continue;
@@ -594,7 +605,7 @@ export async function configureApp(): Promise<{
           disciplines,
           discName,
           assuntoName,
-          userSettings?.tecDisciplineAliases,
+          userSettings?.browserDisciplineAliases,
           topics,
         );
         let disc = discMatch.discipline;
@@ -621,7 +632,7 @@ export async function configureApp(): Promise<{
           // Only create new discipline if AI explicitly says it should be created
           if (!disc && aiAnalysis.shouldCreateNew) {
             console.log(
-              `[TEC Push] Creating new discipline: "${discName}" (AI explicitly approved)`,
+              `[Browser Push] Creating new discipline: "${discName}" (AI explicitly approved)`,
             );
             const { id } = await storage.createDiscipline({
               userId: user.id,
@@ -633,7 +644,7 @@ export async function configureApp(): Promise<{
             disc = disciplines.find((d) => d.id === id)!;
           } else if (!disc) {
             console.log(
-              `[TEC Push] Skipping discipline creation for "${discName}" - AI did not approve new discipline creation`,
+              `[Browser Push] Skipping discipline creation for "${discName}" - AI did not approve new discipline creation`,
             );
             continue; // Skip this row if we can't match and can't create
           }
@@ -664,7 +675,7 @@ export async function configureApp(): Promise<{
             incomingTotal - prevTotal > 50
           ) {
             console.warn(
-              `[TEC Push] Rejecting suspicious single-row update for "${topic.name}": ` +
+              `[Browser Push] Rejecting suspicious single-row update for "${topic.name}": ` +
                 `${prevTotal} → ${incomingTotal} (+${incomingTotal - prevTotal}). ` +
                 `Likely caderno-level totals, not per-topic stats.`,
             );
@@ -738,7 +749,7 @@ export async function configureApp(): Promise<{
         }
       }
 
-      // Salva snapshot TEC (igual ao fluxo XLSX)
+      // Salva snapshot Browser (igual ao fluxo XLSX)
       const allTopicsNow = await storage.getTopicsByUser(user.id);
       const allDiscsNow = await storage.getDisciplinesByUser(user.id);
       const snapshotTopics = allTopicsNow
@@ -753,10 +764,10 @@ export async function configureApp(): Promise<{
           errorCount: t.performance!.errorCount,
           accuracy: t.performance!.accuracy,
         }));
-      await storage.saveTecSnapshot(user.id, snapshotTopics);
+      await storage.saveBrowserSnapshot(user.id, snapshotTopics);
 
       // Registra caderno como conhecido
-      await storage.saveCadernoTec(user.id, {
+      await storage.saveCadernoBrowser(user.id, {
         cadernoId: cadernoId || "unknown",
         cadernoUrl: cadernoUrl || "",
         disciplina: disciplinaHint || rows[0]?.disciplina || "Desconhecida",
@@ -772,7 +783,7 @@ export async function configureApp(): Promise<{
         message: `✓ ${updated} assunto(s) atualizado(s), ${created} criado(s). Snapshot salvo.`,
       });
     } catch (e: any) {
-      console.error("[TEC Push]", e);
+      console.error("[Browser Push]", e);
       res.status(500).json({ error: e.message ?? "Erro interno" });
     }
   });
@@ -781,14 +792,14 @@ export async function configureApp(): Promise<{
   const userErrorTracker = new Map<number, Map<number, number[]>>();
 
   // Cache de deduplicação em memória (Key -> Timestamp)
-  const tecDedupCache = new Map<string, number>();
+  const browserDedupCache = new Map<string, number>();
   // Assinatura da questão -> timestamp: a MESMA questão nunca conta duas vezes,
   // mesmo que o cliente mude a URL entre a resposta e o comentário.
-  const tecSignatureCache = new Map<string, number>();
-  const TEC_SIGNATURE_TTL_MS = 10 * 60 * 1000;
+  const browserSignatureCache = new Map<string, number>();
+  const BROWSER_SIGNATURE_TTL_MS = 10 * 60 * 1000;
 
   app.post(
-    "/api/tec/increment",
+    "/api/browser/increment",
     express.json({ limit: "2mb" }),
     async (req: any, res: any) => {
       try {
@@ -812,7 +823,7 @@ export async function configureApp(): Promise<{
           questionSignature,
         } = req.body;
 
-        const disciplinaName = rawDisciplina || "TEC Concursos";
+        const disciplinaName = rawDisciplina || "Browser";
 
         // Cada resposta é registrada uma vez: +1 acerto OU +1 erro.
         const deltaQuestoes =
@@ -830,18 +841,18 @@ export async function configureApp(): Promise<{
         if (questionSignature) {
           const signatureKey = `${user.id}:${String(questionSignature).slice(0, 120)}`;
           const now = Date.now();
-          const seenAt = tecSignatureCache.get(signatureKey);
-          if (seenAt && now - seenAt < TEC_SIGNATURE_TTL_MS) {
+          const seenAt = browserSignatureCache.get(signatureKey);
+          if (seenAt && now - seenAt < BROWSER_SIGNATURE_TTL_MS) {
             console.log(
-              `[TEC SERVER] Questão já contabilizada (${signatureKey}) — ignorando`,
+              `[Browser SERVER] Questão já contabilizada (${signatureKey}) — ignorando`,
             );
             return res.json({ ok: true, duplicated: true });
           }
-          tecSignatureCache.set(signatureKey, now);
-          if (tecSignatureCache.size > 2000) {
-            for (const [key, stamp] of tecSignatureCache) {
-              if (now - stamp > TEC_SIGNATURE_TTL_MS) {
-                tecSignatureCache.delete(key);
+          browserSignatureCache.set(signatureKey, now);
+          if (browserSignatureCache.size > 2000) {
+            for (const [key, stamp] of browserSignatureCache) {
+              if (now - stamp > BROWSER_SIGNATURE_TTL_MS) {
+                browserSignatureCache.delete(key);
               }
             }
           }
@@ -850,26 +861,26 @@ export async function configureApp(): Promise<{
         // Deduplicação básica: se a mesma questão for enviada em menos de 15s, ignora
         if (dedupKey) {
           const now = Date.now();
-          const lastSeen = tecDedupCache.get(dedupKey);
+          const lastSeen = browserDedupCache.get(dedupKey);
           if (lastSeen && now - lastSeen < 15000) {
             console.log(
-              `[TEC SERVER] Deduplicando requisição para ${dedupKey}`,
+              `[Browser SERVER] Deduplicando requisição para ${dedupKey}`,
             );
             return res.json({ ok: true, duplicated: true });
           }
-          tecDedupCache.set(dedupKey, now);
-          if (tecDedupCache.size > 1000) tecDedupCache.clear();
+          browserDedupCache.set(dedupKey, now);
+          if (browserDedupCache.size > 1000) browserDedupCache.clear();
         }
 
         console.log(
-          `[TEC SERVER] Incremento: ${assuntoName} [${disciplinaName}] (+${correctAdd}a, +${errorAdd}e, ${timeSpentSeconds}s)`,
+          `[Browser SERVER] Incremento: ${assuntoName} [${disciplinaName}] (+${correctAdd}a, +${errorAdd}e, ${timeSpentSeconds}s)`,
         );
 
         // v6.9.5: classificação local-primeiro (IA só como último recurso),
         // tentativa com horário, pendência quando não dá para classificar,
         // evento "estudou hoje" e conclusão de no máximo UMA revisão de teste
-        // por bloco de N questões. Tudo isso em server/tecCaptureService.ts.
-        const result = await handleTecAnswer(user.id, {
+        // por bloco de N questões. Tudo isso em server/browserCaptureService.ts.
+        const result = await handleBrowserAnswer(user.id, {
           cadernoId,
           cadernoUrl,
           disciplina: rawDisciplina,
@@ -934,7 +945,7 @@ export async function configureApp(): Promise<{
           },
         });
       } catch (e: any) {
-        console.error("[TEC Increment]", e);
+        console.error("[Browser Increment]", e);
         res
           .status(e?.status === 400 ? 400 : 500)
           .json({ error: e.message ?? "Erro interno" });
@@ -943,11 +954,11 @@ export async function configureApp(): Promise<{
   );
 
   /**
-   * POST /api/tec/wrong-question
+   * POST /api/browser/wrong-question
    * Recebe dados de uma questão que o usuário errou diretamente da extensão.
    */
   app.post(
-    "/api/tec/wrong-question",
+    "/api/browser/wrong-question",
     express.json({ limit: "2mb" }),
     async (req: any, res: any) => {
       try {
@@ -994,7 +1005,7 @@ export async function configureApp(): Promise<{
             disciplines,
             disciplinaName,
             assuntoName,
-            userSettings?.tecDisciplineAliases,
+            userSettings?.browserDisciplineAliases,
             topics,
           );
           let disc = discMatch.discipline;
@@ -1084,18 +1095,18 @@ export async function configureApp(): Promise<{
           message: "Questão salva em Questões Erradas!",
         });
       } catch (e: any) {
-        console.error("[TEC Wrong Question]", e);
+        console.error("[Browser Wrong Question]", e);
         res.status(500).json({ error: e.message ?? "Erro interno" });
       }
     },
   );
 
   /**
-   * POST /api/tec/ai-mentor
-   * Consulta a IA do Mentor diretamente do Widget do TEC
+   * POST /api/browser/ai-mentor
+   * Consulta a IA do Mentor diretamente do Widget do Browser
    */
   app.post(
-    "/api/tec/generate-flashcard",
+    "/api/browser/generate-flashcard",
     express.json({ limit: "2mb" }),
     async (req: any, res: any) => {
       try {
@@ -1220,7 +1231,7 @@ Retorne APENAS um JSON válido, sem blocos de código markdown, sem explicaçõe
   );
 
   app.post(
-    "/api/tec/ai-mentor",
+    "/api/browser/ai-mentor",
     express.json({ limit: "2mb" }),
     async (req: any, res: any) => {
       try {
@@ -1418,18 +1429,18 @@ ${questionText}`;
 
         res.json({ success: true, text: responseText });
       } catch (e: any) {
-        console.error("[TEC AI Mentor]", e);
+        console.error("[Browser AI Mentor]", e);
         res.status(500).json({ error: e.message ?? "Erro interno na IA" });
       }
     },
   );
 
   /**
-   * POST /api/tec/cadernos-list
+   * POST /api/browser/cadernos-list
    * Recebe a lista de todos os cadernos do usuário detectados pelo content script.
    * Armazena para exibição no SOE e para syncing em background.
    */
-  app.post("/api/tec/cadernos-list", async (req: any, res: any) => {
+  app.post("/api/browser/cadernos-list", async (req: any, res: any) => {
     try {
       const token =
         (req.headers["x-soe-token"] as string) || (req.query.token as string);
@@ -1457,16 +1468,16 @@ ${questionText}`;
       }
 
       // Salva cada caderno com metadados básicos (sem dados de desempenho ainda)
-      const existingCadernos = await storage.getCadernosTec(user.id);
+      const existingCadernos = await storage.getCadernosBrowser(user.id);
       const existingIds = new Set(existingCadernos.map((c) => c.cadernoId));
       let newCount = 0;
 
       for (const c of cadernos) {
         if (!existingIds.has(c.id)) {
-          await storage.saveCadernoTec(user.id, {
+          await storage.saveCadernoBrowser(user.id, {
             cadernoId: c.id,
             cadernoUrl: c.url,
-            disciplina: c.disciplina || c.nome || "TEC Concursos",
+            disciplina: c.disciplina || c.nome || "Browser",
             lastSync: new Date().toISOString(),
             topicsCount: c.assuntos || 0,
           });
@@ -1481,19 +1492,19 @@ ${questionText}`;
         message: `${cadernos.length} caderno(s) detectado(s), ${newCount} novo(s) registrado(s).`,
       });
     } catch (e: any) {
-      console.error("[TEC Cadernos List]", e);
+      console.error("[Browser Cadernos List]", e);
       res.status(500).json({ ok: false, error: e.message ?? "Erro interno" });
     }
   });
 
   // Cache de deduplicação para banca em memória (Key -> Timestamp)
-  const tecBancaDedupCache = new Map<string, number>();
+  const browserBancaDedupCache = new Map<string, number>();
 
   /**
-   * POST /api/tec/banca-increment
+   * POST /api/browser/banca-increment
    * Incrementa stats de banca por assunto (acertos/erros por banca).
    */
-  app.post("/api/tec/banca-increment", async (req: any, res: any) => {
+  app.post("/api/browser/banca-increment", async (req: any, res: any) => {
     try {
       const token =
         (req.headers["x-soe-token"] as string) || (req.query.token as string);
@@ -1515,15 +1526,15 @@ ${questionText}`;
 
       if (dedupKey) {
         const now = Date.now();
-        const lastSeen = tecBancaDedupCache.get(dedupKey);
+        const lastSeen = browserBancaDedupCache.get(dedupKey);
         if (lastSeen && now - lastSeen < 15000) {
           console.log(
-            `[TEC SERVER] Deduplicando banca-increment para ${dedupKey}`,
+            `[Browser SERVER] Deduplicando banca-increment para ${dedupKey}`,
           );
           return res.json({ ok: true, duplicated: true });
         }
-        tecBancaDedupCache.set(dedupKey, now);
-        if (tecBancaDedupCache.size > 1000) tecBancaDedupCache.clear();
+        browserBancaDedupCache.set(dedupKey, now);
+        if (browserBancaDedupCache.size > 1000) browserBancaDedupCache.clear();
       }
 
       if (!assunto || !banca)
@@ -1559,7 +1570,6 @@ ${questionText}`;
         },
       };
 
-      // Find dominant banca
       const bancaDominante =
         Object.entries(bancaStats).sort(
           ([, a], [, b]) => b.correct + b.wrong - (a.correct + a.wrong),
@@ -1587,16 +1597,16 @@ ${questionText}`;
 
       res.json({ ok: true });
     } catch (e: any) {
-      console.error("[TEC Banca Increment]", e);
+      console.error("[Browser Banca Increment]", e);
       res.status(500).json({ ok: false, error: e.message ?? "Erro interno" });
     }
   });
 
   /**
-   * GET /api/tec/status
+   * GET /api/browser/status
    * Retorna status rápido para o userscript verificar se o token é válido.
    */
-  app.get("/api/tec/status", async (req: any, res: any) => {
+  app.get("/api/browser/status", async (req: any, res: any) => {
     try {
       const token =
         (req.headers["x-soe-token"] as string) || (req.query.token as string);
@@ -1605,7 +1615,7 @@ ${questionText}`;
       const user = await storage.getUserByPushToken(token);
       if (!user)
         return res.status(401).json({ ok: false, error: "Token inválido" });
-      const cadernos = await storage.getCadernosTec(user.id);
+      const cadernos = await storage.getCadernosBrowser(user.id);
       res.json({
         ok: true,
         userName: user.name,
@@ -1618,7 +1628,7 @@ ${questionText}`;
 
   // ── iCal export (/api/ical/:userId) ───────────────────────────────────────
   // Gera um arquivo .ics compatível com Google Calendar, Apple Calendar e Outlook.
-  // Autenticado via pushToken (mesmo mecanismo do userscript TEC).
+  // Autenticado via pushToken (mesmo mecanismo do userscript Browser).
   app.get("/api/ical/:token", async (req: any, res: any) => {
     try {
       const { token } = req.params;
@@ -1944,7 +1954,6 @@ ${questionText}`;
         }
       }
 
-      // Check backups dir
       if (fs.existsSync(backupDir)) {
         const backupFiles = fs
           .readdirSync(backupDir)
@@ -2013,7 +2022,6 @@ ${questionText}`;
     return res.status(500).json({ error: "Erro interno", requestId });
   });
 
-  // Serve static uploads
   const dataDir = process.env.DATA_DIR || path.join(process.cwd(), "data");
   const uploadsDir = path.join(dataDir, "uploads");
   if (!fs.existsSync(uploadsDir)) {

@@ -13,7 +13,7 @@ import { learningRouter } from "./learningRouter";
 import { questionErrorRouter } from "./questionErrorRouter";
 import { essayRouter } from "./essayRouter";
 import { studyRouter } from "./studyRouter";
-import { tecRouter } from "./tecRouter";
+import { browserRouter } from "./browserRouter";
 import { callAiProvider } from "./aiProviders";
 import { bancaPaceSeconds, summarizePace } from "../shared/examPace";
 import {
@@ -32,20 +32,20 @@ import {
   getDisciplineRebalanceReport,
   getForgettingVelocityByDiscipline,
   getPeakHoursAnalysis,
-  getTecRegressions,
+  getBrowserRegressions,
   getWeakTopicsFromSnapshot,
 } from "./analyticsService";
 import {
   parseXlsxBuffer,
   parseHtml,
   processImportRows,
-} from "./tecImportService";
+} from "./browserImportService";
 
 export const appRouter = router({
   system: systemRouter,
   edital: editalRouter,
   study: studyRouter,
-  tec: tecRouter,
+  browser: browserRouter,
   auth: router({
     me: publicProcedure.query(async ({ ctx }) => {
       if (!ctx.user) return ctx.user;
@@ -238,7 +238,7 @@ export const appRouter = router({
       }),
   }),
 
-  // ============ DISCIPLINE PROCEDURES ============
+  // DISCIPLINE PROCEDURES
   discipline: router({
     list: protectedProcedure.query(async ({ ctx }) => {
       return storage.getDisciplinesByUser(ctx.user.id);
@@ -325,14 +325,14 @@ export const appRouter = router({
     setAlias: protectedProcedure
       .input(
         z.object({
-          tecDisciplineName: z.string(),
+          browserDisciplineName: z.string(),
           disciplineId: z.number(),
         }),
       )
       .mutation(async ({ ctx, input }) => {
         const settings = await storage.getUserSettings(ctx.user.id);
-        const aliases = { ...(settings?.tecDisciplineAliases || {}) };
-        const norm = input.tecDisciplineName
+        const aliases = { ...(settings?.browserDisciplineAliases || {}) };
+        const norm = input.browserDisciplineName
           .toLowerCase()
           .normalize("NFD")
           .replace(/[̀-ͯ]/g, "")
@@ -341,13 +341,13 @@ export const appRouter = router({
           .trim();
         aliases[norm] = input.disciplineId;
         await storage.updateUserSettings(ctx.user.id, {
-          tecDisciplineAliases: aliases,
+          browserDisciplineAliases: aliases,
         });
         return { success: true };
       }),
   }),
 
-  // ============ TOPIC PROCEDURES ============
+  // TOPIC PROCEDURES
   topic: router({
     list: protectedProcedure
       .input(
@@ -501,7 +501,7 @@ export const appRouter = router({
       }),
   }),
 
-  // ============ REVISION PROCEDURES ============
+  // REVISION PROCEDURES
   revision: router({
     list: protectedProcedure
       .input(
@@ -610,9 +610,9 @@ export const appRouter = router({
       }),
   }),
 
-  // ============ IMPORT PROCEDURES ============
+  // IMPORT PROCEDURES
   import: router({
-    tecConcursos: protectedProcedure
+    browser: protectedProcedure
       .input(z.object({ base64: z.string(), fileName: z.string().optional() }))
       .mutation(async ({ ctx, input }) => {
         try {
@@ -631,9 +631,9 @@ export const appRouter = router({
         }
       }),
     /**
-     * tecConcursosScrape — importa desempenho diretamente da URL do perfil TEC.
+     * browserScrape — importa desempenho diretamente da URL do perfil Browser.
      */
-    tecConcursosScrape: protectedProcedure
+    browserScrape: protectedProcedure
       .input(z.object({ url: z.string().url() }))
       .mutation(async ({ ctx, input }) => {
         try {
@@ -654,7 +654,7 @@ export const appRouter = router({
           if (rows.length === 0) {
             throw new Error(
               "Não foi possível extrair dados da URL fornecida. " +
-                "Verifique se a URL é da página de Desempenho por Assunto do TEC Concursos e se você está logado. " +
+                "Verifique se a URL é da página de Desempenho por Assunto do Browser e se você está logado. " +
                 "Dica: para páginas que requerem login, use a importação via XLSX.",
             );
           }
@@ -662,7 +662,7 @@ export const appRouter = router({
           return { success: true, rowsParsed: rows.length, ...result };
         } catch (error: unknown) {
           throw new Error(
-            "Erro no scraping TEC: " +
+            "Erro no scraping Browser: " +
               (error instanceof Error ? error.message : String(error)),
           );
         }
@@ -677,10 +677,10 @@ export const appRouter = router({
     }),
 
     /**
-     * listCadernos — retorna os cadernos TEC já sincronizados via userscript.
+     * listCadernos — retorna os cadernos Browser já sincronizados via userscript.
      */
     listCadernos: protectedProcedure.query(async ({ ctx }) => {
-      return storage.getCadernosTec(ctx.user.id);
+      return storage.getCadernosBrowser(ctx.user.id);
     }),
 
     /**
@@ -689,7 +689,7 @@ export const appRouter = router({
     deleteCaderno: protectedProcedure
       .input(z.object({ cadernoId: z.string() }))
       .mutation(async ({ ctx, input }) => {
-        await storage.deleteCadernoTec(ctx.user.id, input.cadernoId);
+        await storage.deleteCadernoBrowser(ctx.user.id, input.cadernoId);
         return { success: true };
       }),
 
@@ -816,7 +816,7 @@ export const appRouter = router({
       }),
   }),
 
-  // ============ MOCK EXAM PROCEDURES ============
+  // MOCK EXAM PROCEDURES
   mockExam: router({
     list: protectedProcedure.query(async ({ ctx }) => {
       return storage.getMockExamsByUser(ctx.user.id);
@@ -935,7 +935,7 @@ export const appRouter = router({
       }),
   }),
 
-  // ============ NOTE PROCEDURES ============
+  // NOTE PROCEDURES
   note: router({
     list: protectedProcedure.query(async ({ ctx }) => {
       return storage.getNotesByUser(ctx.user.id);
@@ -966,7 +966,7 @@ export const appRouter = router({
       }),
   }),
 
-  // ============ DASHBOARD & CALENDAR ============
+  // DASHBOARD & CALENDAR
   calendar: router({
     getData: protectedProcedure
       .input(z.object({ startDate: z.string(), endDate: z.string() }))
@@ -1025,7 +1025,6 @@ export const appRouter = router({
             return 0;
           });
 
-        // Apply pagination if limit is provided
         if (input.limit !== undefined) {
           const offset = input.offset || 0;
           return {
@@ -1380,7 +1379,7 @@ ${input.text.substring(0, 8000)}`;
       }),
   }),
 
-  // ============ V10 NEW FEATURE ROUTES ============
+  // V10 NEW FEATURE ROUTES
   v10: router({
     saveRecallRating: protectedProcedure
       .input(
@@ -1585,7 +1584,7 @@ ${input.text.substring(0, 8000)}`;
             .optional(),
           baseDisciplineIds: z.array(z.number()).optional(),
           scheduler: z.enum(["classic", "fsrs"]).optional(),
-          tecCaptureMode: z.enum(["manual", "assisted", "import"]).optional(),
+          browserCaptureMode: z.enum(["manual", "assisted", "import"]).optional(),
           dailyReviewCap: z.number().min(0).max(500).optional(),
           /**
            * 6.10.2: 0 = automático (1 a 3 conforme a novidade), 1..12 = escolha

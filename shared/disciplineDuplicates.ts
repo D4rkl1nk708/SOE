@@ -1,7 +1,7 @@
 /**
  * Disciplinas duplicadas (v6.9.7, item 7).
  *
- * O TEC manda "Matéria: Direito Administrativo (Doutrina e Leis Federais)" e o
+ * O Browser manda "Matéria: Direito Administrativo (Doutrina e Leis Federais)" e o
  * usuário já tem "Direito Administrativo": o matcher não reconhece e a base
  * fica com 24 disciplinas onde deveriam existir 12. Este módulo é puro: só
  * agrupa e calcula o impacto. Quem mescla é o storage, com backup.

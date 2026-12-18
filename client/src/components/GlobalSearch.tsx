@@ -81,7 +81,7 @@ export function GlobalSearch() {
         type: "action",
         id: "train",
         title: "Treinos",
-        subtitle: "Abrir TEC Browser e registrar questões",
+        subtitle: "Abrir Browser e registrar questões",
         href: "/question-session",
       },
       {
@@ -119,7 +119,6 @@ export function GlobalSearch() {
 
     if (!stats) return out.slice(0, 8);
 
-    // Disciplines
     for (const d of stats.disciplineStats ?? []) {
       if (match(d.name)) {
         out.push({
@@ -133,7 +132,6 @@ export function GlobalSearch() {
       }
     }
 
-    // Topics
     for (const d of stats.disciplineStats ?? []) {
       for (const t of d.topics ?? []) {
         if (match(t.name) || match(d.name)) {
@@ -209,7 +207,6 @@ export function GlobalSearch() {
           border: "1px solid var(--card-border)",
         }}
       >
-        {/* Input */}
         <div
           className="flex items-center gap-3 px-4 py-3.5"
           style={{ borderBottom: "1px solid var(--card-border)" }}
@@ -241,7 +238,6 @@ export function GlobalSearch() {
           </button>
         </div>
 
-        {/* Results */}
         {results.length > 0 ? (
           <ul className="py-1.5 max-h-80 overflow-y-auto">
             {results.map((r, i) => (

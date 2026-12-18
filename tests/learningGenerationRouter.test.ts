@@ -10,7 +10,7 @@ import {
 
 vi.mock("../server/jsonStorage");
 vi.mock("../server/aiProviders");
-vi.mock("../server/tecImportService");
+vi.mock("../server/browserImportService");
 
 const ctx = {
   user: { id: 1 },

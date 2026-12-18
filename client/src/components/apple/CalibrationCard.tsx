@@ -150,7 +150,7 @@ export function CalibrationCard({
               Calibração
             </p>
             <p className="mt-1 text-[12px] leading-5 text-muted-foreground">
-              Passe a marcar certeza/dúvida/chute no TEC para ver sua
+              Passe a marcar certeza/dúvida/chute no Browser para ver sua
               calibração.
             </p>
             {total > 0 && (

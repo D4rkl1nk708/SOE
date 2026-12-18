@@ -200,15 +200,15 @@ export function useScheduleSettings(onSuccess?: () => void) {
   };
 }
 
-// ─── Hook: Importação TEC ─────────────────────────────────────────────────────
+// ─── Hook: Importação Browser ─────────────────────────────────────────────────────
 
-export function useTecImport() {
+export function useBrowserImport() {
   const utils = trpc.useUtils();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
 
-  // Fila de erros TEC para classificação após importação
+  // Fila de erros Browser para classificação após importação
   const [errorQueue, setErrorQueue] = useState<
     { topicId: number; topicName: string; newErrors: number }[]
   >([]);
@@ -216,7 +216,7 @@ export function useTecImport() {
   const [currentErrorIndex, setCurrentErrorIndex] = useState(0);
   const [currentOrigin, setCurrentOrigin] = useState<ErrorOrigin | null>(null);
 
-  const importTec = trpc.import.tecConcursos.useMutation({
+  const importBrowser = trpc.import.browser.useMutation({
     onSuccess: (data) => {
       toast.success(
         data.message || `${data.updatedCount} tema(s) atualizado(s)!`,
@@ -251,7 +251,7 @@ export function useTecImport() {
           setIsImporting(false);
           return;
         }
-        importTec.mutate({ base64, fileName: file.name });
+        importBrowser.mutate({ base64, fileName: file.name });
       };
       reader.onerror = () => {
         toast.error("Erro ao ler arquivo");
@@ -260,7 +260,7 @@ export function useTecImport() {
       reader.readAsDataURL(file);
       e.target.value = "";
     },
-    [importTec],
+    [importBrowser],
   );
 
   return {

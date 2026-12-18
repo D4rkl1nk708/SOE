@@ -99,7 +99,7 @@ describe("mentorRouter and extractJSON", () => {
       vi.mocked(storage.getForgettingVelocityByDiscipline).mockResolvedValue([
         { disciplineId: 10, volatility: "medium" } as any,
       ]);
-      vi.mocked(storage.getTecSnapshots).mockResolvedValue([
+      vi.mocked(storage.getBrowserSnapshots).mockResolvedValue([
         {
           id: 1,
           userId: 1,
@@ -121,7 +121,7 @@ describe("mentorRouter and extractJSON", () => {
           errorCount: 5,
         },
       ]);
-      vi.mocked(storage.getTecRegressions).mockResolvedValue([
+      vi.mocked(storage.getBrowserRegressions).mockResolvedValue([
         {
           topicName: "Geo",
           disciplineName: "Math",
@@ -210,7 +210,7 @@ describe("mentorRouter and extractJSON", () => {
       const caller = mentorRouter.createCaller(ctx as any);
       const res = await caller.getDailyBriefing({ apiKey: "key" });
       expect(res.briefing).toBe("Your daily plan...");
-      expect(res.hasTecData).toBe(true);
+      expect(res.hasBrowserData).toBe(true);
     });
 
     it("generateDeepAnalysis returns markdown report", async () => {

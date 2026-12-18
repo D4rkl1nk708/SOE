@@ -201,7 +201,6 @@ function ReviewSession({
 
   return (
     <div className="flex flex-col h-full max-w-2xl mx-auto py-6 gap-6">
-      {/* Progress header */}
       <div className="space-y-3 px-2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -225,7 +224,6 @@ function ReviewSession({
         </div>
       </div>
 
-      {/* Card Arena */}
       <div className="relative flex-1" style={{ perspective: "1000px" }}>
         <AnimatePresence mode="wait">
           <motion.div
@@ -251,7 +249,6 @@ function ReviewSession({
               boxShadow: "0 24px 64px rgba(0,0,0,0.4)",
             }}
           >
-            {/* Visual feedback overlays */}
             <motion.div
               className="absolute inset-0 pointer-events-none"
               style={{ background: colorRight }}
@@ -317,7 +314,6 @@ function ReviewSession({
         </AnimatePresence>
       </div>
 
-      {/* Control Panel */}
       <div className="px-2">
         {flipped ? (
           <div className="grid grid-cols-4 gap-3">
@@ -729,7 +725,6 @@ export default function Flashcards() {
         </span>
       </div>
 
-      {/* Hero CTA */}
       <AnimatePresence>
         {dueCards.length > 0 && (
           <motion.div
@@ -775,7 +770,6 @@ export default function Flashcards() {
         )}
       </AnimatePresence>
 
-      {/* Filter Chips */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="p-2 rounded-xl bg-secondary/40 border border-border/70 mr-2">
           <Filter size={14} className="opacity-40" />
@@ -807,7 +801,6 @@ export default function Flashcards() {
           ))}
       </div>
 
-      {/* Card Grid */}
       {filteredCards.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 gap-6 rounded-[2.5rem] border-2 border-dashed border-border/70 bg-white/[0.01]">
           <Layers size={48} className="opacity-10" />

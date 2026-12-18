@@ -10,7 +10,7 @@ import {
   getDisciplineRebalanceReport,
   getForgettingVelocityByDiscipline,
   getPeakHoursAnalysis,
-  getTecRegressions,
+  getBrowserRegressions,
   getWeakTopicsFromSnapshot,
 } from "../server/analyticsService";
 import * as storage from "../server/jsonStorage";
@@ -156,7 +156,7 @@ const MOCK_SETTINGS = {
   editalRows: [{ discipline: "Direito", topic: "T1", completed: false }],
 };
 
-const MOCK_TEC_SNAPSHOTS = [
+const MOCK_BROWSER_SNAPSHOTS = [
   {
     id: 2,
     userId: 1,
@@ -224,8 +224,8 @@ describe("analyticsService", () => {
       MOCK_REVISIONS as any,
     );
     vi.mocked(storage.getUserSettings).mockResolvedValue(MOCK_SETTINGS as any);
-    vi.mocked(storage.getTecSnapshots).mockResolvedValue(
-      MOCK_TEC_SNAPSHOTS as any,
+    vi.mocked(storage.getBrowserSnapshots).mockResolvedValue(
+      MOCK_BROWSER_SNAPSHOTS as any,
     );
     vi.mocked(storage.getUserByOpenId).mockRejectedValue(new Error("not used"));
   });
@@ -353,8 +353,8 @@ describe("analyticsService", () => {
     }
   });
 
-  it("getTecRegressions detects accuracy drops", async () => {
-    const result = await getTecRegressions(1, 5);
+  it("getBrowserRegressions detects accuracy drops", async () => {
+    const result = await getBrowserRegressions(1, 5);
     expect(Array.isArray(result)).toBe(true);
     // T1 dropped from 75% -> 60% which is -15pp
     expect(result.length).toBeGreaterThan(0);
@@ -362,11 +362,11 @@ describe("analyticsService", () => {
     expect(result[0].delta).toBeLessThan(0);
   });
 
-  it("getTecRegressions returns empty when < 2 snapshots", async () => {
-    vi.mocked(storage.getTecSnapshots).mockResolvedValue([
-      MOCK_TEC_SNAPSHOTS[0],
+  it("getBrowserRegressions returns empty when < 2 snapshots", async () => {
+    vi.mocked(storage.getBrowserSnapshots).mockResolvedValue([
+      MOCK_BROWSER_SNAPSHOTS[0],
     ] as any);
-    const result = await getTecRegressions(1, 5);
+    const result = await getBrowserRegressions(1, 5);
     expect(result).toHaveLength(0);
   });
 
@@ -379,7 +379,7 @@ describe("analyticsService", () => {
   });
 
   it("getWeakTopicsFromSnapshot returns empty when no snapshots", async () => {
-    vi.mocked(storage.getTecSnapshots).mockResolvedValue([]);
+    vi.mocked(storage.getBrowserSnapshots).mockResolvedValue([]);
     const result = await getWeakTopicsFromSnapshot(1, 65);
     expect(result).toHaveLength(0);
   });
