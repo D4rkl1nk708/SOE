@@ -1,6 +1,5 @@
 /**
  * SubjectiveAnswersTab
- * --------------------
  * Lista todas as respostas subjetivas corrigidas pela IA,
  * com filtros por banca e disciplina, preview da imagem,
  * transcrição, nota e parecer completo.
@@ -235,9 +234,7 @@ function AnswerCard({
         boxShadow: expanded ? "0 8px 30px rgba(0,0,0,0.12)" : "none",
       }}
     >
-      {/* Header */}
       <div className="flex items-start gap-4 p-4">
-        {/* Thumbnail */}
         <div
           className="w-16 h-16 rounded-2xl flex-shrink-0 overflow-hidden flex items-center justify-center cursor-pointer group/thumb relative border border-border/70"
           style={{ background: "var(--stat-bg)" }}
@@ -263,7 +260,6 @@ function AnswerCard({
           )}
         </div>
 
-        {/* Info */}
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1">
             <span
@@ -299,7 +295,6 @@ function AnswerCard({
           </div>
         </div>
 
-        {/* Score badge */}
         <div className="flex-shrink-0 flex flex-col items-center justify-center bg-[var(--stat-bg)] rounded-2xl p-2 min-w-[64px] border border-[var(--card-border)]">
           <span
             className="text-2xl font-black tabular-nums leading-none"
@@ -316,7 +311,6 @@ function AnswerCard({
         </div>
       </div>
 
-      {/* Expand toggle */}
       <button
         onClick={() => setExpanded((e) => !e)}
         className="w-full flex items-center justify-between px-4 py-2.5 text-[10px] font-black uppercase tracking-widest hover:bg-secondary/40 transition-colors border-t"
@@ -336,7 +330,6 @@ function AnswerCard({
         )}
       </button>
 
-      {/* Expanded details */}
       <AnimatePresence>
         {expanded && (
           <motion.div
@@ -718,7 +711,6 @@ function AnswerCard({
                 </div>
               )}
 
-              {/* Actions footer inside expanded */}
               <div
                 className="flex items-center justify-between pt-6 border-t"
                 style={{ borderColor: "var(--card-border)" }}
@@ -754,7 +746,6 @@ function AnswerCard({
         )}
       </AnimatePresence>
 
-      {/* Image Modal */}
       <Dialog open={showImageModal} onOpenChange={setShowImageModal}>
         <DialogContent className="max-w-[95vw] max-h-[95vh] p-0 overflow-hidden bg-black/95 border-none backdrop-blur-xl">
           <div className="relative w-full h-full flex items-center justify-center p-4">
@@ -1466,7 +1457,6 @@ export default function SubjectiveAnswersTab() {
     setReanalyzeTarget(answer);
   };
 
-  // Stats
   const avg =
     filtered.length > 0
       ? filtered.reduce((sum, a) => {
@@ -1477,7 +1467,6 @@ export default function SubjectiveAnswersTab() {
 
   return (
     <div className="space-y-6">
-      {/* Header & Stats Dock */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 bg-[var(--stat-bg)] border border-[var(--card-border)] rounded-[2rem] p-6 backdrop-blur-sm">
         <div className="space-y-1">
           <div className="flex items-center gap-3">
@@ -1550,7 +1539,6 @@ export default function SubjectiveAnswersTab() {
         }}
       />
 
-      {/* Rascunhos e Questões Salvas */}
       <div className="soe-card p-6 border-border/70 bg-secondary/20 rounded-[2rem] border relative overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
           <div>
@@ -1648,7 +1636,6 @@ export default function SubjectiveAnswersTab() {
         )}
       </div>
 
-      {/* Filters Dock */}
       {usedBancas.length > 0 && (
         <div className="flex items-center gap-2 p-2 rounded-full bg-[var(--stat-bg)] border border-[var(--card-border)] w-fit">
           <button
@@ -1685,7 +1672,6 @@ export default function SubjectiveAnswersTab() {
         </div>
       )}
 
-      {/* List */}
       {loading ? (
         <div className="py-24 text-center">
           <motion.div
@@ -1741,7 +1727,6 @@ export default function SubjectiveAnswersTab() {
         </div>
       )}
 
-      {/* Reanalysis Modal */}
       {(reanalyzeTarget || newEssayData) && (
         <SubjectiveEssayModal
           open={!!reanalyzeTarget || !!newEssayData}
@@ -1778,7 +1763,6 @@ export default function SubjectiveAnswersTab() {
         />
       )}
 
-      {/* Manual Question Dialog */}
       <Dialog open={isManualModalOpen} onOpenChange={setIsManualModalOpen}>
         <DialogContent className="max-w-xl bg-[#09090b] border border-border rounded-[2rem] p-6 text-left">
           <DialogHeader>

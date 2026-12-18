@@ -28,6 +28,12 @@ export interface MentorBeatQueueItem {
   title: string;
   body: string;
   kind?: string;
+  /** Rota interna da ação do recado (v2), já validada; toque abre ela. */
+  route?: string | null;
+  /** Epoch ms em que o recado vence (disparo + 6h); vencido não notifica. */
+  validUntil?: number | null;
+  /** Intenção do sinal (v2), para o feedback de abertura. */
+  intent?: string | null;
 }
 
 export interface MentorBeatSlotResult {

@@ -109,7 +109,6 @@ export function StudyTimer() {
         if (pomodoroMode && !examMode) {
           setPomodoroTimeLeft((t) => {
             if (t <= 1) {
-              // Phase switch
               const nextPhase = pomodoroPhase === "work" ? "break" : "work";
               const nextTime =
                 nextPhase === "work" ? POMODORO_WORK : POMODORO_BREAK;
@@ -242,7 +241,6 @@ export function StudyTimer() {
         ? "var(--accent-green)"
         : "var(--primary)";
 
-  // Pomodoro ring progress
   const pomodoroTotal =
     pomodoroPhase === "work" ? POMODORO_WORK : POMODORO_BREAK;
   const pomodoroProgress = (pomodoroTotal - pomodoroTimeLeft) / pomodoroTotal;
@@ -314,7 +312,6 @@ export function StudyTimer() {
             border: "1px solid var(--card-border)",
           }}
         >
-          {/* Header */}
           <div
             className="px-4 py-3 flex items-center justify-between"
             style={{ background: statusCssColor }}
@@ -377,7 +374,6 @@ export function StudyTimer() {
               </Link>
             )}
 
-            {/* Mode toggle */}
             <div
               className="flex rounded-xl overflow-hidden"
               style={{
@@ -429,7 +425,6 @@ export function StudyTimer() {
               })}
             </div>
 
-            {/* Main display */}
             {examMode ? (
               <div className="space-y-3">
                 {/* Duration config (only when not active) */}
@@ -550,7 +545,6 @@ export function StudyTimer() {
               </div>
             ) : pomodoroMode ? (
               <div className="flex flex-col items-center gap-2 py-2">
-                {/* SVG ring */}
                 <div className="relative">
                   <svg width={130} height={130} className="-rotate-90">
                     <circle
@@ -634,7 +628,6 @@ export function StudyTimer() {
               </div>
             )}
 
-            {/* Mini stats */}
             <div className="grid grid-cols-2 gap-3">
               {[
                 { label: "Total", value: formatTime(session.totalTime) },
@@ -664,7 +657,6 @@ export function StudyTimer() {
               ))}
             </div>
 
-            {/* Selects */}
             <div className="space-y-2.5">
               <select
                 className="w-full px-3 py-2.5 rounded-xl text-sm focus:outline-none disabled:opacity-40"
@@ -726,7 +718,6 @@ export function StudyTimer() {
               </select>
             </div>
 
-            {/* Controls */}
             <div className="space-y-2.5">
               <div className="flex gap-2">
                 {!isActive ? (

@@ -24,7 +24,7 @@ export const STUDY_STATE_QUERIES = [
   "calendar.getActivities",
   "calendar.getData",
   "history.get",
-  "tec.liveActivity",
+  "browser.liveActivity",
 ] as const;
 
 export function invalidateStudyState(
@@ -38,7 +38,7 @@ export function invalidateStudyState(
     utils.calendar.getActivities.invalidate(),
     utils.calendar.getData.invalidate(),
     utils.history.get.invalidate(),
-    utils.tec.liveActivity.invalidate(),
+    utils.browser.liveActivity.invalidate(),
     // O relatório da sessão sai do delta de domínio por tópico.
     utils.study.masterySnapshot.invalidate(),
   ];

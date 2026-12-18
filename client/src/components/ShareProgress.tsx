@@ -122,7 +122,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
 
-      // Orbs
       const drawOrb = (x: number, y: number, r: number, op: string) => {
         const g = ctx.createRadialGradient(x, y, 0, x, y, r);
         g.addColorStop(0, primary + op);
@@ -133,7 +132,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
       drawOrb(W * 0.8, H * 0.1, 600, "15");
       drawOrb(W * 0.2, H * 0.9, 500, "10");
 
-      // Grid
       ctx.save();
       ctx.strokeStyle = isDark ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)";
       for (let i = 0; i < W; i += 60) {
@@ -150,7 +148,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
       }
       ctx.restore();
 
-      // Header
       ctx.fillStyle = primary;
       roundRect(ctx, 64, 64, 80, 80, 24);
       ctx.fill();
@@ -167,7 +164,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
       ctx.font = "300 40px system-ui";
       ctx.fillText("Relatório de Progresso", 164, 155);
 
-      // Date
       ctx.fillStyle = subColor;
       ctx.font = "28px system-ui";
       ctx.fillText(
@@ -180,7 +176,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
         210,
       );
 
-      // Main Circle
       const hX = W / 2,
         hY = 480,
         hR = 200;
@@ -214,7 +209,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
       ctx.fillText("Aproveitamento Geral", hX, hY + 105);
       ctx.textAlign = "left";
 
-      // Cards
       const cards = [
         {
           l: "Tempo de Estudo",
@@ -259,7 +253,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
         ctx.fillText(c.l, x + 32, y + 200);
       });
 
-      // Footer removed
     } else if (template === "minimal") {
       // ── MINIMAL TEMPLATE ─────────────────────────────────────────────
       ctx.fillStyle = isDark ? "#0f172a" : "#ffffff";
@@ -294,7 +287,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
         ctx.textAlign = "left";
       });
 
-      // Footer removed
     } else if (template === "bold") {
       ctx.fillRect(0, 0, W, H);
 

@@ -393,7 +393,6 @@ export function EssaysTab() {
           }}
         >
           <div className="w-full max-w-4xl my-8 rounded-3xl bg-[#0f0f13] border border-border shadow-2xl animate-in fade-in zoom-in-95 duration-200">
-            {/* Modal header */}
             <div className="flex items-start justify-between gap-4 p-6 border-b border-border/70">
               <div className="space-y-2 flex-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -439,9 +438,7 @@ export function EssaysTab() {
               </div>
             </div>
 
-            {/* Modal body */}
             <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
-              {/* Loading state */}
               {(selectedEssay.status === "pending" || isAnalyzing) && (
                 <div className="flex flex-col items-center justify-center py-16 gap-4">
                   <RotateCcw className="w-10 h-10 animate-spin text-[var(--primary)]" />
@@ -450,7 +447,6 @@ export function EssaysTab() {
                   </p>
                 </div>
               )}
-              {/* Request correction CTA */}
               {!selectedEssay.correction &&
                 selectedEssay.status === "draft" &&
                 !isAnalyzing && (
@@ -467,7 +463,6 @@ export function EssaysTab() {
                     </span>
                   </button>
                 )}
-              {/* Tab Navigation */}
               {selectedEssay.correction && (
                 <>
                   <div className="flex border-b border-border overflow-x-auto no-scrollbar mb-4">
@@ -833,7 +828,6 @@ export function EssaysTab() {
               )}{" "}
             </div>
 
-            {/* Modal footer */}
             <div className="p-5 border-t border-border/70 flex items-center justify-between gap-3">
               <button
                 onClick={() => handleDelete(selectedEssay.id)}
@@ -956,4 +950,3 @@ export function EssaysTab() {
   );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────

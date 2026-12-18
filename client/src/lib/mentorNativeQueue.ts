@@ -31,6 +31,91 @@ export interface MentorNativeQueueItem {
   title: string;
   body: string;
   kind: MentorNativeQueueKind;
+  /**
+   * Rota interna da ação do recado (v2): o toque na notificação abre ela.
+   * Só recado proativo carrega; follow-up explícito abre /mentor, como sempre.
+   */
+  route?: string | null;
+  /**
+   * Epoch ms em que o recado vence (disparo + 6h). Aparelho desligado além
+   * disso não recebe aviso vencido: o Android cala e tira da fila.
+   */
+  validUntil?: number | null;
+  /** Intenção do sinal (v2), para o feedback de abertura aprender com ela. */
+  intent?: string | null;
+}
+
+/** Validade do recado pré-gerado: 6h depois do disparo (contrato v2). */
+export const MENTOR_RECADO_VALIDITY_MS = 6 * 60 * 60_000;
+
+/**
+ * Prefixos de rota interna do app (espelho das rotas do App.tsx e da
+ * allowlist do MentorScheduler.java). Rota fora daqui nunca abre pelo toque
+ * na notificação nem pelo botão do chat: cai em /mentor?m=<id>.
+ */
+export const MENTOR_ACTION_ROUTE_PREFIXES = [
+  "/study",
+  "/plan",
+  "/guided",
+  "/disciplines",
+  "/topics",
+  "/revisions",
+  "/statistics",
+  "/calendar",
+  "/mock-exams",
+  "/notes",
+  "/flashcards",
+  "/simulado-inteligente",
+  "/simulado",
+  "/topic-stats",
+  "/edital",
+  "/history",
+  "/sync",
+  "/question-session",
+  "/question-errors",
+  "/lab",
+  "/ler",
+  "/sessions",
+  "/profile",
+  "/ciencia-dos-estudos",
+  "/intercalacao",
+  "/mentor",
+] as const;
+
+/**
+ * Valida a rota de ação de um recado. Só rota interna conhecida passa:
+ * começa com "/", sem esquema/host ("//", "https://"), sem barra invertida
+ * nem controle, e o caminho casa um prefixo da allowlist numa fronteira
+ * ("/revisions?topicId=4" passa, "/revisionsx" não). Devolve a rota limpa
+ * ou null — quem chama decide o fallback (/mentor?m=<id>).
+ */
+export function validateMentorActionRoute(
+  route: string | null | undefined,
+): string | null {
+  if (typeof route !== "string") return null;
+  const clean = route.trim();
+  if (!clean.startsWith("/") || clean.startsWith("//")) return null;
+  if (/[\s\\\u0000-\u001f\u007f]/.test(clean)) return null;
+  if (clean.includes("://")) return null;
+  const path = clean.split(/[?#]/, 1)[0];
+  if (!path || path.includes("//") || path.split("/").includes("..")) {
+    return null;
+  }
+  if (path === "/") return clean;
+  const allowed = MENTOR_ACTION_ROUTE_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+  return allowed ? clean : null;
+}
+
+/** Recado vencido no disparo? Sem validUntil (legado/follow-up) nunca vence. */
+export function mentorRecadoExpired(
+  validUntil: number | string | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  const until =
+    typeof validUntil === "number" ? validUntil : Date.parse(validUntil ?? "");
+  return Number.isFinite(until) && until > 0 && now > until;
 }
 
 /** Canal por tipo: follow-up pedido pelo aluno chama; recado proativo não faz barulho. */

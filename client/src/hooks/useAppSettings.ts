@@ -1,13 +1,14 @@
 import { useState, useEffect, useCallback } from "react";
 import { trpc } from "@/lib/trpc";
+import { readBrowserStorage } from "@/lib/browserStorage";
 
 export type AIProvider = "gemini" | "openai" | "claude";
 
 export interface AppSettings {
   aiApiKey: string;
   aiProvider: AIProvider;
-  tecServerUrl: string;
-  tecDirectMode: boolean;
+  browserServerUrl: string;
+  browserDirectMode: boolean;
   zoomLevel: number;
 }
 
@@ -17,8 +18,8 @@ const SETTINGS_CHANGE_EVENT = "soe_settings_change";
 const KEYS = {
   AI_API_KEY: "soe_mentor_api_key",
   AI_PROVIDER: "soe_mentor_provider",
-  TEC_SERVER_URL: "soe_tec_server_url",
-  TEC_DIRECT_MODE: "soe_tec_direct_mode",
+  BROWSER_SERVER_URL: "soe_browser_server_url",
+  BROWSER_DIRECT_MODE: "soe_browser_direct_mode",
   ZOOM_LEVEL: "soe_zoom_level",
   // Legacy aliases to check if canonical is empty
   LEGACY_AI_KEY: ["soe_ai_apikey", "soe_mentor_key"],
@@ -49,10 +50,13 @@ function getStoredSettings(): AppSettings {
       ? rawProvider
       : "gemini";
 
-  const tecServerUrl = getStoredString(KEYS.TEC_SERVER_URL);
-  const tecDirectMode =
+  const browserServerUrl =
+    getStoredString(KEYS.BROWSER_SERVER_URL) ||
+    readBrowserStorage(KEYS.BROWSER_SERVER_URL) ||
+    "";
+  const browserDirectMode =
     typeof window !== "undefined"
-      ? localStorage.getItem(KEYS.TEC_DIRECT_MODE) === "true"
+      ? readBrowserStorage(KEYS.BROWSER_DIRECT_MODE) === "true"
       : false;
 
   let zoomLevel = 100;
@@ -67,8 +71,8 @@ function getStoredSettings(): AppSettings {
   return {
     aiApiKey: apiKey,
     aiProvider: provider,
-    tecServerUrl,
-    tecDirectMode,
+    browserServerUrl,
+    browserDirectMode,
     zoomLevel,
   };
 }
@@ -95,7 +99,6 @@ export function useAppSettings() {
     };
   }, []);
 
-  // Update setting helper
   const updateSetting = useCallback(
     <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
       if (typeof window === "undefined") return;
@@ -107,10 +110,10 @@ export function useAppSettings() {
         } else if (key === "aiProvider") {
           localStorage.setItem(KEYS.AI_PROVIDER, value as string);
           localStorage.setItem("soe_ai_provider", value as string);
-        } else if (key === "tecServerUrl") {
-          localStorage.setItem(KEYS.TEC_SERVER_URL, value as string);
-        } else if (key === "tecDirectMode") {
-          localStorage.setItem(KEYS.TEC_DIRECT_MODE, String(value));
+        } else if (key === "browserServerUrl") {
+          localStorage.setItem(KEYS.BROWSER_SERVER_URL, value as string);
+        } else if (key === "browserDirectMode") {
+          localStorage.setItem(KEYS.BROWSER_DIRECT_MODE, String(value));
         } else if (key === "zoomLevel") {
           localStorage.setItem(KEYS.ZOOM_LEVEL, String(value));
         }

@@ -139,7 +139,7 @@ export function LeiSecaBoard({
         <Card>
           <EmptyState
             title="Nenhum cartão de lei seca ainda"
-            description="O deck usa apenas o SEU material: erros com resolução no Caderno de Erros e notas escritas no tópico. Responda questões no TEC (ou escreva notas) e toque em “Montar da minha base”."
+            description="O deck usa apenas o SEU material: erros com resolução no Caderno de Erros e notas escritas no tópico. Responda questões no Browser (ou escreva notas) e toque em “Montar da minha base”."
             action={
               <Button
                 variant="outline"

@@ -1,4 +1,5 @@
 import { smartMergeDatabases, normalizeString } from "@shared/merge";
+import { migrateLegacyBrowserData } from "@shared/legacyBrowserData";
 /**
  * Camada de armazenamento local (IndexedDB) para o app rodar standalone no Android.
  * Replica a lógica do backend jsonStorage.
@@ -117,6 +118,20 @@ import {
   type MentorIntent,
 } from "@shared/mentorWeek";
 import { mentorNotificationBody } from "@shared/mentorRecado";
+import {
+  MENTOR_IGNORE_AFTER_MS,
+  MENTOR_RECADO_VALIDITY_MS,
+  buildMentorErrorPattern,
+  buildMentorRevisionQueue,
+  buildMentorSignalsV2,
+  learnMentorPreferences,
+  mentorEffectiveDailyCap,
+  mentorFactIsNovel,
+  sanitizeMentorFeedbackEvents,
+  type MentorFeedbackEvent,
+  type MentorFeedbackType,
+  type MentorLearnedPreferences,
+} from "@shared/mentorProactiveV2";
 import { mentorCapabilitiesPromptBlock } from "@shared/mentorCapabilities";
 import {
   applyMentorReaction,
@@ -256,7 +271,7 @@ interface Counters {
   notes: number;
   questionErrors: number;
   flashcards: number;
-  tecSnapshots: number;
+  browserSnapshots: number;
   conceptConfusions: number;
   essays: number;
 }
@@ -277,7 +292,7 @@ interface Flashcard {
   updatedAt: string;
 }
 
-interface TecTopicSnapshot {
+interface BrowserTopicSnapshot {
   topicName: string;
   disciplineName: string;
   questionsResolved: number;
@@ -286,7 +301,7 @@ interface TecTopicSnapshot {
   accuracy: number;
 }
 
-interface TecSnapshot {
+interface BrowserSnapshot {
   id: number;
   userId: number;
   importedAt: string;
@@ -294,7 +309,7 @@ interface TecSnapshot {
   totalCorrect: number;
   totalErrors: number;
   overallAccuracy: number;
-  topics: TecTopicSnapshot[];
+  topics: BrowserTopicSnapshot[];
 }
 
 interface QuestionError {
@@ -379,7 +394,7 @@ class LocalDb extends Dexie {
   notes!: Table<Note & { id: number }>;
   questionErrors!: Table<QuestionError & { id: number }>;
   flashcards!: Table<Flashcard & { id: number }>;
-  tecSnapshots!: Table<TecSnapshot & { id: number }>;
+  browserSnapshots!: Table<BrowserSnapshot & { id: number }>;
   extraCollections!: Table<{ key: string; data: unknown }>;
   counters!: Table<{ key: string; value: number }>;
   subjectiveAnswers!: Table<SubjectiveAnswer & { id: number }>;
@@ -633,6 +648,38 @@ class LocalDb extends Dexie {
       studentFact: "id, userId, scope, subjectId, window, key",
       mentorFinding: "id, userId, shapeKey, instanceKey, state, relation",
     });
+
+    // v14/v15: renomeação da tabela de snapshots para "Browser". A v14 cria a
+    // tabela nova e copia a antiga (contador e cadernos idem); a v15 apaga a
+    // antiga. Histórico acima fica como foi publicado, senão o Dexie recusa
+    // abrir bancos existentes.
+    this.version(14)
+      .stores({
+        browserSnapshots: "id, userId, importedAt",
+      })
+      .upgrade(async (tx) => {
+        const legacy = await tx.table("tecSnapshots").toArray();
+        if (legacy.length > 0) {
+          await tx.table("browserSnapshots").bulkPut(legacy);
+        }
+        const counter = await tx.table("counters").get("tecSnapshots");
+        if (counter) {
+          await tx
+            .table("counters")
+            .put({ key: "browserSnapshots", value: counter.value });
+          await tx.table("counters").delete("tecSnapshots");
+        }
+        const cadernos = await tx.table("extraCollections").get("cadernosTec");
+        if (cadernos) {
+          await tx
+            .table("extraCollections")
+            .put({ key: "cadernosBrowser", data: cadernos.data });
+          await tx.table("extraCollections").delete("cadernosTec");
+        }
+      });
+    this.version(15).stores({
+      tecSnapshots: null,
+    });
   }
 }
 
@@ -651,7 +698,7 @@ async function getCounters(): Promise<Counters> {
     notes: m.notes ?? 0,
     questionErrors: m.questionErrors ?? 0,
     flashcards: m.flashcards ?? 0,
-    tecSnapshots: m.tecSnapshots ?? 0,
+    browserSnapshots: m.browserSnapshots ?? m.tecSnapshots ?? 0,
     conceptConfusions: m.conceptConfusions ?? 0,
     essays: m.essays ?? 0,
     // 6.10.0: qualquer contador gravado volta na leitura. Sem este spread, o
@@ -1268,9 +1315,9 @@ export async function localRecordQuestionAttempt(input: {
   confidence?: "chute" | "acho" | "certeza" | null;
   confidencePhase?: "before_result" | "after_result" | null;
   seconds?: number;
-  source?: "manual" | "tec" | "simulado";
+  source?: "manual" | "browser" | "simulado";
   /** v6.9.11: `pretest` é linha de base, nunca acurácia/domínio. */
-  context?: "practice" | "pretest" | "simulado" | "tec" | null;
+  context?: "practice" | "pretest" | "simulado" | "browser" | null;
   /** v6.9.11 (B3): por que a alternativa marcada está errada (≥15 chars). */
   errorExplanation?: string;
   statementSnippet?: string;
@@ -1406,7 +1453,7 @@ export async function localRecordQuestionAttempt(input: {
 }
 
 /**
- * v6.9.7 (item 1.3, offline): anota a confiança na resposta do TEC mais recente
+ * v6.9.7 (item 1.3, offline): anota a confiança na resposta do Browser mais recente
  * que ainda está sem confiança, quando o rótulo não casa com tópico nenhum.
  */
 async function attachLocalConfidence(input: {
@@ -1432,7 +1479,7 @@ async function attachLocalConfidence(input: {
   for (let i = attempts.length - 1; i >= 0; i--) {
     const attempt = attempts[i];
     if (!attempt || attempt.confidence) continue;
-    if (attempt.source !== "tec") continue;
+    if (attempt.source !== "browser") continue;
     if (Boolean(attempt.correct) !== Boolean(input.correct)) continue;
     const createdMs = Date.parse(String(attempt.createdAt || ""));
     if (!Number.isFinite(createdMs)) continue;
@@ -1463,8 +1510,8 @@ async function attachLocalConfidence(input: {
   };
 }
 
-/** Resposta vinda do TEC + grau de confiança (modo offline). */
-export async function localRecordTecAnswer(input: {
+/** Resposta vinda do Browser + grau de confiança (modo offline). */
+export async function localRecordBrowserAnswer(input: {
   disciplina: string;
   assunto: string;
   correct: boolean;
@@ -1512,7 +1559,7 @@ export async function localRecordTecAnswer(input: {
     seconds: input.seconds,
     questionId: input.questionId,
     banca: input.banca,
-    source: "tec",
+    source: "browser",
   });
 
   return { ok: true, topicId: topic.id, topicName: topic.name };
@@ -1743,7 +1790,7 @@ export async function localImportExportBackup(): Promise<string> {
   const notes = await db.notes.toArray();
   const questionErrors = await db.questionErrors.toArray();
   const flashcards = await db.flashcards.toArray();
-  const tecSnapshots = await db.tecSnapshots.toArray();
+  const browserSnapshots = await db.browserSnapshots.toArray();
   const subjectiveAnswers = await db.subjectiveAnswers.toArray();
   const essays = await db.essays.toArray();
   const conceptConfusions = await db.conceptConfusions.toArray();
@@ -1771,7 +1818,7 @@ export async function localImportExportBackup(): Promise<string> {
       notes,
       questionErrors,
       flashcards,
-      tecSnapshots,
+      browserSnapshots,
       subjectiveAnswers,
       essays,
       conceptConfusions,
@@ -1793,6 +1840,8 @@ export async function localImportImportBackup(input: {
   forceOverwrite?: boolean;
 }): Promise<{ success: boolean; report?: any }> {
   const incoming = JSON.parse(input.json);
+  // Backup anterior à renomeação para "Browser": chaves antigas viram novas.
+  migrateLegacyBrowserData(incoming);
   if (!incoming.disciplines && !incoming.topics)
     throw new Error("Invalid database format");
 
@@ -1823,7 +1872,7 @@ export async function localImportImportBackup(input: {
       db.notes,
       db.questionErrors,
       db.flashcards,
-      db.tecSnapshots,
+      db.browserSnapshots,
       db.subjectiveAnswers,
       db.conceptConfusions,
       db.essays,
@@ -1845,7 +1894,7 @@ export async function localImportImportBackup(input: {
       await db.notes.clear();
       await db.questionErrors.clear();
       await db.flashcards.clear();
-      await db.tecSnapshots.clear();
+      await db.browserSnapshots.clear();
       await db.subjectiveAnswers.clear();
       await db.conceptConfusions.clear();
       await db.essays.clear();
@@ -1872,9 +1921,9 @@ export async function localImportImportBackup(input: {
       const flashcards = data.flashcards ?? [];
       for (const f of flashcards) await db.flashcards.put(f);
 
-      // TecSnapshots: may come as direct array or inside extraCollections
-      const tecSnapshots = data.tecSnapshots ?? [];
-      for (const s of tecSnapshots) await db.tecSnapshots.put(s);
+      // BrowserSnapshots: may come as direct array or inside extraCollections
+      const browserSnapshots = data.browserSnapshots ?? [];
+      for (const s of browserSnapshots) await db.browserSnapshots.put(s);
 
       // SubjectiveAnswers and ConceptConfusions
       for (const sa of data.subjectiveAnswers ?? [])
@@ -1884,10 +1933,10 @@ export async function localImportImportBackup(input: {
       for (const e of data.essays ?? []) await db.essays.put(e);
 
       // Legacy: keep extraCollections for backward compat
-      if (data.cadernosTec)
+      if (data.cadernosBrowser)
         await db.extraCollections.put({
-          key: "cadernosTec",
-          data: data.cadernosTec,
+          key: "cadernosBrowser",
+          data: data.cadernosBrowser,
         });
 
       // 6.10.0: memória durável restaurada no storage. O import já passou pelo
@@ -1916,7 +1965,7 @@ export async function localImportImportBackup(input: {
         ["notes", (data.notes ?? []).length],
         ["questionErrors", (data.questionErrors ?? []).length],
         ["flashcards", flashcards.length],
-        ["tecSnapshots", tecSnapshots.length],
+        ["browserSnapshots", browserSnapshots.length],
       ];
       for (const [k, fallback] of keys) {
         const existing = await db.counters.get(k);
@@ -3297,7 +3346,7 @@ export async function localFlashcardReview(input: {
 }
 
 // ============ MENTOR / AI ============
-export async function localGetTecRegressions(input: {
+export async function localGetBrowserRegressions(input: {
   thresholdPp: number;
 }): Promise<{
   regressions: any[];
@@ -3307,7 +3356,7 @@ export async function localGetTecRegressions(input: {
   deltaAccuracy: number | null;
   deltaQuestions: number | null;
 }> {
-  const snaps = await db.tecSnapshots
+  const snaps = await db.browserSnapshots
     .where("userId")
     .equals(LOCAL_USER_ID)
     .reverse()
@@ -3391,7 +3440,7 @@ export async function localMentorChat(input: {
     { topics },
   ] = await Promise.all([
     localDashboardGetStats(),
-    db.tecSnapshots
+    db.browserSnapshots
       .where("userId")
       .equals(LOCAL_USER_ID)
       .reverse()
@@ -4276,10 +4325,10 @@ export async function localEditalLinkRow(input: {
   return { success: true, changed };
 }
 
-// ─── v6.9.5: paridade offline da captura do TEC ──────────────────────────────
+// ─── v6.9.5: paridade offline da captura do Browser ──────────────────────────────
 // O Android grava as tentativas em `settings.questionAttempts` do IndexedDB.
-// Estas funções espelham o formato do servidor (tec.liveActivity,
-// tec.addManualAnswer, tec.undoLastAnswer) para a Sessão Guiada funcionar sem
+// Estas funções espelham o formato do servidor (browser.liveActivity,
+// browser.addManualAnswer, browser.undoLastAnswer) para a Sessão Guiada funcionar sem
 // rede. O que depende de IA (classificação pendente) fica desabilitado com
 // mensagem clara — nunca quebra a tela.
 
@@ -4303,7 +4352,7 @@ async function localAttempts(): Promise<LocalAttempt[]> {
     : [];
 }
 
-export async function localTecLiveActivity(input: {
+export async function localBrowserLiveActivity(input: {
   since: string;
   until?: string;
   limit?: number;
@@ -4380,7 +4429,7 @@ export async function localTecLiveActivity(input: {
   };
 }
 
-export async function localTecAddManualAnswer(input: {
+export async function localBrowserAddManualAnswer(input: {
   correct: boolean;
   topicId?: number | null;
 }): Promise<{
@@ -4419,7 +4468,7 @@ export async function localTecAddManualAnswer(input: {
   };
 }
 
-export async function localTecUndoLastAnswer(input: {
+export async function localBrowserUndoLastAnswer(input: {
   since: string;
 }): Promise<{
   ok: boolean;
@@ -4473,8 +4522,8 @@ export async function localTecUndoLastAnswer(input: {
   };
 }
 
-/** Offline não classifica rótulo do TEC: a decisão exige o servidor/IA. */
-export async function localTecPendingClassifications(): Promise<{
+/** Offline não classifica rótulo do Browser: a decisão exige o servidor/IA. */
+export async function localBrowserPendingClassifications(): Promise<{
   groups: never[];
   total: number;
   offlineMessage: string;
@@ -4483,11 +4532,11 @@ export async function localTecPendingClassifications(): Promise<{
     groups: [],
     total: 0,
     offlineMessage:
-      "Classificação pendente do TEC exige o SOE online (IA e disciplinas do servidor).",
+      "Classificação pendente do Browser exige o SOE online (IA e disciplinas do servidor).",
   };
 }
 
-export async function localTecResolvePending(_input?: unknown): Promise<{
+export async function localBrowserResolvePending(_input?: unknown): Promise<{
   ok: false;
   updated: 0;
   topicId: null;
@@ -4498,7 +4547,7 @@ export async function localTecResolvePending(_input?: unknown): Promise<{
     updated: 0,
     topicId: null,
     message:
-      "Classificar rótulo do TEC exige o SOE online. No celular, use +Acertei/+Errei para o tópico da sessão.",
+      "Classificar rótulo do Browser exige o SOE online. No celular, use +Acertei/+Errei para o tópico da sessão.",
   };
 }
 
@@ -5621,6 +5670,7 @@ export async function localMentorMessageAppend(input: {
   citations?: Array<{ field: string; label: string; value: string }>;
   opportunityId?: number;
   opportunity?: MentorMessage["opportunity"];
+  proactive?: MentorMessage["proactive"];
   read?: boolean;
   createdAt?: string;
 }): Promise<MentorMessage> {
@@ -5640,6 +5690,7 @@ export async function localMentorMessageAppend(input: {
   if (input.citations?.length) message.citations = input.citations;
   if (input.opportunityId) message.opportunityId = input.opportunityId;
   if (input.opportunity) message.opportunity = input.opportunity;
+  if (input.proactive) message.proactive = input.proactive;
   await db.mentorMessage.put(message);
   await db.mentorThread.update(thread.id, { updatedAt: message.createdAt });
   return message;
@@ -5704,7 +5755,85 @@ export async function localMentorMessageReact(input: {
     emoji: input.emoji,
     actor: "user",
   });
+  if (message.proactive && (input.emoji === "👍" || input.emoji === "👎")) {
+    await localMentorFeedbackRecord({
+      type: input.emoji === "👍" ? "thumbs_up" : "thumbs_down",
+      messageId: message.id,
+      intent: message.proactive.intent,
+    });
+  }
   return { message };
+}
+
+/** Feedback v2 no celular: mesmo settings, mesmo aprendizado do servidor. */
+export async function localMentorFeedbackEvents(): Promise<
+  MentorFeedbackEvent[]
+> {
+  const user = await ensureLocalUser();
+  return sanitizeMentorFeedbackEvents(
+    (user.settings as any)?.mentorProactiveFeedback,
+  );
+}
+
+export async function localMentorFeedbackRecord(input: {
+  type: MentorFeedbackType;
+  messageId?: number | null;
+  intent?: string | null;
+  at?: number;
+}): Promise<{ feedback: MentorLearnedPreferences }> {
+  const events = await localMentorFeedbackEvents();
+  const at = input.at ?? Date.now();
+  const duplicate =
+    input.messageId != null &&
+    (input.type === "ignored" || input.type === "opened") &&
+    events.some(
+      (row) => row.type === input.type && row.messageId === input.messageId,
+    );
+  const next = duplicate
+    ? events
+    : [
+        ...events,
+        {
+          type: input.type,
+          at: new Date(at).toISOString(),
+          messageId: input.messageId ?? null,
+          intent: input.intent ?? null,
+          hour: new Date(at).getHours(),
+        },
+      ].slice(-100);
+  if (!duplicate)
+    await localUpdateSettings({ mentorProactiveFeedback: next });
+  return { feedback: learnMentorPreferences(next) };
+}
+
+async function localDetectIgnoredRecados(): Promise<void> {
+  const [agenda, events] = await Promise.all([
+    localMentorAgendaList({ state: "delivered" }),
+    localMentorFeedbackEvents(),
+  ]);
+  const now = Date.now();
+  for (const item of agenda) {
+    if (item.kind === "follow_up" || !item.messageId) continue;
+    const deliveredAt = Date.parse(item.deliveredAt ?? item.at);
+    if (
+      !Number.isFinite(deliveredAt) ||
+      now - deliveredAt < MENTOR_IGNORE_AFTER_MS
+    )
+      continue;
+    const seen = events.some(
+      (row) =>
+        row.messageId === item.messageId &&
+        ["opened", "ignored", "accepted", "thumbs_up", "thumbs_down"].includes(
+          row.type,
+        ),
+    );
+    if (!seen)
+      await localMentorFeedbackRecord({
+        type: "ignored",
+        messageId: item.messageId,
+        intent: item.intent ?? null,
+      });
+  }
 }
 
 export async function localMentorFactList(): Promise<MentorFactRecord[]> {
@@ -5972,6 +6101,11 @@ export async function localMentorAgendaSchedule(input: {
     literalText?: string;
     reminderText?: string;
     threadId?: number;
+    intent?: string;
+    fingerprint?: string;
+    actionRoute?: string;
+    actionLabel?: string;
+    validUntil?: string;
   }>;
 }): Promise<MentorAgendaItem[]> {
   const created: MentorAgendaItem[] = [];
@@ -5997,6 +6131,11 @@ export async function localMentorAgendaSchedule(input: {
       ...(item.literalText ? { literalText: item.literalText } : {}),
       ...(item.reminderText ? { reminderText: item.reminderText } : {}),
       ...(item.threadId ? { threadId: item.threadId } : {}),
+      ...(item.intent ? { intent: item.intent } : {}),
+      ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
+      ...(item.actionRoute ? { actionRoute: item.actionRoute } : {}),
+      ...(item.actionLabel ? { actionLabel: item.actionLabel } : {}),
+      ...(item.validUntil ? { validUntil: item.validUntil } : {}),
     };
     await db.mentorAgenda.put(row);
     created.push(row);
@@ -6212,7 +6351,7 @@ export async function localMentorPolicyDataFor(): Promise<{
     await Promise.all([
       localDashboardGetStats(),
       localRevisionList(),
-      localGetQuestionErrors({ limit: 10 }),
+      localGetQuestionErrors({ limit: 30 }),
       localMentorFactList(),
       localMentorAgendaList({ state: "pending" }),
       localEssayList().catch(() => [] as any[]),
@@ -6298,16 +6437,36 @@ export async function localMentorPolicyDataFor(): Promise<{
           }))
           .filter((row) => row.minutes > 0);
 
+  const errorPattern = buildMentorErrorPattern({
+    errors: errors.items,
+    topics: catalog.topics ?? [],
+    disciplines: catalog.disciplines ?? [],
+  });
+  const revisionQueue = buildMentorRevisionQueue({
+    revisions,
+    topics: catalog.topics ?? [],
+    disciplines: catalog.disciplines ?? [],
+    today,
+  });
+  const streakSettings = (user?.settings as any)?.studyStreak;
   const policyData: MentorPolicyData = {
     pendingRevisions: pending.length,
     todayRevisions,
     weakDisciplines,
-    recentErrors: errors.items.slice(0, 5).map((error: any) => ({
-      discipline: error.disciplineName,
-      topic: error.topicName,
-      count: 1,
-      total: 1,
+    recentErrors: errorPattern.slice(0, 5).map((row) => ({
+      discipline: row.discipline,
+      topic: row.topic,
+      count: row.count,
+      total: row.total,
     })),
+    revisionQueue,
+    errorPattern,
+    streak: streakSettings
+      ? {
+          current: Math.max(0, Math.round(streakSettings.current ?? 0)),
+          studiedToday: streakSettings.lastStudyDate === today,
+        }
+      : undefined,
     daysWithoutStudy:
       signals.daysWithoutStudy ?? (stats as any)?.daysWithoutStudy,
     accuracy,
@@ -6352,8 +6511,13 @@ export async function localMentorBeatPlan(): Promise<{
     title: string;
     body: string;
     kind?: string;
+    route?: string | null;
+    intent?: string | null;
+    fingerprint?: string | null;
+    validUntil?: string | null;
   }>;
   pausedUntil: string | null;
+  feedback: MentorLearnedPreferences;
 }> {
   const { policyData, agenda, capChoice } = await localMentorPolicyDataFor();
   const today = localDayISO();
@@ -6378,8 +6542,11 @@ export async function localMentorBeatPlan(): Promise<{
       slots: [],
       items: [],
       pausedUntil: new Date(pausedUntil).toISOString(),
+      feedback: learnMentorPreferences(await localMentorFeedbackEvents()),
     };
   }
+  await localDetectIgnoredRecados();
+  const learned = learnMentorPreferences(await localMentorFeedbackEvents());
   const turns = await localMentorTurnList({ limit: 100 });
   // Follow-up não ocupa slot proativo: 3 lembretes pedidos hoje não podem
   // zerar o recado do dia, e lembrete entregue não come o teto.
@@ -6388,7 +6555,10 @@ export async function localMentorBeatPlan(): Promise<{
     (item) => item.kind !== "follow_up" && localDayFrom(item.at) === today,
   );
   const intents = mentorIntentsWithData(policyData);
-  const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
+  const dailyCap = mentorEffectiveDailyCap(
+    mentorDailyCapForDay(capChoice, intents.length),
+    learned,
+  );
   const now = Date.now();
   const slots = planMentorWeek({
     now,
@@ -6397,7 +6567,34 @@ export async function localMentorBeatPlan(): Promise<{
     deliveredToday,
     pendingToday: pendingToday.length,
     intents,
+    preferredHour: learned.preferredHour,
   });
+  // Fila fresca: motivo morto sai da agenda e a ignição ressincroniza o nativo.
+  const liveIntents = new Set(
+    buildMentorSignalsV2(policyData).map((row) => row.intent),
+  );
+  for (const item of agenda) {
+    if (
+      item.kind === "follow_up" ||
+      !item.intent ||
+      Date.parse(item.at) <= now ||
+      liveIntents.has(item.intent as MentorIntent)
+    )
+      continue;
+    await localMentorAgendaSetState({
+      id: item.id,
+      state: "cancelled",
+      reason: "motivo_morto",
+    });
+    if (item.messageId) await db.mentorMessage.bulkDelete([item.messageId]);
+    await localMentorTurnRecord({
+      kind: "proactive",
+      contextHash: `agenda:${item.id}`,
+      skipReason: "motivo_morto",
+      delivered: false,
+    });
+    item.state = "cancelled";
+  }
 
   return {
     today,
@@ -6420,7 +6617,10 @@ export async function localMentorBeatPlan(): Promise<{
     // aqui para a semana nunca apagar o lembrete do aluno, nem o contrário.
     items: agenda
       .filter(
-        (item) => item.kind !== "follow_up" && Date.parse(item.at) > now,
+        (item) =>
+          item.kind !== "follow_up" &&
+          item.state === "pending" &&
+          Date.parse(item.at) > now,
       )
       .map((item) => ({
         id: item.notificationId,
@@ -6429,8 +6629,13 @@ export async function localMentorBeatPlan(): Promise<{
         title: item.title || "Mentor SOE",
         body: item.body ?? "",
         kind: item.kind ?? "recado",
+        route: item.actionRoute ?? null,
+        intent: item.intent ?? null,
+        fingerprint: item.fingerprint ?? null,
+        validUntil: item.validUntil ?? null,
       })),
     pausedUntil: null,
+    feedback: learned,
   };
 }
 
@@ -6479,10 +6684,13 @@ export async function localMentorProactiveTurn(input: {
   notificationBody?: string;
   citations?: Array<{ field: string; label: string; value: string }>;
   usedTemplate?: boolean;
-  contextHash: string;
+  contextHash?: string;
   intent?: MentorIntent | null;
   planDay?: number;
   formato?: MentorRecadoFormato;
+  actionRoute?: string | null;
+  actionLabel?: string | null;
+  fingerprint?: string | null;
 }> {
   const { policyData, facts, agenda, capChoice } =
     await localMentorPolicyDataFor();
@@ -6530,7 +6738,40 @@ export async function localMentorProactiveTurn(input: {
   const recentMessages = await localMentorMessageList({ limit: 120 });
   const fourteenDaysAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
   const intents = mentorIntentsWithData(policyData);
-  const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
+  const learned = learnMentorPreferences(await localMentorFeedbackEvents());
+  const dailyCap = mentorEffectiveDailyCap(
+    mentorDailyCapForDay(capChoice, intents.length),
+    learned,
+  );
+  const signalsV2 = buildMentorSignalsV2(policyData);
+  const signal = intent
+    ? signalsV2.find((row) => row.intent === intent)
+    : undefined;
+  if (signal && planDay === 0) {
+    const deliveredAgenda = await localMentorAgendaList({
+      state: "delivered",
+    });
+    const history = deliveredAgenda
+      .filter((item) => item.fingerprint)
+      .map((item) => ({
+        fingerprint: item.fingerprint!,
+        at: Date.parse(item.deliveredAt ?? item.at),
+      }));
+    if (!mentorFactIsNovel(signal.fingerprint, history, Date.now())) {
+      await localMentorTurnRecord({
+        kind: "proactive",
+        contextHash: `novidade:${signal.fingerprint}`,
+        skipReason: "sem_novidade_fato",
+        delivered: false,
+      });
+      return {
+        delivered: false,
+        skipReason: "sem_novidade_fato",
+        intent: intent ?? null,
+        planDay,
+      };
+    }
+  }
 
   // Cadência da conversa: o plano reserva, a cadência real confere. Negar
   // aqui REBAIXA para relatório em vez de silenciar o recado. O dia que conta
@@ -6672,11 +6913,17 @@ DADOS:
 - Revisões pendentes hoje: ${policyData.pendingRevisions ?? 0}
 - Disciplinas com acerto baixo: ${(policyData.weakDisciplines ?? []).map((d) => `${d.name} ${d.accuracy}%`).join("; ") || "nenhuma"}
 - Fatos do aluno: ${factsToPromptLines(facts, 8).join(" | ") || "nenhum"}`;
+      const toneLine =
+        learned.tone === "direto"
+          ? "\nTom: direto e curto, sem rodeio (feedback do aluno)."
+          : learned.tone === "acolhedor"
+            ? "\nTom: acolhedor, reconheça o esforço sem clichê."
+            : "";
       candidate = (
         await callAiProvider(
           input.provider ?? "gemini",
           input.apiKey,
-          prompt,
+          prompt + toneLine,
           400,
         )
       )
@@ -6735,6 +6982,14 @@ DADOS:
     content: verdict.text!,
     kind: verdict.kind ?? "briefing",
     citations: verdict.citations,
+    proactive: signal
+      ? {
+          intent: signal.intent,
+          fingerprint: signal.fingerprint,
+          actionRoute: signal.action.route,
+          actionLabel: signal.action.label,
+        }
+      : null,
   });
   // Corpo curto na notificação; o chat guarda o texto inteiro.
   const notificationBody = mentorNotificationBody(verdict.text!);
@@ -6745,6 +7000,13 @@ DADOS:
         messageId: message.id,
         title: "Mentor SOE",
         body: notificationBody,
+        intent: signal?.intent,
+        fingerprint: signal?.fingerprint,
+        actionRoute: signal?.action.route,
+        actionLabel: signal?.action.label,
+        validUntil: new Date(
+          at.getTime() + MENTOR_RECADO_VALIDITY_MS,
+        ).toISOString(),
       },
     ],
   });
@@ -6769,6 +7031,9 @@ DADOS:
     intent: intent ?? null,
     planDay,
     formato: verdict.formato ?? "relatorio",
+    actionRoute: signal?.action.route ?? null,
+    actionLabel: signal?.action.label ?? null,
+    fingerprint: signal?.fingerprint ?? null,
   };
 }
 
@@ -7033,6 +7298,10 @@ export async function localMentorOpportunityReact(input: {
     reactionAt: at,
   };
   await db.mentorOpportunity.put(next);
+  await localMentorFeedbackRecord({
+    type: input.reaction,
+    intent: (row as any).kind ?? null,
+  });
   const messages = await db.mentorMessage
     .where("userId")
     .equals(LOCAL_USER_ID)

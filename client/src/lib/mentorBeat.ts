@@ -13,6 +13,15 @@ export interface MentorBeatQueueItemInput {
   body: string;
   /** "follow_up" = lembrete explícito (canal audível); resto = recado silencioso. */
   kind?: string;
+  /**
+   * Rota interna da ação do recado (v2, já validada no JS e revalidada no
+   * Android): o toque na notificação abre ela; sem rota, /mentor?m=<id>.
+   */
+  route?: string | null;
+  /** Epoch ms em que o recado vence; vencido no disparo, o Android não notifica. */
+  validUntil?: number | null;
+  /** Intenção do sinal (v2), devolvida no toque para o feedback de abertura. */
+  intent?: string | null;
 }
 
 export interface MentorBeatScheduleResult {

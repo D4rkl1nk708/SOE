@@ -10,6 +10,10 @@ import {
   type MentorBeatStorage,
 } from "@/lib/mentorBeatStatus";
 import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
+import {
+  MENTOR_RECADO_VALIDITY_MS,
+  validateMentorActionRoute,
+} from "@/lib/mentorNativeQueue";
 
 /**
  * Ignção proativa confiável e observável.
@@ -45,7 +49,21 @@ export interface MentorBeatPlanLike {
     title?: string;
     body?: string;
     kind?: string;
+    /** Rota da ação do recado (v2): o toque na notificação abre ela. */
+    route?: string | null;
+    intent?: string | null;
+    fingerprint?: string | null;
+    /** ISO: recado expira 6h depois do disparo; vencido não notifica. */
+    validUntil?: string | null;
   }>;
+  /** Aprendizado do feedback (v2); a tela de status lê do beatPlan. */
+  feedback?: {
+    capDelta?: number;
+    preferredHour?: number | null;
+    tone?: string;
+    counts?: Record<string, number>;
+    explanations?: string[];
+  } | null;
 }
 
 export interface MentorBeatNativePending {
@@ -70,9 +88,7 @@ export interface MentorBeatIgnitionDeps {
   pending: () => Promise<MentorBeatNativePending>;
   requestPermission?: () => Promise<boolean>;
   proactive: (input: any) => Promise<any>;
-  clearFuture: (input?: {
-    keepNotificationIds?: number[];
-  }) => Promise<any>;
+  clearFuture: (input?: { keepNotificationIds?: number[] }) => Promise<any>;
   schedule: (input: { items: MentorBeatQueueItem[] }) => Promise<{
     scheduled: number;
     canNotify: boolean;
@@ -92,6 +108,17 @@ function localDayKey(at: number): string {
   ].join("-");
 }
 
+/** validUntil do plano (ISO) ou do resultado (ISO/epoch) -> epoch ms, ou null. */
+function parseValidUntil(
+  value: string | number | null | undefined,
+  at: number,
+): number | null {
+  const parsed = typeof value === "number" ? value : Date.parse(value ?? "");
+  if (Number.isFinite(parsed) && parsed > at) return parsed;
+  // Sem validade legível, vale o contrato v2: expira 6h depois do disparo.
+  return at + MENTOR_RECADO_VALIDITY_MS;
+}
+
 function normalizeItems(
   plan: MentorBeatPlanLike,
   now: number,
@@ -100,6 +127,7 @@ function normalizeItems(
   for (const row of plan.items ?? []) {
     const at = Date.parse(row.at);
     if (!row.id || !row.body || !Number.isFinite(at) || at <= now) continue;
+    const followUp = row.kind === "follow_up";
     byId.set(row.id, {
       id: row.id,
       messageId: row.messageId ?? 0,
@@ -107,6 +135,11 @@ function normalizeItems(
       title: row.title || "Mentor SOE",
       body: row.body,
       kind: row.kind,
+      // Follow-up explícito não ganha rota nem validade: abre /mentor e
+      // nunca vence, como sempre. Recado carrega os dois até o Android.
+      route: followUp ? null : validateMentorActionRoute(row.route),
+      validUntil: followUp ? null : parseValidUntil(row.validUntil, at),
+      intent: followUp ? null : (row.intent ?? null),
     });
   }
   return [...byId.values()].sort((a, b) => a.at - b.at || a.id - b.id);
@@ -115,14 +148,16 @@ function normalizeItems(
 function dedupeQueue(items: MentorBeatQueueItem[]): MentorBeatQueueItem[] {
   const byId = new Map<number, MentorBeatQueueItem>();
   for (const item of items) {
-    if (item.id && item.body && Number.isFinite(item.at)) byId.set(item.id, item);
+    if (item.id && item.body && Number.isFinite(item.at))
+      byId.set(item.id, item);
   }
   return [...byId.values()].sort((a, b) => a.at - b.at || a.id - b.id);
 }
 
 function safeDetail(error: unknown, apiKey?: string): string {
   let text = error instanceof Error ? error.message : String(error ?? "");
-  if (apiKey && text.includes(apiKey)) text = text.split(apiKey).join("[chave]");
+  if (apiKey && text.includes(apiKey))
+    text = text.split(apiKey).join("[chave]");
   return text.slice(0, 180);
 }
 
@@ -216,7 +251,8 @@ export async function runMentorBeatIgnition(
         state: "paused",
         reason: "pausado_pelo_dono",
         canNotify: result.canNotify,
-        canScheduleExact: result.canScheduleExact ?? native?.canScheduleExact ?? null,
+        canScheduleExact:
+          result.canScheduleExact ?? native?.canScheduleExact ?? null,
         scheduledCount: 0,
         nextAt: null,
         queue: [],
@@ -306,7 +342,11 @@ export async function runMentorBeatIgnition(
       if (existingAtSlot) preservedIds.add(existingAtSlot.id);
       continue;
     }
-    if (prior?.outcome === "failed" && !deps.forceRetry && cycleAlreadyComplete) {
+    if (
+      prior?.outcome === "failed" &&
+      !deps.forceRetry &&
+      cycleAlreadyComplete
+    ) {
       if (existingAtSlot) preservedIds.add(existingAtSlot.id);
       continue;
     }
@@ -349,13 +389,19 @@ export async function runMentorBeatIgnition(
       });
       const body = result?.notificationBody ?? result?.text ?? "";
       if (result?.delivered && result.notificationId && body) {
+        const at = result.at ? Date.parse(result.at) : slot.atMs;
         const item: MentorBeatQueueItem = {
           id: result.notificationId,
           messageId: result.messageId ?? 0,
-          at: result.at ? Date.parse(result.at) : slot.atMs,
+          at,
           title: "Mentor SOE",
           body,
           kind: "proactive",
+          // Ação de um toque (v2): rota validada + validade de 6h vão
+          // junto para a fila nativa; o toque abre a rota, vencido cala.
+          route: validateMentorActionRoute(result.actionRoute ?? result.route),
+          validUntil: parseValidUntil(result.validUntil, at),
+          intent: result.intent ?? slot.intent ?? null,
         };
         generatedItems.push(item);
         slotResults[slotKey] = {
@@ -401,11 +447,22 @@ export async function runMentorBeatIgnition(
       localDayKey(item.at) !== today &&
       !keptExisting.some((kept) => kept.id === item.id),
   );
+  // Recado preservado de versão anterior pode não ter rota/validade
+  // gravadas: a validade nasce do contrato (disparo + 6h) e a rota, se
+  // existir, é revalidada antes de ir para o Android.
   const queue = dedupeQueue([
     ...keptExisting,
     ...preservedPrevious,
     ...generatedItems,
-  ]);
+  ]).map((item) =>
+    item.kind === "follow_up"
+      ? item
+      : {
+          ...item,
+          route: validateMentorActionRoute(item.route),
+          validUntil: parseValidUntil(item.validUntil, item.at),
+        },
+  );
 
   let clearError: string | null = null;
   if (obsolete.length > 0) {
@@ -431,8 +488,25 @@ export async function runMentorBeatIgnition(
     }
   }
 
+  // Fila gravada por versão anterior não tinha rota/validade no Android:
+  // contagem e horário batem, mas o alarme antigo abriria /mentor e nunca
+  // venceria. Nesse caso reescreve a fila uma vez, sem gerar recado novo.
+  const nativeQueueStale =
+    queue.length > 0 &&
+    queue.some(
+      (item) =>
+        item.kind !== "follow_up" &&
+        (item.route || item.validUntil) &&
+        !previousQueue.some(
+          (old) =>
+            old.id === item.id &&
+            (old.route ?? null) === (item.route ?? null) &&
+            (old.validUntil ?? null) === (item.validUntil ?? null),
+        ),
+    );
   const nativeMatches =
     native != null &&
+    !nativeQueueStale &&
     native.count === queue.length &&
     (native.nextAt === undefined ||
       (native.nextAt ?? null) === (queue[0]?.at ?? null));
@@ -501,7 +575,8 @@ export async function runMentorBeatIgnition(
       reason: "fila_nativa_nao_confirmada",
       detail: `Android confirmou ${scheduleResult.scheduled} de ${queue.length} recado(s).`,
       canNotify: scheduleResult.canNotify,
-      canScheduleExact: scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
+      canScheduleExact:
+        scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
       scheduledCount: scheduleResult.scheduled,
       nextAt: scheduleResult.nextAt ?? null,
       generated,
@@ -520,7 +595,8 @@ export async function runMentorBeatIgnition(
       reason: "falha_limpar_futuro",
       detail: clearError,
       canNotify: scheduleResult.canNotify,
-      canScheduleExact: scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
+      canScheduleExact:
+        scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
       scheduledCount: queue.length,
       nextAt: queue[0]?.at ?? null,
       generated,
@@ -570,7 +646,8 @@ export async function runMentorBeatIgnition(
         ? "Sem chave de IA: recado gerado pelo template determinístico com dado real."
         : null,
     canNotify: scheduleResult.canNotify,
-    canScheduleExact: scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
+    canScheduleExact:
+      scheduleResult.canScheduleExact ?? native?.canScheduleExact ?? null,
     scheduledCount: queue.length,
     nextAt: scheduleResult.nextAt ?? queue[0]?.at ?? null,
     generated,

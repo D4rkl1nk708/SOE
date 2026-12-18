@@ -31,7 +31,6 @@ async function scheduleRevisionNotifications(
     const { LocalNotifications } =
       await import("@capacitor/local-notifications");
 
-    // Request permission
     const permResult = await LocalNotifications.requestPermissions();
     if (permResult.display !== "granted") return;
 
