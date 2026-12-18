@@ -5,8 +5,10 @@ import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import {
   MentorBeat,
+  mentorNativeDecisionLog,
   requestMentorNotificationPermission,
 } from "@/lib/mentorBeat";
+import type { MentorNativeDecision } from "@shared/mentorNativeSnapshot";
 import {
   MENTOR_BEAT_RERUN_EVENT,
   MENTOR_BEAT_STATUS_EVENT,
@@ -68,6 +70,30 @@ export function parseMentorLearnedFeedback(
   return { capDelta, preferredHour, tone, explanations };
 }
 
+const INTENT_LABELS: Record<string, string> = {
+  revisao_vencida: "Revisão vencida",
+  revisao_vencendo: "Revisão vencendo",
+  sequencia_risco: "Sequência em risco",
+  erro_recorrente: "Erro recorrente",
+  erro_reteste: "Re-teste de erro",
+  tempo_materia: "Tempo por matéria",
+  dias_parado: "Dias parado",
+  redacao: "Redação",
+  prova_proxima: "Prova próxima",
+  sem_intent: "Sem assunto registrado",
+};
+
+const BAND_LABELS: Record<string, string> = {
+  madrugada: "0h-5h",
+  manha: "6h-11h",
+  tarde: "12h-17h",
+  noite: "18h-23h",
+};
+
+function percent(value: number | undefined): string {
+  return `${Math.round((value ?? 0) * 100)}%`;
+}
+
 const TONE_LABELS: Record<MentorLearnedFeedback["tone"], string> = {
   direto: "mais direto",
   padrao: "padrão",
@@ -92,6 +118,10 @@ export function MentorProactivityStatus({
   const learned = parseMentorLearnedFeedback(
     (plan as { feedback?: unknown } | undefined)?.feedback,
   );
+  const { data: efficacy } = trpc.mentor.efficacy.useQuery(undefined, {
+    staleTime: 60_000,
+    retry: false,
+  });
   const [status, setStatus] = useState<MentorBeatStatus | null>(() =>
     readMentorBeatStatus(),
   );
@@ -105,12 +135,24 @@ export function MentorProactivityStatus({
     testNextAt?: number | null;
   } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [lastDecision, setLastDecision] =
+    useState<MentorNativeDecision | null>(null);
 
   const refreshNative = useCallback(async () => {
     setStatus(readMentorBeatStatus());
-    if (!native) return;
+    if (!native) {
+      try {
+        const raw = window.localStorage.getItem("soe_mentor_last_decision");
+        setLastDecision(raw ? JSON.parse(raw) : null);
+      } catch {
+        setLastDecision(null);
+      }
+      return;
+    }
     try {
       setNativeInfo(await MentorBeat.pending());
+      const decisions = await mentorNativeDecisionLog();
+      setLastDecision(decisions[decisions.length - 1] ?? null);
     } catch {
       setNativeInfo(null);
     }
@@ -302,6 +344,130 @@ export function MentorProactivityStatus({
               Nenhum ajuste ainda: abrir, ignorar ou reagir com 👍/👎 aos
               recados ensina horário, tom e quantidade.
             </p>
+          )}
+        </div>
+      ) : null}
+
+      <div className="mt-3 rounded-xl border border-border/70 bg-background/40 px-3 py-2.5">
+        <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+          <Clock3 size={12} className="text-primary" />
+          Decisão fresca em background
+        </span>
+        <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+          {native
+            ? "De 30 em 30 minutos, com o app fechado, o Android reavalia os sinais do último snapshot (atualizado a cada estudo e abertura) e só notifica fato novo dentro do teto. Recado agendado também é revalidado no disparo: motivo morto cala, fato mais forte troca."
+            : "No desktop, o timer do app decide com ele aberto ou minimizado. Com o app encerrado não há processo e nada dispara: isso exigiria servidor/push."}
+        </p>
+        {lastDecision ? (
+          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+            Última decisão: {formatAt(lastDecision.at)} —{" "}
+            {lastDecision.action === "notify"
+              ? "notificou"
+              : lastDecision.action === "deliver"
+                ? "entregou o recado"
+                : lastDecision.action === "swap"
+                  ? "trocou pelo fato mais forte"
+                  : "calou"}{" "}
+            ({lastDecision.reason})
+            {lastDecision.fact ? `: ${lastDecision.fact}` : ""}
+          </p>
+        ) : (
+          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+            Nenhuma decisão de background registrada ainda.
+          </p>
+        )}
+      </div>
+
+      {efficacy ? (
+        <div className="mt-3 rounded-xl border border-border/70 bg-background/40 px-3 py-2.5">
+          <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            <Sparkles size={12} className="text-primary" />
+            Eficácia dos recados (últimos {efficacy.windowDays} dias)
+          </span>
+          {efficacy.totals.delivered === 0 ? (
+            <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+              Nenhum recado entregue nesse período ainda. Quando ele falar,
+              abertura, reação e estudo depois da abertura aparecem aqui.
+            </p>
+          ) : (
+            <>
+              <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-4">
+                {(
+                  [
+                    ["Entregues", String(efficacy.totals.delivered)],
+                    [
+                      "Abertos",
+                      `${efficacy.totals.opened} (${percent(efficacy.totals.openRate)})`,
+                    ],
+                    ["Ignorados", String(efficacy.totals.ignored)],
+                    ["Adiados", String(efficacy.totals.snoozed)],
+                    ["Dispensados", String(efficacy.totals.dismissed)],
+                    [
+                      "Avaliados",
+                      `${efficacy.totals.rated} (${efficacy.totals.thumbsUp} positivos, ${efficacy.totals.thumbsDown} negativos)`,
+                    ],
+                    [
+                      "Viraram estudo",
+                      `${efficacy.totals.converted} (${percent(efficacy.totals.conversionRate)} dos abertos)`,
+                    ],
+                  ] as Array<[string, string]>
+                ).map(([label, value]) => (
+                  <div
+                    key={label}
+                    className="flex items-baseline justify-between gap-3"
+                  >
+                    <dt className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                      {label}
+                    </dt>
+                    <dd className="text-right text-[11px] font-semibold text-foreground">
+                      {value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+                Viraram estudo = estudo registrado em até 2h depois da
+                abertura do recado.
+              </p>
+              {efficacy.byIntent.length > 0 ? (
+                <ul className="mt-2 space-y-1">
+                  {efficacy.byIntent.map((row) => (
+                    <li
+                      key={row.key}
+                      className="flex flex-wrap items-baseline justify-between gap-2 text-[11px] text-muted-foreground"
+                    >
+                      <span className="font-semibold text-foreground">
+                        {INTENT_LABELS[row.key] ?? row.key}
+                      </span>
+                      <span>
+                        {row.delivered} entregues, {row.opened} abertos (
+                        {percent(row.openRate)}), {row.converted} viraram
+                        estudo, {row.ignored} ignorados
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <ul className="mt-2 space-y-1">
+                {efficacy.byHourBand
+                  .filter((row) => row.delivered > 0)
+                  .map((row) => (
+                    <li
+                      key={row.key}
+                      className="flex flex-wrap items-baseline justify-between gap-2 text-[11px] text-muted-foreground"
+                    >
+                      <span className="font-semibold text-foreground">
+                        {BAND_LABELS[row.key] ?? row.key}
+                      </span>
+                      <span>
+                        {row.delivered} entregues, {row.opened} abertos (
+                        {percent(row.openRate)}), {row.converted} viraram
+                        estudo
+                      </span>
+                    </li>
+                  ))}
+              </ul>
+            </>
           )}
         </div>
       ) : null}

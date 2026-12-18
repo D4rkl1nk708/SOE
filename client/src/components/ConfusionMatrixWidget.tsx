@@ -171,11 +171,11 @@ export function ConfusionMatrixWidget() {
 
             {mnemonic && (
               <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 space-y-2 animate-in fade-in slide-in-from-top-4">
-                <div className="flex items-center gap-2 text-amber-500 font-black text-xs uppercase tracking-widest">
+                <div className="flex items-center gap-2 text-[var(--accent-amber)] font-black text-xs uppercase tracking-widest">
                   <Sparkles size={14} />
                   Mnemônico Premium
                 </div>
-                <div className="text-lg font-black text-amber-200">
+                <div className="text-lg font-black text-[var(--accent-amber)]">
                   {mnemonic.text}
                 </div>
                 <div className="text-xs opacity-70 italic">
@@ -274,7 +274,7 @@ export function ConfusionMatrixWidget() {
                 {generateMnemonic.isPending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <Sparkles className="h-4 w-4 text-amber-500" />
+                  <Sparkles className="h-4 w-4 text-[var(--accent-amber)]" />
                 )}
                 {mnemonic ? "Gerar outro" : "Criar Mnemônico"}
               </Button>

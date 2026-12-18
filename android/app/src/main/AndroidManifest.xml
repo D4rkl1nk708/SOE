@@ -36,6 +36,12 @@
             android:name=".MentorAlarmReceiver"
             android:exported="false" />
 
+        <!-- Worker de decisao fresca: acorda de 30 em 30 min com o app
+             fechado/morto e decide pelo snapshot persistido. -->
+        <receiver
+            android:name=".MentorDecisionReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".MentorBootReceiver"
             android:enabled="true"

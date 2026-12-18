@@ -75,7 +75,7 @@ const GLOBAL_TOUR_STEPS: TourStep[] = [
     title: "Varinha Mágica (IA)",
     content:
       "Selecione um texto e peça para a IA resumir ou criar flashcards automáticos. É o fim do estudo passivo.",
-    icon: <Sparkles className="text-amber-400" size={20} />,
+    icon: <Sparkles className="text-[var(--accent-amber)]" size={20} />,
     url: "/notes",
   },
   {

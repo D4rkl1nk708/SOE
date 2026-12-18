@@ -195,7 +195,7 @@ export function EditalCoveragePanel() {
           </div>
 
           {(coverage?.emptyBlocks?.length ?? 0) > 0 && (
-            <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-[10px] leading-relaxed text-amber-700 dark:text-amber-400">
+            <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-[10px] leading-relaxed text-amber-700 dark:text-[var(--accent-amber)]">
               <b>Blocos sem nenhuma questão:</b>{" "}
               {coverage?.emptyBlocks?.join(" · ")}
             </p>

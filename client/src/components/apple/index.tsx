@@ -194,7 +194,7 @@ export function SegmentedControl<T extends string>({
             aria-selected={active}
             onClick={() => onChange(option.value)}
             className={cn(
-              "rounded-[8px] px-3 py-1.5 text-[12px] font-medium transition-colors",
+              "min-h-11 rounded-[8px] px-3 py-1.5 text-[12px] font-medium transition-colors md:min-h-9",
               active
                 ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
                 : "text-muted-foreground hover:text-foreground",

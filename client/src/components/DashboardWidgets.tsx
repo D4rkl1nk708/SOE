@@ -208,17 +208,17 @@ export function TodayRevisions() {
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <CheckCircle2 size={14} className="text-amber-500" />
+          <CheckCircle2 size={14} className="text-[var(--accent-amber)]" />
           <span className="font-bold text-[10px] uppercase tracking-wider text-muted-foreground opacity-60">
             Revisar Hoje
           </span>
-          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500 text-white">
+          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-700 text-white">
             {todayRevisions.length}
           </span>
         </div>
         <Link
           href="/revisions"
-          className="text-[9px] font-bold uppercase tracking-wider text-amber-500 hover:opacity-70 transition-opacity flex items-center gap-1"
+          className="text-[9px] font-bold uppercase tracking-wider text-[var(--accent-amber)] hover:opacity-70 transition-opacity flex items-center gap-1"
         >
           Ver todas <ArrowRight size={10} />
         </Link>
@@ -241,7 +241,7 @@ export function TodayRevisions() {
                 {t.disciplineName}
               </p>
             </div>
-            <Clock size={10} className="text-amber-500/50" />
+            <Clock size={10} className="text-[var(--accent-amber)]" />
           </div>
         ))}
         {(waitingCount > 0 || todayRevisions.length > 5) && (

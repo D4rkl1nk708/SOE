@@ -109,7 +109,7 @@ export function RecommendationCard() {
       <div className="soe-card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           <div
-            className={`mt-0.5 rounded-md p-1.5 ${isHighPriority ? "bg-amber-500/10 text-amber-500" : "bg-primary/10 text-primary"}`}
+            className={`mt-0.5 rounded-md p-1.5 ${isHighPriority ? "bg-amber-500/10 text-[var(--accent-amber)]" : "bg-primary/10 text-primary"}`}
           >
             <Sparkles size={14} />
           </div>
@@ -121,7 +121,7 @@ export function RecommendationCard() {
               {isHighPriority && (
                 <Badge
                   variant="outline"
-                  className="h-4 border-amber-500/20 bg-amber-500/10 px-1.5 text-[8px] font-bold uppercase text-amber-500"
+                  className="h-4 border-amber-500/20 bg-amber-500/10 px-1.5 text-[8px] font-bold uppercase text-[var(--accent-amber)]"
                 >
                   Urgente
                 </Badge>
