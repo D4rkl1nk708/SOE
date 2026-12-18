@@ -264,7 +264,7 @@ vi.mock("@/lib/trpc", () => {
                     correctAnswer: "A",
                     topicName: "Topic 1",
                     disciplineName: "Discipline 1",
-                    source: "TEC (Legado)",
+                    source: "Browser (Legado)",
                   },
                 ],
               };
@@ -320,7 +320,7 @@ vi.mock("@/lib/trpc", () => {
           }),
         },
         saveSessionResult: mockMutation(mocks.mockSaveSessionResult),
-        getTecRegressions: {
+        getBrowserRegressions: {
           useQuery: () => ({
             data: {
               regressions: [

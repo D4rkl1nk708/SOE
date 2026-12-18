@@ -225,19 +225,19 @@ Retorne EXATAMENTE neste formato (sem introdução, sem comentários extras):
 **Questão 1**
 Banca: [nome da banca]
 Tema: [tema específico cobrado]
-O que buscar no TEC: [termo de busca exato para encontrar no TEC Concursos]
+O que buscar no Browser: [termo de busca exato para encontrar no Browser]
 Por que praticar: [1 linha explicando o que essa questão vai reforçar]
 
 **Questão 2**
 Banca: [nome da banca]
 Tema: [tema específico cobrado]
-O que buscar no TEC: [termo de busca exato]
+O que buscar no Browser: [termo de busca exato]
 Por que praticar: [1 linha]
 
 **Questão 3**
 Banca: [nome da banca]
 Tema: [tema específico cobrado]
-O que buscar no TEC: [termo de busca exato]
+O que buscar no Browser: [termo de busca exato]
 Por que praticar: [1 linha]`;
 
       try {
@@ -313,7 +313,6 @@ Retorne APENAS um JSON válido, sem markdown, sem explicação, exatamente assim
         if (!parsed.front || !parsed.back)
           throw new Error("Flashcard inválido gerado pela IA.");
 
-        // Salva o flashcard no banco
         await storage.createFlashcard({
           userId: ctx.user.id,
           disciplineId: e.disciplineId,

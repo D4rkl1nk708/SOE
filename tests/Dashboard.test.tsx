@@ -29,7 +29,7 @@ vi.mock("@/hooks/useDashboard", () => {
       handleSaveSchedule: vi.fn(),
       isSaving: false,
     }),
-    useTecImport: () => ({
+    useBrowserImport: () => ({
       isImporting: false,
       dialogOpen: false,
       setDialogOpen: vi.fn(),

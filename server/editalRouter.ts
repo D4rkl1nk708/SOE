@@ -16,13 +16,13 @@ import { backupJsonPayload } from "./storage/backup";
 
 export const editalRouter = router({
   /**
-   * Concursos cadastrados + qual edital está ativo + cadernos do TEC já
-   * sincronizados (para "Abrir caderno no TEC").
+   * Concursos cadastrados + qual edital está ativo + cadernos do Browser já
+   * sincronizados (para "Abrir caderno no Browser").
    */
   overview: protectedProcedure.query(async ({ ctx }) => {
     const [overview, cadernos] = await Promise.all([
       storage.getExamEditalOverview(ctx.user.id),
-      storage.getCadernosTec(ctx.user.id),
+      storage.getCadernosBrowser(ctx.user.id),
     ]);
     return { ...overview, cadernos };
   }),
@@ -44,7 +44,7 @@ export const editalRouter = router({
       storage.getExamEditalOverview(ctx.user.id),
       storage.getTopicsByUser(ctx.user.id),
       storage.getDisciplinesByUser(ctx.user.id),
-      storage.getCadernosTec(ctx.user.id),
+      storage.getCadernosBrowser(ctx.user.id),
     ]);
     const coverage = computeEditalCoverage(
       overview.rows as any,

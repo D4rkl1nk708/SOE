@@ -80,6 +80,24 @@ export interface MentorPolicyData {
   minutesByDiscipline?: Array<{ name: string; minutes: number }>;
   /** Redações/subjetivas entregues (rotação de assunto). */
   essays?: number;
+  /** Fila de revisões com atraso/vencimento por tópico (sinais v2). */
+  revisionQueue?: Array<{
+    topic?: string;
+    discipline?: string;
+    topicId?: number;
+    overdueDays?: number;
+    dueInDays?: number;
+  }>;
+  /** Padrão de erros agrupado por tópico, contagem real (sinais v2). */
+  errorPattern?: Array<{
+    topic?: string;
+    discipline?: string;
+    topicId?: number;
+    count?: number;
+    total?: number;
+  }>;
+  /** Sequência de estudo (sinal de risco v2). */
+  streak?: { current: number; studiedToday: boolean };
 }
 
 export interface MentorFactLite {

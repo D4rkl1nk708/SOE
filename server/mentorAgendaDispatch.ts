@@ -25,6 +25,11 @@ import {
   mentorFollowUpUserText,
 } from "../shared/mentorFollowUp";
 import { mentorTimeZone } from "../shared/mentorClock";
+import {
+  revalidateMentorRecado,
+  type MentorDeliveredFact,
+} from "../shared/mentorProactiveV2";
+import type { MentorIntent } from "../shared/mentorWeek";
 
 export interface MentorAgendaDispatchResult {
   delivered: number;
@@ -208,7 +213,43 @@ export async function dispatchMentorAgendaServer(
       continue;
     }
 
-    // Recado planejado para depois: entrega viva no fim da conversa.
+    // Recado planejado: decisão fresca com a fotografia de agora. Motivo
+    // morto ou fato repetido cala com motivo; sinal mais forte troca o texto.
+    let swapText: string | null = null;
+    let swapProactive: any = null;
+    if (item.intent) {
+      const delivered = await storage.listMentorAgenda(userId, {
+        state: "delivered",
+      });
+      const history: MentorDeliveredFact[] = delivered
+        .filter((row) => row.fingerprint && row.id !== item.id)
+        .map((row) => ({
+          fingerprint: row.fingerprint!,
+          at: Date.parse(row.deliveredAt ?? row.at),
+        }));
+      const fresh = revalidateMentorRecado({
+        intent: item.intent as MentorIntent,
+        fingerprint: item.fingerprint,
+        data: input.policyData ?? {},
+        history,
+        now,
+      });
+      if (fresh.action === "skip") {
+        if (item.messageId)
+          await storage.deleteMentorMessages(userId, [item.messageId]);
+        await cancel(item, fresh.reason);
+        continue;
+      }
+      if (fresh.action === "swap") {
+        swapText = fresh.signal.fact;
+        swapProactive = {
+          intent: fresh.signal.intent,
+          fingerprint: fresh.signal.fingerprint,
+          actionRoute: fresh.signal.action.route,
+          actionLabel: fresh.signal.action.label,
+        };
+      }
+    }
     if (!item.messageId) {
       await cancel(item, "mensagem_ausente");
       continue;
@@ -229,7 +270,11 @@ export async function dispatchMentorAgendaServer(
       contextSalt: `recado:${item.id}`,
       formato: "relatorio",
     };
-    const specificity = assertRecado(stored.content, ctx, "relatorio");
+    const specificity = assertRecado(
+      swapText ?? stored.content,
+      ctx,
+      "relatorio",
+    );
     if (!specificity.ok) {
       await storage.deleteMentorMessages(userId, [stored.id]);
       await cancel(item, specificity.reason ?? "sem_dado_verificavel");
@@ -238,11 +283,12 @@ export async function dispatchMentorAgendaServer(
     const fresh = await storage.appendMentorMessage(userId, {
       threadId: stored.threadId,
       role: "assistant",
-      content: stored.content,
+      content: swapText ?? stored.content,
       kind: stored.kind,
-      citations: stored.citations,
+      citations: specificity.citations ?? stored.citations,
       opportunityId: stored.opportunityId,
       opportunity: stored.opportunity,
+      proactive: swapProactive ?? stored.proactive ?? null,
       createdAt: iso,
     });
     await storage.deleteMentorMessages(userId, [stored.id]);

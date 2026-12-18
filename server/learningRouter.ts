@@ -31,7 +31,7 @@ import {
   type GenerationStage,
 } from "./learningJobs";
 import { parseLessonArtifact } from "./lessonArtifact";
-import { matchCadernoForDiscipline, cadernoUrlFor } from "./tecLink";
+import { matchCadernoForDiscipline, cadernoUrlFor } from "./browserLink";
 import * as storage from "./jsonStorage";
 
 const providerSchema = z.enum(["claude", "gemini", "openai"]).default("gemini");
@@ -649,13 +649,13 @@ export const learningRouter = router({
     }),
 
   /**
-   * Caderno do TEC da disciplina do tema — casamento por nome (o banco ainda não
+   * Caderno do Browser da disciplina do tema — casamento por nome (o banco ainda não
    * tem vínculo tópico→caderno). Sem casamento, devolve só a dica de busca.
    */
   cadernoForDiscipline: protectedProcedure
     .input(z.object({ disciplineName: z.string().optional() }))
     .query(async ({ ctx, input }) => {
-      const cadernos = await storage.getCadernosTec(ctx.user.id);
+      const cadernos = await storage.getCadernosBrowser(ctx.user.id);
       const match = matchCadernoForDiscipline(
         cadernos as any,
         input.disciplineName,

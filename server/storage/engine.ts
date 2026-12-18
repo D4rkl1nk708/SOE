@@ -32,7 +32,6 @@ export function getDbFile(): string {
   return DB_FILE;
 }
 
-// Ensure data directory exists
 if (!fs.existsSync(DATA_DIR)) {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -84,7 +83,6 @@ export async function runInTransaction<T>(
   return run;
 }
 
-// Initialize empty database
 export function getEmptyDatabase(): Database {
   return {
     users: [],
@@ -96,8 +94,8 @@ export function getEmptyDatabase(): Database {
     flashcards: [],
     questionErrors: [],
     essays: [],
-    tecSnapshots: [],
-    cadernosTec: {},
+    browserSnapshots: [],
+    cadernosBrowser: {},
     questionAttempts: [],
     counters: getEmptyCounters(),
   };

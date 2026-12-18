@@ -8,8 +8,8 @@ vi.mock("wouter", () => ({
   Link: ({ href, children }: any) => <a href={href}>{children}</a>,
 }));
 
-vi.mock("@/lib/openTecBrowser", () => ({
-  openTecBrowser: vi.fn().mockResolvedValue(undefined),
+vi.mock("@/lib/openBrowser", () => ({
+  openBrowser: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -44,10 +44,10 @@ vi.mock("@/lib/trpc", () => ({
 }));
 
 describe("StudyHub focado", () => {
-  test("TEC é a ferramenta principal e as demais ficam no hub", () => {
+  test("Browser é a ferramenta principal e as demais ficam no hub", () => {
     render(<StudyHub />);
-    // O TEC aparece no hero (ferramenta principal) e também como atalho.
-    expect(screen.getAllByText("Treino TEC").length).toBeGreaterThanOrEqual(2);
+    // O Browser aparece no hero (ferramenta principal) e também como atalho.
+    expect(screen.getAllByText("Treino Browser").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("6 ferramentas")).toBeTruthy();
     expect(screen.getByText("3 áreas")).toBeTruthy();
     expect(screen.getByText("Revisões")).toBeTruthy();

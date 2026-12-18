@@ -57,6 +57,19 @@ import {
 } from "../shared/mentorWeek";
 import { mentorNotificationBody } from "../shared/mentorRecado";
 import {
+  MENTOR_IGNORE_AFTER_MS,
+  MENTOR_RECADO_VALIDITY_MS,
+  buildMentorErrorPattern,
+  buildMentorRevisionQueue,
+  buildMentorSignalsV2,
+  learnMentorPreferences,
+  mentorEffectiveDailyCap,
+  mentorFactIsNovel,
+  sanitizeMentorFeedbackEvents,
+  type MentorFeedbackEvent,
+  type MentorFeedbackType,
+} from "../shared/mentorProactiveV2";
+import {
   buildDeclaredAbsenceFact,
   isDeclaredAbsenceSignal,
 } from "../shared/mentorDeclaredAbsence";
@@ -400,7 +413,7 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     storage.getRevisionsByUser(userId),
     storage.getDisciplineRebalanceReport(userId),
     storage
-      .getQuestionErrorsByUser(userId, { limit: 10 })
+      .getQuestionErrorsByUser(userId, { limit: 30 })
       .then((rows) => rows.items),
     storage.getTopicsByUser(userId),
     storage.getDisciplinesByUser(userId),
@@ -438,16 +451,30 @@ async function mentorPolicyDataFor(userId: number): Promise<{
       questionsResolved: row.questionsResolved,
     }));
 
-  const recentErrors = errors.slice(0, 5).map((error: any) => {
-    const topic = topics.find((row) => row.id === error.topicId);
-    const discipline = disciplines.find((row) => row.id === error.disciplineId);
-    return {
-      topic: topic?.name,
-      discipline: discipline?.name,
-      count: 1,
-      total: 1,
-    };
+  const errorPattern = buildMentorErrorPattern({
+    errors,
+    topics,
+    disciplines,
   });
+  const recentErrors = errorPattern.slice(0, 5).map((row) => ({
+    topic: row.topic,
+    discipline: row.discipline,
+    count: row.count,
+    total: row.total,
+  }));
+  const revisionQueue = buildMentorRevisionQueue({
+    revisions,
+    topics,
+    disciplines,
+    today,
+  });
+  const streakSettings = (stats as any)?.settings?.studyStreak;
+  const streak = streakSettings
+    ? {
+        current: Math.max(0, Math.round(streakSettings.current ?? 0)),
+        studiedToday: streakSettings.lastStudyDate === today,
+      }
+    : undefined;
 
   const accuracyRows = rebalance.filter((row) => row.questionsResolved > 0);
   const totalResolved = accuracyRows.reduce(
@@ -486,6 +513,9 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     daysToExam: nextExamInDays((stats as any)?.settings?.exams),
     minutesByDiscipline,
     essays: Array.isArray(essays) ? essays.length : 0,
+    revisionQueue,
+    errorPattern,
+    streak,
   };
 
   return {
@@ -494,6 +524,82 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     agenda: agenda as any[],
     capChoice: (stats as any)?.settings?.mentorDailyCap,
   };
+}
+
+/** Feedback v2 persistido em settings; aprendizado determinístico derivado. */
+async function mentorFeedbackEvents(
+  userId: number,
+): Promise<MentorFeedbackEvent[]> {
+  const settings = await storage.getUserSettings(userId);
+  return sanitizeMentorFeedbackEvents(
+    (settings as any)?.mentorProactiveFeedback,
+  );
+}
+
+async function recordMentorFeedback(
+  userId: number,
+  event: {
+    type: MentorFeedbackType;
+    messageId?: number | null;
+    intent?: string | null;
+    at?: number;
+  },
+): Promise<MentorFeedbackEvent[]> {
+  const events = await mentorFeedbackEvents(userId);
+  const at = event.at ?? Date.now();
+  // Ignore/abertura contam uma vez por mensagem.
+  if (
+    event.messageId != null &&
+    (event.type === "ignored" || event.type === "opened") &&
+    events.some(
+      (row) => row.type === event.type && row.messageId === event.messageId,
+    )
+  ) {
+    return events;
+  }
+  const next = [
+    ...events,
+    {
+      type: event.type,
+      at: new Date(at).toISOString(),
+      messageId: event.messageId ?? null,
+      intent: event.intent ?? null,
+      hour: new Date(at).getHours(),
+    },
+  ].slice(-100);
+  await storage.updateUserSettings(userId, {
+    mentorProactiveFeedback: next,
+  } as any);
+  return next;
+}
+
+/** Recados entregues há +24h sem abertura/reação viram ignore (uma vez). */
+async function detectIgnoredRecados(userId: number): Promise<void> {
+  const [agenda, events] = await Promise.all([
+    storage.listMentorAgenda(userId, { state: "delivered" }),
+    mentorFeedbackEvents(userId),
+  ]);
+  const now = Date.now();
+  for (const item of agenda) {
+    if (item.kind === "follow_up" || !item.messageId) continue;
+    const deliveredAt = Date.parse(item.deliveredAt ?? item.at);
+    if (!Number.isFinite(deliveredAt) || now - deliveredAt < MENTOR_IGNORE_AFTER_MS)
+      continue;
+    const seen = events.some(
+      (row) =>
+        row.messageId === item.messageId &&
+        ["opened", "ignored", "accepted", "thumbs_up", "thumbs_down"].includes(
+          row.type,
+        ),
+    );
+    if (!seen) {
+      await recordMentorFeedback(userId, {
+        type: "ignored",
+        messageId: item.messageId,
+        intent: item.intent ?? null,
+      });
+    }
+  }
 }
 
 export const mentorRouter = router({
@@ -597,7 +703,7 @@ export const mentorRouter = router({
       storage.getDisciplinesByUser(ctx.user.id),
       storage.getTopicsByUser(ctx.user.id),
       storage.getRevisionsByUser(ctx.user.id),
-      storage.getTecSnapshots(ctx.user.id, 1),
+      storage.getBrowserSnapshots(ctx.user.id, 1),
     ]);
 
     const completedRevisions = revisions.filter((r) => r.completed);
@@ -773,8 +879,8 @@ Responda APENAS o JSON válido.`;
           .getQuestionErrorsByUser(ctx.user.id, { limit: 50 })
           .then((r) => r.items),
         storage.getDisciplineRebalanceReport(ctx.user.id),
-        storage.getTecSnapshots(ctx.user.id, 2),
-        storage.getTecRegressions(ctx.user.id, 5),
+        storage.getBrowserSnapshots(ctx.user.id, 2),
+        storage.getBrowserRegressions(ctx.user.id, 5),
         storage.getWeakTopicsFromSnapshot(ctx.user.id, 65),
         durableMemoryLines(ctx.user.id, 10),
       ]);
@@ -825,12 +931,12 @@ Responda APENAS o JSON válido.`;
         0,
       );
 
-      // ── Contexto TEC fresco ──────────────────────────────────────────────
+      // ── Contexto Browser fresco ──────────────────────────────────────────────
       const latestSnap = snapshots[0];
       const previousSnap = snapshots[1];
 
-      const tecContext = latestSnap
-        ? `\n\nDESEMPENHO TEC (última importação: ${localDayFrom(latestSnap.importedAt)}):\n` +
+      const browserContext = latestSnap
+        ? `\n\nDESEMPENHO Browser (última importação: ${localDayFrom(latestSnap.importedAt)}):\n` +
           `- Total geral: ${latestSnap.totalQuestions} questões | ${latestSnap.overallAccuracy}% de acerto\n` +
           (previousSnap
             ? `- Variação vs importação anterior (${localDayFrom(previousSnap.importedAt)}): ` +
@@ -867,14 +973,14 @@ DADOS DO ALUNO HOJE:
 - Total de questões resolvidas (banco SOE): ${totalQuestionsResolved}
 - Revisões pendentes HOJE: ${todayRevisions.length}
 - Revisões urgentes: ${urgentRevisions.length > 0 ? urgentRevisions.join("; ") : "nenhuma"}
-- Últimos erros registrados: ${recentErrors.length > 0 ? recentErrors.join(" | ") : "nenhum registrado"}${tecContext}${regressionContext}
+- Últimos erros registrados: ${recentErrors.length > 0 ? recentErrors.join(" | ") : "nenhum registrado"}${browserContext}${regressionContext}
 - Memória durável (fatos que eu já guardei sobre você):
 ${observations.length > 0 ? observations.join("\n") : "Nenhum padrão detectado ainda."}
 
 INSTRUÇÕES:
-- Os dados do TEC Concursos são os mais confiáveis — priorize-os no diagnóstico.
+- Os dados do Browser são os mais confiáveis — priorize-os no diagnóstico.
 - Se houver regressões, elas são URGENTES e devem entrar no plano do dia.
-- Se não houver dados TEC, use os dados do banco SOE normalmente.
+- Se não houver dados Browser, use os dados do banco SOE normalmente.
 - Seja cirúrgico: cite o tópico exato, o percentual exato, o que fazer.
 
 Escreva o briefing no formato exato:
@@ -904,7 +1010,7 @@ Máximo 200 palavras. Linguagem de treinador que quer te ver passar.`;
         return {
           briefing,
           generatedAt: new Date().toISOString(),
-          hasTecData: !!latestSnap,
+          hasBrowserData: !!latestSnap,
           regressionCount: regressions.length,
           weakTopicCount: weakFromSnap.length,
         };
@@ -1422,14 +1528,14 @@ Responda APENAS o JSON.`;
     }),
 
   /**
-   * Retorna regressões detectadas entre os dois últimos snapshots TEC
+   * Retorna regressões detectadas entre os dois últimos snapshots Browser
    */
-  getTecRegressions: protectedProcedure
+  getBrowserRegressions: protectedProcedure
     .input(z.object({ thresholdPp: z.number().default(5) }))
     .query(async ({ ctx, input }) => {
       const [regressions, snapshots, weakTopics] = await Promise.all([
-        storage.getTecRegressions(ctx.user.id, input.thresholdPp),
-        storage.getTecSnapshots(ctx.user.id, 2),
+        storage.getBrowserRegressions(ctx.user.id, input.thresholdPp),
+        storage.getBrowserSnapshots(ctx.user.id, 2),
         storage.getWeakTopicsFromSnapshot(ctx.user.id, 65),
       ]);
       const latest = snapshots[0] || null;
@@ -1463,12 +1569,12 @@ Responda APENAS o JSON.`;
     }),
 
   /**
-   * Lista todos os snapshots TEC do usuário
+   * Lista todos os snapshots Browser do usuário
    */
-  listTecSnapshots: protectedProcedure
+  listBrowserSnapshots: protectedProcedure
     .input(z.object({ limit: z.number().default(10) }))
     .query(async ({ ctx, input }) => {
-      return storage.getTecSnapshots(ctx.user.id, input.limit);
+      return storage.getBrowserSnapshots(ctx.user.id, input.limit);
     }),
 
   /**
@@ -2713,7 +2819,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
           .then((r) => r.items),
         storage.getNotesByUser(ctx.user.id),
         storage.getFlashcardsByUser(ctx.user.id),
-        storage.getTecRegressions(ctx.user.id, 5),
+        storage.getBrowserRegressions(ctx.user.id, 5),
         storage.getTopicsByUser(ctx.user.id),
         storage.getRevisionsByUser(ctx.user.id),
         storage.getDisciplinesByUser(ctx.user.id),
@@ -2792,7 +2898,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
       
       DADOS BRUTOS:
       - Rebalanceamento (Aproveitamento): ${JSON.stringify(rebalance.slice(0, 3))}
-      - Pontos Cegos (TEC): ${JSON.stringify(weakFromSnap.slice(0, 5))}
+      - Pontos Cegos (Browser): ${JSON.stringify(weakFromSnap.slice(0, 5))}
       - Últimos Erros: ${recentErrors.map((e: any) => `${e.disciplineName} > ${e.errorOrigin}`).join(", ")}
       - Regressões Detectadas: ${regressions.length > 0 ? regressions.map((r: any) => `${r.disciplineName} > ${r.topicName} (-${r.accuracyDrop}%)`).join(", ") : "Nenhuma"}
       - Temas em Platô (Estagnados): ${plateaus.length > 0 ? plateaus.map((p: any) => `${p.disciplineName} > ${p.topicName} (${Math.round((p.performance?.correctCount / p.performance?.questionsResolved) * 100)}%)`).join(", ") : "Nenhum"}
@@ -2805,7 +2911,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
       CRITÉRIOS DE PRIORIDADE:
       1. REGRESSÃO CRÍTICA (queda >5%): PRIORIDADE MÁXIMA.
       2. PLATÔ (acerto <65% persistente): PRIORIDADE ALTA.
-      3. PONTOS CEGOS (TEC): PRIORIDADE ESTRATÉGICA.
+      3. PONTOS CEGOS (Browser): PRIORIDADE ESTRATÉGICA.
       
       INSTRUÇÕES DE RESPOSTA E TOM:
       - Seja um Mentor Estratégico, Construtivo e Motivador.
@@ -3117,8 +3223,8 @@ Retorne um JSON:
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      // 1. Pegar questões do TEC JSON
-      const tecQuestions = await storage.getRandomTecJsonQuestions(4);
+      // 1. Pegar questões do Browser JSON
+      const browserQuestions = await storage.getRandomBrowserJsonQuestions(4);
 
       // 2. Pegar questões do Lab (Mined)
       const minedCounts = await storage.getMinedQuestionsCountByTopic();
@@ -3175,7 +3281,7 @@ Retorne um JSON:
 
       // Consolidar e Embaralhar
       const all = [
-        ...tecQuestions.map((q) => ({ ...q, source: "TEC (Legado)" })),
+        ...browserQuestions.map((q) => ({ ...q, source: "Browser (Legado)" })),
         ...labQuestions.map((q) => ({ ...q, source: "Biblioteca Lab" })),
         ...mirrorQuestions.map((q) => ({
           ...q,
@@ -3430,8 +3536,13 @@ Retorne um JSON:
         slots: [],
         items: [],
         pausedUntil: new Date(pausedUntil).toISOString(),
+        feedback: learnMentorPreferences(await mentorFeedbackEvents(ctx.user.id)),
       };
     }
+    await detectIgnoredRecados(ctx.user.id);
+    const learned = learnMentorPreferences(
+      await mentorFeedbackEvents(ctx.user.id),
+    );
     const turns = await storage.getMentorTurnsForLocalDay(ctx.user.id, today);
     // Follow-up pedido no chat não ocupa slot nem teto proativo.
     const deliveredToday = turns.filter(
@@ -3444,7 +3555,10 @@ Retorne um JSON:
       (item) => item.kind !== "follow_up" && localDayFrom(item.at) === today,
     );
     const intents = mentorIntentsWithData(policyData);
-    const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
+    const dailyCap = mentorEffectiveDailyCap(
+      mentorDailyCapForDay(capChoice, intents.length),
+      learned,
+    );
     const now = Date.now();
     const slots = planMentorWeek({
       now,
@@ -3453,7 +3567,32 @@ Retorne um JSON:
       deliveredToday,
       pendingToday: pendingToday.length,
       intents,
+      preferredHour: learned.preferredHour,
     });
+    // Decisão fresca na fila: recado futuro cujo motivo morreu sai agora e a
+    // ignição ressincroniza a fila nativa sem ele (nunca aviso vencido).
+    const liveIntents = new Set(buildMentorSignalsV2(policyData).map((row) => row.intent));
+    for (const item of agenda) {
+      if (
+        item.kind === "follow_up" ||
+        !item.intent ||
+        Date.parse(item.at) <= now ||
+        liveIntents.has(item.intent as any)
+      )
+        continue;
+      await storage.updateMentorAgendaState(ctx.user.id, item.id, "cancelled", {
+        reason: "motivo_morto",
+      });
+      if (item.messageId)
+        await storage.deleteMentorMessages(ctx.user.id, [item.messageId]);
+      await storage.recordMentorTurn(ctx.user.id, {
+        kind: "proactive",
+        contextHash: `agenda:${item.id}`,
+        skipReason: "motivo_morto",
+        delivered: false,
+      });
+      item.state = "cancelled" as any;
+    }
     // Fila proativa completa futura (não só hoje): a ignição precisa enxergar
     // o que já existe para preservar em falha, reparar o Android e não
     // duplicar. Follow-up tem fila nativa própria no aparelho.
@@ -3479,15 +3618,22 @@ Retorne um JSON:
         intent: slot.intent,
         formato: slot.formato,
       })),
-      items: futurePending.map((item) => ({
-        id: item.notificationId,
-        messageId: item.messageId,
-        at: item.at,
-        title: item.title,
-        body: item.body ?? "",
-        kind: item.kind ?? "recado",
-      })),
+      items: futurePending
+        .filter((item) => item.state === "pending")
+        .map((item) => ({
+          id: item.notificationId,
+          messageId: item.messageId,
+          at: item.at,
+          title: item.title,
+          body: item.body ?? "",
+          kind: item.kind ?? "recado",
+          route: item.actionRoute ?? null,
+          intent: item.intent ?? null,
+          fingerprint: item.fingerprint ?? null,
+          validUntil: item.validUntil ?? null,
+        })),
       pausedUntil: null,
+      feedback: learned,
     };
   }),
 
@@ -3595,6 +3741,8 @@ Retorne um JSON:
         intent: z
           .enum([
             "revisao_vencida",
+            "revisao_vencendo",
+            "sequencia_risco",
             "erro_recorrente",
             "tempo_materia",
             "dias_parado",
@@ -3671,8 +3819,45 @@ Retorne um JSON:
         .map((message) => message.content);
 
       const intents = mentorIntentsWithData(policyData);
-      const dailyCap = mentorDailyCapForDay(capChoice, intents.length);
+      const learned = learnMentorPreferences(
+        await mentorFeedbackEvents(ctx.user.id),
+      );
+      const dailyCap = mentorEffectiveDailyCap(
+        mentorDailyCapForDay(capChoice, intents.length),
+        learned,
+      );
       const activeFactsList = activeFacts(facts);
+      // Sinal v2 do assunto (fato, fingerprint, ação) e novidade por fato:
+      // mesmo fato já entregue na janela não repete; mudou o número, libera.
+      const signalsV2 = buildMentorSignalsV2(policyData);
+      const signal = intent
+        ? signalsV2.find((row) => row.intent === intent)
+        : undefined;
+      if (signal && planDay === 0) {
+        const deliveredAgenda = await storage.listMentorAgenda(ctx.user.id, {
+          state: "delivered",
+        });
+        const history = deliveredAgenda
+          .filter((item) => item.fingerprint)
+          .map((item) => ({
+            fingerprint: item.fingerprint!,
+            at: Date.parse(item.deliveredAt ?? item.at),
+          }));
+        if (!mentorFactIsNovel(signal.fingerprint, history, Date.now())) {
+          await storage.recordMentorTurn(ctx.user.id, {
+            kind: "proactive",
+            contextHash: `novidade:${signal.fingerprint}`,
+            skipReason: "sem_novidade_fato",
+            delivered: false,
+          });
+          return {
+            delivered: false,
+            skipReason: "sem_novidade_fato",
+            intent: intent ?? null,
+            planDay,
+          };
+        }
+      }
 
       // Cadência da conversa: o plano reserva, a cadência real confere. Negar
       // aqui REBAIXA para relatório; silêncio só se nem o relatório passar.
@@ -3829,7 +4014,18 @@ DADOS:
 - Acerto geral: ${policyData.accuracy ?? "sem dado"}%
 - Dias sem estudar: ${policyData.daysWithoutStudy ?? 0}
 - Fatos do aluno: ${factsToPromptLines(activeFactsList, 8).join(" | ") || "nenhum"}`;
-          const raw = await callAI(input.provider, input.apiKey, prompt, 400);
+          const toneLine =
+            learned.tone === "direto"
+              ? "\nTom: direto e curto, sem rodeio (o aluno pediu assim no feedback)."
+              : learned.tone === "acolhedor"
+                ? "\nTom: acolhedor, reconheça o esforço sem clichê."
+                : "";
+          const raw = await callAI(
+            input.provider,
+            input.apiKey,
+            prompt + toneLine,
+            400,
+          );
           candidate = raw.trim().slice(0, 400) || null;
         } catch {
           candidate = null;
@@ -3888,6 +4084,14 @@ DADOS:
         content: verdict.text!,
         kind: verdict.kind ?? "briefing",
         citations: verdict.citations,
+        proactive: signal
+          ? {
+              intent: signal.intent,
+              fingerprint: signal.fingerprint,
+              actionRoute: signal.action.route,
+              actionLabel: signal.action.label,
+            }
+          : null,
       });
 
       // 2) só depois agenda o alarme (corpo curto; chat guarda o texto inteiro)
@@ -3898,6 +4102,13 @@ DADOS:
           messageId: message.id,
           title: "Mentor SOE",
           body: notificationBody,
+          intent: signal?.intent,
+          fingerprint: signal?.fingerprint,
+          actionRoute: signal?.action.route,
+          actionLabel: signal?.action.label,
+          validUntil: new Date(
+            at.getTime() + MENTOR_RECADO_VALIDITY_MS,
+          ).toISOString(),
         },
       ]);
       // 3) auditoria do turno
@@ -3923,6 +4134,9 @@ DADOS:
         planDay,
         formato: verdict.formato ?? "relatorio",
         pendingAgenda: agenda.length,
+        actionRoute: signal?.action.route ?? null,
+        actionLabel: signal?.action.label ?? null,
+        fingerprint: signal?.fingerprint ?? null,
       };
     }),
 
@@ -4020,6 +4234,17 @@ DADOS:
         input.opportunityId,
         input.reaction,
       );
+      if (opportunity) {
+        await recordMentorFeedback(ctx.user.id, {
+          type:
+            input.reaction === "accepted"
+              ? "accepted"
+              : input.reaction === "snoozed"
+                ? "snoozed"
+                : "dismissed",
+          intent: (opportunity as any).kind ?? null,
+        });
+      }
       return { updated: Boolean(opportunity), opportunity };
     }),
 
@@ -4052,6 +4277,14 @@ DADOS:
           input.emoji,
           "user",
         );
+        // 👍/👎 em recado proativo alimenta o aprendizado (não dispara fala).
+        if (message.proactive && (input.emoji === "👍" || input.emoji === "👎")) {
+          await recordMentorFeedback(ctx.user.id, {
+            type: input.emoji === "👍" ? "thumbs_up" : "thumbs_down",
+            messageId: message.id,
+            intent: message.proactive.intent,
+          });
+        }
         return { message };
       } catch (err) {
         if (err instanceof Error && /não encontrada/.test(err.message)) {
@@ -4059,5 +4292,31 @@ DADOS:
         }
         throw err;
       }
+    }),
+
+  /** Feedback de recado (abertura pela notificação etc.) → aprendizado v2. */
+  proactiveFeedback: protectedProcedure
+    .input(
+      z.object({
+        type: z.enum([
+          "opened",
+          "ignored",
+          "snoozed",
+          "dismissed",
+          "accepted",
+          "thumbs_up",
+          "thumbs_down",
+        ]),
+        messageId: z.number().int().positive().optional(),
+        intent: z.string().max(64).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const events = await recordMentorFeedback(ctx.user.id, {
+        type: input.type,
+        messageId: input.messageId ?? null,
+        intent: input.intent ?? null,
+      });
+      return { feedback: learnMentorPreferences(events) };
     }),
 });

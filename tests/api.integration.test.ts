@@ -36,7 +36,7 @@ describe("API Integration Tests", () => {
     }
   });
 
-  it("should handle /api/tec/wrong-question and perform fuzzy matching", async () => {
+  it("should handle /api/browser/wrong-question and perform fuzzy matching", async () => {
     // 1. Create a user
     await storage.upsertUser({ openId: "api-user", name: "API User" });
     const user = (await storage.getUserByOpenId("api-user"))!;
@@ -52,7 +52,7 @@ describe("API Integration Tests", () => {
 
     // 3. Send a wrong question with a slightly different name
     const response = await request(app)
-      .post("/api/tec/wrong-question")
+      .post("/api/browser/wrong-question")
       .set("x-soe-token", VALID_TOKEN)
       .send({
         questionId: "#999",
@@ -88,7 +88,7 @@ describe("API Integration Tests", () => {
     await storage.updateUserSettings(user.id, { pushToken: VALID_TOKEN });
 
     const response = await request(app)
-      .post("/api/tec/increment")
+      .post("/api/browser/increment")
       .set("x-soe-token", VALID_TOKEN)
       .send({
         assunto: "Controle da Administração",
@@ -107,7 +107,7 @@ describe("API Integration Tests", () => {
     await storage.updateUserSettings(user.id, { pushToken: VALID_TOKEN });
 
     const response = await request(app)
-      .post("/api/tec/caderno-push")
+      .post("/api/browser/caderno-push")
       .set("x-soe-token", VALID_TOKEN)
       .send({
         rows: [
@@ -121,7 +121,7 @@ describe("API Integration Tests", () => {
 
   it("should return 401 if token is invalid", async () => {
     const response = await request(app)
-      .post("/api/tec/wrong-question")
+      .post("/api/browser/wrong-question")
       .send({ statement: "test" });
 
     expect(response.status).toBe(401);
