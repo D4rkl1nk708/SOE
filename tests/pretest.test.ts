@@ -92,8 +92,8 @@ function seed(storage: Storage) {
       })),
     ],
     essays: [],
-    tecSnapshots: [],
-    cadernosTec: {},
+    browserSnapshots: [],
+    cadernosBrowser: {},
     questionAttempts: [],
     counters: {
       users: 1,
@@ -105,7 +105,7 @@ function seed(storage: Storage) {
       flashcards: 0,
       questionErrors: 5,
       essays: 0,
-      tecSnapshots: 0,
+      browserSnapshots: 0,
       questionAttempts: 0,
     },
   } as any);

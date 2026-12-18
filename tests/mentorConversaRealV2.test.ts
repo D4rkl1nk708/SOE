@@ -1,0 +1,242 @@
+/** @vitest-environment node */
+/**
+ * Conversa real v2 (exigência do Patrick): Mentor proativo de verdade pelo
+ * caminho real (tRPC + jsonStorage real), nesta ordem:
+ *   1. sinal semeado (revisão vencida + sequência + erros) → beatPlan mostra
+ *      os motivos novos e o Mentor chama por iniciativa, com ação de um toque;
+ *   2. repetir o mesmo fato → skip sem_novidade_fato;
+ *   3. padrão de erro novo em outro tópico → recado novo, fato novo, ação
+ *      para treinar o tópico;
+ *   4. aluno estuda antes do disparo → recado vencido é calado
+ *      (motivo_morto), nada entra na conversa;
+ *   5. 👎 + ignores → aprendizado visível no beatPlan.feedback.
+ * REAL: tRPC, storage, agenda, despacho, guard/template. MOCK: IA (recado
+ * sem chave, template determinístico) e relógio do despacho (now injetado).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { addLocalDays, localDayISO } from "@shared/localDay";
+
+vi.mock("../server/aiProviders", () => ({
+  callAiProvider: vi.fn(async () => "Resposta do mentor."),
+}));
+
+import * as storage from "../server/jsonStorage";
+import { appRouter } from "../server/routers";
+
+let dir = "";
+let userId = 0;
+let craseTopicId = 0;
+let atosTopicId = 0;
+let disciplineId = 0;
+
+const TZ = "America/Sao_Paulo";
+const fmt = (iso: string) =>
+  new Intl.DateTimeFormat("pt-BR", {
+    timeZone: TZ,
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date(iso));
+
+const transcript: string[] = [];
+const say = (line: string) => transcript.push(line);
+
+async function seedError(topicId: number, n: number) {
+  for (let i = 0; i < n; i += 1) {
+    await storage.saveQuestionError({
+      userId,
+      topicId,
+      disciplineId,
+      statement: `Questão ${i} do tópico ${topicId}`,
+      alternatives: [
+        { letter: "A", text: "a" },
+        { letter: "B", text: "b" },
+      ],
+      userAnswer: "A",
+      correctAnswer: "B",
+    } as any);
+  }
+}
+
+beforeEach(async () => {
+  process.env.TZ = TZ;
+  transcript.length = 0;
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-conversa-v2-"));
+  storage.setDataDir(dir);
+  storage.resetCache();
+  await storage.upsertUser({ openId: "aluno-v2", name: "Patrick" });
+  userId = (await storage.getUserByOpenId("aluno-v2"))!.id;
+  const today = localDayISO();
+  await storage.updateUserSettings(userId, {
+    theme: "dark",
+    mentorDailyCap: 12,
+    studyStreak: { current: 12, best: 20, lastStudyDate: addLocalDays(today, -1) },
+    dailyGoalMinutes: 60,
+    exams: [],
+  } as any);
+  disciplineId = (
+    await storage.createDiscipline({
+      userId,
+      name: "Português",
+      color: "#111111",
+      weight: 1,
+    })
+  ).id;
+  craseTopicId = (
+    await storage.createTopic({
+      userId,
+      disciplineId,
+      name: "Crase",
+      studyDate: addLocalDays(today, -20),
+      notes: null,
+    })
+  ).id;
+  atosTopicId = (
+    await storage.createTopic({
+      userId,
+      disciplineId,
+      name: "Atos administrativos",
+      studyDate: addLocalDays(today, -15),
+      notes: null,
+    })
+  ).id;
+  await storage.createRevisions([
+    {
+      userId,
+      topicId: craseTopicId,
+      revisionNumber: 2,
+      scheduledDate: addLocalDays(today, -2),
+      type: "revision",
+    } as any,
+  ]);
+  await seedError(craseTopicId, 3);
+});
+
+afterEach(() => {
+  if (dir && fs.existsSync(dir))
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("conversa real v2 — Mentor proativo", () => {
+  it("chama por iniciativa, não repete fato, troca com fato novo, cala motivo morto e aprende", async () => {
+    const caller = appRouter.createCaller({ user: { id: userId } } as any);
+    say("=== TRANSCRIÇÃO v2 — conversa real com o Mentor SOE ===");
+    say(`(horários ${TZ}; IA mockada/sem chave; relógio do despacho injetado)`);
+
+    // 1. Sinais ricos no plano + chamada por iniciativa com ação.
+    const plan = await caller.mentor.beatPlan();
+    say(`  [beatPlan] intents=${JSON.stringify(plan.intents)} cap=${plan.dailyCap}`);
+    expect(plan.intents).toContain("revisao_vencida");
+    expect(plan.intents).toContain("sequencia_risco");
+    expect(plan.intents).toContain("erro_recorrente");
+
+    const turn1 = await caller.mentor.proactiveTurn({
+      intent: "revisao_vencida",
+    });
+    expect(turn1.delivered).toBe(true);
+    expect(turn1.actionRoute).toBe(`/revisions?topicId=${craseTopicId}`);
+    const dispatch1 = await caller.mentor.followUpDispatch({
+      now: Date.parse(turn1.at!) + 1000,
+    });
+    expect(dispatch1.delivered).toBe(1);
+    let messages = await storage.listMentorMessagesForUser(userId, 50);
+    const recado1 = messages.find((m) => m.id !== turn1.messageId && m.proactive)!;
+    expect(recado1.proactive?.intent).toBe("revisao_vencida");
+    expect(recado1.proactive?.actionLabel).toBeTruthy();
+    say(
+      `[${fmt(recado1.createdAt)}] Mentor (proativo, sem pedido): ${recado1.content}`,
+    );
+    say(
+      `  [ação de um toque] ${recado1.proactive!.actionLabel} → ${recado1.proactive!.actionRoute}`,
+    );
+
+    // 2. Mesmo fato de novo → novidade barra.
+    const repeat = await caller.mentor.proactiveTurn({
+      intent: "revisao_vencida",
+    });
+    expect(repeat.delivered).toBe(false);
+    expect(repeat.skipReason).toBe("sem_novidade_fato");
+    say(`  [repetir mesmo fato] skip=${repeat.skipReason} (não chamou de novo)`);
+
+    // 3. Padrão de erro novo em outro tópico → fato novo, ação nova.
+    await seedError(atosTopicId, 4);
+    const turn2 = await caller.mentor.proactiveTurn({
+      intent: "erro_recorrente",
+    });
+    expect(turn2.delivered).toBe(true);
+    expect(turn2.actionRoute).toContain(
+      `/question-session?topicId=${atosTopicId}`,
+    );
+    const dispatch2 = await caller.mentor.followUpDispatch({
+      now: Date.parse(turn2.at!) + 1000,
+    });
+    expect(dispatch2.delivered).toBe(1);
+    messages = await storage.listMentorMessagesForUser(userId, 50);
+    const recado2 = messages.filter((m) => m.proactive).at(-1)!;
+    expect(recado2.proactive?.intent).toBe("erro_recorrente");
+    say(
+      `[${fmt(recado2.createdAt)}] Mentor (fato novo): ${recado2.content}`,
+    );
+    say(
+      `  [ação] ${recado2.proactive!.actionLabel} → ${recado2.proactive!.actionRoute}`,
+    );
+
+    // 4. Recado agendado, aluno estuda antes → motivo morto, silêncio.
+    const turn3 = await caller.mentor.proactiveTurn({
+      intent: "dias_parado",
+      at: Date.now() + 5 * 60_000,
+    });
+    expect(turn3.delivered).toBe(true);
+    const before = (await storage.listMentorMessagesForUser(userId, 50)).length;
+    await storage.updateUserSettings(userId, {
+      studyStreak: {
+        current: 13,
+        best: 20,
+        lastStudyDate: localDayISO(),
+      },
+    } as any);
+    say("  [aluno estudou hoje antes do disparo do recado de dias parado]");
+    const dispatch3 = await caller.mentor.followUpDispatch({
+      now: Date.parse(turn3.at!) + 1000,
+    });
+    expect(dispatch3.delivered).toBe(0);
+    expect(dispatch3.skipped.map((s: any) => s.reason)).toContain(
+      "motivo_morto",
+    );
+    const after = (await storage.listMentorMessagesForUser(userId, 50)).length;
+    expect(after).toBeLessThanOrEqual(before);
+    say(
+      `  [despacho] delivered=0 skip=motivo_morto — nenhum aviso vencido na conversa`,
+    );
+
+    // 5. Feedback: 👎 no recado + ignores → aprendizado visível.
+    await caller.mentor.messageReact({ messageId: recado2.id, emoji: "👎" });
+    await caller.mentor.proactiveFeedback({
+      type: "thumbs_down",
+      messageId: recado1.id,
+      intent: "revisao_vencida",
+    });
+    for (const id of [9001, 9002, 9003]) {
+      await caller.mentor.proactiveFeedback({ type: "ignored", messageId: id });
+    }
+    const plan2 = await caller.mentor.beatPlan();
+    say(
+      `  [aprendizado] capDelta=${plan2.feedback.capDelta} tom=${plan2.feedback.tone} ` +
+        `counts=${JSON.stringify(plan2.feedback.counts)}`,
+    );
+    for (const line of plan2.feedback.explanations) say(`  [aprendeu] ${line}`);
+    expect(plan2.feedback.capDelta).toBe(-1);
+    expect(plan2.feedback.tone).toBe("direto");
+    expect(plan2.dailyCap).toBeGreaterThanOrEqual(1);
+
+    say("=== FIM DA TRANSCRIÇÃO v2 ===");
+    // eslint-disable-next-line no-console
+    console.log("\n" + transcript.join("\n") + "\n");
+  });
+});

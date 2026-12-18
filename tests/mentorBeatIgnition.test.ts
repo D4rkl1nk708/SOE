@@ -267,4 +267,89 @@ describe("ignição diagnosticável do Mentor", () => {
       cycleComplete: false,
     });
   });
+
+  test("item do plano leva route, validUntil e intent até a fila nativa", async () => {
+    const at = Date.now() + DAY;
+    const validUntil = at + 6 * HOUR;
+    const today = [
+      new Date(at).getFullYear(),
+      String(new Date(at).getMonth() + 1).padStart(2, "0"),
+      String(new Date(at).getDate()).padStart(2, "0"),
+    ].join("-");
+    const d = deps({
+      plan: plan({
+        today,
+        slots: [],
+        items: [
+          {
+            id: 8101,
+            messageId: 811,
+            at: new Date(at).toISOString(),
+            title: "Mentor SOE",
+            body: "4 revisões vencidas",
+            kind: "recado",
+            route: "/revisions?topicId=4",
+            intent: "revisao_vencida",
+            fingerprint: "revisao_vencida|direito|4|2",
+            validUntil: new Date(validUntil).toISOString(),
+          },
+        ],
+      }),
+    });
+
+    const status = await runMentorBeatIgnition(d as any);
+    expect(d.proactive).not.toHaveBeenCalled();
+    expect(d.schedule.mock.calls.at(-1)[0].items).toEqual([
+      expect.objectContaining({
+        id: 8101,
+        at,
+        route: "/revisions?topicId=4",
+        validUntil,
+        intent: "revisao_vencida",
+      }),
+    ]);
+    expect(status.queue[0]).toMatchObject({
+      route: "/revisions?topicId=4",
+      validUntil,
+    });
+  });
+
+  test("recado gerado ganha rota validada e validade de 6h; rota externa cai", async () => {
+    const d = deps({
+      proactive: vi.fn().mockImplementation(async (input: any) => ({
+        delivered: true,
+        messageId: 102,
+        notificationId: 9002,
+        at: new Date(input.at).toISOString(),
+        text: "Recado com ação",
+        notificationBody: "Recado com ação",
+        actionRoute: "/question-errors",
+        actionLabel: "Treinar esse tópico",
+        intent: "erro_recorrente",
+      })),
+    });
+    await runMentorBeatIgnition(d as any);
+    const generated = d.schedule.mock.calls.at(-1)[0].items[0];
+    expect(generated.route).toBe("/question-errors");
+    expect(generated.intent).toBe("erro_recorrente");
+    expect(generated.validUntil).toBe(generated.at + 6 * HOUR);
+
+    window.localStorage.clear();
+    const hostile = deps({
+      proactive: vi.fn().mockImplementation(async (input: any) => ({
+        delivered: true,
+        messageId: 103,
+        notificationId: 9003,
+        at: new Date(input.at).toISOString(),
+        text: "Recado",
+        notificationBody: "Recado",
+        actionRoute: "https://evil.example/revisions",
+        intent: "revisao_vencida",
+      })),
+    });
+    await runMentorBeatIgnition(hostile as any);
+    const item = hostile.schedule.mock.calls.at(-1)[0].items[0];
+    expect(item.route).toBeNull();
+    expect(item.validUntil).toBe(item.at + 6 * HOUR);
+  });
 });

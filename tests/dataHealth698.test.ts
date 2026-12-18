@@ -214,8 +214,8 @@ function buildMessyDatabase() {
       },
     ],
     essays: [],
-    tecSnapshots: [],
-    cadernosTec: {},
+    browserSnapshots: [],
+    cadernosBrowser: {},
     questionAttempts: [
       {
         id: "att-sem-topico",
@@ -239,7 +239,7 @@ function buildMessyDatabase() {
       flashcards: 2,
       questionErrors: 2,
       essays: 0,
-      tecSnapshots: 0,
+      browserSnapshots: 0,
       questionAttempts: 1,
     },
   };

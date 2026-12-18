@@ -55,7 +55,7 @@ describe("modo offline (APK)", () => {
     expect(Array.isArray(weekly.wins)).toBe(true);
   });
 
-  it("registra resposta do TEC com confiança quando o tópico existe", async () => {
+  it("registra resposta do Browser com confiança quando o tópico existe", async () => {
     const discipline = await localDb.localDisciplineCreate({
       name: "Disciplina Offline",
       color: "#0066CC",
@@ -66,7 +66,7 @@ describe("modo offline (APK)", () => {
       disciplineId: discipline.id,
     });
 
-    const result = await localDb.localRecordTecAnswer({
+    const result = await localDb.localRecordBrowserAnswer({
       disciplina: "Disciplina Offline",
       assunto: "Tema Offline",
       correct: true,
@@ -80,7 +80,7 @@ describe("modo offline (APK)", () => {
     const attempts = user.settings.questionAttempts || [];
     const last = attempts[attempts.length - 1];
     expect(last.confidence).toBe("chute");
-    expect(last.source).toBe("tec");
+    expect(last.source).toBe("browser");
     expect(last.correct).toBe(true);
   });
 
@@ -142,7 +142,7 @@ describe("modo offline (APK)", () => {
   });
 
   it("devolve motivo claro quando o tópico não existe", async () => {
-    const result = await localDb.localRecordTecAnswer({
+    const result = await localDb.localRecordBrowserAnswer({
       disciplina: "Não Existe",
       assunto: "Nada",
       correct: false,

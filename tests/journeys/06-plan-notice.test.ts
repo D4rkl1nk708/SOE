@@ -151,8 +151,8 @@ describe("Jornada 6 — dia de revisão em dia", () => {
       flashcards: [],
       questionErrors: [],
       essays: [],
-      tecSnapshots: [],
-      cadernosTec: {},
+      browserSnapshots: [],
+      cadernosBrowser: {},
       questionAttempts: [],
       counters: {
         users: 1,
@@ -164,7 +164,7 @@ describe("Jornada 6 — dia de revisão em dia", () => {
         flashcards: 0,
         questionErrors: 0,
         essays: 0,
-        tecSnapshots: 0,
+        browserSnapshots: 0,
         questionAttempts: 0,
       },
     } as never);

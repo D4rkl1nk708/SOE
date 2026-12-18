@@ -60,11 +60,11 @@ function database(overrides: Record<string, any> = {}) {
     flashcards: [],
     questionErrors: [],
     essays: [],
-    tecSnapshots: [],
+    browserSnapshots: [],
     subjectiveAnswers: [],
     conceptConfusions: [],
     mentorSessions: [],
-    cadernosTec: {},
+    cadernosBrowser: {},
     counters: {},
     ...overrides,
   } as any;
@@ -162,15 +162,15 @@ describe("smartMergeDatabases", () => {
     expect(perf.correctCount + perf.errorCount).toBe(perf.questionsResolved);
   });
 
-  it("preserva todos os snapshots TEC (não colapsa por data)", () => {
+  it("preserva todos os snapshots Browser (não colapsa por data)", () => {
     const a = database({
-      tecSnapshots: [
+      browserSnapshots: [
         { id: 1, userId: 1, importedAt: ISO1, totalQuestions: 10, topics: [] },
         { id: 2, userId: 1, importedAt: ISO2, totalQuestions: 20, topics: [] },
       ],
     });
-    const merged = smartMergeDatabases(a, database({ tecSnapshots: [] }), 1);
-    const snapshots = merged.tecSnapshots ?? [];
+    const merged = smartMergeDatabases(a, database({ browserSnapshots: [] }), 1);
+    const snapshots = merged.browserSnapshots ?? [];
     expect(snapshots).toHaveLength(2);
     expect(snapshots.map((s: any) => s.importedAt)).toEqual([ISO1, ISO2]);
   });

@@ -208,8 +208,8 @@ describe("B — registro por tentativa e relatório (servidor e offline)", () =>
       flashcards: [],
       questionErrors: [],
       essays: [],
-      tecSnapshots: [],
-      cadernosTec: {},
+      browserSnapshots: [],
+      cadernosBrowser: {},
       questionAttempts: [],
       counters: {
         users: 1,
@@ -221,7 +221,7 @@ describe("B — registro por tentativa e relatório (servidor e offline)", () =>
         flashcards: 0,
         questionErrors: 0,
         essays: 0,
-        tecSnapshots: 0,
+        browserSnapshots: 0,
         questionAttempts: 0,
       },
     } as any);

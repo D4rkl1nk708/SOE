@@ -33,6 +33,7 @@ import {
   __resetMentorDeepLinkForTests,
   bootstrapMentorDeepLink,
   mentorChatRoute,
+  mentorTapRoute,
   onMentorTap,
 } from "@/lib/mentorDeepLink";
 
@@ -110,5 +111,32 @@ describe("mentorDeepLink", () => {
     expect(
       mentorChatRoute({ ...tap, messageId: undefined, recadoId: 0 as any }),
     ).toBe("/mentor");
+  });
+
+  it("toque no recado v2 abre a rota da ação validada", () => {
+    expect(mentorTapRoute({ ...tap, route: "/revisions?topicId=4" })).toBe(
+      "/revisions?topicId=4",
+    );
+    expect(mentorTapRoute({ ...tap, route: "/question-errors" })).toBe(
+      "/question-errors",
+    );
+  });
+
+  it("sem rota válida, o toque cai na mensagem do chat", () => {
+    // Padrão legado do Android e rota externa não viram navegação.
+    expect(mentorTapRoute(tap)).toBe("/mentor?m=91");
+    expect(
+      mentorTapRoute({ ...tap, route: "https://evil.example/revisions" }),
+    ).toBe("/mentor?m=91");
+    expect(mentorTapRoute({ ...tap, route: "//evil.example" })).toBe(
+      "/mentor?m=91",
+    );
+    expect(mentorTapRoute({ ...tap, route: undefined })).toBe("/mentor?m=91");
+  });
+
+  it("follow-up explícito abre a conversa, mesmo com rota no payload", () => {
+    expect(
+      mentorTapRoute({ ...tap, kind: "follow_up", route: "/revisions" }),
+    ).toBe("/mentor?m=91");
   });
 });

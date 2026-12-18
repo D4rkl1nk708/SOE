@@ -1,13 +1,27 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { MentorProactivityStatus } from "@/components/MentorProactivityStatus";
-import { writeMentorBeatStatus, emptyMentorBeatStatus } from "@/lib/mentorBeatStatus";
+import {
+  writeMentorBeatStatus,
+  emptyMentorBeatStatus,
+} from "@/lib/mentorBeatStatus";
 
 const h = vi.hoisted(() => ({
   pending: vi.fn(),
   scheduleTest: vi.fn(),
   requestExact: vi.fn(),
   requestPermission: vi.fn(),
+  plan: undefined as any,
+}));
+
+vi.mock("@/lib/trpc", () => ({
+  trpc: {
+    mentor: {
+      beatPlan: {
+        useQuery: () => ({ data: h.plan }),
+      },
+    },
+  },
 }));
 
 vi.mock("@capacitor/core", () => ({
@@ -29,6 +43,7 @@ vi.mock("sonner", () => ({
 beforeEach(() => {
   window.localStorage.clear();
   vi.clearAllMocks();
+  h.plan = undefined;
   h.pending.mockResolvedValue({
     count: 2,
     canNotify: true,
@@ -86,5 +101,52 @@ describe("MentorProactivityStatus", () => {
     fireEvent.click(screen.getByText("Reexecutar ignição"));
     expect(rerun).toHaveBeenCalled();
     window.removeEventListener("soe:mentor-beat-rerun", rerun);
+  });
+
+  test("mostra o aprendizado do feedback vindo do beatPlan", async () => {
+    h.plan = {
+      feedback: {
+        capDelta: -1,
+        preferredHour: 19,
+        tone: "direto",
+        counts: { ignored: 3, thumbs_down: 2 },
+        explanations: [
+          "3 recados ignorados/dispensados em 30 dias: teto diário reduzido em 1 (mínimo 1, pausa continua sua).",
+          "Você costuma abrir os recados por volta das 19h: horários futuros puxam para perto disso.",
+        ],
+      },
+    };
+
+    render(
+      <MentorProactivityStatus
+        keyPresent
+        pausedUntil={null}
+        pauseActive={false}
+      />,
+    );
+
+    expect(
+      await screen.findByText("O que ele aprendeu com suas reações"),
+    ).toBeTruthy();
+    expect(screen.getByText("por volta das 19h")).toBeTruthy();
+    expect(screen.getByText("mais direto")).toBeTruthy();
+    expect(screen.getByText("−1 recado/dia")).toBeTruthy();
+    expect(screen.getByText(/teto diário reduzido em 1/)).toBeTruthy();
+  });
+
+  test("sem feedback no plano, a seção some e o status continua", async () => {
+    h.plan = { feedback: "lixo" };
+    render(
+      <MentorProactivityStatus
+        keyPresent
+        pausedUntil={null}
+        pauseActive={false}
+      />,
+    );
+
+    expect(await screen.findByText("Recados agendados")).toBeTruthy();
+    expect(
+      screen.queryByText("O que ele aprendeu com suas reações"),
+    ).toBeNull();
   });
 });

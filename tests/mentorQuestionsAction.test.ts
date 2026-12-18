@@ -210,11 +210,11 @@ describe("ação de questões com caderno vazio", () => {
     expect(questionActions(candidates)).toEqual([]);
   });
 
-  it("simulado, tec e practice com id contam", () => {
+  it("simulado, browser e practice com id contam", () => {
     const candidates = build({
       attempts: [
         attempt("a", { context: "simulado" }),
-        attempt("b", { context: "tec" }),
+        attempt("b", { context: "browser" }),
         attempt("c", { context: "practice" }),
       ],
     });

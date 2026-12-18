@@ -140,7 +140,7 @@ describe.skipIf(!available)("SQLite existente — migrações persistem", () => 
 });
 
 describe.skipIf(!available)(
-  "SQLite existente — campos novos da captura do TEC (v6.9.5)",
+  "SQLite existente — campos novos da captura do Browser (v6.9.5)",
   () => {
     it("tentativa pendente, assinatura e rótulos sobrevivem a uma escrita e reabertura", async () => {
       await createLegacySqlite();
@@ -149,13 +149,13 @@ describe.skipIf(!available)(
       const db = sqliteEngine.readDatabase();
       const user = db.users[0];
       // Settings novos (alias de rótulo, cache de IA e limite do calendário).
-      (user.settings as any).tecTopicAliases = { blog: 99 };
-      (user.settings as any).tecLabelAiCache = {
+      (user.settings as any).browserTopicAliases = { blog: 99 };
+      (user.settings as any).browserLabelAiCache = {
         blog: { topicId: 99, confidence: 0.9, reason: "teste" },
       };
       (user.settings as any).autoCompleteTestAfter = 5;
 
-      // Tentativa pendente: topicId null e o rótulo do TEC guardado.
+      // Tentativa pendente: topicId null e o rótulo do Browser guardado.
       (db.questionAttempts as any[]).push({
         id: "att-pending-695",
         userId: user.id,
@@ -164,16 +164,16 @@ describe.skipIf(!available)(
         correct: false,
         confidence: null,
         confidencePhase: null,
-        source: "tec",
+        source: "browser",
         questionId: "qid:777",
         questionSignature: "qid:777",
-        tecLabel: "Blog",
-        tecDiscipline: "Desenvolvimento",
-        statementSnippet: "Enunciado capturado do TEC",
+        browserLabel: "Blog",
+        browserDiscipline: "Desenvolvimento",
+        statementSnippet: "Enunciado capturado do Browser",
         seconds: 33,
         pendingClassification: {
-          tecLabel: "Blog",
-          tecDiscipline: "Desenvolvimento",
+          browserLabel: "Blog",
+          browserDiscipline: "Desenvolvimento",
           suggestion: null,
           reason: "rótulo genérico",
           since: "2026-11-19T15:00:00.000Z",
@@ -197,10 +197,10 @@ describe.skipIf(!available)(
       expect(pending).toBeTruthy();
       expect(pending.topicId).toBeNull();
       expect(pending.questionSignature).toBe("qid:777");
-      expect(pending.tecLabel).toBe("Blog");
+      expect(pending.browserLabel).toBe("Blog");
       expect(pending.seconds).toBe(33);
-      expect(pending.pendingClassification?.tecLabel).toBe("Blog");
-      expect((reread.users[0].settings as any).tecTopicAliases).toEqual({
+      expect(pending.pendingClassification?.browserLabel).toBe("Blog");
+      expect((reread.users[0].settings as any).browserTopicAliases).toEqual({
         blog: 99,
       });
       expect((reread.users[0].settings as any).autoCompleteTestAfter).toBe(5);

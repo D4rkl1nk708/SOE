@@ -192,7 +192,7 @@ export function buildJourneyDatabase(today: string): {
     flashcards: 0,
     questionErrors: 0,
     essays: 0,
-    tecSnapshots: 0,
+    browserSnapshots: 0,
     questionAttempts: 0,
   };
 
@@ -206,8 +206,8 @@ export function buildJourneyDatabase(today: string): {
     flashcards: [],
     questionErrors: [],
     essays: [],
-    tecSnapshots: [],
-    cadernosTec: {},
+    browserSnapshots: [],
+    cadernosBrowser: {},
     questionAttempts: [],
     counters,
   } as unknown as Database;

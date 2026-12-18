@@ -26,7 +26,8 @@ vi.mock("dexie", () => {
       constructor() {
         return new Proxy(this, {
           get: (target, prop, receiver) => {
-            if (prop === "version" || prop === "stores") return () => receiver;
+            if (prop === "version" || prop === "stores" || prop === "upgrade")
+              return () => receiver;
             if (prop === "transaction") return (fn: any) => fn();
             if (
               typeof prop === "string" &&
