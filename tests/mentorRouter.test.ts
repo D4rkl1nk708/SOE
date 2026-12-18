@@ -44,6 +44,12 @@ describe("mentorRouter and extractJSON", () => {
       } as any);
       vi.mocked(storage.listMentorMessages).mockResolvedValue([]);
       vi.mocked(storage.listMentorFacts).mockResolvedValue([]);
+      // Contexto completo do Mentor lê estas listas; automock sem
+      // implementação devolve undefined em vez de Promise.
+      vi.mocked(storage.getMockExamsByUser).mockResolvedValue([]);
+      vi.mocked(storage.getEssaysByUser).mockResolvedValue([]);
+      vi.mocked(storage.getFlashcardsByUser).mockResolvedValue([]);
+      vi.mocked(storage.getNotesByUser).mockResolvedValue([]);
       vi.mocked(storage.getDisciplinesByUser).mockResolvedValue([
         {
           id: 10,

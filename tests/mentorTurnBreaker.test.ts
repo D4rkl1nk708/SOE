@@ -53,6 +53,19 @@ beforeEach(async () => {
   const today = TODAY;
   await storage.updateUserSettings(userId, {
     mentorOpportunityDelivery: false,
+    // Último estudo real há 4 dias: é esse sinal (days_without_study)
+    // que a declaração de ausência suprime. Contador guardado não basta,
+    // e criar tópico/revisão no seed é administração, não estudo.
+    studySessionLog: [
+      {
+        date: addLocalDays(today, -4),
+        hourStart: 9,
+        durationMin: 30,
+        accuracy: 0.7,
+        startedAt: `${addLocalDays(today, -4)}T09:00:00`,
+        endedAt: `${addLocalDays(today, -4)}T09:30:00`,
+      },
+    ],
     studyStreak: {
       current: 0,
       best: 3,

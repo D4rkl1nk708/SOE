@@ -76,6 +76,11 @@ beforeEach(async () => {
   await storage.updateUserSettings(userId, {
     theme: "dark",
     mentorDailyCap: 12,
+    // Streak derivada de atividade real: 12 sessões até ontem, nada hoje.
+    studySessionLog: Array.from({ length: 12 }, (_, index) => ({
+      startedAt: `${addLocalDays(today, index - 12)}T09:00:00`,
+      endedAt: `${addLocalDays(today, index - 12)}T09:30:00`,
+    })),
     studyStreak: { current: 12, best: 20, lastStudyDate: addLocalDays(today, -1) },
     dailyGoalMinutes: 60,
     exams: [],
@@ -116,6 +121,21 @@ beforeEach(async () => {
     } as any,
   ]);
   await seedError(craseTopicId, 3);
+  // Erros são de ontem (hoje ainda sem estudo, sequência em risco): data o
+  // registro e o evento de estudo via export/import do próprio storage.
+  const exported = JSON.parse(await storage.exportDatabase());
+  const yesterday = `${addLocalDays(today, -1)}T10:00:00`;
+  for (const error of exported.questionErrors ?? []) {
+    error.createdAt = yesterday;
+    error.retestDueAt = today;
+  }
+  for (const user of exported.users ?? []) {
+    for (const event of user.settings?.studyEvents ?? []) {
+      event.occurredAt = yesterday;
+    }
+  }
+  await storage.importDatabase(JSON.stringify(exported));
+  storage.resetCache();
 });
 
 afterEach(() => {
@@ -194,11 +214,19 @@ describe("conversa real v2 — Mentor proativo", () => {
     });
     expect(turn3.delivered).toBe(true);
     const before = (await storage.listMentorMessagesForUser(userId, 50)).length;
+    const today = localDayISO();
     await storage.updateUserSettings(userId, {
+      studySessionLog: [
+        ...Array.from({ length: 12 }, (_, index) => ({
+          startedAt: `${addLocalDays(today, index - 12)}T09:00:00`,
+          endedAt: `${addLocalDays(today, index - 12)}T09:30:00`,
+        })),
+        { startedAt: `${today}T09:00:00`, endedAt: `${today}T09:30:00` },
+      ],
       studyStreak: {
         current: 13,
         best: 20,
-        lastStudyDate: localDayISO(),
+        lastStudyDate: today,
       },
     } as any);
     say("  [aluno estudou hoje antes do disparo do recado de dias parado]");

@@ -49,6 +49,19 @@ beforeEach(async () => {
   userId = user.id;
   const today = localDayISO();
   await storage.updateUserSettings(user.id, {
+    // Último estudo real há 5 dias: sessão datada, não contador guardado.
+    // Criar disciplina/tópico/revisão hoje é administração e não pode
+    // zerar os dias parado.
+    studySessionLog: [
+      {
+        date: addLocalDays(today, -5),
+        hourStart: 9,
+        durationMin: 30,
+        accuracy: 0.7,
+        startedAt: `${addLocalDays(today, -5)}T09:00:00`,
+        endedAt: `${addLocalDays(today, -5)}T09:30:00`,
+      },
+    ],
     studyStreak: {
       current: 0,
       best: 3,

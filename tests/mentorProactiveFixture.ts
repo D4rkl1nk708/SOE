@@ -182,8 +182,11 @@ export const mentorProactiveFacts: MentorFactLite[] = [
 
 export const mentorProactiveSettings: UserSettings = {
   theme: "dark",
+  // Sessões reais de 01 a 05/12 e "agora" em 08/12: a sequência derivada
+  // já quebrou (current 0) e são 3 dias parado. O contador guardado só
+  // vale como piso do `best`; current/lastStudyDate são derivados.
   studyStreak: {
-    current: 5,
+    current: 0,
     best: 9,
     lastStudyDate: "2026-12-05",
   },

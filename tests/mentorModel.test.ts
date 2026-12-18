@@ -56,7 +56,10 @@ describe("mentorModel: retrato do aluno", () => {
     });
     expect(state.medianSessionMinutes).toBe(23);
     expect(state.dailyGoalMinutes).toBe(60);
-    expect(state.streak).toBe(5);
+    // Sessões reais terminam em 05/12 e "agora" é 08/12: sequência
+    // derivada quebrada é 0, mesmo com contador guardado dizendo outra
+    // coisa — streak não sai mais de settings.
+    expect(state.streak).toBe(0);
   });
 
   it("sem dado, campo fica nulo em vez de inventado", () => {

@@ -65,6 +65,19 @@ describe("composição das filas nativas", () => {
     expect(nextNativeDeliveryAt(composed, NOW)).toBe(NOW + 10 * MIN);
   });
 
+  test("follow-up em segundos não arredonda para minuto na fila nativa", () => {
+    const followUps = [
+      item({ id: 7, body: "headset", at: NOW + 20_000 }),
+      item({ id: 8, body: "depois", at: NOW + 10 * MIN }),
+    ];
+    const composed = composeNativeQueues([], followUps);
+    expect(composed.map((row) => row.at)).toEqual([
+      NOW + 20_000,
+      NOW + 10 * MIN,
+    ]);
+    expect(nextNativeDeliveryAt(composed, NOW)).toBe(NOW + 20_000);
+  });
+
   test("dedupe por id: follow-up explícito vence recado em colisão", () => {
     const deduped = dedupeNativeQueue([
       item({ id: 5, kind: "recado", body: "recado" }),
