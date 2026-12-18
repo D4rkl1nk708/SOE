@@ -561,7 +561,7 @@ export default function Notes() {
               <div className="flex items-center gap-2 md:gap-3 shrink-0">
                 <div className="hidden xs:flex items-center gap-1.5 px-3 py-2 rounded-md bg-secondary/40 border border-border/70">
                   {isDirty ? (
-                    <Clock size={12} className="text-amber-500 animate-pulse" />
+                    <Clock size={12} className="text-[var(--accent-amber)] animate-pulse" />
                   ) : (
                     <Check size={12} className="text-[var(--accent-green)]" />
                   )}
@@ -643,7 +643,7 @@ export default function Notes() {
 
       <AnimatePresence>
         {isCreating && (
-          <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/80 backdrop-blur-lg">
+          <div className="fixed inset-0 z-[200] flex items-center justify-center soe-overlay-safe bg-black/80 backdrop-blur-lg">
             <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}

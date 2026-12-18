@@ -746,7 +746,7 @@ export default function SOEAnalytics() {
       <AnimatePresence>
         {reportOpen && (
           <div
-            className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+            className="fixed inset-0 z-[9999] flex items-center justify-center soe-overlay-safe bg-black/60 backdrop-blur-sm"
             onClick={(e) =>
               e.target === e.currentTarget && setReportOpen(false)
             }

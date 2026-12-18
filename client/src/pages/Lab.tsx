@@ -1338,11 +1338,11 @@ export default function Lab() {
                   mirrorSession.questions[mirrorCurrentIdx].hint && (
                     <div className="p-5 rounded-md bg-amber-500/5 border border-amber-500/20 flex gap-4 animate-in slide-in-from-top-2">
                       <Lightbulb
-                        className="text-amber-500 shrink-0"
+                        className="text-[var(--accent-amber)] shrink-0"
                         size={20}
                       />
                       <p className="text-xs italic text-foreground/80 leading-relaxed font-medium">
-                        <span className="font-bold text-amber-500 uppercase text-[9px] tracking-wider block mb-1">
+                        <span className="font-bold text-[var(--accent-amber)] uppercase text-[9px] tracking-wider block mb-1">
                           Feedback do Mentor
                         </span>
                         {mirrorSession.questions[mirrorCurrentIdx].hint}
@@ -1390,7 +1390,7 @@ export default function Lab() {
       )}
 
       {analysisResult && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 md:p-8 animate-in fade-in duration-300">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center soe-overlay-safe animate-in fade-in duration-300">
           <div
             className="absolute inset-0 bg-background/80 backdrop-blur-sm"
             onClick={() => setAnalysisResult(null)}

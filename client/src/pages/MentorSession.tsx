@@ -801,7 +801,7 @@ export default function MentorSession() {
 
       <AnimatePresence>
         {librarianOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-end p-4 pointer-events-none">
+          <div className="fixed inset-0 z-[100] flex items-center justify-end soe-overlay-safe pointer-events-none">
             <motion.div
               initial={{ x: 400, opacity: 0 }}
               animate={{ x: 0, opacity: 1 }}

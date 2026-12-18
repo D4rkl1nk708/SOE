@@ -830,7 +830,7 @@ export default function SimuladoInteligente() {
                 </div>
                 {!apiKey && (
                   <div className="mt-3 flex gap-2 rounded border border-amber-500/20 bg-amber-500/5 p-2.5">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-500" />
+                    <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-[var(--accent-amber)]" />
                     <p className="text-[9.5px] text-muted-foreground">
                       Configure a chave de IA em Perfil → Inteligência
                       Artificial.
@@ -906,7 +906,7 @@ export default function SimuladoInteligente() {
         )}
 
         {phase === "running" && (
-          <div className="fixed inset-0 z-[90] overflow-y-auto bg-[var(--app-bg)] p-2 sm:p-5">
+          <div className="fixed inset-0 z-[90] overflow-y-auto bg-[var(--app-bg)] soe-overlay-safe">
             <div className="mx-auto max-w-[1500px]">
               <div className="mb-2 flex items-center justify-between">
                 <Button

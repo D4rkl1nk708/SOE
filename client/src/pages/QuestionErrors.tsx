@@ -37,6 +37,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { LessonStudio } from "@/components/learning/LessonStudio";
+import {
+  normalizeQuestionErrorReview,
+  questionErrorRetestDue,
+} from "@shared/errorNotebook";
+import { localDayISO } from "@shared/localDay";
 
 const ORIGIN_LABELS: Record<string, { label: string; color: string }> = {
   attention: { label: "Atenção", color: "#f59e0b" },
@@ -240,6 +245,34 @@ export default function QuestionErrors() {
     },
     onError: (error) => toast.error(error.message),
   });
+
+  // Caderno vivo: estado e re-teste do mesmo erro, em 1 toque.
+  const setReviewState = trpc.questionError.setReviewState.useMutation({
+    onSuccess: (result) => {
+      utils.questionError.list.invalidate();
+      const state = result.error?.reviewState;
+      toast.success(
+        state === "superado"
+          ? "Erro marcado como superado."
+          : state === "revisado"
+            ? "Revisado. Re-teste agendado em 3 dias."
+            : "Pendente. Re-teste agendado em 1 dia.",
+      );
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  // Deep link do recado de re-teste: abre o erro cobrado.
+  useEffect(() => {
+    try {
+      const errorId = Number(
+        new URLSearchParams(window.location.search).get("errorId"),
+      );
+      if (Number.isFinite(errorId) && errorId > 0) setExpanded(errorId);
+    } catch {
+      // Sem deep link, lista normal.
+    }
+  }, []);
 
   const deleteError = trpc.questionError.delete.useMutation({
     onSuccess: () => {
@@ -484,6 +517,17 @@ export default function QuestionErrors() {
           <div className="flex items-center justify-between px-1">
             <span className="text-[10px] font-semibold text-muted-foreground">
               {filtered.length} questões salvas
+              {(() => {
+                const due = filtered.filter((error) =>
+                  questionErrorRetestDue(error as any, localDayISO()),
+                ).length;
+                const superados = filtered.filter(
+                  (error) =>
+                    normalizeQuestionErrorReview(error as any).reviewState ===
+                    "superado",
+                ).length;
+                return ` · ${due} re-teste(s) vencido(s) · ${superados} superado(s)`;
+              })()}
             </span>
             <span className="text-[9px] text-muted-foreground/60">
               clique em detalhes para ver alternativas e IA
@@ -577,6 +621,86 @@ export default function QuestionErrors() {
                           “{(e as any).explanation}”
                         </p>
                       )}
+                      {(() => {
+                        const review = normalizeQuestionErrorReview(e as any);
+                        const due = questionErrorRetestDue(e as any, localDayISO());
+                        const stateButton = (
+                          action: "pendente" | "revisado" | "superado",
+                          label: string,
+                        ) => (
+                          <button
+                            key={action}
+                            onClick={() =>
+                              setReviewState.mutate({ id: e.id, action })
+                            }
+                            disabled={setReviewState.isPending}
+                            className="rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider transition-colors disabled:opacity-40"
+                            style={{
+                              borderColor:
+                                review.reviewState === action
+                                  ? "var(--primary)"
+                                  : "var(--border)",
+                              color:
+                                review.reviewState === action
+                                  ? "var(--primary)"
+                                  : "var(--muted-foreground)",
+                              background:
+                                review.reviewState === action
+                                  ? "color-mix(in srgb, var(--primary) 10%, transparent)"
+                                  : "transparent",
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[9px] font-black uppercase tracking-widest opacity-40">
+                              Estado:
+                            </span>
+                            {stateButton("pendente", "Pendente")}
+                            {stateButton("revisado", "Revisado")}
+                            {stateButton("superado", "Superado")}
+                            <span
+                              className={`text-[9px] font-semibold uppercase tracking-wider ${due ? "text-rose-500" : "opacity-50"}`}
+                            >
+                              {review.reviewState === "superado"
+                                ? "sem re-teste agendado"
+                                : due
+                                  ? "re-teste vencido: refaça e marque"
+                                  : `re-teste em ${review.retestDueAt?.split("-").reverse().join("/") ?? ""}`}
+                            </span>
+                            {due && (
+                              <>
+                                <button
+                                  onClick={() =>
+                                    setReviewState.mutate({
+                                      id: e.id,
+                                      action: "acertei",
+                                    })
+                                  }
+                                  disabled={setReviewState.isPending}
+                                  className="rounded-full border border-emerald-500/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-600 disabled:opacity-40"
+                                >
+                                  Acertei no re-teste
+                                </button>
+                                <button
+                                  onClick={() =>
+                                    setReviewState.mutate({
+                                      id: e.id,
+                                      action: "errei",
+                                    })
+                                  }
+                                  disabled={setReviewState.isPending}
+                                  className="rounded-full border border-rose-500/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-rose-500 disabled:opacity-40"
+                                >
+                                  Errei de novo
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[9px] font-black uppercase tracking-widest opacity-40">
                           Causa:

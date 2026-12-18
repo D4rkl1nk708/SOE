@@ -70,7 +70,7 @@ export default function MinedResolutionPanel({
 
   if (isLoading)
     return (
-      <div className="fixed inset-0 z-[100] bg-background flex flex-col items-center justify-center gap-4">
+      <div className="fixed inset-0 z-[100] bg-background flex flex-col items-center justify-center gap-4 soe-overlay-safe">
         <Loader2 className="animate-spin text-primary" size={32} />
         <p className="text-[10px] font-bold uppercase tracking-widest opacity-40">
           Carregando Treino...
@@ -80,7 +80,7 @@ export default function MinedResolutionPanel({
 
   if (!questions || questions.length === 0)
     return (
-      <div className="fixed inset-0 z-[100] bg-background flex items-center justify-center p-6">
+      <div className="fixed inset-0 z-[100] bg-background flex items-center justify-center soe-overlay-safe">
         <div className="max-w-md w-full soe-card text-center space-y-6 py-12 px-8">
           <div className="w-16 h-16 rounded-lg bg-secondary flex items-center justify-center mx-auto mb-4 border border-border">
             <XCircle size={32} className="text-muted-foreground opacity-30" />
@@ -103,7 +103,7 @@ export default function MinedResolutionPanel({
     );
 
   return (
-    <div className="fixed inset-0 z-[100] bg-background flex flex-col animate-in fade-in duration-300">
+    <div className="fixed inset-0 z-[100] bg-background flex flex-col soe-safe-y animate-in fade-in duration-300">
       <header className="h-14 shrink-0 border-b border-border bg-background/50 backdrop-blur-md flex items-center justify-between px-6">
         <div className="flex items-center gap-4">
           <button
