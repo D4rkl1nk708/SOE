@@ -50,7 +50,7 @@ revisões pendentes, 82 vencidas, e 8.450 vencidas no total.
 - Sessão guiada ganhou o bloco **"Fechar o ciclo"**: concluir também as N
   revisões anteriores do tópico (só as que já venceram), concluir a revisão de
   teoria pendente e o botão primário **"Encerrar sessão e concluir"**.
-- O toast solto "Concluir revisão de ...?" do painel do TEC foi removido.
+- O toast solto "Concluir revisão de ...?" do painel do Browser foi removido.
 - **Um** toast final, com id fixo, e botão desabilitado depois do clique.
 - Recibo aponta um bloco de **outro tópico** com "Iniciar próximo".
 
@@ -63,7 +63,7 @@ revisões pendentes, 82 vencidas, e 8.450 vencidas no total.
 ### Travas para não voltar
 
 - `client/src/lib/studyState.ts`: **uma** função invalida o conjunto completo de
-  caches (overview, dashboard, revisões, calendário, histórico, TEC). As seis
+  caches (overview, dashboard, revisões, calendário, histórico, Browser). As seis
   telas passaram a usá-la — antes cinco deixavam o plano desatualizado e a
   sessão guiada não invalidava nada. Um teste varre o código e falha se alguém
   voltar a fazer à mão.

@@ -459,7 +459,6 @@ function Sidebar({
     <aside
       className={`hidden md:flex flex-col flex-shrink-0 transition-all duration-300 ease-in-out relative ${collapsed ? "w-[64px]" : "w-[216px]"} bg-sidebar border-r border-border`}
     >
-      {/* Logo row */}
       <div
         className={`px-4 py-6 flex items-center ${collapsed ? "justify-center" : "justify-between"}`}
       >
@@ -523,7 +522,6 @@ function Sidebar({
         </div>
       )}
 
-      {/* Grouped nav */}
       <nav className="flex-1 min-h-0 overflow-y-auto px-1 py-4 space-y-6 custom-scrollbar">
         {navGroups.map((group) => (
           <div key={group.label} className="space-y-2">
@@ -742,7 +740,6 @@ export function Layout({ children }: { children: ReactNode }) {
         examDays={nextExam?.days}
       />
 
-      {/* Content area */}
       <div
         className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden"
         style={{ background: "var(--app-bg)" }}
@@ -1079,7 +1076,6 @@ export function Layout({ children }: { children: ReactNode }) {
             );
           })}
 
-          {/* More Menu */}
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
               <button

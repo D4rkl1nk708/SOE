@@ -7,6 +7,10 @@ import android.content.Intent;
 /**
  * Dispara o recado do Mentor no horario agendado. Nao abre o app, nao carrega
  * o WebView: apenas posta a notificacao com o texto que ja veio pronto do JS.
+ *
+ * Recado proativo vencido (validUntil no passado, ex.: aparelho desligado
+ * alem das 6h de validade) nao notifica e sai da fila guardada. Follow-up
+ * pedido no chat nunca vence: canal audivel e toque para /mentor, como sempre.
  */
 public class MentorAlarmReceiver extends BroadcastReceiver {
 
@@ -18,15 +22,26 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
         String title = intent.getStringExtra(MentorScheduler.EXTRA_TITLE);
         String body = intent.getStringExtra(MentorScheduler.EXTRA_BODY);
         String kind = intent.getStringExtra(MentorScheduler.EXTRA_KIND);
+        String route = intent.getStringExtra(MentorScheduler.EXTRA_ROUTE);
+        long validUntil = intent.getLongExtra(MentorScheduler.EXTRA_VALID_UNTIL, 0L);
+        String mentorIntent = intent.getStringExtra(MentorScheduler.EXTRA_INTENT);
         if (notificationId == 0 || body == null || body.isEmpty()) return;
+        // Sai da fila nos dois caminhos: entregue ou vencido, nao fica fantasma.
         MentorScheduler.removeStored(context, notificationId);
+        if (MentorScheduler.recadoExpired(
+                kind, validUntil, System.currentTimeMillis())) {
+            return;
+        }
         MentorScheduler.notifyNow(
                 context,
                 notificationId,
                 messageId,
                 title == null ? "Mentor SOE" : title,
                 body,
-                kind == null ? "" : kind
+                kind == null ? "" : kind,
+                route,
+                validUntil,
+                mentorIntent == null ? "" : mentorIntent
         );
     }
 }

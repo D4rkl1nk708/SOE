@@ -63,7 +63,6 @@ export function ChangelogModal() {
         }}
       >
         <div className="relative flex min-h-0 flex-1 flex-col">
-          {/* Header Visual */}
           <div className="relative flex h-40 shrink-0 items-center justify-center overflow-hidden bg-gradient-to-br from-[var(--primary)]/20 to-blue-600/10">
             <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/carbon-fibre.png')] opacity-10" />
             <div className="relative z-10 text-center space-y-2">
@@ -92,7 +91,6 @@ export function ChangelogModal() {
             </button>
           </div>
 
-          {/* Content */}
           <div className="custom-scrollbar min-h-0 max-h-[60vh] space-y-10 overflow-y-auto p-10">
             <div className="space-y-2">
               <h3 className="text-2xl font-bold text-white/90">
@@ -140,7 +138,6 @@ export function ChangelogModal() {
             </div>
           </div>
 
-          {/* Footer Action */}
           <div className="flex shrink-0 justify-center border-t border-border/70 bg-secondary/30 p-8">
             <button
               onClick={handleClose}

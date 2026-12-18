@@ -16,6 +16,7 @@ obj/
 !.env.example
 
 # Scraper (contém credenciais e dados locais)
+browser-scraper/
 tec-scraper/
 
 # Conversas com IA / Assistentes
@@ -77,4 +78,4 @@ android/**/.externalNativeBuild/
 *.iml
 
 # Electron preload gerado automaticamente (gerado via build.cjs)
-electron/tec-preload.cjs
+electron/browser-preload.cjs

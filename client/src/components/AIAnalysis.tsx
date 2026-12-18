@@ -72,7 +72,6 @@ export function AIAnalysis({ open, onClose, topicId: initTopicId, topicName: ini
   const [filterLimit,   setFilterLimit]   = useState<number>(20);
   const [showFilters,   setShowFilters]   = useState(false);
 
-  // Dados para os selects
   const { data: disciplines } = trpc.discipline.list.useQuery(undefined, { enabled: open });
   const { data: topicsData }  = trpc.topic.list.useQuery(
     { disciplineId: filterDisc || undefined },
@@ -96,7 +95,6 @@ export function AIAnalysis({ open, onClose, topicId: initTopicId, topicName: ini
 
   const count = errors.length;
 
-  // Label do escopo para o prompt
   const discObj  = (disciplines as any[])?.find((d: any) => d.id === filterDisc);
   const topicObj = topics.find((t: any) => t.id === filterTopic);
   const scopeLabel =
@@ -131,7 +129,6 @@ export function AIAnalysis({ open, onClose, topicId: initTopicId, topicName: ini
     >
       <div style={{ background: "var(--card-bg)", border: "1px solid var(--card-border)", borderRadius: 20, width: "100%", maxWidth: 560, maxHeight: "92vh", display: "flex", flexDirection: "column", boxShadow: "0 24px 64px rgba(0,0,0,0.5)" }}>
 
-        {/* Header */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "20px 24px 16px", borderBottom: "1px solid var(--card-border)" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <div style={{ width: 38, height: 38, borderRadius: 10, background: "linear-gradient(135deg, var(--accent-blue) 0%, #7c3aed 100%)", display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -156,7 +153,6 @@ export function AIAnalysis({ open, onClose, topicId: initTopicId, topicName: ini
           </div>
         </div>
 
-        {/* Painel de filtros */}
         {showFilters && (
           <div style={{ padding: "16px 24px", borderBottom: "1px solid var(--card-border)", background: "var(--stat-bg)", display: "flex", flexDirection: "column", gap: 10 }}>
             <p style={{ fontSize: 12, fontWeight: 600, color: "var(--muted-text)", textTransform: "uppercase", letterSpacing: "0.05em", margin: 0 }}>Filtrar questões para o prompt</p>
@@ -198,7 +194,6 @@ export function AIAnalysis({ open, onClose, topicId: initTopicId, topicName: ini
           </div>
         )}
 
-        {/* Body */}
         <div style={{ flex: 1, overflowY: "auto", padding: "20px 24px", display: "flex", flexDirection: "column", gap: 20 }}>
 
           {isLoading && (
@@ -212,14 +207,13 @@ export function AIAnalysis({ open, onClose, topicId: initTopicId, topicName: ini
               <AlertTriangle style={{ width: 18, height: 18, color: "var(--accent-amber)", flexShrink: 0, marginTop: 1 }} />
               <div style={{ fontSize: 13, color: "var(--app-fg)", lineHeight: 1.6 }}>
                 Nenhuma questão encontrada com os filtros atuais.
-                {!filterDisc && !filterTopic && <><br /><br />Vá em <strong>Sessão de Questões → Modo Questões</strong> e registre questões erradas do TEC.</>}
+                {!filterDisc && !filterTopic && <><br /><br />Vá em <strong>Sessão de Questões → Modo Questões</strong> e registre questões erradas do Browser.</>}
               </div>
             </div>
           )}
 
           {!isLoading && count > 0 && (
             <>
-              {/* Step 1 */}
               <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
                 <div style={{ width: 28, height: 28, borderRadius: "50%", flexShrink: 0, background: "color-mix(in srgb, var(--accent-blue) 15%, transparent)", border: "1px solid color-mix(in srgb, var(--accent-blue) 40%, transparent)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: "var(--accent-blue)" }}>1</div>
                 <div style={{ flex: 1 }}>
@@ -239,7 +233,6 @@ export function AIAnalysis({ open, onClose, topicId: initTopicId, topicName: ini
 
               <div style={{ height: 1, background: "var(--card-border)" }} />
 
-              {/* Step 2 */}
               <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
                 <div style={{ width: 28, height: 28, borderRadius: "50%", flexShrink: 0, background: "color-mix(in srgb, var(--accent-blue) 15%, transparent)", border: "1px solid color-mix(in srgb, var(--accent-blue) 40%, transparent)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: "var(--accent-blue)" }}>2</div>
                 <div style={{ flex: 1 }}>
@@ -258,7 +251,6 @@ export function AIAnalysis({ open, onClose, topicId: initTopicId, topicName: ini
 
               <div style={{ height: 1, background: "var(--card-border)" }} />
 
-              {/* O que esperar */}
               <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
                 <div style={{ width: 28, height: 28, borderRadius: "50%", flexShrink: 0, background: "color-mix(in srgb, var(--gold, #d4af37) 15%, transparent)", border: "1px solid color-mix(in srgb, var(--gold, #d4af37) 40%, transparent)", display: "flex", alignItems: "center", justifyContent: "center" }}>
                   <Sparkles style={{ width: 14, height: 14, color: "var(--gold, #d4af37)" }} />
@@ -274,7 +266,6 @@ export function AIAnalysis({ open, onClose, topicId: initTopicId, topicName: ini
           )}
         </div>
 
-        {/* Footer */}
         <div style={{ padding: "14px 24px", borderTop: "1px solid var(--card-border)", display: "flex", justifyContent: "flex-end" }}>
           <button onClick={onClose} style={{ padding: "8px 20px", borderRadius: 10, border: "1px solid var(--card-border)", background: "none", cursor: "pointer", fontSize: 14, color: "var(--muted-text)", fontWeight: 600 }}>
             Fechar

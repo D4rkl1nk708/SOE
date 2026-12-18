@@ -104,7 +104,6 @@ export function useAuth(options?: UseAuthOptions) {
   }, [state.user]);
 
   useEffect(() => {
-    // Skip redirect in local mode
     if (localMode) return;
     if (!redirectOnUnauthenticated) return;
     if (meQuery.isLoading || logoutMutation.isPending) return;

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Capacitor } from "@capacitor/core";
-import { Bell, BellRing, Clock3, RefreshCw } from "lucide-react";
+import { Bell, BellRing, Clock3, RefreshCw, Sparkles } from "lucide-react";
 import { toast } from "sonner";
+import { trpc } from "@/lib/trpc";
 import {
   MentorBeat,
   requestMentorNotificationPermission,
@@ -29,6 +30,50 @@ function yesNo(value: boolean | null | undefined): string {
   return value ? "sim" : "não";
 }
 
+/** Aprendizado do feedback (v2), como o beatPlan devolve. */
+export interface MentorLearnedFeedback {
+  capDelta: number;
+  preferredHour: number | null;
+  tone: "direto" | "padrao" | "acolhedor";
+  explanations: string[];
+}
+
+/**
+ * Lê o feedback do beatPlan sem confiar no formato: qualquer coisa fora do
+ * contrato vira null e a seção some (fallback silencioso, status intacto).
+ */
+export function parseMentorLearnedFeedback(
+  value: unknown,
+): MentorLearnedFeedback | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const capDelta =
+    typeof raw.capDelta === "number" && Number.isFinite(raw.capDelta)
+      ? Math.max(-1, Math.min(1, Math.round(raw.capDelta)))
+      : 0;
+  const preferredHour =
+    typeof raw.preferredHour === "number" &&
+    raw.preferredHour >= 0 &&
+    raw.preferredHour <= 23
+      ? Math.round(raw.preferredHour)
+      : null;
+  const tone =
+    raw.tone === "direto" || raw.tone === "acolhedor" ? raw.tone : "padrao";
+  const explanations = Array.isArray(raw.explanations)
+    ? raw.explanations.filter(
+        (line): line is string =>
+          typeof line === "string" && line.trim().length > 0,
+      )
+    : [];
+  return { capDelta, preferredHour, tone, explanations };
+}
+
+const TONE_LABELS: Record<MentorLearnedFeedback["tone"], string> = {
+  direto: "mais direto",
+  padrao: "padrão",
+  acolhedor: "mais acolhedor",
+};
+
 export function MentorProactivityStatus({
   keyPresent,
   pausedUntil,
@@ -39,6 +84,14 @@ export function MentorProactivityStatus({
   pauseActive: boolean;
 }) {
   const native = Capacitor.isNativePlatform();
+  // Aprendizado v2 vem do plano; erro/sem dado só esconde a seção.
+  const { data: plan } = trpc.mentor.beatPlan.useQuery(undefined, {
+    staleTime: 60_000,
+    retry: false,
+  });
+  const learned = parseMentorLearnedFeedback(
+    (plan as { feedback?: unknown } | undefined)?.feedback,
+  );
   const [status, setStatus] = useState<MentorBeatStatus | null>(() =>
     readMentorBeatStatus(),
   );
@@ -109,8 +162,7 @@ export function MentorProactivityStatus({
     nativeInfo?.canScheduleExact ?? status?.canScheduleExact ?? null;
   const scheduledCount = nativeInfo?.count ?? status?.scheduledCount ?? 0;
   const nextAt = nativeInfo?.nextAt ?? status?.nextAt ?? null;
-  const followUpCount =
-    nativeInfo?.followUpCount ?? status?.followUpCount ?? 0;
+  const followUpCount = nativeInfo?.followUpCount ?? status?.followUpCount ?? 0;
   const followUpNextAt =
     nativeInfo?.followUpNextAt ?? status?.followUpNextAt ?? null;
   const nextDeliveryAt =
@@ -148,7 +200,9 @@ export function MentorProactivityStatus({
     ],
     [
       "Gerados / pulados / falhas",
-      status ? `${status.generated} / ${status.skipped} / ${status.failed}` : "—",
+      status
+        ? `${status.generated} / ${status.skipped} / ${status.failed}`
+        : "—",
     ],
   ];
 
@@ -160,8 +214,8 @@ export function MentorProactivityStatus({
             Proatividade do Mentor — status no aparelho
           </span>
           <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
-            Se ele calar, o motivo fica aqui. A fila só conta como pronta
-            depois que o Android confirma os alarmes.
+            Se ele calar, o motivo fica aqui. A fila só conta como pronta depois
+            que o Android confirma os alarmes.
           </span>
         </div>
         <BellRing size={16} className="mt-0.5 shrink-0 text-primary" />
@@ -169,7 +223,10 @@ export function MentorProactivityStatus({
 
       <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
         {rows.map(([label, value]) => (
-          <div key={label} className="flex items-baseline justify-between gap-3">
+          <div
+            key={label}
+            className="flex items-baseline justify-between gap-3"
+          >
             <dt className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
               {label}
             </dt>
@@ -189,6 +246,64 @@ export function MentorProactivityStatus({
         <p className="mt-2 text-[11px] text-muted-foreground">
           Teste agendado para {formatAt(nativeInfo.testNextAt)}.
         </p>
+      ) : null}
+
+      {learned ? (
+        <div className="mt-3 rounded-xl border border-border/70 bg-background/40 px-3 py-2.5">
+          <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            <Sparkles size={12} className="text-primary" />O que ele aprendeu
+            com suas reações
+          </span>
+          <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-3">
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Horário preferido
+              </dt>
+              <dd className="text-right text-[11px] font-semibold text-foreground">
+                {learned.preferredHour != null
+                  ? `por volta das ${learned.preferredHour}h`
+                  : "ainda aprendendo"}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Tom
+              </dt>
+              <dd className="text-right text-[11px] font-semibold text-foreground">
+                {TONE_LABELS[learned.tone]}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Teto diário
+              </dt>
+              <dd className="text-right text-[11px] font-semibold text-foreground">
+                {learned.capDelta === 0
+                  ? "sem ajuste"
+                  : learned.capDelta > 0
+                    ? "+1 recado/dia"
+                    : "−1 recado/dia"}
+              </dd>
+            </div>
+          </dl>
+          {learned.explanations.length > 0 ? (
+            <ul className="mt-2 space-y-1">
+              {learned.explanations.map((line) => (
+                <li
+                  key={line}
+                  className="text-[11px] leading-relaxed text-muted-foreground"
+                >
+                  {line}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+              Nenhum ajuste ainda: abrir, ignorar ou reagir com 👍/👎 aos
+              recados ensina horário, tom e quantidade.
+            </p>
+          )}
+        </div>
       ) : null}
 
       <div className="mt-4 flex flex-wrap gap-2">

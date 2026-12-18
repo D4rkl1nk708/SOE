@@ -246,7 +246,6 @@ export function GuidedTour() {
         )}
       </AnimatePresence>
 
-      {/* Info Card */}
       <AnimatePresence mode="wait">
         <motion.div
           key={

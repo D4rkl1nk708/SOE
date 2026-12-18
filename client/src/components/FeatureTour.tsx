@@ -46,15 +46,15 @@ const TOUR_STEPS = [
     id: "dashboard-main",
     title: "Dashboard — Central de Comando",
     description: "O Dashboard é a tela inicial e mostra um panorama completo dos seus estudos. No topo você vê 4 cartões de resumo: total de temas estudados, revisões pendentes, revisões concluídas e seu streak atual (sequência de dias estudando). Embaixo ficam todas as suas disciplinas com os temas expandíveis. O Dashboard é atualizado em tempo real conforme você registra questões e importa dados.",
-    target: "[data-tour='import-tec']",
+    target: "[data-tour='import-browser']",
     position: "bottom",
     icon: "BarChart2",
   },
   {
-    id: "import-tec",
-    title: "Importar do TEC Concursos — Zero Digitação Manual",
-    description: "Este é o botão de importação mais poderoso do sistema. Clique em 'Importar TEC' e selecione a planilha .xlsx exportada do TEC Concursos. O SOE vai: (1) identificar automaticamente as disciplinas pelo nome, (2) cruzar com seus temas já cadastrados, (3) atualizar os acertos e erros de cada tema. Se uma disciplina ou tema não existir, ele cria automaticamente. Você não precisa digitar nada — basta exportar do TEC e importar aqui.",
-    target: "[data-tour='import-tec']",
+    id: "import-browser",
+    title: "Importar do Browser — Zero Digitação Manual",
+    description: "Este é o botão de importação mais poderoso do sistema. Clique em 'Importar do Browser' e selecione a planilha .xlsx exportada do Browser. O SOE vai: (1) identificar automaticamente as disciplinas pelo nome, (2) cruzar com seus temas já cadastrados, (3) atualizar os acertos e erros de cada tema. Se uma disciplina ou tema não existir, ele cria automaticamente. Você não precisa digitar nada — basta exportar do Browser e importar aqui.",
+    target: "[data-tour='import-browser']",
     position: "bottom",
     icon: "⬆",
   },
@@ -85,8 +85,8 @@ const TOUR_STEPS = [
   {
     id: "questions-register",
     title: "Registrar Questões Manualmente",
-    description: "No Dashboard, ao lado de cada tema, há um ícone de gráfico para registro manual rápido. Escolha entre ADICIONAR ao total existente (para sessões diárias) ou SUBSTITUIR (para atualizar com dados do TEC). O campo de ORIGEM DO ERRO permite classificar: Atenção, Esquecimento, Teoria ou Pegadinha. Para sessões longas com muitas questões, prefira o modo Sessão de Questões — ele é mais eficiente e registra o tempo automaticamente.",
-    target: "[data-tour='import-tec']",
+    description: "No Dashboard, ao lado de cada tema, há um ícone de gráfico para registro manual rápido. Escolha entre ADICIONAR ao total existente (para sessões diárias) ou SUBSTITUIR (para atualizar com dados do Browser). O campo de ORIGEM DO ERRO permite classificar: Atenção, Esquecimento, Teoria ou Pegadinha. Para sessões longas com muitas questões, prefira o modo Sessão de Questões — ele é mais eficiente e registra o tempo automaticamente.",
+    target: "[data-tour='import-browser']",
     position: "bottom",
     icon: "Pencil",
   },
@@ -229,7 +229,7 @@ const TOUR_STEPS = [
   {
     id: "done",
     title: "Você está pronto para dominar o SOE!",
-    description: "Tour concluído. Aqui está o roteiro inicial recomendado:\n\n1. Crie suas disciplinas com cores e pesos do edital\n2. Registre os temas já estudados com a data correta\n3. Importe sua planilha do TEC Concursos\n4. Marque as revisões pendentes no Calendário\n5. Depois de 2 semanas de dados, explore o SOE Analytics\n\nSempre que precisar rever este tour, clique no botão '?' que fica ao lado do botão 'Tema' no menu lateral. Bons estudos — você vai gabaritar!",
+    description: "Tour concluído. Aqui está o roteiro inicial recomendado:\n\n1. Crie suas disciplinas com cores e pesos do edital\n2. Registre os temas já estudados com a data correta\n3. Importe sua planilha do Browser\n4. Marque as revisões pendentes no Calendário\n5. Depois de 2 semanas de dados, explore o SOE Analytics\n\nSempre que precisar rever este tour, clique no botão '?' que fica ao lado do botão 'Tema' no menu lateral. Bons estudos — você vai gabaritar!",
     target: null,
     position: "center",
     icon: "Zap",
@@ -289,7 +289,6 @@ function computeTooltipStyle(
     if (top < MARGIN) top = rect.bottom + PAD + MARGIN;
   }
 
-  // Clamp both axes to viewport
   top  = clamp(top,  MARGIN, vh - TOOLTIP_MAX_H - MARGIN);
   left = clamp(left, MARGIN, vw - TOOLTIP_W    - MARGIN);
 
@@ -318,7 +317,6 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
   const current = TOUR_STEPS[step];
   const total   = TOUR_STEPS.length;
 
-  // Update spotlight rect
   const measureTarget = useCallback(() => {
     if (!running) return;
     if (!current.target) { setRect(null); return; }
@@ -412,10 +410,8 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
         />
       )}
 
-      {/* Spotlight ring */}
       {rect && <div style={spotlightStyle} />}
 
-      {/* Tooltip */}
       <div
         style={{
           ...tooltipStyle,
@@ -433,7 +429,6 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
           maxHeight: TOOLTIP_MAX_H,
           overflowY: "auto",
         }}>
-          {/* Header row */}
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 10 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <div style={{
@@ -465,7 +460,6 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
             </button>
           </div>
 
-          {/* Progress bar */}
           <div style={{ height: 3, borderRadius: 2, background: "rgba(255,255,255,0.07)", marginBottom: 16, overflow: "hidden" }}>
             <div style={{
               height: "100%", borderRadius: 2,
@@ -476,7 +470,6 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
             }} />
           </div>
 
-          {/* Title */}
           <h3 style={{
             fontSize: 17, fontWeight: 800, color: "var(--app-fg,#fff)",
             marginBottom: 10, lineHeight: 1.35, letterSpacing: "-0.01em",
@@ -493,7 +486,6 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
             ))}
           </div>
 
-          {/* Nav row */}
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button onClick={goPrev} disabled={step === 0}
               style={{
@@ -535,7 +527,6 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
             </button>
           </div>
 
-          {/* Keyboard hint */}
           <div style={{ marginTop: 12, textAlign: "center", fontSize: 11, color: "rgba(255,255,255,0.2)" }}>
             Use ← → para navegar · Esc para fechar
           </div>

@@ -23,7 +23,7 @@ $('btn-save').addEventListener('click', () => {
   chrome.storage.sync.set({ soeUrl, soeToken }, () => {
     $('url-saved').style.display   = '';
     $('token-saved').style.display = '';
-    showStatus('✅ Configuração salva! Agora abra qualquer caderno no TEC Concursos.', 'ok');
+    showStatus('✅ Configuração salva! Agora abra qualquer caderno no Browser.', 'ok');
   });
 });
 

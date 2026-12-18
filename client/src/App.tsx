@@ -13,7 +13,7 @@ import { SimuladoGenerationProvider } from "./contexts/SimuladoGenerationContext
 // ── Lazy-loaded pages (code-split per route) ──────────────────────────────────
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 const StudyHub = lazy(() => import("@/pages/StudyHub"));
-import { TecConfidencePrompt } from "@/components/TecConfidencePrompt";
+import { BrowserConfidencePrompt } from "@/components/BrowserConfidencePrompt";
 import { MentorRecadoBridge } from "@/components/MentorRecadoBridge";
 import { MentorMemoryBoot } from "@/components/MentorMemoryBoot";
 import { MentorBeatBoot } from "@/components/MentorBeatBoot";
@@ -109,7 +109,7 @@ function Router() {
             <Route path="/404" component={NotFound} />
             <Route component={NotFound} />
           </Switch>
-          <TecConfidencePrompt />
+          <BrowserConfidencePrompt />
           <MentorRecadoBridge />
           <MentorMemoryBoot />
           <MentorBeatBoot />

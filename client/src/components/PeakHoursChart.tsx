@@ -9,7 +9,6 @@ interface SessionLog {
 export function PeakHoursChart({ logs }: { logs: SessionLog[] }) {
   const chartData = useMemo(() => {
     const hourMap: Record<number, { total: number; count: number }> = {};
-    // Initialize all hours
     for (let i = 0; i < 24; i++) hourMap[i] = { total: 0, count: 0 };
     
     logs.forEach(l => {

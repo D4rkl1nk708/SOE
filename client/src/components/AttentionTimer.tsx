@@ -82,7 +82,6 @@ export function AttentionTimer({ disciplineName, alertMinutes = 45, onSwitchRequ
         </span>
       </div>
 
-      {/* Progress bar */}
       <div className="h-2 rounded-full overflow-hidden" style={{ background: "var(--card-border)" }}>
         <div
           className="h-full rounded-full transition-all"
