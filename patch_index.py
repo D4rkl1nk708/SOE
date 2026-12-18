@@ -3,8 +3,8 @@ for filepath in ['/home/anon/SOE/server/_core/index.ts', '/home/anon/SOE/server/
         content = f.read()
 
     # 1. Add import
-    import_line = 'import { findBestDisciplineMatch, findBestTopicMatch, analyzeDisciplineOrTopicWithAI } from "../tecDisciplineMatcher";\n'
-    if 'tecDisciplineMatcher' not in content:
+    import_line = 'import { findBestDisciplineMatch, findBestTopicMatch, analyzeDisciplineOrTopicWithAI } from "../browserDisciplineMatcher";\n'
+    if 'browserDisciplineMatcher' not in content:
         content = import_line + content
 
     # 2. Patch caderno-push
@@ -33,7 +33,7 @@ for filepath in ['/home/anon/SOE/server/_core/index.ts', '/home/anon/SOE/server/
           disciplines,
           discName,
           assuntoName,
-          userSettings?.tecDisciplineAliases,
+          userSettings?.browserDisciplineAliases,
           topics,
         );
         let disc = discMatch.discipline;
@@ -106,7 +106,7 @@ for filepath in ['/home/anon/SOE/server/_core/index.ts', '/home/anon/SOE/server/
           disciplines,
           disciplinaName,
           assuntoName,
-          userSettings?.tecDisciplineAliases,
+          userSettings?.browserDisciplineAliases,
           topics,
         );
         let disc = discMatch.discipline;
@@ -196,7 +196,7 @@ for filepath in ['/home/anon/SOE/server/_core/index.ts', '/home/anon/SOE/server/
             disciplines,
             disciplinaName,
             assuntoName,
-            userSettings?.tecDisciplineAliases,
+            userSettings?.browserDisciplineAliases,
             topics,
           );
           let disc = discMatch.discipline;

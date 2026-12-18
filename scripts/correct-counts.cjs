@@ -61,8 +61,11 @@ for (const t of topics) {
   }
 }
 
-// Update the tecSnapshots to match the corrected counts as well, so that charts render correctly
-const snapshots = db.tecSnapshots || [];
+// Update the browserSnapshots to match the corrected counts as well, so that charts render correctly
+// Banco anterior à renomeação para "Browser": lê a chave antiga, grava a nova.
+const snapshots = db.browserSnapshots || db.tecSnapshots || [];
+db.browserSnapshots = snapshots;
+delete db.tecSnapshots;
 for (const s of snapshots) {
   if (s.topics) {
     for (const st of s.topics) {

@@ -346,14 +346,14 @@ function trayImage() {
     });
   }
 
-  // ── Navegador TEC Interno ──────────────────────────────────────────────────────
+  // ── Browser Interno ──────────────────────────────────────────────────────
   global.SOE_PUSH_TOKEN = null;
-  let tecWindow = null;
+  let browserWindow = null;
   let webRequestHooked = false;
 
-  // Só aceita URLs https do próprio TEC: bloqueia file:, javascript:, data: e
-  // domínios parecidos. Qualquer entrada inválida cai na home do TEC.
-  const tecSafeUrl = (value) => {
+  // Só aceita URLs https do próprio Browser: bloqueia file:, javascript:, data: e
+  // domínios parecidos. Qualquer entrada inválida cai na home do Browser.
+  const browserSafeUrl = (value) => {
     if (typeof value !== "string") return "";
     const trimmed = value.trim();
     if (!trimmed || /\s/.test(trimmed)) return "";
@@ -362,10 +362,10 @@ function trayImage() {
       : "";
   };
 
-  ipcMain.on("open-tec-browser", (event, token, url) => {
+  ipcMain.on("open-browser", (event, token, url) => {
     if (token) global.SOE_PUSH_TOKEN = token;
 
-    const tecTargetUrl = tecSafeUrl(url);
+    const browserTargetUrl = browserSafeUrl(url);
     
     if (!webRequestHooked) {
       webRequestHooked = true;
@@ -380,35 +380,35 @@ function trayImage() {
       );
     }
 
-    if (tecWindow && !tecWindow.isDestroyed()) {
+    if (browserWindow && !browserWindow.isDestroyed()) {
       if (
-        tecTargetUrl &&
-        tecWindow.webContents &&
-        !tecWindow.webContents.isDestroyed() &&
-        tecWindow.webContents.getURL() !== tecTargetUrl
+        browserTargetUrl &&
+        browserWindow.webContents &&
+        !browserWindow.webContents.isDestroyed() &&
+        browserWindow.webContents.getURL() !== browserTargetUrl
       ) {
-        tecWindow.loadURL(tecTargetUrl).catch((err) => {
+        browserWindow.loadURL(browserTargetUrl).catch((err) => {
           console.warn(
-            "[SOE] Falha ao abrir caderno no TEC:",
+            "[SOE] Falha ao abrir caderno no Browser:",
             (err && err.message) || err,
           );
         });
       }
-      tecWindow.show();
-      tecWindow.focus();
+      browserWindow.show();
+      browserWindow.focus();
       return;
     }
 
-    const tecPreloadPath = app.isPackaged 
-      ? path.join(process.resourcesPath, "app.asar.unpacked", "electron", "tec-preload.cjs")
-      : path.join(__dirname, "tec-preload.cjs");
+    const browserPreloadPath = app.isPackaged 
+      ? path.join(process.resourcesPath, "app.asar.unpacked", "electron", "browser-preload.cjs")
+      : path.join(__dirname, "browser-preload.cjs");
 
-    tecWindow = new BrowserWindow({
+    browserWindow = new BrowserWindow({
       width: 1400,
       height: 900,
       webPreferences: {
-        preload: tecPreloadPath,
-        // contextIsolation impede que o JS da página do TEC (conteúdo remoto)
+        preload: browserPreloadPath,
+        // contextIsolation impede que o JS da página do Browser (conteúdo remoto)
         // alcance o preload/ipcRenderer. Antes era false: qualquer XSS no site
         // conseguia forjar mensagens e disparar POSTs autenticados no SOE.
         contextIsolation: true,
@@ -417,15 +417,15 @@ function trayImage() {
         webviewTag: false,
       },
     });
-    tecWindow.setMenu(null);
+    browserWindow.setMenu(null);
 
-    tecWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    browserWindow.webContents.setWindowOpenHandler(({ url: target }) => {
       openExternalSafely(target);
       return { action: "deny" };
     });
 
     // Navegação restrita a https (bloqueia file:, javascript:, data:, etc.).
-    tecWindow.webContents.on("will-navigate", (event, target) => {
+    browserWindow.webContents.on("will-navigate", (event, target) => {
       let protocol = "";
       try {
         protocol = new URL(target).protocol;
@@ -435,28 +435,28 @@ function trayImage() {
       }
       if (protocol !== "https:" && protocol !== "http:") {
         event.preventDefault();
-        console.warn("[SOE] Navegação bloqueada na janela TEC:", protocol);
+        console.warn("[SOE] Navegação bloqueada na janela Browser:", protocol);
       }
     });
     
-    tecWindow.webContents.on('before-input-event', (event, input) => {
+    browserWindow.webContents.on('before-input-event', (event, input) => {
       if (input.key === "F12" && input.type === "keyDown") {
-        tecWindow.webContents.toggleDevTools();
+        browserWindow.webContents.toggleDevTools();
         event.preventDefault();
       }
       if ((input.control || input.meta) && input.key.toLowerCase() === "f" && input.type === "keyDown") {
-        tecWindow.webContents.send("soe-open-search");
+        browserWindow.webContents.send("soe-open-search");
         event.preventDefault();
       }
     });
 
-    tecWindow.webContents.on('found-in-page', (event, result) => {
-      if (tecWindow && !tecWindow.isDestroyed()) {
-        tecWindow.webContents.send('soe-found-in-page-results', result);
+    browserWindow.webContents.on('found-in-page', (event, result) => {
+      if (browserWindow && !browserWindow.isDestroyed()) {
+        browserWindow.webContents.send('soe-found-in-page-results', result);
       }
     });
     
-    tecWindow.loadURL(tecTargetUrl || "https://www.tecconcursos.com.br/");
+    browserWindow.loadURL(browserTargetUrl || "https://www.tecconcursos.com.br/");
   });
 
   ipcMain.on("soe-find-in-page", (event, text, options) => {
@@ -473,17 +473,17 @@ function trayImage() {
     }
   });
 
-  ipcMain.on("soe-tec-message", async (event, data) => {
+  ipcMain.on("soe-browser-message", async (event, data) => {
     const token = global.SOE_PUSH_TOKEN || localToken;
     const soeUrl = `http://localhost:${serverPort}`;
     let endpoint = "";
-    if (data.type === "SOE_TEC_DATA") endpoint = "/api/tec/caderno-push";
-    else if (data.type === "SOE_TEC_INCREMENT_STATS") endpoint = "/api/tec/increment";
-    else if (data.type === "SOE_TEC_WRONG_QUESTION") endpoint = "/api/tec/wrong-question";
-    else if (data.type === "SOE_TEC_AI_MENTOR") endpoint = "/api/tec/ai-mentor";
-    else if (data.type === "SOE_GENERATE_FLASHCARD") endpoint = "/api/tec/generate-flashcard";
-    else if (data.type === "SOE_TEC_CADERNOS_LIST") endpoint = "/api/tec/cadernos-list";
-    else if (data.type === "SOE_TEC_BANCA_INCREMENT") endpoint = "/api/tec/banca-increment";
+    if (data.type === "SOE_BROWSER_DATA") endpoint = "/api/browser/caderno-push";
+    else if (data.type === "SOE_BROWSER_INCREMENT_STATS") endpoint = "/api/browser/increment";
+    else if (data.type === "SOE_BROWSER_WRONG_QUESTION") endpoint = "/api/browser/wrong-question";
+    else if (data.type === "SOE_BROWSER_AI_MENTOR") endpoint = "/api/browser/ai-mentor";
+    else if (data.type === "SOE_GENERATE_FLASHCARD") endpoint = "/api/browser/generate-flashcard";
+    else if (data.type === "SOE_BROWSER_CADERNOS_LIST") endpoint = "/api/browser/cadernos-list";
+    else if (data.type === "SOE_BROWSER_BANCA_INCREMENT") endpoint = "/api/browser/banca-increment";
     else return;
 
     try {
@@ -509,7 +509,7 @@ function trayImage() {
       } catch (e) { /* Ignore EPIPE */ }
 
       if (event.sender && !event.sender.isDestroyed()) {
-        event.sender.send("soe-tec-reply", { type: data.type, messageId: data.messageId, response: { data: result } });
+        event.sender.send("soe-browser-reply", { type: data.type, messageId: data.messageId, response: { data: result } });
       }
     } catch (error) {
       try {
@@ -517,7 +517,7 @@ function trayImage() {
       } catch (e) { /* Ignore EPIPE */ }
 
       if (event.sender && !event.sender.isDestroyed()) {
-        event.sender.send("soe-tec-reply", { type: data.type, messageId: data.messageId, error: error.message });
+        event.sender.send("soe-browser-reply", { type: data.type, messageId: data.messageId, error: error.message });
       }
     }
   });

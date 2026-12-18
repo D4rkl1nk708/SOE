@@ -134,7 +134,7 @@ export default function Statistics() {
   const sessionLogs = (stats?.settings as any)?.studySessionLog || [];
   // Consistência vem do servidor: soma tópicos estudados, revisões concluídas
   // e questões respondidas. O studySessionLog sozinho fica vazio para quem
-  // importou histórico do TEC.
+  // importou histórico do Browser.
   const { data: heatmapDays } = trpc.dashboard.getHeatmap.useQuery({
     months: 5,
   });

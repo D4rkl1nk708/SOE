@@ -670,7 +670,7 @@ export default function Lab() {
                       Multi-Plataforma
                     </h4>
                     <p className="text-[11px] text-muted-foreground opacity-70 leading-relaxed">
-                      Compatível com layouts do Gran, Estratégia, Tec e outros
+                      Compatível com layouts do Gran, Estratégia, Browser e outros
                       grandes portais.
                     </p>
                   </div>

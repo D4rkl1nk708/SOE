@@ -1,6 +1,6 @@
 {
   "name": "estudo_25_50_dias",
-  "version": "6.10.18",
+  "version": "6.10.19",
   "main": "electron/main.cjs",
   "type": "module",
   "license": "MIT",
@@ -175,7 +175,7 @@
     "asarUnpack": [
       "dist/index.cjs",
       "dist/public/**/*",
-      "electron/tec-preload.cjs"
+      "electron/browser-preload.cjs"
     ],
     "linux": {
       "target": [

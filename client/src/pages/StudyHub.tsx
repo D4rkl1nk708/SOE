@@ -18,9 +18,9 @@ import {
   Target,
 } from "lucide-react";
 import { PageTitle, Card, SectionLabel } from "@/components/apple";
-import { TecCadernoImport } from "@/components/TecCadernoImport";
+import { BrowserCadernoImport } from "@/components/BrowserCadernoImport";
 import { trpc } from "@/lib/trpc";
-import { openTecBrowser } from "@/lib/openTecBrowser";
+import { openBrowser } from "@/lib/openBrowser";
 
 function HubTile({
   to,
@@ -100,8 +100,8 @@ export default function StudyHub() {
   const disciplineCount = stats?.disciplineStats?.length ?? 0;
   const examCount = exams?.length ?? 0;
 
-  const openTec = () => {
-    void openTecBrowser(pushTokenData?.token || "");
+  const openBrowserPanel = () => {
+    void openBrowser(pushTokenData?.token || "");
   };
 
   return (
@@ -127,7 +127,7 @@ export default function StudyHub() {
         }
       />
 
-      {/* Ferramenta principal: o TEC continua sendo o centro do fluxo. */}
+      {/* Ferramenta principal: o Browser continua sendo o centro do fluxo. */}
       <Card
         className="overflow-hidden"
         style={{
@@ -142,10 +142,10 @@ export default function StudyHub() {
             </span>
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
-                Treino TEC
+                Treino Browser
               </h2>
               <p className="mt-0.5 max-w-2xl text-[12.5px] leading-5 text-muted-foreground">
-                Abra o TEC pelo SOE; cada acerto e erro entra no histórico
+                Abra o Browser pelo SOE; cada acerto e erro entra no histórico
                 automaticamente, sem preencher nada.
               </p>
             </div>
@@ -153,10 +153,10 @@ export default function StudyHub() {
           <div className="flex shrink-0 items-center gap-2 md:justify-end">
             <button
               type="button"
-              onClick={openTec}
+              onClick={openBrowserPanel}
               className="flex h-9 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
             >
-              <Play size={14} /> Abrir TEC
+              <Play size={14} /> Abrir Browser
             </button>
             <Link
               href="/question-session"
@@ -182,8 +182,8 @@ export default function StudyHub() {
           <HubTile
             to="/question-session"
             icon={BookOpen}
-            title="Treino TEC"
-            description="Captura automática da sessão no TEC."
+            title="Treino Browser"
+            description="Captura automática da sessão no Browser."
             count="ativo"
           />
           <HubTile
@@ -271,7 +271,7 @@ export default function StudyHub() {
             onClick={() => setImportOpen(true)}
             className="rounded-[9px] border border-border px-3 py-1.5 text-[12px] font-medium text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
           >
-            Importar caderno do TEC
+            Importar caderno do Browser
           </button>
           {[
             // v6.9.10: o modo leitura só existia na barra lateral do desktop;
@@ -293,7 +293,7 @@ export default function StudyHub() {
         </div>
       </details>
 
-      <TecCadernoImport open={importOpen} onOpenChange={setImportOpen} />
+      <BrowserCadernoImport open={importOpen} onOpenChange={setImportOpen} />
     </div>
   );
 }

@@ -686,7 +686,7 @@ export default function Revisions() {
           >
             <Clock className="h-3.5 w-3.5" />
             <span className="text-[9px] font-black uppercase tracking-widest">
-              ({groups.scheduled.length})
+              Agendadas ({groups.scheduled.length})
             </span>
           </TabsTrigger>
           <TabsTrigger
@@ -695,7 +695,7 @@ export default function Revisions() {
           >
             <AlertCircle className="h-3.5 w-3.5" />
             <span className="text-[9px] font-black uppercase tracking-widest">
-              ({groups.overdue.length})
+              Atrasadas ({groups.overdue.length})
             </span>
           </TabsTrigger>
           <TabsTrigger
@@ -704,7 +704,7 @@ export default function Revisions() {
           >
             <EyeOff className="h-3.5 w-3.5" />
             <span className="text-[9px] font-black uppercase tracking-widest">
-              ({groups.ignored.length})
+              Ignoradas ({groups.ignored.length})
             </span>
           </TabsTrigger>
           <TabsTrigger
@@ -713,7 +713,7 @@ export default function Revisions() {
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
             <span className="text-[9px] font-black uppercase tracking-widest">
-              ({groups.completed.length})
+              Concluídas ({groups.completed.length})
             </span>
           </TabsTrigger>
         </TabsList>

@@ -346,7 +346,6 @@ export default function QuestionErrors() {
 
   return (
     <div className="space-y-5 animate-in fade-in duration-700">
-      {/* Premium Header Area */}
       <div className="soe-card flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
         <div className="absolute top-0 right-0 w-64 h-64 bg-rose-500 opacity-[0.03] blur-[100px] -mr-32 -mt-32" />
 
@@ -385,7 +384,6 @@ export default function QuestionErrors() {
         </div>
       </div>
 
-      {/* Advanced Filter Control */}
       <div className="soe-card grid grid-cols-1 gap-3 p-4 md:grid-cols-4">
         <div className="md:col-span-1 space-y-2">
           <label className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
@@ -466,7 +464,6 @@ export default function QuestionErrors() {
         </div>
       </div>
 
-      {/* Main Content */}
       {isLoading ? (
         <div className="py-20 text-center space-y-4">
           <div className="w-12 h-12 rounded-full border-4 border-[var(--primary)]/10 border-t-[var(--primary)] animate-spin mx-auto" />
@@ -760,7 +757,7 @@ export default function QuestionErrors() {
                             </p>
                             {e.statementPending && (
                               <p className="mt-2 inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-600">
-                                Enunciado pendente — abra a questão no TEC e
+                                Enunciado pendente — abra a questão no Browser e
                                 recapture
                               </p>
                             )}

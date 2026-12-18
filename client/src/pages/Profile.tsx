@@ -189,7 +189,7 @@ function SettingsTab() {
   >("appearance");
   const [baseDisciplineIds, setBaseDisciplineIds] = useState<number[]>([]);
   const [scheduler, setScheduler] = useState<"classic" | "fsrs">("classic");
-  const [tecCaptureMode, setTecCaptureMode] = useState<
+  const [browserCaptureMode, setBrowserCaptureMode] = useState<
     "manual" | "assisted" | "import"
   >("assisted");
   const [fsrsPreviewOpen, setFsrsPreviewOpen] = useState(false);
@@ -254,11 +254,11 @@ function SettingsTab() {
       setOpportunityDelivery(s.mentorOpportunityDelivery !== false);
       setScheduler(s.scheduler === "fsrs" ? "fsrs" : "classic");
       const captureMode =
-        s.tecCaptureMode === "manual" || s.tecCaptureMode === "import"
-          ? s.tecCaptureMode
+        s.browserCaptureMode === "manual" || s.browserCaptureMode === "import"
+          ? s.browserCaptureMode
           : "assisted";
-      setTecCaptureMode(captureMode);
-      localStorage.setItem("soe_tec_capture_mode", captureMode);
+      setBrowserCaptureMode(captureMode);
+      localStorage.setItem("soe_browser_capture_mode", captureMode);
       if (s.minimizeToTray !== undefined) {
         setMinimizeToTray(s.minimizeToTray);
         if (isElectronApp)
@@ -749,7 +749,7 @@ function SettingsTab() {
               Estudo
             </h3>
             <p className="text-[10px] font-bold text-muted-foreground uppercase leading-relaxed">
-              Rotina base, agendamento e captura segura do TEC.
+              Rotina base, agendamento e captura segura do Browser.
             </p>
           </div>
           <div className="lg:col-span-2 space-y-6">
@@ -872,7 +872,7 @@ function SettingsTab() {
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Captura TEC
+                  Captura Browser
                 </p>
                 <p className="mt-1 text-[11px] text-muted-foreground">
                   Modo manual é o mais seguro contra ban. Nada de scraping,
@@ -894,18 +894,18 @@ function SettingsTab() {
                   {
                     id: "import",
                     label: "Importar relatório",
-                    desc: "Copia/exporta o resultado do TEC e importa no SOE.",
+                    desc: "Copia/exporta o resultado do Browser e importa no SOE.",
                   },
                 ].map((mode) => (
                   <button
                     key={mode.id}
                     onClick={() =>
-                      setTecCaptureMode(mode.id as typeof tecCaptureMode)
+                      setBrowserCaptureMode(mode.id as typeof browserCaptureMode)
                     }
-                    className={`flex w-full items-start gap-3 rounded-md border p-3 text-left ${tecCaptureMode === mode.id ? "border-primary bg-primary/5" : "border-border"}`}
+                    className={`flex w-full items-start gap-3 rounded-md border p-3 text-left ${browserCaptureMode === mode.id ? "border-primary bg-primary/5" : "border-border"}`}
                   >
                     <span
-                      className={`mt-1 h-2 w-2 rounded-full ${tecCaptureMode === mode.id ? "bg-primary" : "bg-border"}`}
+                      className={`mt-1 h-2 w-2 rounded-full ${browserCaptureMode === mode.id ? "bg-primary" : "bg-border"}`}
                     />
                     <span>
                       <span className="block text-xs font-bold">
@@ -922,11 +922,11 @@ function SettingsTab() {
 
             <Button
               onClick={() => {
-                localStorage.setItem("soe_tec_capture_mode", tecCaptureMode);
+                localStorage.setItem("soe_browser_capture_mode", browserCaptureMode);
                 updateSettings.mutate({
                   baseDisciplineIds,
                   scheduler,
-                  tecCaptureMode,
+                  browserCaptureMode,
                 });
               }}
               disabled={updateSettings.isPending}
@@ -1116,7 +1116,6 @@ function DiarioOficialTab() {
 
   return (
     <div className="space-y-12 py-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      {/* Search Configuration Section */}
       <div className="space-y-4">
         <div className="space-y-2">
           <h3 className="font-black text-xs uppercase tracking-[0.3em] text-primary">
@@ -1189,7 +1188,6 @@ function DiarioOficialTab() {
         <>
           <div className="h-px bg-secondary/40 w-full" />
 
-          {/* Real-time Status Section */}
           <div className="space-y-4">
             <div className="space-y-2">
               <h3 className="font-black text-xs uppercase tracking-[0.3em] text-primary">

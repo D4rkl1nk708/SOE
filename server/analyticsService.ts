@@ -380,7 +380,7 @@ export async function getStudyHeatmap(userId: number, months: number) {
     bump(t.studyDate ?? localDayFrom(t.createdAt), t.studyTimeSeconds ?? 0);
   }
 
-  // 2. Revisões concluídas: a fonte real de quem veio do TEC/importação e
+  // 2. Revisões concluídas: a fonte real de quem veio do Browser/importação e
   //    nunca teve studySessionLog — sem isso o mapa de consistência ficava vazio.
   for (const r of revisions) {
     bump(localDayFrom(r.completedAt));
@@ -539,10 +539,10 @@ export async function getPeakHoursAnalysis(userId: number) {
     .sort((a, b) => b.avgAccuracy - a.avgAccuracy);
 }
 
-// ─── TEC Regressions ─────────────────────────────────────────────────────────
+// ─── Browser Regressions ─────────────────────────────────────────────────────────
 
-export async function getTecRegressions(userId: number, thresholdPp = 5) {
-  const snaps = await storage.getTecSnapshots(userId, 2);
+export async function getBrowserRegressions(userId: number, thresholdPp = 5) {
+  const snaps = await storage.getBrowserSnapshots(userId, 2);
   if (snaps.length < 2) return [];
   const [current, previous] = snaps;
   return current.topics
@@ -573,7 +573,7 @@ export async function getWeakTopicsFromSnapshot(
   userId: number,
   accuracyThreshold = 65,
 ) {
-  const snaps = await storage.getTecSnapshots(userId, 1);
+  const snaps = await storage.getBrowserSnapshots(userId, 1);
   if (!snaps[0]) return [];
   return snaps[0].topics
     .filter((t) => t.accuracy < accuracyThreshold && t.questionsResolved >= 5)

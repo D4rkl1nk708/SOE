@@ -895,7 +895,6 @@ Erros: ${errors}
   }) => {
     return (
       <div className="soe-card p-6 flex flex-col items-center justify-between border-2 border-transparent hover:border-[var(--primary-border)] transition-all min-h-[420px]">
-        {/* Top Header */}
         <div className="flex items-center justify-between w-full mb-3">
           <div className="flex items-center gap-2.5">
             <div
@@ -916,7 +915,6 @@ Erros: ${errors}
           </span>
         </div>
 
-        {/* QR Code Center Display */}
         <div className="flex-1 flex flex-col items-center justify-center w-full my-2">
           {loading ? (
             <div className="flex flex-col items-center gap-3">
@@ -946,7 +944,6 @@ Erros: ${errors}
           )}
         </div>
 
-        {/* Instructions & Subtitle */}
         <p className="text-[11px] text-center opacity-60 max-w-xs my-2 font-medium leading-relaxed">
           {subtitle}
         </p>
@@ -1097,7 +1094,6 @@ Erros: ${errors}
         {/* Left Column: QR & Sync */}
         <div className="lg:col-span-8 space-y-8">
           <div className="soe-card p-8 relative overflow-hidden">
-            {/* Background decorative icon */}
             <Smartphone className="absolute -right-8 -bottom-8 w-48 h-48 opacity-[0.02] -rotate-12 pointer-events-none" />
 
             <div className="flex items-center gap-3 mb-8">
@@ -1394,7 +1390,6 @@ Erros: ${errors}
             />
           </button>
 
-          {/* Cloud Restoration */}
           {showAdvanced && (
             <div className="soe-card p-6">
               <div className="flex items-center gap-3 mb-6">
@@ -1468,7 +1463,6 @@ Erros: ${errors}
 
         {/* Right Column: Files & Automation */}
         <div className="lg:col-span-4 space-y-8">
-          {/* File Backup */}
           <div className="soe-card p-6">
             <div className="flex items-center gap-3 mb-6">
               <div className="w-10 h-10 rounded-xl bg-[var(--accent-amber)]/10 flex items-center justify-center">
@@ -1709,7 +1703,6 @@ Erros: ${errors}
                   ))
                 )}
 
-                {/* Operations History */}
                 {syncHistory && syncHistory.length > 0 && (
                   <div className="mt-8 space-y-3">
                     <h3 className="text-[10px] font-black uppercase tracking-widest opacity-40 px-2">
@@ -1761,7 +1754,6 @@ Erros: ${errors}
         </div>
       </div>
 
-      {/* Delta Comparison Modal */}
       <AnimatePresence>
         {delta && (
           <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
@@ -1873,7 +1865,6 @@ Erros: ${errors}
                 </div>
               </div>
 
-              {/* Barra de Progresso Animada */}
               <div className="h-3 w-full bg-secondary/60 rounded-full overflow-hidden p-0.5 border border-border/70">
                 <motion.div
                   className="h-full bg-gradient-to-r from-[var(--primary)] to-emerald-400 rounded-full"
@@ -1883,7 +1874,6 @@ Erros: ${errors}
                 />
               </div>
 
-              {/* Checklist de Itens Sincronizados */}
               <div className="space-y-2 py-2">
                 <p className="text-[10px] font-black uppercase tracking-widest opacity-40">
                   Status da Unificação de Dados

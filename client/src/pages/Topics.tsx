@@ -169,7 +169,6 @@ export default function Topics() {
 
   return (
     <div className="space-y-8 animate-in fade-in duration-500">
-      {/* Header & Search Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-1">
           <h2 className="text-2xl font-bold tracking-tight text-foreground">
@@ -232,7 +231,6 @@ export default function Topics() {
         )}
       </div>
 
-      {/* Topics List */}
       <div className="space-y-4">
         {isLoading ? (
           <div className="py-20 text-center text-muted-foreground font-bold uppercase text-[10px] tracking-widest animate-pulse">
@@ -415,7 +413,6 @@ export default function Topics() {
         )}
       </div>
 
-      {/* Aula interativa do tema */}
       <Dialog
         open={Boolean(lessonTopic)}
         onOpenChange={(open) => !open && setLessonTopic(null)}
@@ -448,7 +445,6 @@ export default function Topics() {
         </DialogContent>
       </Dialog>
 
-      {/* Modals */}
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
         <DialogContent className="rounded-lg border-border bg-card p-8 max-w-lg">
           <DialogHeader>

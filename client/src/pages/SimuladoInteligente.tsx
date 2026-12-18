@@ -873,7 +873,7 @@ export default function SimuladoInteligente() {
                 <span className="mt-2 block border-t border-border pt-2">
                   <b className="text-foreground">Pesquisa opcional:</b> a IA
                   pode consultar fontes públicas atualizadas quando o provedor
-                  permitir. Ela nunca acessa o TEC.
+                  permitir. Ela nunca acessa o Browser.
                 </span>
               </div>
             </aside>

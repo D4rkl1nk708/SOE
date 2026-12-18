@@ -69,9 +69,9 @@ interface ET {
   errorByTheory: number;
   errorByTrap: number;
   completedRevisions: number;
-  // TEC enriched
+  // Browser enriched
   incidencia: number | null; // 0.0–1.0 — frequência real do assunto na banca
-  totalQuestoesBanca: number | null; // total disponível no TEC
+  totalQuestoesBanca: number | null; // total disponível no Browser
   bancaDominante: string | null;
   dificuldade: number | null;
 }
@@ -401,7 +401,7 @@ function computeGradeProjection(
 
 /**
  * INSIGHT: Afinidade de Banca
- * Quais bancas você mais erra? Com dados reais do TEC por questão.
+ * Quais bancas você mais erra? Com dados reais do Browser por questão.
  */
 function computeBancaAffinity(
   topics: ET[],
@@ -518,7 +518,6 @@ function Acc({ acc }: { acc: number | null }) {
   );
 }
 
-// Export the helper components for testing
 export {
   Acc,
   SH,
@@ -648,7 +647,7 @@ export default function SOEAnalytics() {
     [topics, allRevisions],
   );
 
-  // New TEC-powered insights
+  // New Browser-powered insights
   const riskScores = useMemo(() => computeRiskScores(topics), [topics]);
   const gradeProj = useMemo(
     () => computeGradeProjection(topics, disciplines),
@@ -744,7 +743,6 @@ export default function SOEAnalytics() {
         )}
       </div>
 
-      {/* Deep Report Modal */}
       <AnimatePresence>
         {reportOpen && (
           <div
@@ -828,7 +826,6 @@ export default function SOEAnalytics() {
         )}
       </AnimatePresence>
 
-      {/* Paradoxo do Conforto */}
       {cp.length > 0 && (
         <div className="soe-card p-5">
           <SH
@@ -870,7 +867,6 @@ export default function SOEAnalytics() {
         </div>
       )}
 
-      {/* Padrão Sistêmico de Erros */}
       {dep && (
         <div className="soe-card p-5">
           <SH
@@ -952,7 +948,6 @@ export default function SOEAnalytics() {
         </div>
       )}
 
-      {/* Alto Alavancagem */}
       {hl.length > 0 && (
         <div className="soe-card p-5">
           <SH
@@ -1000,7 +995,6 @@ export default function SOEAnalytics() {
         </div>
       )}
 
-      {/* Falsa Segurança */}
       {fs.length > 0 && (
         <div className="soe-card p-5">
           <SH
@@ -1046,7 +1040,6 @@ export default function SOEAnalytics() {
         </div>
       )}
 
-      {/* Regressão Silenciosa */}
       {sr.length > 0 && (
         <div className="soe-card p-5">
           <SH
@@ -1082,7 +1075,6 @@ export default function SOEAnalytics() {
         </div>
       )}
 
-      {/* Desalinhamento Estratégico */}
       {wm.length > 0 && (
         <div className="soe-card p-5">
           <SH
@@ -1147,7 +1139,6 @@ export default function SOEAnalytics() {
         </div>
       )}
 
-      {/* Cronograma Ignorado */}
       {rg.length > 0 && (
         <div className="soe-card p-5">
           <SH
@@ -1294,8 +1285,8 @@ export default function SOEAnalytics() {
             title={`Nota Projetada: ${gradeProj.projectedGrade}%`}
             sub={
               gradeProj.hasRealIncidencia
-                ? `Incidência real do TEC (${gradeProj.topicsWithIncidencia} temas) — se a prova fosse hoje.`
-                : `Baseado no peso das disciplinas — use o TEC integrado para incidência real.`
+                ? `Incidência real do Browser (${gradeProj.topicsWithIncidencia} temas) — se a prova fosse hoje.`
+                : `Baseado no peso das disciplinas — use o Browser integrado para incidência real.`
             }
           />
           <div className="flex items-center gap-4 mb-4">
@@ -1379,7 +1370,7 @@ export default function SOEAnalytics() {
             >
               💡{" "}
               <strong style={{ color: "var(--gold)" }}>
-                Use o TEC integrado
+                Use o Browser integrado
               </strong>{" "}
               e resolva questões para que o SOE aprenda a incidência real — a
               projeção ficará muito mais precisa.
@@ -1480,7 +1471,7 @@ export default function SOEAnalytics() {
             icon={Percent}
             color="var(--accent-blue)"
             title="Desempenho por Banca"
-            sub="Baseado nas questões do TEC. Seu ponto cego por organizadora — diferente do desempenho geral por tema."
+            sub="Baseado nas questões do Browser. Seu ponto cego por organizadora — diferente do desempenho geral por tema."
           />
           <div className="space-y-2">
             {bancaAffinity.map((b, i) => (
