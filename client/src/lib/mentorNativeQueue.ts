@@ -95,7 +95,11 @@ export function validateMentorActionRoute(
   if (typeof route !== "string") return null;
   const clean = route.trim();
   if (!clean.startsWith("/") || clean.startsWith("//")) return null;
-  if (/[\s\\\u0000-\u001f\u007f]/.test(clean)) return null;
+  if (/[\s\\]/.test(clean)) return null;
+  for (const ch of clean) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) return null;
+  }
   if (clean.includes("://")) return null;
   const path = clean.split(/[?#]/, 1)[0];
   if (!path || path.includes("//") || path.split("/").includes("..")) {
