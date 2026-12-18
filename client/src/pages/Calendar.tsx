@@ -10,6 +10,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
+import { QueryError, QueryLoading } from "@/components/QueryState";
 import {
   Dialog,
   DialogContent,
@@ -218,13 +219,17 @@ export default function Calendar() {
   const isAndroid = Capacitor.isNativePlatform();
 
   // Fetch all activities for the month without limit
-  const { data: activitiesData, isLoading: activitiesLoading } =
-    trpc.calendar.getActivities.useQuery(
-      { ...queryParams, limit: 10000, offset: 0 }, // High limit to get all activities
-      {
-        staleTime: 30000, // Cache for 30 seconds
-      },
-    );
+  const {
+    data: activitiesData,
+    isLoading: activitiesLoading,
+    isError: activitiesError,
+    refetch: refetchActivities,
+  } = trpc.calendar.getActivities.useQuery(
+    { ...queryParams, limit: 10000, offset: 0 }, // High limit to get all activities
+    {
+      staleTime: 30000, // Cache for 30 seconds
+    },
+  );
 
   const activities = Array.isArray(activitiesData)
     ? activitiesData
@@ -329,7 +334,7 @@ export default function Calendar() {
             <button
               key={filter.id}
               onClick={() => setDayFilter(filter.id)}
-              className={`shrink-0 whitespace-nowrap rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+              className={`min-h-11 shrink-0 whitespace-nowrap rounded-[8px] px-3 py-1 text-[11.5px] font-medium transition-colors ${
                 dayFilter === filter.id
                   ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
                   : "text-muted-foreground hover:text-foreground"
@@ -442,7 +447,7 @@ export default function Calendar() {
                         )
                       }
                       aria-label="Treinar este tópico"
-                      className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-border text-primary transition-all hover:border-primary/40 hover:bg-[color-mix(in_srgb,var(--primary)_9%,var(--card))] sm:h-auto sm:w-auto sm:px-2.5 sm:py-1 sm:text-[10.5px] sm:font-medium md:opacity-0 md:group-hover/row:opacity-100 md:focus-visible:opacity-100"
+                      className="mt-0.5 grid h-11 w-11 shrink-0 place-items-center rounded-full border border-border text-primary transition-all hover:border-primary/40 hover:bg-[color-mix(in_srgb,var(--primary)_9%,var(--card))] sm:h-auto sm:w-auto sm:px-2.5 sm:py-1 sm:text-[10.5px] sm:font-medium md:opacity-0 md:group-hover/row:opacity-100 md:focus-visible:opacity-100"
                     >
                       <PlayCircle size={13} className="sm:hidden" />
                       <span className="hidden sm:inline">Treinar</span>
@@ -531,25 +536,36 @@ export default function Calendar() {
               );
               schedule.setScheduleDialogOpen(true);
             }}
-            className="flex h-9 items-center gap-1.5 rounded-[10px] border border-border bg-card px-4 text-[12.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
+            className="flex min-h-11 items-center gap-1.5 rounded-[10px] border border-border bg-card px-4 text-[12.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
           >
             <Settings2 className="h-3.5 w-3.5 opacity-60" /> Configurar
           </button>
           <button
             type="button"
             onClick={() => setIcalDialogOpen(true)}
-            className="flex h-9 items-center gap-1.5 rounded-[10px] border border-border bg-card px-4 text-[12.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
+            className="flex min-h-11 items-center gap-1.5 rounded-[10px] border border-border bg-card px-4 text-[12.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
           >
             <CalendarIcon className="h-3.5 w-3.5 opacity-60" /> Exportar
           </button>
         </div>
       </header>
 
+      {activitiesLoading && !activitiesData ? (
+        <QueryLoading label="Carregando o calendário..." />
+      ) : activitiesError && !activitiesData ? (
+        <QueryError
+          message="Não foi possível carregar o calendário."
+          onRetry={() => void refetchActivities()}
+        />
+      ) : null}
+
       <div
         className={
-          isFocus
-            ? "grid grid-cols-1 gap-5 items-start lg:grid-cols-[minmax(0,1fr)_390px]"
-            : "grid grid-cols-1 gap-6 items-start"
+          activitiesData
+            ? isFocus
+              ? "grid grid-cols-1 gap-5 items-start lg:grid-cols-[minmax(0,1fr)_390px]"
+              : "grid grid-cols-1 gap-6 items-start"
+            : "hidden"
         }
       >
         <div className="space-y-4">
@@ -563,14 +579,14 @@ export default function Calendar() {
                   type="button"
                   onClick={prevMonth}
                   aria-label="Mês anterior"
-                  className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/60"
+                  className="grid h-11 w-11 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/60"
                 >
                   <ChevronLeft size={15} />
                 </button>
                 <button
                   type="button"
                   onClick={() => setCurrentMonth(new Date())}
-                  className="h-7 rounded-md px-2.5 text-[11.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
+                  className="min-h-11 rounded-md px-3 text-[11.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
                 >
                   Hoje
                 </button>
@@ -578,7 +594,7 @@ export default function Calendar() {
                   type="button"
                   onClick={nextMonth}
                   aria-label="Próximo mês"
-                  className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/60"
+                  className="grid h-11 w-11 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/60"
                 >
                   <ChevronRight size={15} />
                 </button>
@@ -1185,7 +1201,7 @@ export default function Calendar() {
                 <Button
                   variant="ghost"
                   onClick={() => setIsDayDetailOpen(false)}
-                  className="h-10 px-8 rounded-xl font-black uppercase text-[10px] tracking-widest opacity-40 hover:opacity-100 transition-all"
+                  className="min-h-11 px-8 rounded-xl font-black uppercase text-[10px] tracking-widest opacity-40 hover:opacity-100 transition-all"
                 >
                   Fechar
                 </Button>

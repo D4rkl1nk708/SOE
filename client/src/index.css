@@ -90,7 +90,7 @@
 
   /* Custom Functional Colors */
   --accent-green: #10b981;
-  --accent-amber: #f59e0b;
+  --accent-amber: #b45309;
   --accent-red: #ef4444;
 
   /* Aliases legados usados por várias telas antes do design system.
@@ -694,4 +694,16 @@ body {
 .mentor-screen {
   height: 100%;
   min-height: 0;
+}
+
+/* Overlays fullscreen: conteudo fora do notch e da barra de gestos. */
+.soe-overlay-safe {
+  padding-top: max(1rem, env(safe-area-inset-top, 0px));
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+.soe-safe-y {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }

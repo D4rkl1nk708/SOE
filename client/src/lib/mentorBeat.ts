@@ -1,5 +1,10 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { MentorRecadoPayload } from "@shared/mentorRecado";
+import type { MentorNativeGuard } from "@shared/mentorNativeGuard";
+import type {
+  MentorNativeDecision,
+  MentorNativeSnapshot,
+} from "@shared/mentorNativeSnapshot";
 
 /**
  * Ponte com a camada nativa de recados do Mentor (Android).
@@ -45,6 +50,19 @@ export interface MentorBeatPluginInterface {
     notificationId: number;
   }): Promise<{ cancelled: boolean }>;
   cancel(): Promise<{ cancelled: boolean }>;
+  /**
+   * Retrato fresco para o Android revalidar o motivo no disparo com o app
+   * fechado. Só cala recado com motivo morto; não gera texto novo.
+   */
+  setGuard(options: {
+    guard: MentorNativeGuard;
+  }): Promise<{ stored: boolean }>;
+  /** Snapshot completo para o worker nativo decidir com o app fechado. */
+  setSnapshot(options: {
+    snapshot: MentorNativeSnapshot;
+  }): Promise<{ stored: boolean; nextDecisionAt?: number | null }>;
+  /** Últimas decisões do worker/alarm nativo (mais nova por último). */
+  getDecisionLog(): Promise<{ decisions: MentorNativeDecision[] }>;
   cancelNotification(options: {
     notificationId: number;
   }): Promise<{ cancelled: boolean }>;
@@ -139,6 +157,49 @@ export async function onRecadoTapped(
     };
   } catch {
     return () => {};
+  }
+}
+
+/**
+ * Grava o retrato do guard no Android. Chamado a cada beatPlan fresco
+ * (abertura/retorno): é a última foto que o disparo nativo consegue ver.
+ */
+export async function syncMentorNativeGuard(
+  guard: MentorNativeGuard | null | undefined,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform() || !guard) return;
+  try {
+    await MentorBeat.setGuard({ guard });
+  } catch {
+    // Guard é aproximação: sem ele, vale validade + poda na abertura.
+  }
+}
+
+/**
+ * Grava o snapshot completo no Android e garante o alarme periódico de
+ * decisão. Chamado no beatPlan e a cada escrita relevante (hooks Dexie).
+ */
+export async function syncMentorNativeSnapshot(
+  snapshot: MentorNativeSnapshot | null | undefined,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform() || !snapshot) return;
+  try {
+    await MentorBeat.setSnapshot({ snapshot });
+  } catch {
+    // Sem snapshot novo, o worker decide com o anterior e registra o motivo.
+  }
+}
+
+/** Decisões recentes do background nativo, para o status no Perfil. */
+export async function mentorNativeDecisionLog(): Promise<
+  MentorNativeDecision[]
+> {
+  if (!Capacitor.isNativePlatform()) return [];
+  try {
+    const result = await MentorBeat.getDecisionLog();
+    return Array.isArray(result?.decisions) ? result.decisions : [];
+  } catch {
+    return [];
   }
 }
 

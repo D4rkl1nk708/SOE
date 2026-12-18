@@ -55,7 +55,7 @@ export function AiPostMortem({
 
   if (postMortem) {
     const toneColors: Record<string, string> = {
-      alerta: "border-amber-500/30 bg-amber-500/[0.03] text-amber-500",
+      alerta: "border-amber-500/30 bg-amber-500/[0.03] text-[var(--accent-amber)]",
       critico: "border-rose-500/30 bg-rose-500/[0.03] text-rose-500",
       incentivo: "border-emerald-500/30 bg-emerald-500/[0.03] text-emerald-500",
     };
@@ -138,7 +138,7 @@ export function AiPostMortem({
           </>
         ) : (
           <>
-            <Zap className="w-4 h-4 text-amber-400" /> Gerar Post-Mortem
+            <Zap className="w-4 h-4 text-[var(--accent-amber)]" /> Gerar Post-Mortem
           </>
         )}
       </button>

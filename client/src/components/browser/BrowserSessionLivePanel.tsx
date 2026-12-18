@@ -271,7 +271,7 @@ export function BrowserSessionLivePanel({
 
       {idleWarning && (
         <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-500/25 bg-amber-500/5 p-2.5">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-amber-500" />
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-[var(--accent-amber)]" />
           <p className="text-[11px] leading-snug text-muted-foreground">
             Nenhuma resposta detectada há {idleMinutes} min — confira o
             contador. Se respondeu e não apareceu, use <b>+Acertei</b>/
@@ -312,7 +312,7 @@ export function BrowserSessionLivePanel({
               )}
               <span className="min-w-0 flex-1 truncate">
                 {item.topicName || (
-                  <span className="text-amber-500">
+                  <span className="text-[var(--accent-amber)]">
                     aguardando classificação
                   </span>
                 )}
