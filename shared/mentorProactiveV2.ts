@@ -6,7 +6,12 @@
  * que servidor e celular já montam igual, e devolve decisão com motivo.
  * Regra de ouro continua valendo: sem dado real, sem recado.
  */
-import type { MentorPolicyData } from "./mentorPolicy";
+import {
+  mentorEditalSignalApplies,
+  mentorEssaySignalApplies,
+  mentorMockSignalApplies,
+  type MentorPolicyData,
+} from "./mentorPolicy";
 import type { MentorIntent } from "./mentorWeek";
 
 /** Janela em que o mesmo fato (mesmo fingerprint) não se repete. */
@@ -152,6 +157,29 @@ export function buildMentorSignalsV2(
     });
   }
 
+  // Re-teste do caderno de erros vencido: cobrar o mesmo erro, com ação.
+  const retest = d.errorRetests;
+  if (retest && retest.due > 0) {
+    const place = retest.topic ?? retest.discipline;
+    signals.push({
+      intent: "erro_reteste",
+      fingerprint: `erro_reteste|${slug(place ?? "caderno")}|${retest.due}|${retest.errorId ?? ""}`,
+      strength: Math.min(0.9, 0.55 + retest.due / 20 + (retest.overdueDays ?? 0) / 60),
+      fact: place
+        ? `${plural(retest.due, "re-teste de erro vencido", "re-testes de erro vencidos")}, o mais antigo é de ${place}. Refaça essa questão e marque se acertou.`
+        : `${plural(retest.due, "re-teste de erro vencido", "re-testes de erro vencidos")} no caderno. Refaça o mais antigo e marque se acertou.`,
+      action: {
+        route: retest.errorId
+          ? `/question-errors?errorId=${retest.errorId}`
+          : "/question-errors",
+        label: "Refazer o erro",
+      },
+      topic: retest.topic,
+      discipline: retest.discipline,
+      topicId: retest.topicId,
+    });
+  }
+
   // Sequência em risco: tem sequência viva e ainda não estudou hoje.
   const streak = d.streak;
   if (streak && streak.current >= 3 && !streak.studiedToday) {
@@ -177,6 +205,62 @@ export function buildMentorSignalsV2(
         : `Fora há ${plural(d.daysWithoutStudy!, "dia", "dias")}. Uma revisão curta hoje já recoloca o ritmo.`,
       action: { route: "/revisions", label: "Voltar com uma revisão" },
       topic: where,
+    });
+  }
+
+
+  // Simulado abaixo da meta/corte, ou bloco fraco dentro dele.
+  if (mentorMockSignalApplies(d)) {
+    const mock = d.mockExam!;
+    const below = mock.cutoffPct != null && mock.scorePct < mock.cutoffPct;
+    signals.push({
+      intent: "simulado",
+      fingerprint: `simulado|${mock.date ?? ""}|${mock.scorePct}|${mock.cutoffPct ?? ""}|${slug(mock.weakestDiscipline ?? "")}`,
+      strength: below
+        ? Math.min(0.92, 0.65 + (mock.cutoffPct! - mock.scorePct) / 60)
+        : 0.6,
+      fact: below
+        ? `Último simulado em ${mock.scorePct}%, abaixo da meta de ${mock.cutoffPct}%.${mock.weakestDiscipline ? ` ${mock.weakestDiscipline} foi o bloco mais fraco.` : ""}`
+        : `${mock.weakestDiscipline} foi o bloco mais fraco do último simulado, com ${mock.weakestAccuracy}% de acerto.`,
+      action: { route: "/mock-exams", label: "Abrir simulados" },
+      discipline: mock.weakestDiscipline,
+    });
+  }
+
+  // Discursiva sem treino recente, ou nota em queda.
+  if (mentorEssaySignalApplies(d)) {
+    const essay = d.essayTraining!;
+    const falling = essay.trendDelta != null && essay.trendDelta <= -0.5;
+    signals.push({
+      intent: "discursiva",
+      fingerprint: `discursiva|${essay.count}|${essay.daysSinceLast ?? ""}|${essay.trendDelta ?? ""}|${slug(essay.weakestCriterion ?? "")}`,
+      strength: falling ? 0.68 : 0.58,
+      fact: falling
+        ? `A nota da discursiva caiu na última correção.${essay.weakestCriterion ? ` ${essay.weakestCriterion} é o critério mais fraco.` : ""}`
+        : essay.count === 0
+          ? "Nenhuma discursiva treinada ainda e ela está no seu caminho."
+          : `Faz ${plural(essay.daysSinceLast ?? 0, "dia", "dias")} sem discursiva.`,
+      action: { route: "/question-session", label: "Treinar discursiva" },
+      topic: essay.weakestCriterion,
+    });
+  }
+
+  // Cobertura do edital baixa com a prova perto.
+  if (mentorEditalSignalApplies(d)) {
+    const edital = d.editalCoverage!;
+    const where = edital.emptyBlock ?? edital.topPriority;
+    signals.push({
+      intent: "edital_cobertura",
+      fingerprint: `edital_cobertura|${edital.coveragePercent}|${d.daysToExam}|${slug(where ?? "")}`,
+      strength:
+        (d.daysToExam ?? 60) <= 14
+          ? 0.9
+          : (d.daysToExam ?? 60) <= 30
+            ? 0.78
+            : 0.62,
+      fact: `Cobertura do edital em ${edital.coveragePercent}% a ${plural(d.daysToExam!, "dia", "dias")} da prova.${where ? ` Comece por ${where}.` : ""}`,
+      action: { route: "/edital", label: "Abrir o edital" },
+      discipline: where,
     });
   }
 

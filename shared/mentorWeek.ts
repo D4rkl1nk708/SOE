@@ -2,9 +2,13 @@ import { addLocalDays, localDayFrom, localDayISO } from "./localDay";
 import {
   MENTOR_DAILY_CAP_HARD,
   mentorDailyCapForDay,
+  mentorEditalSignalApplies,
+  mentorEssaySignalApplies,
+  mentorMockSignalApplies,
   type MentorPolicyData,
   type MentorRecadoFormato,
 } from "./mentorPolicy";
+import { mentorAddressPromptBlock } from "./mentorMemory";
 
 /**
  * Plano da semana do Mentor (6.10.2).
@@ -36,20 +40,28 @@ export type MentorIntent =
   | "revisao_vencendo"
   | "sequencia_risco"
   | "erro_recorrente"
+  | "erro_reteste"
   | "tempo_materia"
   | "dias_parado"
   | "redacao"
+  | "simulado"
+  | "discursiva"
+  | "edital_cobertura"
   | "prova_proxima";
 
 /** Ordem de prioridade quando mais de um tipo tem dado. */
 export const MENTOR_INTENTS: MentorIntent[] = [
   "revisao_vencida",
+  "edital_cobertura",
+  "simulado",
   "prova_proxima",
   "sequencia_risco",
+  "erro_reteste",
   "erro_recorrente",
   "revisao_vencendo",
   "dias_parado",
   "tempo_materia",
+  "discursiva",
   "redacao",
 ];
 
@@ -69,6 +81,7 @@ export function mentorIntentsWithData(
     available.add("sequencia_risco");
   if ((data.daysToExam ?? NaN) >= 0 && data.daysToExam != null)
     available.add("prova_proxima");
+  if ((data.errorRetests?.due ?? 0) > 0) available.add("erro_reteste");
   if (
     (data.recentErrors ?? []).some((error) => (error.count ?? 0) > 0) ||
     (data.recentErrors ?? []).length > 0
@@ -78,6 +91,9 @@ export function mentorIntentsWithData(
   if ((data.minutesByDiscipline ?? []).some((row) => (row.minutes ?? 0) > 0))
     available.add("tempo_materia");
   if ((data.essays ?? 0) > 0) available.add("redacao");
+  if (mentorMockSignalApplies(data)) available.add("simulado");
+  if (mentorEssaySignalApplies(data)) available.add("discursiva");
+  if (mentorEditalSignalApplies(data)) available.add("edital_cobertura");
   return MENTOR_INTENTS.filter((intent) => available.has(intent));
 }
 
@@ -295,12 +311,20 @@ export function mentorIntentLabel(intent: MentorIntent): string {
       return "sequência em risco";
     case "erro_recorrente":
       return "erro que se repete";
+    case "erro_reteste":
+      return "re-teste de erro vencido";
     case "tempo_materia":
       return "tempo dedicado por matéria";
     case "dias_parado":
       return "dias sem estudar";
     case "redacao":
       return "redação";
+    case "simulado":
+      return "simulado abaixo da meta";
+    case "discursiva":
+      return "discursiva sem treino";
+    case "edital_cobertura":
+      return "cobertura do edital";
     case "prova_proxima":
       return "prova próxima";
   }
@@ -491,6 +515,8 @@ export function mentorIntentPrompt(input: {
   historico?: string | null;
   /** Formato reservado pelo plano; o modelo precisa saber qual é. */
   formato?: MentorRecadoFormato;
+  /** Forma de tratamento pedida pelo aluno; ausente = sem vocativo. */
+  address?: string | null;
 }): string {
   const data = input.data ?? {};
   const lines: string[] = [];
@@ -524,6 +550,10 @@ export function mentorIntentPrompt(input: {
         .join("; ")}`,
     );
   }
+  if ((data.errorRetests?.due ?? 0) > 0)
+    lines.push(
+      `- Re-testes de erro vencidos: ${data.errorRetests!.due}${data.errorRetests!.topic ? ` (mais antigo: ${data.errorRetests!.topic})` : ""}`,
+    );
   if (data.daysWithoutStudy != null)
     lines.push(`- Dias sem estudar: ${data.daysWithoutStudy}`);
   if (data.accuracy != null) lines.push(`- Acerto geral: ${data.accuracy}%`);
@@ -538,6 +568,21 @@ export function mentorIntentPrompt(input: {
     );
   }
   if (data.essays != null) lines.push(`- Redações entregues: ${data.essays}`);
+  if (data.mockExam) {
+    lines.push(
+      `- Último simulado: ${data.mockExam.scorePct}%${data.mockExam.cutoffPct != null ? `, meta de ${data.mockExam.cutoffPct}%` : ""}${data.mockExam.weakestDiscipline ? `, bloco mais fraco ${data.mockExam.weakestDiscipline} com ${data.mockExam.weakestAccuracy}%` : ""}`,
+    );
+  }
+  if (data.essayTraining) {
+    lines.push(
+      `- Discursivas: ${data.essayTraining.count} treinos${data.essayTraining.daysSinceLast != null ? `, último há ${data.essayTraining.daysSinceLast} dias` : ""}${data.essayTraining.weakestCriterion ? `, critério mais fraco ${data.essayTraining.weakestCriterion}` : ""}`,
+    );
+  }
+  if (data.editalCoverage) {
+    lines.push(
+      `- Cobertura do edital: ${data.editalCoverage.coveragePercent}% (${data.editalCoverage.rowsLinked} de ${data.editalCoverage.rows} linhas ligadas)${data.editalCoverage.emptyBlock ? `, bloco sem questões: ${data.editalCoverage.emptyBlock}` : ""}${data.editalCoverage.topPriority ? `, prioridade da semana: ${data.editalCoverage.topPriority}` : ""}`,
+    );
+  }
   const dueSoon = (data.revisionQueue ?? []).filter(
     (row) => (row.dueInDays ?? -1) >= 1 && (row.dueInDays ?? 99) <= 1,
   );
@@ -555,6 +600,7 @@ export function mentorIntentPrompt(input: {
   return `Você é o Mentor SOE. Escreva UM recado proativo de no máximo 2 frases, para o aluno receber ${mentorDayLabel(input.dayOffset)} por notificação.
 Assunto deste recado: ${mentorIntentLabel(input.intent)}. Fale só desse assunto.
 Regras: cite pelo menos um dado real da lista, use exatamente os números que estão nela, não invente nada, não use clichê ("foco", "disciplina", "não desista", "você consegue"), não repita recado anterior, não escreva JSON nem aspas.
+${mentorAddressPromptBlock(input.address ?? null)}
 ${mentorFormatInstruction(
   input.formato ?? "relatorio",
   Boolean(input.historico?.trim()),
@@ -671,6 +717,19 @@ export function mentorIntentFallback(
       : `${place} de novo: ${plural(count, "erro", "erros")}. São as mesmas questões que voltam. Comece por elas.`;
   }
 
+  if (intent === "erro_reteste" && (d.errorRetests?.due ?? 0) > 0) {
+    const due = d.errorRetests!.due;
+    const place = d.errorRetests!.topic ?? d.errorRetests!.discipline;
+    if (conversa) {
+      return place
+        ? `O re-teste de ${place} venceu. Quer refazer essa questão agora?`
+        : null;
+    }
+    return place
+      ? `${plural(due, "re-teste de erro vencido", "re-testes de erro vencidos")}, o mais antigo é de ${place}. Refaça essa questão e marque se acertou.`
+      : `${plural(due, "re-teste de erro vencido", "re-testes de erro vencidos")} no caderno. Refaça o mais antigo e marque se acertou.`;
+  }
+
   if (intent === "dias_parado" && (d.daysWithoutStudy ?? 0) > 0) {
     const days = plural(d.daysWithoutStudy!, "dia", "dias");
     if (conversa) {
@@ -716,6 +775,52 @@ export function mentorIntentFallback(
     return top.topic
       ? `${top.topic} vence amanhã (${plural(dueSoon.length, "revisão", "revisões")} no total). Revisar hoje segura a retenção. Comece por ela.`
       : `${plural(dueSoon.length, "revisão vence", "revisões vencem")} amanhã. Revisar hoje segura a retenção.`;
+  }
+
+  if (intent === "simulado" && mentorMockSignalApplies(d)) {
+    const mock = d.mockExam!;
+    if (conversa) {
+      return mock.weakestDiscipline
+        ? `O simulado pesou em ${mock.weakestDiscipline}. Quer atacar esse bloco primeiro?`
+        : null;
+    }
+    if (mock.cutoffPct != null && mock.scorePct < mock.cutoffPct) {
+      return mock.weakestDiscipline
+        ? `Último simulado em ${mock.scorePct}%, abaixo da meta de ${mock.cutoffPct}%. Comece por ${mock.weakestDiscipline}, o bloco mais fraco dele.`
+        : `Último simulado em ${mock.scorePct}%, abaixo da meta de ${mock.cutoffPct}%. Refaça os erros dele antes de abrir matéria nova.`;
+    }
+    return `${mock.weakestDiscipline} foi o bloco mais fraco do último simulado, com ${mock.weakestAccuracy}% de acerto. Comece por ele.`;
+  }
+
+  if (intent === "discursiva" && mentorEssaySignalApplies(d)) {
+    const essay = d.essayTraining!;
+    if (conversa) {
+      return essay.weakestCriterion
+        ? `Na discursiva, ${essay.weakestCriterion} é o critério mais fraco. Quer reescrever a última focando nisso?`
+        : "A discursiva ficou parada. Quer um treino curto hoje?";
+    }
+    if (essay.trendDelta != null && essay.trendDelta <= -0.5) {
+      return essay.weakestCriterion
+        ? `A nota da discursiva caiu e ${essay.weakestCriterion} é o critério mais fraco. Reescreva a última focando nisso.`
+        : "A nota da discursiva caiu na última correção. Reescreva a última antes de treinar tema novo.";
+    }
+    if (essay.count === 0) {
+      return "Nenhuma discursiva treinada ainda e ela está no seu caminho. Uma resposta curta hoje destrava o treino.";
+    }
+    return `Faz ${plural(essay.daysSinceLast ?? 0, "dia", "dias")} sem discursiva. Uma resposta curta hoje recoloca o treino.`;
+  }
+
+  if (intent === "edital_cobertura" && mentorEditalSignalApplies(d)) {
+    const edital = d.editalCoverage!;
+    const where = edital.emptyBlock ?? edital.topPriority;
+    if (conversa) {
+      return where
+        ? `A cobertura do edital ainda está baixa e ${where} pesa. Quer começar por ele hoje?`
+        : null;
+    }
+    return where
+      ? `Cobertura do edital em ${edital.coveragePercent}% a ${plural(d.daysToExam!, "dia", "dias")} da prova. Comece por ${where}.`
+      : `Cobertura do edital em ${edital.coveragePercent}% a ${plural(d.daysToExam!, "dia", "dias")} da prova. Ligue as linhas aos tópicos e ataque as de maior incidência.`;
   }
 
   if (

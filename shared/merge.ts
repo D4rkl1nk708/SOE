@@ -10,6 +10,8 @@
 import { localDayFrom } from "./localDay";
 import { mergeMentorReactions } from "./mentorReactions";
 import { migrateLegacyBrowserData } from "./legacyBrowserData";
+import { mergeQuestionErrorReview } from "./errorNotebook";
+import { deriveStudyStreakFromData } from "./studyStreak";
 
 export const normalizeString = (s: string | null | undefined): string => {
   if (!s) return "";
@@ -120,10 +122,68 @@ export function smartMergeDatabases(
     best: 0,
     lastStudyDate: null,
   };
+  // Logs de atividade dos dois aparelhos se unem (dedupe por id/conteúdo):
+  // sem isso o merge apagava dias de estudo do outro lado e a sequência
+  // derivada nascia menor que a real.
+  const mergeActivityList = (a: any, b: any) => {
+    const map = new Map<string, any>();
+    for (const row of [
+      ...(Array.isArray(a) ? a : []),
+      ...(Array.isArray(b) ? b : []),
+    ]) {
+      if (!row || typeof row !== "object") continue;
+      const key = row.id ? `id:${row.id}` : JSON.stringify(row);
+      if (!map.has(key)) map.set(key, row);
+    }
+    return [...map.values()];
+  };
+  const mergedStudySessionLog = mergeActivityList(
+    settingsA.studySessionLog,
+    settingsB.studySessionLog,
+  ).slice(-500);
+  const mergedStudyEvents = mergeActivityList(
+    settingsA.studyEvents,
+    settingsB.studyEvents,
+  ).slice(-5000);
+  const mergedFeedback = mergeActivityList(
+    settingsA.mentorProactiveFeedback,
+    settingsB.mentorProactiveFeedback,
+  )
+    .sort((a, b) => String(a.at ?? "").localeCompare(String(b.at ?? "")))
+    .slice(-100);
+  // Sequência derivada da atividade unida; contador guardado só é piso do
+  // recorde, nunca fonte do atual.
+  const derivedStreak = deriveStudyStreakFromData({
+    settings: {
+      studySessionLog: mergedStudySessionLog,
+      studyEvents: mergedStudyEvents,
+      questionAttempts: [
+        ...(Array.isArray(settingsA.questionAttempts)
+          ? settingsA.questionAttempts
+          : []),
+        ...(Array.isArray(settingsB.questionAttempts)
+          ? settingsB.questionAttempts
+          : []),
+      ],
+      studyStreak: {
+        best: Math.max(streakA.best || 0, streakB.best || 0),
+      },
+    },
+    revisions: [...(safeA.revisions ?? []), ...(safeB.revisions ?? [])],
+    errors: [
+      ...(safeA.questionErrors ?? []),
+      ...(safeB.questionErrors ?? []),
+    ],
+    topics: [...(safeA.topics ?? []), ...(safeB.topics ?? [])],
+    attempts: [
+      ...((safeA as any).questionAttempts ?? []),
+      ...((safeB as any).questionAttempts ?? []),
+    ],
+  });
   const mergedStreak = {
-    current: Math.max(streakA.current || 0, streakB.current || 0),
-    best: Math.max(streakA.best || 0, streakB.best || 0),
-    lastStudyDate: streakA.lastStudyDate || streakB.lastStudyDate || null,
+    current: derivedStreak.current,
+    best: derivedStreak.best,
+    lastStudyDate: derivedStreak.lastStudyDate,
   };
 
   const attemptMap = new Map<string, any>();
@@ -160,6 +220,9 @@ export function smartMergeDatabases(
     ),
     exams: Array.from(examMap.values()),
     studyStreak: mergedStreak,
+    studySessionLog: mergedStudySessionLog,
+    studyEvents: mergedStudyEvents,
+    mentorProactiveFeedback: mergedFeedback,
     editalCycle:
       Array.isArray(settingsA.editalCycle) && settingsA.editalCycle.length > 0
         ? settingsA.editalCycle
@@ -500,6 +563,19 @@ export function smartMergeDatabases(
           existing.userAnswer = qe.userAnswer;
         if (qe.correctAnswer && !existing.correctAnswer)
           existing.correctAnswer = qe.correctAnswer;
+        if (qe.explanation && !existing.explanation)
+          existing.explanation = qe.explanation;
+        if (
+          qe.cause &&
+          (!existing.cause ||
+            String(qe.causeUpdatedAt ?? "") >
+              String(existing.causeUpdatedAt ?? ""))
+        ) {
+          existing.cause = qe.cause;
+          existing.causeUpdatedAt = qe.causeUpdatedAt;
+        }
+        // Caderno vivo: a transição mais recente manda no estado/re-teste.
+        Object.assign(existing, mergeQuestionErrorReview(existing, qe));
       }
     }
   };

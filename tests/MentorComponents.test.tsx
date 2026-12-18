@@ -137,6 +137,22 @@ vi.mock("@/lib/trpc", () => {
             };
           },
         },
+        contextOverview: {
+          useQuery: () => ({
+            data: { sources: [], plan: { weeklyPriorities: [] } },
+            isLoading: false,
+            isError: false,
+            refetch: vi.fn(),
+          }),
+        },
+        efficacy: {
+          useQuery: () => ({
+            data: undefined,
+            isLoading: false,
+            isError: false,
+            refetch: vi.fn(),
+          }),
+        },
         threadOpen: mockMutation(null, { thread: { id: 1 }, messages: [] }),
         threadCreate: mockMutation(null, { thread: { id: 2 } }),
         reactOpportunity: mockMutation(

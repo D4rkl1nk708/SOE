@@ -85,6 +85,8 @@ vi.mock("@/lib/mentorBeat", () => ({
   },
   requestMentorNotificationPermission: (...args: any[]) =>
     h.requestPermission(...args),
+  syncMentorNativeGuard: vi.fn().mockResolvedValue(undefined),
+  syncMentorNativeSnapshot: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@/lib/mentorFollowUpNative", () => ({

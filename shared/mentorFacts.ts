@@ -634,7 +634,7 @@ export function buildStudentFacts(input: MentorFactsInput): StudentFactDraft[] {
       unit: "count",
       samples: 1,
       minSamples: 1,
-      source: "settings.studyStreak.current",
+      source: "atividade real (sessões/questões/revisões/erros)",
       provenanceIds: [],
     }),
     row({

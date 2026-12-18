@@ -44,13 +44,13 @@ const PATTERNS: MentorPattern[] = [
   "decaimento",
 ];
 
-function fixture() {
+function fixture(settings = mentorProactiveSettings) {
   const model = buildMentorStudentModel({
     topics: mentorProactiveTopics,
     disciplines: mentorProactiveDisciplines,
     revisions: mentorProactiveRevisions,
     errors: mentorProactiveErrors,
-    settings: mentorProactiveSettings,
+    settings,
     facts: mentorProactiveFacts,
     now: mentorProactiveNow,
   });
@@ -59,7 +59,7 @@ function fixture() {
     disciplines: mentorProactiveDisciplines,
     revisions: mentorProactiveRevisions,
     errors: mentorProactiveErrors,
-    settings: mentorProactiveSettings,
+    settings,
     declaredFacts: [],
     model,
     now: mentorProactiveNow,
@@ -390,7 +390,27 @@ describe("catálogo P0", () => {
   });
 
   it("limiar.streak entrega quando o fato citável tem palavra", () => {
-    const { model, facts } = fixture();
+    // A fixture base está 3 dias parada (sequência derivada quebrada).
+    // Para o limiar existir, atividade real até ontem: sessões de 06 e
+    // 07/12 somadas às de 01–05/12 mantêm a sequência viva em 08/12.
+    const { model, facts } = fixture({
+      ...mentorProactiveSettings,
+      studySessionLog: [
+        ...(mentorProactiveSettings.studySessionLog ?? []),
+        ...["2026-12-06", "2026-12-07"].map((date) => ({
+          date,
+          hourStart: 21,
+          durationMin: 25,
+          accuracy: 0.7,
+          disciplineId: 1,
+          questions: 10,
+          correct: 7,
+          startedAt: `${date}T21:00:00`,
+          endedAt: `${date}T21:25:00`,
+        })),
+      ],
+    });
+    expect(model.streak).toBeGreaterThanOrEqual(3);
     const candidates = buildCatalogCandidates({
       facts,
       model,
