@@ -104,7 +104,7 @@ describe("caminho do cliente (Edital.tsx)", () => {
   });
 });
 
-describe("caminho do servidor (tecImportService)", () => {
+describe("caminho do servidor (browserImportService)", () => {
   it("encode_cell/decode_range/WorkSheet devolvem os mesmos endereços", () => {
     const wb = XLSX.read(readFileSync(FIXTURE_XLSX), {
       type: "buffer",

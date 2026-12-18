@@ -89,7 +89,7 @@ describe("invalidação de cache — varredura dos fluxos de estudo", () => {
       "GuidedSession.tsx",
       "History.tsx",
       "Calendar.tsx",
-      "TecSessionLivePanel.tsx",
+      "BrowserSessionLivePanel.tsx",
     ]) {
       expect(
         covered.some((item) => item.includes(screen)),
@@ -110,7 +110,7 @@ describe("invalidação de cache — varredura dos fluxos de estudo", () => {
       "calendar.getActivities",
       "calendar.getData",
       "history.get",
-      "tec.liveActivity",
+      "browser.liveActivity",
     ]) {
       expect(source, `helper sem ${query}`).toContain(
         `utils.${query}.invalidate()`,
