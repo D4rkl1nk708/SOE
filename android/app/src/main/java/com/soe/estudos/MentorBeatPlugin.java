@@ -97,7 +97,10 @@ public class MentorBeatPlugin extends Plugin {
 
     /**
      * Snapshot completo de sinais/fatos: o worker nativo decide com ele de
-     * 30 em 30 min, com o app fechado/morto. Gravar garante o alarme.
+     * 30 em 30 min, com o app fechado/morto. Gravar garante o alarme e faz
+     * merge do ledger unico (entrega do worker nao se perde). O retorno
+     * traz o ledger ja fundido e o deliveredToday compartilhado para o JS
+     * importar entregas/feedback do worker ao abrir.
      */
     @PluginMethod
     public void setSnapshot(PluginCall call) {
@@ -110,10 +113,32 @@ public class MentorBeatPlugin extends Plugin {
             result.put("stored", snapshot != null);
             if (nextDecisionAt > 0) result.put("nextDecisionAt", nextDecisionAt);
             else result.put("nextDecisionAt", JSONObject.NULL);
+            result.put("ledger", MentorScheduler.storedLedger(getContext()));
+            JSONObject stored = MentorScheduler.storedSnapshot(getContext());
+            result.put("deliveredToday",
+                    stored == null ? 0 : stored.optInt("deliveredToday", 0));
             call.resolve(result);
         } catch (Exception error) {
             call.reject("Falha ao guardar snapshot do mentor: " + error.getMessage(), error);
         }
+    }
+
+    /**
+     * Ledger unico de entregas/feedback (worker + agendado + JS), para o
+     * JS importar ao abrir: teto/gap/novidade e aprendizado de feedback
+     * enxergam o que o worker fez com o app fechado.
+     */
+    @PluginMethod
+    public void getLedger(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("ledger", MentorScheduler.storedLedger(getContext()));
+        JSONObject stored = MentorScheduler.storedSnapshot(getContext());
+        result.put("deliveredToday",
+                stored == null ? 0 : stored.optInt("deliveredToday", 0));
+        result.put("deliveredDay",
+                stored == null ? JSONObject.NULL
+                        : stored.optString("deliveredDay", ""));
+        call.resolve(result);
     }
 
     /** Ultimas decisoes do background, para o status ao abrir o app. */
@@ -300,6 +325,21 @@ public class MentorBeatPlugin extends Plugin {
                 .edit()
                 .putString(MentorScheduler.KEY_PENDING, payload.toString())
                 .apply();
+
+        // Abertura de recado proativo e feedback no ledger unico (o JS
+        // importa via getLedger para aprender horario/tom/teto).
+        if (mentorIntent != null && !mentorIntent.isEmpty()
+                && !MentorScheduler.KIND_FOLLOWUP.equals(kind)
+                && !MentorScheduler.KIND_TEST.equals(kind)) {
+            MentorScheduler.recordFeedback(
+                    bridge.getContext(),
+                    "opened",
+                    mentorIntent,
+                    null,
+                    notificationId,
+                    System.currentTimeMillis()
+            );
+        }
 
         if (!live) return;
         PluginHandle handle = bridge.getPlugin("MentorBeat");

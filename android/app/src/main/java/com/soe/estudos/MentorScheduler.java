@@ -39,8 +39,14 @@ import java.util.TimeZone;
  * (recado silencioso) e a de follow-ups pedidos no chat (lembrete explicito,
  * canal audivel). Substituir uma nunca apaga a outra.
  *
- * Nao existe janela de impedimento: qualquer hora marcada e entregue. Quem
- * segura barulho e o canal + o Nao Perturbe do sistema.
+ * Recado proativo respeita a janela de silencio noturno do snapshot
+ * (padrao 22h-7h, configuravel; ver MentorDecision). Follow-up explicito
+ * nunca e bloqueado por ela: foi o aluno quem pediu para ser chamado.
+ *
+ * Ledger unico e duravel (chave "ledger", espelhado dentro do snapshot):
+ * entregas do worker/agendado/JS e feedback (entregue/aberto/dispensado)
+ * moram nele. Gravar snapshot novo faz MERGE do ledger, entao abrir o app
+ * nao apaga entrega do worker nem reseta teto/espacamento/novidade.
  */
 final class MentorScheduler {
 
@@ -83,6 +89,11 @@ final class MentorScheduler {
     static final String KEY_SNAPSHOT = "snapshot";
     /** Log persistido das decisoes do background (status ao abrir). */
     static final String KEY_DECISIONS = "decisions";
+    /** Ledger unico de entregas/feedback (sobrevive a snapshot novo). */
+    static final String KEY_LEDGER = "ledger";
+    /** Action do deleteIntent: aluno dispensou a notificacao proativa. */
+    static final String ACTION_DISMISSED = "com.soe.estudos.MENTOR_DISMISSED";
+    static final String EXTRA_FINGERPRINT = "fingerprint";
     static final int DECISION_NOTIFICATION_ID = 1900000001;
     private static final int DECISION_REQUEST_CODE = 1900000002;
     static final String KEY_TEST_ITEMS = "testItems";
@@ -194,56 +205,366 @@ final class MentorScheduler {
                 calendar.get(Calendar.DAY_OF_MONTH));
     }
 
+    static boolean hasGuard(Context context) {
+        return prefs(context).getString(KEY_GUARD, null) != null;
+    }
+
     /**
-     * Decisao fresca no disparo: o motivo morreu segundo o retrato?
-     * Follow-up explicito e teste nunca sao bloqueados. Retrato de outro
-     * dia nao cala nada (pausa vale pelo proprio prazo).
+     * Decisao fresca no disparo (fallback sem snapshot): o motivo morreu
+     * segundo o retrato? Espelho de mentorGuardBlockReason
+     * (shared/mentorNativeGuard.ts). Follow-up explicito e teste nunca sao
+     * bloqueados. Retrato de outro dia nao cala nada (pausa e silencio
+     * noturno valem pelo proprio prazo/relogio). Intent desconhecido ou
+     * campo ausente em guard antigo: passthrough, nunca bloqueio.
+     * Retorna o codigo do motivo, ou null se pode entregar.
      */
-    static boolean guardBlocks(Context context, String intent, String kind, long now) {
-        if (intent == null || intent.isEmpty()) return false;
-        if (KIND_FOLLOWUP.equals(kind) || KIND_TEST.equals(kind)) return false;
+    static String guardBlockReason(Context context, String intent, String kind, long now) {
+        if (intent == null || intent.isEmpty()) return null;
+        if (KIND_FOLLOWUP.equals(kind) || KIND_TEST.equals(kind)) return null;
         String raw = prefs(context).getString(KEY_GUARD, null);
-        if (raw == null) return false;
+        if (raw == null) return null;
         JSONObject guard;
         try {
             guard = new JSONObject(raw);
         } catch (JSONException error) {
-            return false;
+            return null;
         }
         long pausedUntil = guard.optLong("pausedUntil", 0L);
-        if (pausedUntil > now) return true;
+        if (pausedUntil > now) return "pausado";
+        // Silencio noturno: quietWindow do guard (null explicito = desligado,
+        // ausente = padrao 22h-7h, igual ao snapshot).
+        JSONObject quietHolder = new JSONObject();
+        try {
+            if (guard.has("quietWindow")) {
+                quietHolder.put("quietWindow", guard.get("quietWindow"));
+            }
+        } catch (JSONException ignored) {
+            // Sem janela legivel, vale o padrao dentro de inQuietWindow.
+        }
+        if (MentorDecision.inQuietWindow(quietHolder, now)) {
+            return "silencio_noturno";
+        }
         long updatedAt = guard.optLong("updatedAt", 0L);
         if (updatedAt <= 0 || !localDay(updatedAt).equals(localDay(now))) {
-            return false;
+            return null;
         }
         boolean studiedToday = localDay(now).equals(
                 optCleanString(guard, "lastStudyDay"));
         if ("sequencia_risco".equals(intent)) {
-            return studiedToday || guard.optInt("streakCurrent", 0) < 3;
+            if (studiedToday) return "ja_estudou_hoje";
+            return guard.optInt("streakCurrent", 0) < 3 ? "sequencia_curta" : null;
         }
-        if ("dias_parado".equals(intent)) return studiedToday;
+        if ("dias_parado".equals(intent)) {
+            return studiedToday ? "ja_estudou_hoje" : null;
+        }
         if ("revisao_vencida".equals(intent)) {
-            return guard.optInt("pendingRevisions", 0) <= 0;
+            return guard.optInt("pendingRevisions", 0) <= 0
+                    ? "sem_revisao_vencida" : null;
         }
         if ("erro_reteste".equals(intent)) {
-            return guard.optInt("errorRetestDue", 0) <= 0;
+            return guard.optInt("errorRetestDue", 0) <= 0
+                    ? "sem_reteste_vencido" : null;
         }
-        return false;
+        if ("simulado".equals(intent)) {
+            return guard.has("simuladoAtivo") && !guard.optBoolean("simuladoAtivo", true)
+                    ? "sem_simulado_abaixo_meta" : null;
+        }
+        if ("discursiva".equals(intent)) {
+            return guard.has("discursivaAtiva") && !guard.optBoolean("discursivaAtiva", true)
+                    ? "sem_discursiva_pendente" : null;
+        }
+        if ("edital_cobertura".equals(intent)) {
+            return guard.has("editalAtivo") && !guard.optBoolean("editalAtivo", true)
+                    ? "sem_cobertura_baixa" : null;
+        }
+        if ("tempo_materia".equals(intent)) {
+            return guard.has("tempoMateriaMinutos")
+                    && guard.optInt("tempoMateriaMinutos", 0) <= 0
+                    ? "sem_tempo_materia" : null;
+        }
+        if ("redacao".equals(intent)) {
+            return guard.has("redacoes") && guard.optInt("redacoes", 0) <= 0
+                    ? "sem_redacao" : null;
+        }
+        return null;
+    }
+
+    static boolean guardBlocks(Context context, String intent, String kind, long now) {
+        return guardBlockReason(context, intent, kind, now) != null;
+    }
+
+    // ─── Ledger unico (espelho de mergeMentorNativeLedger no TS) ───
+
+    private static JSONObject emptyLedger() {
+        JSONObject ledger = new JSONObject();
+        try {
+            ledger.put("version", 1);
+            ledger.put("deliveries", new JSONArray());
+            ledger.put("feedback", new JSONArray());
+            ledger.put("lastNotifyAt", JSONObject.NULL);
+        } catch (JSONException ignored) {
+            // Ledger vazio e seguro: decisao trata ausencia como zero.
+        }
+        return ledger;
+    }
+
+    /**
+     * Ledger de um snapshot (v2) ou migrado dos espelhos legados v1
+     * (history + lastNotifyAt viram entregas "js").
+     */
+    private static JSONObject ledgerFromSnapshot(JSONObject snapshot) {
+        if (snapshot == null) return emptyLedger();
+        JSONObject ledger = snapshot.optJSONObject("ledger");
+        if (ledger != null) return ledger;
+        JSONObject migrated = emptyLedger();
+        try {
+            JSONArray deliveries = new JSONArray();
+            JSONArray history = snapshot.optJSONArray("history");
+            if (history != null) {
+                for (int i = 0; i < history.length(); i++) {
+                    JSONObject row = history.optJSONObject(i);
+                    if (row == null) continue;
+                    String fingerprint = optCleanString(row, "fingerprint");
+                    long at = row.optLong("at", 0L);
+                    if (fingerprint.isEmpty() || at <= 0) continue;
+                    JSONObject delivery = new JSONObject();
+                    delivery.put("fingerprint", fingerprint);
+                    String intent = fingerprint.split("\\|", 2)[0];
+                    delivery.put("intent", intent.isEmpty()
+                            ? JSONObject.NULL : intent);
+                    delivery.put("at", at);
+                    delivery.put("source", "js");
+                    deliveries.put(delivery);
+                }
+            }
+            migrated.put("deliveries", deliveries);
+            long lastNotifyAt = snapshot.optLong("lastNotifyAt", 0L);
+            migrated.put("lastNotifyAt",
+                    lastNotifyAt > 0 ? lastNotifyAt : JSONObject.NULL);
+        } catch (JSONException ignored) {
+            // Migracao parcial nao pode quebrar a gravacao do snapshot.
+        }
+        return migrated;
+    }
+
+    private static JSONObject storedLedgerRaw(Context context) {
+        String raw = prefs(context).getString(KEY_LEDGER, null);
+        if (raw == null) return null;
+        try {
+            return new JSONObject(raw);
+        } catch (JSONException error) {
+            return null;
+        }
+    }
+
+    /**
+     * Merge de ledgers: uniao com dedupe (mesmo fingerprint+instante e a
+     * mesma entrega vista dos dois lados), teto de 100 linhas por lista.
+     */
+    static JSONObject mergeLedgers(JSONObject a, JSONObject b) {
+        JSONObject merged = emptyLedger();
+        try {
+            JSONArray deliveries = new JSONArray();
+            java.util.Set<String> deliveryKeys = new java.util.HashSet<>();
+            long lastNotifyAt = 0L;
+            for (JSONObject source : new JSONObject[]{a, b}) {
+                if (source == null) continue;
+                lastNotifyAt = Math.max(lastNotifyAt,
+                        source.optLong("lastNotifyAt", 0L));
+                JSONArray rows = source.optJSONArray("deliveries");
+                if (rows == null) continue;
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    if (row == null) continue;
+                    long at = row.optLong("at", 0L);
+                    if (at <= 0) continue;
+                    String fingerprint = optCleanString(row, "fingerprint");
+                    String intent = optCleanString(row, "intent");
+                    String key = (fingerprint.isEmpty() ? intent : fingerprint)
+                            + "|" + at;
+                    if (!deliveryKeys.add(key)) continue;
+                    deliveries.put(row);
+                    lastNotifyAt = Math.max(lastNotifyAt, at);
+                }
+            }
+            JSONArray feedback = new JSONArray();
+            java.util.Set<String> feedbackKeys = new java.util.HashSet<>();
+            for (JSONObject source : new JSONObject[]{a, b}) {
+                if (source == null) continue;
+                JSONArray rows = source.optJSONArray("feedback");
+                if (rows == null) continue;
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    if (row == null) continue;
+                    long at = row.optLong("at", 0L);
+                    String type = optCleanString(row, "type");
+                    if (at <= 0 || type.isEmpty()) continue;
+                    String fingerprint = optCleanString(row, "fingerprint");
+                    String intent = optCleanString(row, "intent");
+                    String key = type + "|"
+                            + (fingerprint.isEmpty() ? intent : fingerprint)
+                            + "|" + at;
+                    if (!feedbackKeys.add(key)) continue;
+                    feedback.put(row);
+                }
+            }
+            merged.put("deliveries", lastRows(deliveries, 100));
+            merged.put("feedback", lastRows(feedback, 100));
+            merged.put("lastNotifyAt",
+                    lastNotifyAt > 0 ? lastNotifyAt : JSONObject.NULL);
+        } catch (JSONException ignored) {
+            // Ledger parcial ainda e melhor que apagar o anterior.
+        }
+        return merged;
+    }
+
+    private static JSONArray lastRows(JSONArray rows, int max) {
+        if (rows.length() <= max) return rows;
+        JSONArray kept = new JSONArray();
+        for (int i = rows.length() - max; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row != null) kept.put(row);
+        }
+        return kept;
+    }
+
+    /** Ledger atual: chave duravel + espelho do snapshot, em merge. */
+    static JSONObject storedLedger(Context context) {
+        return mergeLedgers(storedLedgerRaw(context),
+                ledgerFromSnapshot(storedSnapshot(context)));
+    }
+
+    private static int ledgerDeliveredOn(JSONObject ledger, String day) {
+        JSONArray deliveries = ledger == null
+                ? null : ledger.optJSONArray("deliveries");
+        if (deliveries == null) return 0;
+        int count = 0;
+        for (int i = 0; i < deliveries.length(); i++) {
+            JSONObject row = deliveries.optJSONObject(i);
+            if (row == null) continue;
+            long at = row.optLong("at", 0L);
+            if (at > 0 && day.equals(localDay(at))) count++;
+        }
+        return count;
+    }
+
+    /**
+     * Escreve o ledger na chave duravel e espelha dentro do snapshot
+     * (history/deliveredToday/deliveredDay/lastNotifyAt), para a decisao e
+     * o JS lerem a mesma conta de teto/gap/novidade.
+     */
+    private static void persistLedger(Context context, JSONObject ledger, long now) {
+        persistLedger(context, ledger, now, -1);
+    }
+
+    private static void persistLedger(Context context, JSONObject ledger,
+                                      long now, int deliveredTodayFloor) {
+        SharedPreferences.Editor editor = prefs(context).edit();
+        editor.putString(KEY_LEDGER, ledger.toString());
+        JSONObject snapshot = storedSnapshot(context);
+        if (snapshot != null) {
+            try {
+                snapshot.put("ledger", ledger);
+                JSONArray history = new JSONArray();
+                JSONArray deliveries = ledger.optJSONArray("deliveries");
+                if (deliveries != null) {
+                    for (int i = 0; i < deliveries.length(); i++) {
+                        JSONObject row = deliveries.optJSONObject(i);
+                        if (row == null) continue;
+                        String fingerprint = optCleanString(row, "fingerprint");
+                        if (fingerprint.isEmpty()) continue;
+                        JSONObject mirror = new JSONObject();
+                        mirror.put("fingerprint", fingerprint);
+                        mirror.put("at", row.optLong("at", 0L));
+                        history.put(mirror);
+                    }
+                }
+                snapshot.put("history", lastRows(history, 50));
+                String today = localDay(now);
+                int delivered = Math.max(
+                        deliveredTodayFloor,
+                        Math.max(
+                                today.equals(optCleanString(snapshot, "deliveredDay"))
+                                        ? snapshot.optInt("deliveredToday", 0)
+                                        : 0,
+                                ledgerDeliveredOn(ledger, today)));
+                snapshot.put("deliveredToday", delivered);
+                snapshot.put("deliveredDay", today);
+                long lastNotifyAt = ledger.optLong("lastNotifyAt", 0L);
+                snapshot.put("lastNotifyAt",
+                        lastNotifyAt > 0 ? lastNotifyAt : JSONObject.NULL);
+                editor.putString(KEY_SNAPSHOT, snapshot.toString());
+            } catch (JSONException ignored) {
+                // Chave duravel ja gravada; espelho se repara no proximo merge.
+            }
+        }
+        editor.apply();
     }
 
     /**
      * Snapshot completo gravado pelo JS a cada escrita relevante e a cada
-     * abertura/retorno. Guardar tambem garante o alarme periodico de
-     * decisao: e ele que acorda com o app fechado/morto (force-stop e do
-     * sistema e continua respeitado).
+     * abertura/retorno. A gravacao faz MERGE do ledger (chave duravel +
+     * snapshot anterior + snapshot novo): entrega do worker sobrevive e o
+     * teto nao reseta ao abrir. Guardar tambem garante o alarme periodico
+     * de decisao: e ele que acorda com o app fechado/morto (force-stop e
+     * do sistema e continua respeitado).
      */
     static long storeSnapshot(Context context, JSONObject snapshot) {
         if (snapshot == null) return 0L;
+        long now = System.currentTimeMillis();
+        JSONObject previous = storedSnapshot(context);
+        JSONObject ledger = mergeLedgers(
+                mergeLedgers(storedLedgerRaw(context),
+                        ledgerFromSnapshot(previous)),
+                ledgerFromSnapshot(snapshot));
+        try {
+            // JS antigo (v1) nao manda estes campos: preserva os do anterior
+            // em vez de voltar ao padrao sem o dono pedir.
+            for (String key : new String[]{
+                    "quietWindow", "tone", "address", "preferredHour"}) {
+                if (!snapshot.has(key) && previous != null && previous.has(key)) {
+                    snapshot.put(key, previous.get(key));
+                }
+            }
+            snapshot.put("ledger", ledger);
+            String today = localDay(now);
+            int delivered = Math.max(
+                    today.equals(optCleanString(snapshot, "deliveredDay"))
+                            ? snapshot.optInt("deliveredToday", 0)
+                            : 0,
+                    Math.max(ledgerDeliveredOn(ledger, today),
+                            previous != null
+                                    && today.equals(optCleanString(previous, "deliveredDay"))
+                                    ? previous.optInt("deliveredToday", 0)
+                                    : 0));
+            snapshot.put("deliveredToday", delivered);
+            snapshot.put("deliveredDay", today);
+            long lastNotifyAt = ledger.optLong("lastNotifyAt", 0L);
+            snapshot.put("lastNotifyAt",
+                    lastNotifyAt > 0 ? lastNotifyAt : JSONObject.NULL);
+            JSONArray history = new JSONArray();
+            JSONArray deliveries = ledger.optJSONArray("deliveries");
+            if (deliveries != null) {
+                for (int i = 0; i < deliveries.length(); i++) {
+                    JSONObject row = deliveries.optJSONObject(i);
+                    if (row == null) continue;
+                    String fingerprint = optCleanString(row, "fingerprint");
+                    if (fingerprint.isEmpty()) continue;
+                    JSONObject mirror = new JSONObject();
+                    mirror.put("fingerprint", fingerprint);
+                    mirror.put("at", row.optLong("at", 0L));
+                    history.put(mirror);
+                }
+            }
+            snapshot.put("history", lastRows(history, 50));
+        } catch (JSONException ignored) {
+            // Snapshot como veio ainda e melhor que nenhum snapshot.
+        }
         prefs(context).edit()
                 .putString(KEY_SNAPSHOT, snapshot.toString())
+                .putString(KEY_LEDGER, ledger.toString())
                 .apply();
-        return scheduleDecisionAlarm(context,
-                System.currentTimeMillis() + MentorDecision.PERIOD_MS);
+        return scheduleDecisionAlarm(context, now + MentorDecision.PERIOD_MS);
     }
 
     static JSONObject storedSnapshot(Context context) {
@@ -278,40 +599,96 @@ final class MentorScheduler {
     }
 
     /**
-     * Marca entrega nativa no proprio snapshot: historico de novidade,
-     * entregues hoje (teto) e ultimo aviso (espacamento). Sem isso o worker
-     * repetiria o mesmo fato a cada 30 min.
+     * Marca entrega nativa no ledger unico (+ feedback "delivered"):
+     * novidade, entregues hoje (teto) e ultimo aviso (espacamento) saem
+     * dele para JS e worker. Sem isso o worker repetiria o mesmo fato a
+     * cada 30 min; com ledger em chave duravel, snapshot novo do JS nao
+     * apaga a entrega.
      */
-    static void markNativeDelivered(Context context, String fingerprint, long now) {
-        JSONObject snapshot = storedSnapshot(context);
-        if (snapshot == null) return;
+    static void markNativeDelivered(Context context, String fingerprint,
+                                    String intent, String source, long now) {
         try {
-            JSONArray history = snapshot.optJSONArray("history");
-            if (history == null) history = new JSONArray();
-            if (fingerprint != null && !fingerprint.isEmpty()) {
-                JSONObject row = new JSONObject();
-                row.put("fingerprint", fingerprint);
-                row.put("at", now);
-                history.put(row);
+            JSONObject delivery = new JSONObject();
+            delivery.put("fingerprint",
+                    fingerprint == null || fingerprint.isEmpty()
+                            ? JSONObject.NULL : fingerprint);
+            delivery.put("intent",
+                    intent == null || intent.isEmpty()
+                            ? JSONObject.NULL : intent);
+            delivery.put("at", now);
+            delivery.put("source", source == null ? "worker" : source);
+            JSONObject addition = emptyLedger();
+            addition.put("deliveries", new JSONArray().put(delivery));
+            addition.put("feedback", new JSONArray().put(
+                    feedbackRow("delivered", intent, fingerprint, 0, now)));
+            addition.put("lastNotifyAt", now);
+            // Conta do dia sobe 1 pela entrega nova (JS ainda nao a viu),
+            // sem passar do que o ledger ja prova; duplicata nao sobe.
+            JSONObject before = storedLedger(context);
+            boolean alreadyRecorded = false;
+            JSONArray rows = before.optJSONArray("deliveries");
+            if (rows != null && fingerprint != null) {
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    if (row != null
+                            && fingerprint.equals(optCleanString(row, "fingerprint"))
+                            && row.optLong("at", 0L) == now) {
+                        alreadyRecorded = true;
+                        break;
+                    }
+                }
             }
-            JSONArray kept = new JSONArray();
-            for (int i = Math.max(0, history.length() - 50); i < history.length(); i++) {
-                JSONObject row = history.optJSONObject(i);
-                if (row != null) kept.put(row);
-            }
-            snapshot.put("history", kept);
-            String today = MentorDecision.localDay(now);
-            int delivered = today.equals(optCleanString(snapshot, "deliveredDay"))
+            JSONObject snapshot = storedSnapshot(context);
+            int snapshotCount = snapshot != null
+                    && localDay(now).equals(optCleanString(snapshot, "deliveredDay"))
                     ? snapshot.optInt("deliveredToday", 0)
                     : 0;
-            snapshot.put("deliveredToday", delivered + 1);
-            snapshot.put("deliveredDay", today);
-            snapshot.put("lastNotifyAt", now);
-            prefs(context).edit()
-                    .putString(KEY_SNAPSHOT, snapshot.toString())
-                    .apply();
+            int floor = alreadyRecorded ? snapshotCount : snapshotCount + 1;
+            persistLedger(context, mergeLedgers(before, addition), now, floor);
         } catch (JSONException ignored) {
-            // Snapshot ilegivel nao pode quebrar a entrega ja decidida.
+            // Ledger ilegivel nao pode quebrar a entrega ja decidida.
+        }
+    }
+
+    static void markNativeDelivered(Context context, String fingerprint, long now) {
+        markNativeDelivered(context, fingerprint, null, "worker", now);
+    }
+
+    private static JSONObject feedbackRow(String type, String intent,
+                                          String fingerprint,
+                                          int notificationId, long now)
+            throws JSONException {
+        JSONObject row = new JSONObject();
+        row.put("type", type);
+        row.put("intent", intent == null || intent.isEmpty()
+                ? JSONObject.NULL : intent);
+        row.put("fingerprint", fingerprint == null || fingerprint.isEmpty()
+                ? JSONObject.NULL : fingerprint);
+        row.put("at", now);
+        Calendar calendar = Calendar.getInstance();
+        calendar.setTimeInMillis(now);
+        row.put("hour", calendar.get(Calendar.HOUR_OF_DAY));
+        row.put("notificationId",
+                notificationId > 0 ? notificationId : JSONObject.NULL);
+        return row;
+    }
+
+    /**
+     * Feedback do caminho nativo no ledger: "opened" no toque,
+     * "dismissed" ao dispensar a notificacao. O JS importa ao abrir
+     * (getLedger) para o aprendizado de horario/tom/teto enxergar o worker.
+     */
+    static void recordFeedback(Context context, String type, String intent,
+                               String fingerprint, int notificationId, long now) {
+        if (type == null || type.isEmpty()) return;
+        try {
+            JSONObject addition = emptyLedger();
+            addition.put("feedback", new JSONArray().put(
+                    feedbackRow(type, intent, fingerprint, notificationId, now)));
+            persistLedger(context,
+                    mergeLedgers(storedLedger(context), addition), now);
+        } catch (JSONException ignored) {
+            // Feedback perdido nao pode quebrar toque/dispensa.
         }
     }
 
@@ -733,6 +1110,22 @@ final class MentorScheduler {
             long validUntil,
             String intent
     ) {
+        notifyNow(context, notificationId, messageId, title, body, kind,
+                route, validUntil, intent, null);
+    }
+
+    static void notifyNow(
+            Context context,
+            int notificationId,
+            long messageId,
+            String title,
+            String body,
+            String kind,
+            String route,
+            long validUntil,
+            String intent,
+            String fingerprint
+    ) {
         boolean followUp = KIND_FOLLOWUP.equals(kind);
         // Recado vencido (aparelho desligado alem da validade) nao notifica:
         // aviso velho como se fosse de agora seria mentira. Quem chamou ja
@@ -792,6 +1185,27 @@ final class MentorScheduler {
         }
 
         if (tap != null) builder.setContentIntent(tap);
+
+        // Dispensar recado proativo e feedback: deleteIntent registra
+        // "dismissed" no ledger (MentorDecisionReceiver). Follow-up e
+        // teste nao geram feedback de recado.
+        if (!followUp && !KIND_TEST.equals(kind)
+                && intent != null && !intent.isEmpty()) {
+            Intent dismissed = new Intent(context, MentorDecisionReceiver.class);
+            dismissed.setAction(ACTION_DISMISSED);
+            dismissed.setData(Uri.parse("soe://mentor/dismissed/" + notificationId));
+            dismissed.putExtra(EXTRA_ID, notificationId);
+            dismissed.putExtra(EXTRA_INTENT, intent);
+            dismissed.putExtra(EXTRA_FINGERPRINT,
+                    fingerprint == null ? "" : fingerprint);
+            PendingIntent delete = PendingIntent.getBroadcast(
+                    context,
+                    notificationId,
+                    dismissed,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+            if (delete != null) builder.setDeleteIntent(delete);
+        }
 
         try {
             NotificationManagerCompat.from(context).notify(notificationId, builder.build());

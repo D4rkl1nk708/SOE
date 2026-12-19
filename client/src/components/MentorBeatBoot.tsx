@@ -3,6 +3,8 @@ import { Capacitor } from "@capacitor/core";
 import { trpc } from "@/lib/trpc";
 import {
   MentorBeat,
+  importMentorNativeLedgerFeedback,
+  recordMentorDesktopDecision,
   requestMentorNotificationPermission,
   syncMentorNativeGuard,
   syncMentorNativeSnapshot,
@@ -50,6 +52,10 @@ export function MentorBeatBoot() {
     staleTime: 60_000,
   });
   const proactive = trpc.mentor.proactiveTurn.useMutation();
+  const proactiveFeedback = trpc.mentor.proactiveFeedback.useMutation();
+  const proactiveFeedbackRef = useRef(proactiveFeedback.mutateAsync);
+  proactiveFeedbackRef.current = proactiveFeedback.mutateAsync;
+  const ledgerImportedRef = useRef(false);
   const clearFuture = trpc.mentor.clearFutureAgenda.useMutation();
   // Motor F1: só pensa e grava. Não depende de chave, permissão ou rede.
   const motor = trpc.mentor.proactiveCycle.useMutation();
@@ -192,12 +198,10 @@ export function MentorBeatBoot() {
         now: Date.now(),
         mode: "periodic",
       });
-      try {
-        window.localStorage.setItem(
-          "soe_mentor_last_decision",
-          JSON.stringify(decision),
-        );
-      } catch {}
+      // Desktop honesto: só registra "entregou" se a notificação foi criada
+      // de verdade (permissão concedida); sem permissão vira silêncio com
+      // motivo, nunca notificação imaginada no status.
+      recordMentorDesktopDecision(decision as any);
     };
     decide();
     const timer = setInterval(decide, MENTOR_PROACTIVE_FOREGROUND_MS);
@@ -218,6 +222,19 @@ export function MentorBeatBoot() {
 
   useEffect(() => {
     if (!native) return;
+    // Feedback do worker com o app fechado entra no aprendizado (dedupe,
+    // uma vez por abertura — o efeito roda a cada mudança de plano).
+    if (!ledgerImportedRef.current) {
+      ledgerImportedRef.current = true;
+      void importMentorNativeLedgerFeedback((event) =>
+        proactiveFeedbackRef.current({
+          type: event.type,
+          intent: event.intent ?? undefined,
+          at: event.at,
+          hour: event.hour,
+        } as any),
+      ).catch(() => 0);
+    }
     // Snapshot fresco para o worker nativo decidir com o app fechado.
     void syncMentorNativeGuard((plan as any)?.guard);
     void syncMentorNativeSnapshot((plan as any)?.snapshot);
@@ -235,8 +252,7 @@ export function MentorBeatBoot() {
         ]),
         keyPresent: Boolean(current.apiKey?.trim()),
         provider: current.provider,
-        mentorPausedUntil:
-          current.stats?.settings?.mentorPausedUntil ?? null,
+        mentorPausedUntil: current.stats?.settings?.mentorPausedUntil ?? null,
         mentorDailyCap: current.stats?.settings?.mentorDailyCap ?? null,
       });
 

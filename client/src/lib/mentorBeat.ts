@@ -1,9 +1,11 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { MentorRecadoPayload } from "@shared/mentorRecado";
 import type { MentorNativeGuard } from "@shared/mentorNativeGuard";
-import type {
-  MentorNativeDecision,
-  MentorNativeSnapshot,
+import {
+  mentorNativeLedgerFeedbackEvents,
+  type MentorNativeDecision,
+  type MentorNativeLedger,
+  type MentorNativeSnapshot,
 } from "@shared/mentorNativeSnapshot";
 
 /**
@@ -54,13 +56,21 @@ export interface MentorBeatPluginInterface {
    * Retrato fresco para o Android revalidar o motivo no disparo com o app
    * fechado. Só cala recado com motivo morto; não gera texto novo.
    */
-  setGuard(options: {
-    guard: MentorNativeGuard;
-  }): Promise<{ stored: boolean }>;
+  setGuard(options: { guard: MentorNativeGuard }): Promise<{ stored: boolean }>;
   /** Snapshot completo para o worker nativo decidir com o app fechado. */
-  setSnapshot(options: {
-    snapshot: MentorNativeSnapshot;
-  }): Promise<{ stored: boolean; nextDecisionAt?: number | null }>;
+  setSnapshot(options: { snapshot: MentorNativeSnapshot }): Promise<{
+    stored: boolean;
+    nextDecisionAt?: number | null;
+    /** Ledger já fundido no aparelho (entrega do worker não se perde). */
+    ledger?: MentorNativeLedger;
+    deliveredToday?: number;
+  }>;
+  /** Ledger único (worker + agendado + JS) para importar ao abrir. */
+  getLedger(): Promise<{
+    ledger: MentorNativeLedger;
+    deliveredToday?: number;
+    deliveredDay?: string | null;
+  }>;
   /** Últimas decisões do worker/alarm nativo (mais nova por último). */
   getDecisionLog(): Promise<{ decisions: MentorNativeDecision[] }>;
   cancelNotification(options: {
@@ -181,13 +191,84 @@ export async function syncMentorNativeGuard(
  */
 export async function syncMentorNativeSnapshot(
   snapshot: MentorNativeSnapshot | null | undefined,
-): Promise<void> {
-  if (!Capacitor.isNativePlatform() || !snapshot) return;
+): Promise<MentorNativeLedger | null> {
+  if (!Capacitor.isNativePlatform() || !snapshot) return null;
   try {
-    await MentorBeat.setSnapshot({ snapshot });
+    const result = await MentorBeat.setSnapshot({ snapshot });
+    return result?.ledger ?? null;
   } catch {
     // Sem snapshot novo, o worker decide com o anterior e registra o motivo.
+    return null;
   }
+}
+
+/** Ledger do aparelho (null fora do Android ou sem plugin). */
+export async function mentorNativeLedger(): Promise<MentorNativeLedger | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const result = await MentorBeat.getLedger();
+    return result?.ledger ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export const MENTOR_LEDGER_FEEDBACK_IMPORTED_KEY =
+  "soe_mentor_ledger_feedback_imported";
+
+/**
+ * Importa o feedback do worker (aberto/dispensado/ignorado/adiado com o app
+ * fechado) para o aprendizado do JS, uma vez só: dedupe por
+ * tipo+intent+instante, marcado no aparelho só depois que `record` confirma.
+ * Sem isso, ignore do worker nunca ensinava teto/tom/cooldown.
+ */
+export async function importMentorNativeLedgerFeedback(
+  record: (event: {
+    type: "opened" | "dismissed" | "ignored" | "snoozed";
+    intent: string | null;
+    at: number;
+    hour: number;
+  }) => Promise<unknown>,
+  storage?: {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+  } | null,
+): Promise<number> {
+  const ledger = await mentorNativeLedger();
+  if (!ledger) return 0;
+  const store =
+    storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+  let imported = new Set<string>();
+  try {
+    const raw = store?.getItem(MENTOR_LEDGER_FEEDBACK_IMPORTED_KEY);
+    if (raw) imported = new Set(JSON.parse(raw) as string[]);
+  } catch {}
+  let count = 0;
+  for (const event of mentorNativeLedgerFeedbackEvents(ledger)) {
+    const key = `${event.type}|${event.intent ?? ""}|${event.at}`;
+    if (imported.has(key)) continue;
+    try {
+      await record({
+        type: event.type,
+        intent: event.intent,
+        at: Date.parse(event.at),
+        hour: event.hour,
+      });
+    } catch {
+      continue; // sem confirmação não marca: tenta na próxima abertura
+    }
+    imported.add(key);
+    count += 1;
+  }
+  if (count > 0) {
+    try {
+      store?.setItem(
+        MENTOR_LEDGER_FEEDBACK_IMPORTED_KEY,
+        JSON.stringify([...imported].slice(-200)),
+      );
+    } catch {}
+  }
+  return count;
 }
 
 /** Decisões recentes do background nativo, para o status no Perfil. */
@@ -233,4 +314,87 @@ export async function requestMentorNotificationPermission(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export const MENTOR_DESKTOP_DECISION_KEY = "soe_mentor_last_decision";
+
+export interface MentorDesktopDecisionLike {
+  at?: number;
+  action?: string;
+  reason?: string;
+  intent?: string | null;
+  fact?: string | null;
+  delivered?: boolean;
+  [key: string]: unknown;
+}
+
+/**
+ * Desktop honesto: decidir não é entregar. Sem permissão ou sem a entrega
+ * confirmada pelo chamador, a decisão registrada vira silêncio com motivo,
+ * nunca "notificou". Com o app encerrado não há processo nem worker.
+ */
+export function honestMentorDesktopDecision(
+  decision: MentorDesktopDecisionLike,
+  delivery: { permission: string; delivered: boolean },
+): MentorDesktopDecisionLike & { delivered: boolean } {
+  const wantsDeliver =
+    decision.action === "notify" ||
+    decision.action === "deliver" ||
+    decision.action === "swap";
+  if (!wantsDeliver) return { ...decision, delivered: false };
+  if (delivery.permission !== "granted") {
+    return {
+      ...decision,
+      action: "skip",
+      reason: "sem_permissao_notificacao",
+      delivered: false,
+    };
+  }
+  if (!delivery.delivered) {
+    return {
+      ...decision,
+      action: "skip",
+      reason: "desktop_sem_entrega",
+      delivered: false,
+    };
+  }
+  return { ...decision, delivered: true };
+}
+
+/**
+ * Registra a decisão do timer desktop tentando entregar de verdade:
+ * notificação do navegador só com permissão concedida; o registro guarda
+ * `delivered` apenas quando ela foi criada.
+ */
+export function recordMentorDesktopDecision(
+  decision: MentorDesktopDecisionLike,
+  storage?: { setItem(key: string, value: string): void } | null,
+): MentorDesktopDecisionLike & { delivered: boolean } {
+  let permission = "unsupported";
+  let delivered = false;
+  try {
+    if (typeof Notification !== "undefined") {
+      permission = Notification.permission;
+      const wantsDeliver =
+        decision.action === "notify" ||
+        decision.action === "deliver" ||
+        decision.action === "swap";
+      if (wantsDeliver && permission === "granted" && decision.fact) {
+        new Notification("Mentor SOE", { body: String(decision.fact) });
+        delivered = true;
+      }
+    }
+  } catch {
+    delivered = false;
+  }
+  const honest = honestMentorDesktopDecision(decision, {
+    permission,
+    delivered,
+  });
+  try {
+    const store =
+      storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+    store?.setItem(MENTOR_DESKTOP_DECISION_KEY, JSON.stringify(honest));
+  } catch {}
+  return honest;
 }

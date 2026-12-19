@@ -13,6 +13,14 @@ import org.json.JSONObject;
  * as regras de MentorDecision e so entao notifica ou cala. Toda decisao vai
  * para o log persistido, visivel no status ao abrir o app.
  *
+ * Silencio noturno (padrao 22h-7h) cala o worker de madrugada; o proximo
+ * despertar e o fim da janela se ele vier antes do periodo de 30 min.
+ * Entrega do worker entra no ledger unico (teto/gap/novidade/feedback),
+ * que snapshot novo do JS nao apaga.
+ *
+ * Tambem recebe o deleteIntent da notificacao proativa: dispensar e
+ * feedback "dismissed" no ledger, sem reagendar o worker.
+ *
  * Sem servidor novo e sem IA: o texto e o fato deterministico do snapshot.
  * Estudo em outro aparelho sem sincronizar nao e visto.
  */
@@ -21,6 +29,19 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         long now = System.currentTimeMillis();
+        if (intent != null
+                && MentorScheduler.ACTION_DISMISSED.equals(intent.getAction())) {
+            MentorScheduler.recordFeedback(
+                    context,
+                    "dismissed",
+                    intent.getStringExtra(MentorScheduler.EXTRA_INTENT),
+                    intent.getStringExtra(MentorScheduler.EXTRA_FINGERPRINT),
+                    intent.getIntExtra(MentorScheduler.EXTRA_ID, 0),
+                    now
+            );
+            return;
+        }
+        long nextAt = now + MentorDecision.PERIOD_MS;
         try {
             JSONObject snapshot = MentorScheduler.storedSnapshot(context);
             JSONObject decision = MentorDecision.decide(
@@ -42,16 +63,22 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
                             "",
                             route.isEmpty() ? null : route,
                             now + 6L * 60L * 60L * 1000L,
-                            mentorIntent
+                            mentorIntent,
+                            fingerprint
                     );
-                    MentorScheduler.markNativeDelivered(context, fingerprint, now);
+                    MentorScheduler.markNativeDelivered(
+                            context, fingerprint, mentorIntent, "worker", now);
+                }
+            } else if ("silencio_noturno".equals(decision.optString("reason", ""))) {
+                long quietEndsAt = MentorDecision.quietEndsAt(snapshot, now);
+                if (quietEndsAt > now && quietEndsAt < nextAt) {
+                    nextAt = quietEndsAt;
                 }
             }
         } catch (Exception ignored) {
             // Decisao que falha cala e reagenda; nunca derruba o processo.
         } finally {
-            MentorScheduler.scheduleDecisionAlarm(
-                    context, now + MentorDecision.PERIOD_MS);
+            MentorScheduler.scheduleDecisionAlarm(context, nextAt);
         }
     }
 }

@@ -30,8 +30,12 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "exam.list": () => loadDb().then((db) => db.localExamList()),
   "exam.upsert": (i) =>
     loadDb().then((db) =>
-      db.localExamUpsert(i as { id?: string; name: string; date: string }),
+      db.localExamUpsert(
+        i as { id?: string; name: string; date: string; targetScore?: number },
+      ),
     ),
+  "exam.delete": (i) =>
+    loadDb().then((db) => db.localExamRemove(i as { id: string })),
   "exam.remove": (i) =>
     loadDb().then((db) => db.localExamRemove(i as { id: string })),
   "discipline.list": () => loadDb().then((db) => db.localDisciplineList()),
@@ -442,7 +446,9 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
       ),
     ),
   "browser.undoLastAnswer": (i) =>
-    loadDb().then((db) => db.localBrowserUndoLastAnswer(i as { since: string })),
+    loadDb().then((db) =>
+      db.localBrowserUndoLastAnswer(i as { since: string }),
+    ),
   "browser.pendingClassifications": () =>
     loadDb().then((db) => db.localBrowserPendingClassifications()),
   "browser.resolvePending": (i) =>

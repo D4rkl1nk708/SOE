@@ -25,6 +25,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { differenceInDays, parseISO } from "date-fns";
+import { formatPlainTextHtml } from "@/lib/sanitize";
 import { motion, AnimatePresence } from "framer-motion";
 
 // ─── Utilitários ──────────────────────────────────────────────────────────────
@@ -802,10 +803,7 @@ export default function SOEAnalytics() {
                 <div
                   style={{ color: "var(--app-fg)" }}
                   dangerouslySetInnerHTML={{
-                    __html:
-                      deepReport
-                        ?.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
-                        .replace(/\n/g, "<br/>") || "",
+                    __html: formatPlainTextHtml(deepReport || ""),
                   }}
                 />
               </div>

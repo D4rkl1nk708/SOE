@@ -11,6 +11,36 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.21",
+    date: "19/12/2026",
+    title: "O Mentor para de repetir — e os concursos aparecem",
+    categories: [
+      {
+        title: "Proatividade consertada",
+        type: "fix",
+        items: [
+          "Diagnóstico completo: os recados de simulado, discursiva e edital morriam antes da entrega e sobravam os de calendário, repetidos. Agora todos os sinais chegam, com cooldown de 72h por assunto — o mesmo fato só volta se piorar de verdade.",
+          "Teto diário respeitado de verdade, silêncio noturno das 22h às 7h (configurável), e o Mentor aprende por assunto: ignorar um tipo de recado silencia aquele tipo, não todos.",
+          "Novos recados além de cobrança: progresso, retorno após pausa, véspera e dia da prova, pós-simulado e meta semanal.",
+        ],
+      },
+      {
+        title: "Concursos no Plano",
+        type: "feature",
+        items: [
+          "Seção Concursos no topo do Plano: os que você está fazendo e os que vai fazer, com data, dias restantes, meta e cobertura do edital. Cadastrar, editar e tornar ativo sem sair do Plano.",
+        ],
+      },
+      {
+        title: "Bugs gerais",
+        type: "fix",
+        items: [
+          "Correções de diagnóstico geral: loop com simulados desativados, crash em Estatísticas, XSS via texto de IA, flashcards pulando card, datas e fusos errados, entre outros.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.20",
     date: "18/12/2026",
     title: "O Mentor decide sozinho, vê tudo e entende você",

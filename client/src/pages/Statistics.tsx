@@ -38,9 +38,20 @@ import { ExperimentCard } from "@/components/apple/ExperimentCard";
 import { motion, AnimatePresence } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { PageShell } from "@/components/layout/PageShell";
+import { QueryError } from "@/components/QueryState";
 
 export default function Statistics() {
-  const { data: stats, isLoading } = trpc.dashboard.getStats.useQuery();
+  const {
+    data: stats,
+    isLoading,
+    isError,
+    refetch: refetchStats,
+  } = trpc.dashboard.getStats.useQuery();
+  // Antes do return de loading: hook depois de return condicional muda a
+  // contagem de hooks quando o loading termina e derruba a tela.
+  const { data: heatmapDays } = trpc.dashboard.getHeatmap.useQuery({
+    months: 5,
+  });
   const { data: mockExams } = trpc.mockExam.list.useQuery();
   const { data: revisions } = trpc.revision.list.useQuery({ completed: false });
   const { data: completedRevisions } = trpc.revision.list.useQuery({
@@ -100,6 +111,14 @@ export default function Statistics() {
       </div>
     );
 
+  if (isError && !stats)
+    return (
+      <QueryError
+        message="Não foi possível carregar suas estatísticas."
+        onRetry={() => void refetchStats()}
+      />
+    );
+
   const disciplineStats = (stats?.disciplineStats || []) as any[];
 
   const resolvedOf = (d: any) =>
@@ -132,12 +151,6 @@ export default function Statistics() {
     0,
   );
   const sessionLogs = (stats?.settings as any)?.studySessionLog || [];
-  // Consistência vem do servidor: soma tópicos estudados, revisões concluídas
-  // e questões respondidas. O studySessionLog sozinho fica vazio para quem
-  // importou histórico do Browser.
-  const { data: heatmapDays } = trpc.dashboard.getHeatmap.useQuery({
-    months: 5,
-  });
 
   const formatTime = (s: number) => {
     const h = Math.floor(s / 3600),
