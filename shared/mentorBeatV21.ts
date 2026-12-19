@@ -1,0 +1,582 @@
+/**
+ * Beat v2.1 (compartilhado servidor/celular): plano persistente com aging,
+ * teto/gap em todos os caminhos, cooldown por intent ignorado e sinais de
+ * progresso. Nada aqui lê storage, rede ou IA: quem persiste é o chamador
+ * (settings no servidor, Dexie no celular). Mora em shared/ para o espelho
+ * local usar exatamente as mesmas regras, sem duplicar constante nem conta.
+ */
+import type { MentorPolicyData } from "./mentorPolicy";
+import type { MentorIntent } from "./mentorWeek";
+import type { MentorFeedbackEvent } from "./mentorProactiveV2";
+import { addLocalDays, localDayFrom } from "./localDay";
+
+export const MENTOR_BEAT_MIN_GAP_MS = 30 * 60 * 1000;
+export const MENTOR_RICH_INTENTS = [
+  "simulado",
+  "discursiva",
+  "edital_cobertura",
+] as const;
+
+export type MentorExtraIntent =
+  | "progresso"
+  | "retorno_pausa"
+  | "vespera_prova"
+  | "dia_prova"
+  | "pos_simulado"
+  | "meta_semanal";
+export type MentorBeatIntent = MentorIntent | MentorExtraIntent;
+
+export const MENTOR_EXTRA_INTENTS: MentorExtraIntent[] = [
+  "progresso",
+  "retorno_pausa",
+  "vespera_prova",
+  "dia_prova",
+  "pos_simulado",
+  "meta_semanal",
+];
+
+export function isMentorExtraIntent(
+  intent: string | null | undefined,
+): intent is MentorExtraIntent {
+  return MENTOR_EXTRA_INTENTS.includes(intent as MentorExtraIntent);
+}
+
+/** Dados de progresso que a fotografia de déficit não carrega. */
+export interface MentorProgressData {
+  weeklyMinutes?: number | null;
+  dailyGoalMinutes?: number | null;
+  /** Dias de pausa antes do estudo de hoje (retorno), quando houve. */
+  returnGapDays?: number | null;
+  today?: string;
+}
+
+export interface MentorExtraSignal {
+  intent: MentorExtraIntent;
+  fingerprint: string;
+  strength: number;
+  fact: string;
+  action: { route: string; label: string };
+  /** Números reais citados no fato (guard). */
+  numbers: number[];
+  /** dayOffset em que o sinal vale; fora dele o motivo morreu. */
+  targetDayOffset: number;
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function dayDiff(a: string, b: string): number {
+  const diff =
+    (Date.parse(`${b}T12:00:00`) - Date.parse(`${a}T12:00:00`)) / 86_400_000;
+  return Number.isFinite(diff) ? Math.round(diff) : 0;
+}
+
+/**
+ * Sinais que não são déficit: comemoração, retorno, véspera/dia da prova,
+ * pós-simulado e meta semanal. Só nascem de dado existente e com alvo de dia
+ * curto, para não virarem ruído planejado para a semana inteira.
+ * Fingerprint estável intent|assunto|faixa, igual ao núcleo: com data/valor
+ * cru dentro, "progresso" repetia todo dia furando o cooldown de 72h.
+ */
+export function buildMentorExtraSignals(
+  data: MentorPolicyData = {},
+  progress: MentorProgressData = {},
+): MentorExtraSignal[] {
+  const d = data ?? {};
+  const signals: MentorExtraSignal[] = [];
+  const today = progress.today ?? localDayFrom(new Date()) ?? "";
+  const streak = d.streak;
+  const studiedToday = Boolean(streak?.studiedToday);
+
+  if (d.daysToExam === 0) {
+    signals.push({
+      intent: "dia_prova",
+      fingerprint: "dia_prova|prova|critica",
+      strength: 0.98,
+      fact: "Hoje é o dia da prova. Chegue com tempo e leve só o essencial.",
+      action: { route: "/mentor", label: "Abrir o Mentor" },
+      numbers: [],
+      targetDayOffset: 0,
+    });
+  } else if (d.daysToExam === 1) {
+    signals.push({
+      intent: "vespera_prova",
+      fingerprint: "vespera_prova|prova|alta",
+      strength: 0.95,
+      fact: "A prova é amanhã, falta 1 dia. Hoje vale revisão leve do que já está vencido e encerrar cedo.",
+      action: { route: "/revisions", label: "Revisão leve" },
+      numbers: [1],
+      targetDayOffset: 0,
+    });
+  }
+
+  const mock = d.mockExam;
+  if (mock?.date && today) {
+    const mockDay = localDayFrom(mock.date) ?? "";
+    const age = dayDiff(mockDay, today);
+    if (age >= 0 && age <= 2) {
+      const above = mock.cutoffPct != null && mock.scorePct >= mock.cutoffPct;
+      signals.push({
+        intent: "pos_simulado",
+        fingerprint: `pos_simulado|${mockDay}|media`,
+        strength: above ? 0.72 : 0.78,
+        fact: above
+          ? `Simulado fechado em ${mock.scorePct}%, acima da meta de ${mock.cutoffPct}%. O próximo passo é manter esse bloco e atacar o erro que sobrou.`
+          : mock.weakestDiscipline
+            ? `Simulado fechado em ${mock.scorePct}%. ${mock.weakestDiscipline} foi o bloco mais fraco${mock.weakestAccuracy != null ? `, com ${mock.weakestAccuracy}% de acerto` : ""}; comece a correção por ele.`
+            : `Simulado fechado em ${mock.scorePct}%. Corrija os erros dele antes do próximo treino.`,
+        action: { route: "/mock-exams", label: "Abrir simulados" },
+        numbers: [
+          mock.scorePct,
+          ...(mock.cutoffPct != null ? [mock.cutoffPct] : []),
+          ...(mock.weakestAccuracy != null ? [mock.weakestAccuracy] : []),
+        ],
+        targetDayOffset: 0,
+      });
+    }
+  }
+
+  if (studiedToday && (progress.returnGapDays ?? 0) >= 3) {
+    const gap = Math.round(progress.returnGapDays!);
+    signals.push({
+      intent: "retorno_pausa",
+      fingerprint: "retorno_pausa|retorno|media",
+      strength: 0.7,
+      fact: `Você voltou depois de ${plural(gap, "dia", "dias")} de pausa e já estudou hoje. Uma revisão curta amanhã recoloca o ritmo.`,
+      action: { route: "/revisions", label: "Ver revisões" },
+      numbers: [gap],
+      targetDayOffset: 0,
+    });
+  }
+
+  const weeklyGoal =
+    progress.dailyGoalMinutes != null && progress.dailyGoalMinutes > 0
+      ? Math.round(progress.dailyGoalMinutes) * 7
+      : null;
+  if (
+    weeklyGoal != null &&
+    progress.weeklyMinutes != null &&
+    progress.weeklyMinutes >= weeklyGoal
+  ) {
+    const minutes = Math.round(progress.weeklyMinutes);
+    signals.push({
+      intent: "meta_semanal",
+      fingerprint: "meta_semanal|semana|media",
+      strength: 0.68,
+      fact: `Meta da semana batida: ${plural(minutes, "minuto", "minutos")} estudados nos últimos 7 dias, acima da meta de ${weeklyGoal} minutos.`,
+      action: { route: "/mentor", label: "Abrir o Mentor" },
+      numbers: [minutes, 7, weeklyGoal],
+      targetDayOffset: 0,
+    });
+  }
+
+  if (studiedToday && streak && streak.current >= 7) {
+    signals.push({
+      intent: "progresso",
+      fingerprint: "progresso|sequencia|media",
+      strength: 0.66,
+      fact: `Sequência de ${plural(streak.current, "dia", "dias")} de estudo, com hoje já registrado.`,
+      action: { route: "/revisions", label: "Ver revisões" },
+      numbers: [streak.current],
+      targetDayOffset: 0,
+    });
+  } else if (
+    studiedToday &&
+    (d.pendingRevisions ?? -1) === 0 &&
+    streak &&
+    streak.current >= 3
+  ) {
+    signals.push({
+      intent: "progresso",
+      fingerprint: "progresso|fila-zerada|media",
+      strength: 0.64,
+      fact: `Fila de revisões zerada hoje, com sequência de ${plural(streak.current, "dia", "dias")} de estudo.`,
+      action: { route: "/revisions", label: "Ver revisões" },
+      numbers: [streak.current],
+      targetDayOffset: 0,
+    });
+  }
+
+  return signals.sort((a, b) => b.strength - a.strength);
+}
+
+// ─── Cooldown por intent ignorado/dispensado ────────────────────────────────
+
+export interface MentorIntentCooldown {
+  intent: string;
+  count: number;
+  until: number;
+  cooldownDays: number;
+}
+
+/**
+ * Ignore ensina o intent: 1 ignore = 2 dias de cooldown, dobrando a cada
+ * repetição (teto de 14). Abertura/aceite depois do último ignore limpa.
+ * A fonte é o feedback já persistido em settings; nada novo para gravar.
+ */
+export function mentorIntentCooldowns(
+  events: MentorFeedbackEvent[],
+  now: number = Date.now(),
+): Map<string, MentorIntentCooldown> {
+  const byIntent = new Map<string, MentorFeedbackEvent[]>();
+  for (const event of events ?? []) {
+    if (!event?.intent) continue;
+    const list = byIntent.get(event.intent) ?? [];
+    list.push(event);
+    byIntent.set(event.intent, list);
+  }
+  const result = new Map<string, MentorIntentCooldown>();
+  for (const [intent, list] of byIntent) {
+    const sorted = [...list].sort(
+      (a, b) => Date.parse(a.at) - Date.parse(b.at),
+    );
+    let count = 0;
+    let lastNegativeAt = 0;
+    for (const event of sorted) {
+      const at = Date.parse(event.at);
+      if (!Number.isFinite(at) || at > now) continue;
+      if (event.type === "ignored" || event.type === "dismissed") {
+        count += 1;
+        lastNegativeAt = at;
+      } else if (event.type === "opened" || event.type === "accepted") {
+        count = 0;
+        lastNegativeAt = 0;
+      }
+    }
+    if (count === 0 || lastNegativeAt === 0) continue;
+    const cooldownDays = Math.min(14, 2 ** count);
+    const until = lastNegativeAt + cooldownDays * 86_400_000;
+    if (until > now) result.set(intent, { intent, count, until, cooldownDays });
+  }
+  return result;
+}
+
+// ─── Teto/gap ───────────────────────────────────────────────────────────────
+
+export interface MentorDayLoad {
+  /** Recados já entregues no dia (sem follow-up). */
+  delivered: number;
+  /** Horários ocupados no dia (entregues + pendentes), epoch ms. */
+  times: number[];
+}
+
+/** Cabe mais um recado neste dia, neste horário, sob teto e gap? */
+export function mentorSlotFits(input: {
+  at: number;
+  cap: number;
+  load: MentorDayLoad;
+  /** Horário que está sendo substituído (replaceAt) não conta contra si. */
+  replaceAt?: number | null;
+  gapMs?: number;
+}): { ok: true } | { ok: false; reason: "teto_atingido" | "intervalo_minimo" } {
+  const gap = input.gapMs ?? MENTOR_BEAT_MIN_GAP_MS;
+  const times = (input.load.times ?? []).filter(
+    (time) => time !== input.replaceAt,
+  );
+  const used = Math.max(input.load.delivered, times.length);
+  if (used >= Math.max(1, Math.round(input.cap)))
+    return { ok: false, reason: "teto_atingido" };
+  if (times.some((time) => Math.abs(time - input.at) < gap))
+    return { ok: false, reason: "intervalo_minimo" };
+  return { ok: true };
+}
+
+/**
+ * Aplica teto e gap a uma lista de slots já ordenada, contando o que já
+ * existe em cada dia. Slot que não cabe sai; nenhum caminho fura o teto.
+ */
+export function enforceMentorCapGap<T extends { at: number; day: string }>(
+  slots: T[],
+  input: { cap: number; existingByDay?: Map<string, MentorDayLoad> },
+): T[] {
+  const loads = new Map<string, MentorDayLoad>();
+  for (const [day, load] of input.existingByDay ?? []) {
+    loads.set(day, { delivered: load.delivered, times: [...load.times] });
+  }
+  const kept: T[] = [];
+  for (const slot of [...slots].sort((a, b) => a.at - b.at)) {
+    const load = loads.get(slot.day) ?? { delivered: 0, times: [] };
+    // Slot que já virou item pendente já está contado em `existingByDay`.
+    if (load.times.includes(slot.at)) {
+      kept.push(slot);
+      continue;
+    }
+    const fits = mentorSlotFits({ at: slot.at, cap: input.cap, load });
+    if (!fits.ok) continue;
+    load.times.push(slot.at);
+    loads.set(slot.day, load);
+    kept.push(slot);
+  }
+  return kept;
+}
+
+// ─── Plano persistente com aging ────────────────────────────────────────────
+
+export interface MentorPersistedSlot {
+  day: string;
+  at: number;
+  intent: string;
+  formato: "relatorio" | "conversa";
+}
+
+export interface MentorPersistedPlan {
+  anchorDay: string;
+  slots: MentorPersistedSlot[];
+  /** Último dia em que cada intent foi planejado (aging). */
+  lastPlanned: Record<string, string>;
+  updatedAt: number;
+}
+
+export function sanitizeMentorPersistedPlan(
+  value: unknown,
+): MentorPersistedPlan | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, any>;
+  if (typeof raw.anchorDay !== "string") return null;
+  const slots = (Array.isArray(raw.slots) ? raw.slots : [])
+    .filter(
+      (slot: any) =>
+        slot &&
+        typeof slot.day === "string" &&
+        Number.isFinite(slot.at) &&
+        typeof slot.intent === "string",
+    )
+    .map((slot: any) => ({
+      day: slot.day,
+      at: Math.round(slot.at),
+      intent: slot.intent,
+      formato: (slot.formato === "conversa" ? "conversa" : "relatorio") as
+        | "relatorio"
+        | "conversa",
+    }))
+    .slice(0, 64);
+  const lastPlanned: Record<string, string> = {};
+  if (raw.lastPlanned && typeof raw.lastPlanned === "object") {
+    for (const [intent, day] of Object.entries(raw.lastPlanned)) {
+      if (typeof day === "string") lastPlanned[intent] = day;
+    }
+  }
+  return {
+    anchorDay: raw.anchorDay,
+    slots,
+    lastPlanned,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
+  };
+}
+
+export interface MentorPlanCandidateSlot extends MentorPersistedSlot {
+  dayOffset: number;
+}
+
+/**
+ * Escolhe o intent de um slot novo por aging: quem espera há mais tempo
+ * entra primeiro, e intent rico (simulado/discursiva/edital) que ainda não
+ * está no horizonte tem cota garantida antes de repetir os frequentes.
+ */
+export function pickMentorIntentByAging(input: {
+  intents: string[];
+  today: string;
+  lastPlanned: Record<string, string>;
+  inHorizon: Set<string>;
+  avoid?: Set<string>;
+}): string | null {
+  const avoid = input.avoid ?? new Set<string>();
+  const pool = input.intents.filter((intent) => !avoid.has(intent));
+  const candidates = pool.length > 0 ? pool : [...input.intents];
+  if (candidates.length === 0) return null;
+  const richMissing = candidates.filter(
+    (intent) =>
+      (MENTOR_RICH_INTENTS as readonly string[]).includes(intent) &&
+      !input.inHorizon.has(intent),
+  );
+  const ranked = (richMissing.length > 0 ? richMissing : candidates)
+    .map((intent, index) => {
+      const last = input.lastPlanned[intent];
+      const age = last ? dayDiff(last, input.today) : 30;
+      return { intent, age, index };
+    })
+    .sort((a, b) => b.age - a.age || a.index - b.index);
+  return ranked[0]?.intent ?? null;
+}
+
+/**
+ * Monta o plano do horizonte a partir do persistido: slots futuros vivos
+ * ficam onde estavam (a cauda não é refeita a cada abertura), só os dias
+ * que faltam são completados. Devolve também o plano para persistir.
+ */
+export function buildPersistentMentorPlan(input: {
+  now: number;
+  today: string;
+  days: number;
+  cap: number;
+  /** Intents com dado, em ordem de prioridade (sem cooldown). */
+  intents: string[];
+  /** Slots candidatos do gerador semanal (horários/formato de referência). */
+  candidates: MentorPlanCandidateSlot[];
+  persisted: MentorPersistedPlan | null;
+  /** Intents ainda vivos (dado presente); slot morto sai. */
+  liveIntents: Set<string>;
+  /** Horários com item já gerado: slot preservado mesmo sem intent vivo. */
+  generatedAts?: Set<number>;
+  existingByDay?: Map<string, MentorDayLoad>;
+  /** Extras com dia-alvo: entram substituindo slot comum do dia, sem furar teto. */
+  extras?: Array<{ intent: string; targetDayOffset: number }>;
+}): { slots: MentorPlanCandidateSlot[]; persisted: MentorPersistedPlan } {
+  const { today, now } = input;
+  const horizonDays = Array.from({ length: input.days }, (_, index) =>
+    addLocalDays(today, index),
+  );
+  const horizon = new Set(horizonDays);
+  const anchorDay =
+    input.persisted && dayDiff(input.persisted.anchorDay, today) <= 13
+      ? input.persisted.anchorDay
+      : today;
+  const lastPlanned = { ...(input.persisted?.lastPlanned ?? {}) };
+
+  const kept: MentorPlanCandidateSlot[] = [];
+  for (const slot of input.persisted?.slots ?? []) {
+    if (!horizon.has(slot.day) || slot.at <= now) continue;
+    const generated = input.generatedAts?.has(slot.at);
+    if (!generated && !input.liveIntents.has(slot.intent)) continue;
+    if (!generated && !input.intents.includes(slot.intent)) continue;
+    kept.push({
+      ...slot,
+      dayOffset: dayDiff(today, slot.day),
+    });
+  }
+
+  const desiredByDay = new Map<string, number>();
+  for (const candidate of input.candidates) {
+    desiredByDay.set(candidate.day, (desiredByDay.get(candidate.day) ?? 0) + 1);
+  }
+  // Extras de hoje não dependem do gerador semanal ter slot: se há teto,
+  // o dia-alvo merece pelo menos um slot.
+  for (const extra of input.extras ?? []) {
+    const day = horizonDays[extra.targetDayOffset];
+    if (day && (desiredByDay.get(day) ?? 0) === 0) desiredByDay.set(day, 1);
+  }
+
+  const slots = [...kept];
+  const inHorizon = new Set(slots.map((slot) => slot.intent));
+  for (const day of horizonDays) {
+    const desired = Math.min(input.cap, desiredByDay.get(day) ?? 0);
+    const daySlots = () => slots.filter((slot) => slot.day === day);
+    const existing = input.existingByDay?.get(day);
+    const existingCount = existing
+      ? Math.max(existing.delivered, existing.times.length)
+      : 0;
+    let missing = desired - daySlots().length;
+    // Item já gerado fora do plano persistido também ocupa o dia.
+    if (existingCount > daySlots().length)
+      missing = Math.min(missing, desired - existingCount);
+    if (missing <= 0) continue;
+    const dayCandidates = input.candidates
+      .filter((candidate) => candidate.day === day && candidate.at > now)
+      .sort((a, b) => a.at - b.at);
+    const usedAts = new Set(slots.map((slot) => slot.at));
+    const times: Array<{ at: number; formato: "relatorio" | "conversa" }> = [];
+    for (const candidate of dayCandidates) {
+      if (usedAts.has(candidate.at)) continue;
+      times.push({ at: candidate.at, formato: candidate.formato });
+    }
+    if (times.length === 0) {
+      const base =
+        day === today ? now + 5 * 60 * 1000 : Date.parse(`${day}T10:00:00`);
+      if (Number.isFinite(base) && base > now)
+        times.push({ at: base, formato: "relatorio" });
+    }
+    for (const time of times.slice(0, missing)) {
+      const avoid = new Set(daySlots().map((slot) => slot.intent));
+      const previousDay = slots
+        .filter((slot) => slot.day < day)
+        .sort((a, b) => b.at - a.at)[0];
+      if (previousDay && input.intents.length > 1)
+        avoid.add(previousDay.intent);
+      const intent = pickMentorIntentByAging({
+        intents: input.intents,
+        today,
+        lastPlanned,
+        inHorizon,
+        avoid,
+      });
+      if (!intent) break;
+      slots.push({
+        day,
+        dayOffset: dayDiff(today, day),
+        at: time.at,
+        intent,
+        formato: time.formato,
+      });
+      inHorizon.add(intent);
+      lastPlanned[intent] = day;
+    }
+  }
+
+  // Extras: substituem o slot comum mais fraco do dia-alvo (nunca um rico
+  // nem outro extra) ou ocupam vaga livre; teto/gap conferem depois.
+  for (const extra of input.extras ?? []) {
+    const day = horizonDays[extra.targetDayOffset];
+    if (!day || slots.some((slot) => slot.intent === extra.intent)) continue;
+    const daySlots = slots
+      .filter((slot) => slot.day === day)
+      .sort((a, b) => a.at - b.at);
+    const existing = input.existingByDay?.get(day);
+    const existingCount = existing
+      ? Math.max(existing.delivered, existing.times.length)
+      : 0;
+    if (daySlots.length < input.cap && existingCount < input.cap) {
+      const lastAt = daySlots[daySlots.length - 1]?.at;
+      const at =
+        lastAt != null
+          ? lastAt + MENTOR_BEAT_MIN_GAP_MS
+          : day === today
+            ? now + 5 * 60 * 1000
+            : Date.parse(`${day}T10:00:00`);
+      if (Number.isFinite(at) && at > now) {
+        slots.push({
+          day,
+          dayOffset: extra.targetDayOffset,
+          at,
+          intent: extra.intent,
+          formato: "relatorio",
+        });
+        lastPlanned[extra.intent] = day;
+        continue;
+      }
+    }
+    const replaceable = [...daySlots]
+      .reverse()
+      .find(
+        (slot) =>
+          !(MENTOR_RICH_INTENTS as readonly string[]).includes(slot.intent) &&
+          !isMentorExtraIntent(slot.intent) &&
+          !input.generatedAts?.has(slot.at),
+      );
+    if (replaceable) {
+      replaceable.intent = extra.intent;
+      replaceable.formato = "relatorio";
+      lastPlanned[extra.intent] = day;
+    }
+  }
+
+  const enforced = enforceMentorCapGap(
+    slots.sort((a, b) => a.at - b.at),
+    { cap: input.cap, existingByDay: input.existingByDay },
+  ).filter((slot) => slot.at > now);
+
+  return {
+    slots: enforced,
+    persisted: {
+      anchorDay,
+      slots: enforced.map(({ day, at, intent, formato }) => ({
+        day,
+        at,
+        intent,
+        formato,
+      })),
+      lastPlanned,
+      updatedAt: now,
+    },
+  };
+}

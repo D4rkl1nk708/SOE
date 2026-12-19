@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { openBrowser } from "@/lib/openBrowser";
 import { normalizeString } from "@shared/utils";
+import { useLocation } from "wouter";
 
 /**
  * Item 5 (v6.9.4): o edital é o que o usuário escolhe/importa — cada concurso
@@ -11,6 +12,7 @@ import { normalizeString } from "@shared/utils";
  * ajustar à mão. Nunca abre nada no Browser além da URL do caderno já sincronizado.
  */
 export function EditalCoveragePanel() {
+  const [, navigate] = useLocation();
   const utils = trpc.useUtils();
   const { data: coverage, isLoading } = trpc.edital.coverage.useQuery();
   const { data: topicsData } = trpc.topic.list.useQuery();
@@ -81,30 +83,41 @@ export function EditalCoveragePanel() {
           </h3>
           <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
             Cobertura real do edital do concurso ativo: linhas ligadas a
-            tópicos, questões já respondidas e acerto.
+            tópicos, questões já respondidas e acerto. A lista completa de
+            concursos, com datas e cadastro, fica em Plano.
           </p>
+          <button
+            type="button"
+            onClick={() => navigate("/plan#concursos")}
+            className="inline-flex min-h-11 items-center text-[11px] font-semibold text-primary underline-offset-2 hover:underline"
+          >
+            Ver concursos no Plano
+          </button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Concurso ativo"
-            value={coverage?.activeExamId ?? ""}
-            onChange={(event) =>
-              setActiveExam.mutate({ examId: event.target.value })
-            }
-            className="h-8 max-w-[240px] rounded-md border border-border bg-card px-2 text-[11px]"
-          >
-            {exams.length === 0 && <option value="">Nenhum concurso</option>}
-            {exams.map((exam) => (
-              <option key={exam.id} value={exam.id}>
-                {exam.name} · {exam.rows} linhas
-              </option>
-            ))}
-          </select>
+          <label className="flex min-w-0 flex-col gap-1 text-[10px] font-semibold text-muted-foreground">
+            Concurso ativo
+            <select
+              aria-label="Concurso ativo"
+              value={coverage?.activeExamId ?? ""}
+              onChange={(event) =>
+                setActiveExam.mutate({ examId: event.target.value })
+              }
+              className="min-h-11 w-full max-w-[280px] rounded-md border border-border bg-card px-2 text-[11px] text-foreground"
+            >
+              {exams.length === 0 && <option value="">Nenhum concurso</option>}
+              {exams.map((exam) => (
+                <option key={exam.id} value={exam.id}>
+                  {exam.name} · {exam.rows} linhas
+                </option>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             disabled={suggestLinks.isPending || rows.length === 0}
             onClick={() => suggestLinks.mutate({ apply: true })}
-            className="h-8 rounded-md bg-primary px-3 text-[9.5px] font-bold uppercase tracking-widest text-primary-foreground disabled:opacity-40"
+            className="min-h-11 rounded-md bg-primary px-3 text-[9.5px] font-bold uppercase tracking-widest text-primary-foreground disabled:opacity-40"
           >
             {suggestLinks.isPending ? "Sugerindo…" : "Sugerir vínculos"}
           </button>
@@ -181,10 +194,8 @@ export function EditalCoveragePanel() {
                   {caderno && (
                     <button
                       type="button"
-                      onClick={() =>
-                        void openBrowser("", caderno.cadernoUrl)
-                      }
-                      className="mt-1 text-[9.5px] font-semibold text-primary hover:underline"
+                      onClick={() => void openBrowser("", caderno.cadernoUrl)}
+                      className="inline-flex min-h-11 items-center text-[11px] font-semibold text-primary underline-offset-2 hover:underline"
                     >
                       Abrir caderno no Browser ({caderno.topicsCount} tópicos)
                     </button>

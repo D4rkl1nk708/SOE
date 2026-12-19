@@ -71,14 +71,16 @@ function ReviewSession({
     onSuccess: () => utils.flashcard.list.invalidate(),
   });
 
+  const [sessionCards] = useState<any[]>(() => cards);
   const [idx, setIdx] = useState(0);
+  const [rating, setRating] = useState(false);
   const [flipped, setFlipped] = useState(false);
   const [results, setResults] = useState<{ id: number; q: number }[]>([]);
   const [done, setDone] = useState(false);
 
   const { data: disciplines = [] } = trpc.discipline.list.useQuery();
 
-  const card = cards[idx];
+  const card = sessionCards[idx];
 
   const x = useMotionValue(0);
   const rotate = useTransform(x, [-200, 200], [-10, 10]);
@@ -100,13 +102,22 @@ function ReviewSession({
   ]);
 
   const handleRate = async (quality: number) => {
-    await reviewCard.mutateAsync({ id: card.id, quality });
+    if (!card || rating) return;
+    setRating(true);
+    try {
+      await reviewCard.mutateAsync({ id: card.id, quality });
+    } catch {
+      toast.error("Não foi possível registrar a revisão. Tente de novo.");
+      setRating(false);
+      return;
+    }
+    setRating(false);
     const newResults = [...results, { id: card.id, q: quality }];
     setResults(newResults);
 
     x.set(0);
 
-    if (idx + 1 >= cards.length) {
+    if (idx + 1 >= sessionCards.length) {
       setDone(true);
     } else {
       setIdx((i) => i + 1);
@@ -213,13 +224,13 @@ function ReviewSession({
             className="text-[10px] font-black uppercase tracking-widest"
             style={{ color: "var(--primary)" }}
           >
-            {idx + 1} de {cards.length}
+            {idx + 1} de {sessionCards.length}
           </span>
         </div>
         <div className="h-1.5 rounded-full bg-secondary/40 overflow-hidden">
           <div
             className="h-full bg-[var(--primary)] transition-all duration-300"
-            style={{ width: `${(idx / cards.length) * 100}%` }}
+            style={{ width: `${(idx / sessionCards.length) * 100}%` }}
           />
         </div>
       </div>
@@ -325,6 +336,7 @@ function ReviewSession({
             ].map((btn) => (
               <button
                 key={btn.q}
+                disabled={rating}
                 onClick={() => handleRate(btn.q)}
                 className="flex flex-col items-center gap-2 py-4 rounded-2xl transition-all hover:opacity-90 active:scale-95 group border border-border/70"
                 style={{ background: `${btn.color}15` }}

@@ -363,7 +363,7 @@ export function EssaysTab() {
             <blockquote
               key={i}
               className="border-l-2 border-[var(--primary)] pl-3 text-xs opacity-60 italic"
-              dangerouslySetInnerHTML={{ __html: line.replace(/^> /, "") }}
+              dangerouslySetInnerHTML={{ __html: clean.replace(/^&gt; /, "") }}
             />
           );
         return (
@@ -949,4 +949,3 @@ export function EssaysTab() {
     </>
   );
 }
-

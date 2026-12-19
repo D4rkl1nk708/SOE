@@ -10,6 +10,65 @@ vi.mock("wouter", () => ({
 
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    useUtils: () => ({
+      exam: { list: { invalidate: vi.fn() } },
+      edital: {
+        coverage: { invalidate: vi.fn() },
+        overview: { invalidate: vi.fn() },
+      },
+      dashboard: { getStats: { invalidate: vi.fn() } },
+      study: { overview: { invalidate: vi.fn() } },
+      mentor: { contextOverview: { invalidate: vi.fn() } },
+    }),
+    exam: {
+      list: {
+        useQuery: () => ({
+          data: [
+            {
+              id: "e1",
+              name: "Receita Federal",
+              date: "2099-03-21",
+              targetScore: 70,
+            },
+          ],
+          isLoading: false,
+          isError: false,
+          refetch: vi.fn(),
+        }),
+      },
+      upsert: {
+        useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+      },
+      delete: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
+    },
+    edital: {
+      coverage: {
+        useQuery: () => ({
+          data: {
+            activeExamId: "e1",
+            exams: [
+              { id: "e1", name: "Receita Federal", rows: 2, linkedRows: 1 },
+            ],
+            rows: [],
+            totals: { rows: 2, rowsLinked: 1, coveragePercent: 50 },
+          },
+          isLoading: false,
+          isError: false,
+        }),
+      },
+      setActiveExam: {
+        useMutation: () => ({
+          mutate: vi.fn(),
+          mutateAsync: vi.fn(),
+          isPending: false,
+        }),
+      },
+    },
+    dashboard: {
+      getStats: {
+        useQuery: () => ({ data: { settings: { activeExamId: "e1" } } }),
+      },
+    },
     discipline: {
       list: { useQuery: () => ({ data: [] }) },
     },
@@ -106,6 +165,8 @@ describe("StudyPlan", () => {
   test("renderiza cobertura, plano e prioridades", () => {
     render(<StudyPlan />);
     expect(screen.getByText("Plano de aprovação")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Concursos" })).toBeTruthy();
+    expect(screen.getByText("Receita Federal")).toBeTruthy();
     expect(screen.getByText("Cobertura do edital")).toBeTruthy();
     expect(
       screen.getAllByText("Controle de Constitucionalidade").length,

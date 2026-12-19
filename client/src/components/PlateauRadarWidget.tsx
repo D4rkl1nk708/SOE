@@ -18,11 +18,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { useLocation } from "wouter";
 
 const API_KEY_STORAGE = "soe_mentor_api_key";
 const API_PROVIDER_STORAGE = "soe_mentor_provider";
 
 export function PlateauRadarWidget() {
+  const [, navigate] = useLocation();
   const { data: stats } = trpc.dashboard.getStats.useQuery();
   const { data: plateauedTopics, isLoading } =
     trpc.mentor.getPlateauedTopics.useQuery();
@@ -30,8 +32,12 @@ export function PlateauRadarWidget() {
   const [dossier, setDossier] = useState<any[] | null>(null);
 
   const settings = stats?.settings as any;
-  const apiKey = settings?.aiApiKey || "";
-  const provider = (settings?.aiProvider as any) || "gemini";
+  const apiKey =
+    settings?.aiApiKey || localStorage.getItem(API_KEY_STORAGE) || "";
+  const provider =
+    (settings?.aiProvider as any) ||
+    localStorage.getItem(API_PROVIDER_STORAGE) ||
+    "gemini";
 
   const generateDossier = trpc.mentor.generateBreakthroughDossier.useMutation({
     onSuccess: (data) => {
@@ -50,7 +56,7 @@ export function PlateauRadarWidget() {
               size="sm"
               variant="outline"
               className="mt-2 text-xs font-black uppercase tracking-widest border-rose-500/50 text-rose-500"
-              onClick={() => (window.location.hash = "#settings")}
+              onClick={() => navigate("/profile#settings")}
             >
               Renovar Chave no Perfil
             </Button>
@@ -66,7 +72,7 @@ export function PlateauRadarWidget() {
   const handleGenerateDossier = () => {
     if (!apiKey) {
       toast.error("Configure sua API Key na aba Sistema (Perfil) primeiro!");
-      window.location.hash = "#settings";
+      navigate("/profile#settings");
       return;
     }
     if (selected) {

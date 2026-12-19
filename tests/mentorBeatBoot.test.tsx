@@ -27,7 +27,7 @@ const h = vi.hoisted(() => {
     } as any,
     plan: {
       today: "2026-12-08",
-      window: "2026-12-08:7",
+      window: "v21:2026-12-08:7",
       dailyCap: 2,
       deliveredToday: 0,
       pendingToday: 0,
@@ -86,7 +86,12 @@ vi.mock("@/lib/mentorBeat", () => ({
   requestMentorNotificationPermission: (...args: any[]) =>
     h.requestPermission(...args),
   syncMentorNativeGuard: vi.fn().mockResolvedValue(undefined),
-  syncMentorNativeSnapshot: vi.fn().mockResolvedValue(undefined),
+  syncMentorNativeSnapshot: vi.fn().mockResolvedValue(null),
+  importMentorNativeLedgerFeedback: vi.fn().mockResolvedValue(0),
+  recordMentorDesktopDecision: vi.fn((decision: any) => ({
+    ...decision,
+    delivered: false,
+  })),
 }));
 
 vi.mock("@/lib/mentorFollowUpNative", () => ({
@@ -110,6 +115,12 @@ vi.mock("@/lib/trpc", () => ({
       beatPlan: { useQuery: () => ({ data: h.plan, isLoading: false }) },
       proactiveTurn: {
         useMutation: () => ({ mutateAsync: h.mutateAsync, isPending: false }),
+      },
+      proactiveFeedback: {
+        useMutation: () => ({
+          mutateAsync: vi.fn().mockResolvedValue({ feedback: {} }),
+          isPending: false,
+        }),
       },
       clearFutureAgenda: {
         useMutation: () => ({ mutateAsync: h.clearFuture, isPending: false }),
@@ -135,7 +146,7 @@ beforeEach(() => {
   };
   h.plan = {
     today: "2026-12-08",
-    window: "2026-12-08:7",
+    window: "v21:2026-12-08:7",
     dailyCap: 2,
     deliveredToday: 0,
     pendingToday: 0,
@@ -217,7 +228,7 @@ describe("MentorBeatBoot: plano da semana", () => {
     expect(queue.map((item: any) => item.id)).toEqual([4001, 4002, 4003]);
     expect(queue[1].at).toBeGreaterThan(queue[0].at);
     expect(window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY)).toBe(
-      "2026-12-08:7",
+      "v21:2026-12-08:7",
     );
   });
 
@@ -234,21 +245,68 @@ describe("MentorBeatBoot: plano da semana", () => {
     expect(h.clearFuture).not.toHaveBeenCalled();
   });
 
-  test("no dia seguinte a janela muda: refaz a semana e troca só o futuro", async () => {
+  test("no dia seguinte o plano persistente mantém a âncora: não regenera a cauda", async () => {
     const first = render(<MentorBeatBoot />);
     await waitFor(() => expect(h.mutateAsync).toHaveBeenCalledTimes(3));
     first.unmount();
 
-    h.plan = { ...h.plan, today: "2026-12-09", window: "2026-12-09:7" };
-    h.clearFuture.mockResolvedValue({ cancelled: 2, messages: 2 });
+    // Plano persistente v2.1: a janela é ancorada no dia em que o plano
+    // nasceu, então abrir amanhã devolve a MESMA janela e os slots que já
+    // foram gerados (items) — nada de refazer a semana do zero todo dia,
+    // que era o que empilhava 4–6 recados num dia de teto menor.
+    const day = 24 * 60 * 60 * 1000;
+    const base = Date.now();
+    h.plan = {
+      ...h.plan,
+      today: "2026-12-09",
+      window: "v21:2026-12-08:7",
+      slots: [
+        {
+          dayOffset: 0,
+          day: "2026-12-09",
+          at: new Date(base + day).toISOString(),
+          intent: "dias_parado",
+        },
+        {
+          dayOffset: 1,
+          day: "2026-12-10",
+          at: new Date(base + 2 * day).toISOString(),
+          intent: "revisao_vencida",
+        },
+      ],
+      items: [
+        {
+          id: 4002,
+          messageId: 102,
+          at: new Date(base + day).toISOString(),
+          title: "Mentor SOE",
+          body: "recado dias_parado",
+          intent: "dias_parado",
+        },
+        {
+          id: 4003,
+          messageId: 103,
+          at: new Date(base + 2 * day).toISOString(),
+          title: "Mentor SOE",
+          body: "recado revisao_vencida",
+          intent: "revisao_vencida",
+        },
+      ],
+    };
+    h.pending.mockResolvedValue({
+      count: 2,
+      canNotify: true,
+      nextAt: base + day,
+    });
 
     render(<MentorBeatBoot />);
-    await waitFor(() => expect(h.mutateAsync).toHaveBeenCalledTimes(6));
+    await new Promise((resolve) => setTimeout(resolve, 50));
 
-    // A segunda abertura gerou a nova janela sem apagar substituto válido.
+    // Nenhum recado novo gerado, nenhum futuro apagado, âncora preservada.
+    expect(h.mutateAsync).toHaveBeenCalledTimes(3);
     expect(h.clearFuture).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY)).toBe(
-      "2026-12-09:7",
+      "v21:2026-12-08:7",
     );
   });
 
@@ -391,7 +449,7 @@ describe("MentorBeatBoot: plano da semana", () => {
     // Só o slot que falhou é gerado de novo.
     expect(h.mutateAsync).toHaveBeenCalledTimes(4);
     expect(window.localStorage.getItem(MENTOR_BEAT_CYCLE_KEY)).toBe(
-      "2026-12-08:7",
+      "v21:2026-12-08:7",
     );
   });
 

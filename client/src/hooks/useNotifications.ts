@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { formatDateForDb } from "@shared/scheduling";
-import { localDayISO } from "@shared/localDay";
+import { localDayISO, localDaysBetween } from "@shared/localDay";
 import { Capacitor } from "@capacitor/core";
 import { trpc } from "@/lib/trpc";
 
@@ -101,9 +101,9 @@ async function scheduleRevisionNotifications(
             .sort()
             .reverse()[0];
           if (!latest) return false;
-          const days = Math.floor(
-            (today.getTime() - new Date(latest).getTime()) / 86400000,
-          );
+          // latest é YYYY-MM-DD (dia local); new Date() leria UTC e
+          // adiantava a contagem em 1 dia no horário de Brasília.
+          const days = localDaysBetween(latest, todayStr);
           return days >= 7;
         })
         .sort((a: any, b: any) => {
@@ -130,9 +130,7 @@ async function scheduleRevisionNotifications(
           .filter(Boolean)
           .sort()
           .reverse()[0];
-        const days = Math.floor(
-          (today.getTime() - new Date(latest).getTime()) / 86400000,
-        );
+        const days = localDaysBetween(latest, todayStr);
         const notifAt = new Date(today);
         notifAt.setHours(10, 30, 0, 0);
         if (notifAt > today) {

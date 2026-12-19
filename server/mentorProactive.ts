@@ -18,8 +18,18 @@ import {
   MENTOR_DAILY_CAP_HARD,
   assertRecado,
   decideMentorDelivery,
+  mentorDailyCapForDay,
   mentorPauseSkipReason,
 } from "../shared/mentorPolicy";
+import {
+  learnMentorPreferences,
+  mentorEffectiveDailyCap,
+  sanitizeMentorFeedbackEvents,
+} from "../shared/mentorProactiveV2";
+import {
+  MENTOR_BEAT_MIN_GAP_MS,
+  mentorIntentCooldowns,
+} from "../shared/mentorBeatV21";
 import { buildMentorStudentModel } from "../shared/mentorModel";
 import { mentorVerdictBreakdown } from "../shared/mentorVerdict";
 import {
@@ -123,8 +133,22 @@ export async function runMentorProactiveCycle(
   const messages = await storage.listMentorMessagesForUser(userId, 200);
   const history: MentorOpportunityRecord[] =
     await storage.listMentorOpportunities(userId, { limit: 500 });
-  const deliveredToday = turns.filter((turn) => turn.delivered).length;
+  const deliveredToday = turns.filter(
+    (turn) =>
+      turn.delivered &&
+      !String(turn.contextHash ?? "").startsWith("follow_up:"),
+  ).length;
   const breakerTripped = deliveredToday >= MENTOR_DAILY_CAP_HARD;
+  // Teto aprendido também neste caminho (card), não só no plano semanal.
+  const feedbackEvents = sanitizeMentorFeedbackEvents(
+    (userSettings as any)?.mentorProactiveFeedback,
+  );
+  const learned = learnMentorPreferences(feedbackEvents, now);
+  const effectiveCap = mentorEffectiveDailyCap(
+    mentorDailyCapForDay((userSettings as any)?.mentorDailyCap, 3),
+    learned,
+  );
+  const intentCooldowns = mentorIntentCooldowns(feedbackEvents, now);
   const lastDeliveredAt = turns
     .filter((turn) => turn.delivered)
     .map((turn) => Date.parse(turn.at))
@@ -157,6 +181,27 @@ export async function runMentorProactiveCycle(
       deliveredKeys: [],
     };
   }
+
+  const lastDeliveredMs = turns
+    .filter(
+      (turn) =>
+        turn.delivered &&
+        !String(turn.contextHash ?? "").startsWith("follow_up:"),
+    )
+    .map((turn) => Date.parse(turn.at))
+    .filter(Number.isFinite)
+    .sort((a, b) => b - a)[0];
+  // Teto/gap valem neste caminho também, mas NÃO com retorno antecipado:
+  // sair antes do plano apagava a reconstrução de fatos, o prepared e o
+  // ignore de 24h — o silêncio ficava sem auditoria. A conta roda, o plano
+  // roda, e teto/gap calam só a entrega (abaixo, com o candidato à vista).
+  const capOrGapReason =
+    deliveredToday >= effectiveCap
+      ? "teto_atingido"
+      : lastDeliveredMs != null &&
+          now - lastDeliveredMs < MENTOR_BEAT_MIN_GAP_MS
+        ? "intervalo_minimo"
+        : null;
 
   // 24 h sem reação: o item mostrado vira dispensa automática.
   for (const id of mentorOfferedToIgnore(history, now)) {
@@ -245,6 +290,39 @@ export async function runMentorProactiveCycle(
 
   const chosen = plan.verdict.chosen;
   const candidate = chosen.candidate;
+  if (capOrGapReason) {
+    const reason =
+      capOrGapReason === "teto_atingido" && breakerTripped
+        ? "disjuntor"
+        : capOrGapReason;
+    await storage.recordMentorTurn(userId, {
+      kind: "proactive",
+      contextHash: chosen.candidateKey,
+      skipReason: reason,
+      breakerTripped,
+      measurements,
+      delivered: false,
+      at: new Date(now).toISOString(),
+    });
+    result.skipped.push({ key: candidate.key, reason });
+    return result;
+  }
+  if (
+    intentCooldowns.has(candidate.signalId) ||
+    intentCooldowns.has(candidate.group)
+  ) {
+    await storage.recordMentorTurn(userId, {
+      kind: "proactive",
+      contextHash: chosen.candidateKey,
+      skipReason: "cooldown_intent",
+      breakerTripped,
+      measurements,
+      delivered: false,
+      at: new Date(now).toISOString(),
+    });
+    result.skipped.push({ key: candidate.key, reason: "cooldown_intent" });
+    return result;
+  }
   const opportunity: MentorOpportunityRecord =
     await storage.upsertMentorOpportunity(userId, {
       key: candidate.key,
@@ -334,7 +412,7 @@ export async function runMentorProactiveCycle(
     now,
     data: catalogPolicyData(input.policyData, candidate),
     facts: candidateFactLites(candidate),
-    dailyCap: MENTOR_DAILY_CAP_HARD,
+    dailyCap: effectiveCap,
     deliveredToday,
     recentTexts,
     contextSalt: chosen.candidateKey,

@@ -17,7 +17,10 @@ import org.json.JSONObject;
  * Decisao fresca no disparo: antes de notificar, revalida o motivo contra o
  * snapshot persistido (atualizado a cada escrita relevante e abertura).
  * Motivo morto cala com log, fato mais forte troca texto/rota, motivo vivo
- * entrega o original. Sem snapshot, vale o guard antigo.
+ * entrega o original. Intent desconhecido, snapshot ausente ou velho fazem
+ * passthrough (entrega o original): desconhecimento nunca e motivo morto.
+ * Pausa e silencio noturno (padrao 22h-7h) calam mesmo no passthrough.
+ * Sem snapshot, vale o guard. Entrega entra no ledger unico.
  */
 public class MentorAlarmReceiver extends BroadcastReceiver {
 
@@ -59,9 +62,20 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
                     if (!swappedRoute.isEmpty()) route = swappedRoute;
                     mentorIntent = decision.optString("intent", mentorIntent);
                 }
-                deliveredFingerprint = decision.optString("fingerprint", fingerprint);
-            } else if (MentorScheduler.guardBlocks(context, mentorIntent, kind, now)) {
-                return;
+                String decidedFingerprint = decision.optString("fingerprint", "");
+                if (!decidedFingerprint.isEmpty()) {
+                    deliveredFingerprint = decidedFingerprint;
+                }
+            } else {
+                String blockReason = MentorScheduler.guardBlockReason(
+                        context, mentorIntent, kind, now);
+                if (blockReason == null
+                        && !MentorScheduler.hasGuard(context)
+                        && MentorDecision.inQuietWindow(null, now)) {
+                    // Sem snapshot e sem guard: silencio padrao ainda vale.
+                    blockReason = "silencio_noturno";
+                }
+                if (blockReason != null) return;
             }
         }
         MentorScheduler.notifyNow(
@@ -73,10 +87,12 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
                 kind == null ? "" : kind,
                 route,
                 validUntil,
-                mentorIntent == null ? "" : mentorIntent
+                mentorIntent == null ? "" : mentorIntent,
+                deliveredFingerprint
         );
         if (proactive) {
-            MentorScheduler.markNativeDelivered(context, deliveredFingerprint, now);
+            MentorScheduler.markNativeDelivered(
+                    context, deliveredFingerprint, mentorIntent, "scheduled", now);
         }
     }
 }

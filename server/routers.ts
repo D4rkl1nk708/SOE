@@ -22,7 +22,11 @@ import {
   formatDateForDb,
   getScheduleParams,
 } from "../shared/scheduling";
-import { localDayFrom, localDayISO } from "../shared/localDay";
+import {
+  localDayFrom,
+  localDayISO,
+  localDaysBetween,
+} from "../shared/localDay";
 import {
   getDashboardStats,
   getWeeklyStats,
@@ -1550,9 +1554,9 @@ ${input.text.substring(0, 8000)}`;
       const upcoming: ExamWithDays[] = exams
         .map((e) => ({
           ...e,
-          daysLeft: Math.ceil(
-            (new Date(e.date).getTime() - Date.now()) / 86400000,
-          ),
+          // e.date é YYYY-MM-DD: new Date() lê como meia-noite UTC e na
+          // véspera à noite o banner já dizia "É HOJE!".
+          daysLeft: localDaysBetween(localDayISO(), e.date),
         }))
         .filter((e) => e.daysLeft >= 0 && e.daysLeft <= preExamDays)
         .sort((a, b) => a.daysLeft - b.daysLeft);
@@ -1586,7 +1590,9 @@ ${input.text.substring(0, 8000)}`;
             .optional(),
           baseDisciplineIds: z.array(z.number()).optional(),
           scheduler: z.enum(["classic", "fsrs"]).optional(),
-          browserCaptureMode: z.enum(["manual", "assisted", "import"]).optional(),
+          browserCaptureMode: z
+            .enum(["manual", "assisted", "import"])
+            .optional(),
           dailyReviewCap: z.number().min(0).max(500).optional(),
           /**
            * 6.10.2: 0 = automático (1 a 3 conforme a novidade), 1..12 = escolha
@@ -1605,6 +1611,14 @@ ${input.text.substring(0, 8000)}`;
            * "pausar" mentiria, como já aconteceu com o interruptor antigo.
            */
           mentorPausedUntil: z.string().nullable().optional(),
+          /** Silêncio noturno do Mentor; null desliga, ausente = 22h–7h. */
+          mentorQuietWindow: z
+            .object({
+              startHour: z.number().int().min(0).max(23),
+              endHour: z.number().int().min(0).max(23),
+            })
+            .nullable()
+            .optional(),
           activeExamId: z.string().optional(),
           /** v6.9.13: posição do leitor paginado por documento + seção. */
           readingPosition: z

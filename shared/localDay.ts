@@ -37,7 +37,17 @@ export function localDayFrom(
   }
   const raw = String(value).trim();
   if (!raw) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    // "2026-02-31" tem o formato mas não existe: devolver como está fazia
+    // addLocalDays rolar para março e comparações aceitarem dia impossível.
+    const [year, month, day] = raw.split("-").map(Number);
+    const probe = new Date(year, month - 1, day);
+    return probe.getFullYear() === year &&
+      probe.getMonth() === month - 1 &&
+      probe.getDate() === day
+      ? raw
+      : null;
+  }
   const parsed = new Date(raw);
   return Number.isNaN(parsed.getTime()) ? null : localDayISO(parsed);
 }

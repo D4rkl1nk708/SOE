@@ -8,14 +8,32 @@
  * que o JS gravou nas SharedPreferences (`MentorScheduler.storeGuard`).
  * Este módulo é o espelho testável da regra do Java; os dois decidem igual.
  *
+ * O guard é o FALLBACK de quando não há snapshot completo
+ * (mentorNativeSnapshot.ts é o caminho principal, com os 12 intents e
+ * passthrough). Mesmo aqui: intent desconhecido nunca é bloqueado por
+ * desconhecimento, e campo ausente em guard antigo também não bloqueia
+ * (desconhecido ≠ morto).
+ *
  * Limite honesto: o retrato só é tão fresco quanto a última abertura/retorno
  * ao app (quando o beatPlan roda). Estudo feito fora do app, ou depois da
  * última sincronização, não é visto. Por isso o guard só bloqueia com
  * evidência positiva e do mesmo dia: retrato velho nunca cala recado, e
- * follow-up pedido no chat nunca é bloqueado aqui.
+ * follow-up pedido no chat nunca é bloqueado aqui. Pausa e janela de
+ * silêncio noturno valem pelo próprio relógio/prazo, mesmo com retrato
+ * velho.
  */
 import { localDayISO } from "./localDay";
-import type { MentorPolicyData } from "./mentorPolicy";
+import {
+  mentorEditalSignalApplies,
+  mentorEssaySignalApplies,
+  mentorMockSignalApplies,
+  type MentorPolicyData,
+} from "./mentorPolicy";
+import {
+  mentorNativeInQuietWindow,
+  sanitizeMentorNativeQuietWindow,
+  type MentorNativeQuietWindow,
+} from "./mentorNativeSnapshot";
 
 export interface MentorNativeGuard {
   /** Epoch ms em que o JS gravou o retrato. */
@@ -27,14 +45,28 @@ export interface MentorNativeGuard {
   pendingRevisions: number;
   errorRetestDue: number;
   streakCurrent: number;
+  /** Janela de silêncio noturno; ausente = padrão 22h–7h, null = desligada. */
+  quietWindow?: MentorNativeQuietWindow | null;
+  /** Sinais dos intents novos segundo a fotografia (mesmos gates do JS). */
+  simuladoAtivo?: boolean;
+  discursivaAtiva?: boolean;
+  editalAtivo?: boolean;
+  /** Minutos da matéria com mais tempo registrado (tempo_materia). */
+  tempoMateriaMinutos?: number;
+  /** Redações entregues (redacao). */
+  redacoes?: number;
 }
 
 export function buildMentorNativeGuard(
   data: MentorPolicyData,
   pausedUntil: number | null,
   now: number = Date.now(),
+  quietWindow?: MentorNativeQuietWindow | null,
 ): MentorNativeGuard {
   const streak = data?.streak;
+  const topMinutes = [...(data?.minutesByDiscipline ?? [])]
+    .filter((row) => (row.minutes ?? 0) > 0)
+    .sort((a, b) => b.minutes - a.minutes)[0];
   return {
     updatedAt: now,
     pausedUntil: pausedUntil ?? null,
@@ -49,20 +81,33 @@ export function buildMentorNativeGuard(
       ),
     ),
     streakCurrent: Math.max(0, Math.round(streak?.current ?? 0)),
+    quietWindow: sanitizeMentorNativeQuietWindow(quietWindow),
+    simuladoAtivo: mentorMockSignalApplies(data ?? {}),
+    discursivaAtiva: mentorEssaySignalApplies(data ?? {}),
+    editalAtivo: mentorEditalSignalApplies(data ?? {}),
+    tempoMateriaMinutos: Math.max(0, Math.round(topMinutes?.minutes ?? 0)),
+    redacoes: Math.max(0, Math.round(data?.essays ?? 0)),
   };
 }
 
 export type MentorGuardBlockReason =
   | "pausado"
+  | "silencio_noturno"
   | "ja_estudou_hoje"
   | "sem_revisao_vencida"
   | "sem_reteste_vencido"
-  | "sequencia_curta";
+  | "sequencia_curta"
+  | "sem_simulado_abaixo_meta"
+  | "sem_discursiva_pendente"
+  | "sem_cobertura_baixa"
+  | "sem_tempo_materia"
+  | "sem_redacao";
 
 /**
  * O recado deve calar no disparo? Só proativo com intent conhecido, só com
- * retrato do mesmo dia local (pausa vale enquanto estiver no futuro, porque
- * ela carrega o próprio prazo).
+ * retrato do mesmo dia local (pausa e silêncio noturno valem enquanto
+ * estiverem vigentes, porque carregam o próprio prazo/relógio).
+ * Intent desconhecido ou campo ausente: passthrough, nunca bloqueio.
  */
 export function mentorGuardBlockReason(
   guard: MentorNativeGuard | null | undefined,
@@ -72,6 +117,8 @@ export function mentorGuardBlockReason(
   if (input.kind === "follow_up" || input.kind === "test") return null;
   const now = input.now ?? Date.now();
   if (guard.pausedUntil != null && guard.pausedUntil > now) return "pausado";
+  if (mentorNativeInQuietWindow(now, guard.quietWindow))
+    return "silencio_noturno";
 
   const today = localDayISO(new Date(now));
   const guardDay = Number.isFinite(guard.updatedAt)
@@ -91,7 +138,22 @@ export function mentorGuardBlockReason(
       return guard.pendingRevisions <= 0 ? "sem_revisao_vencida" : null;
     case "erro_reteste":
       return guard.errorRetestDue <= 0 ? "sem_reteste_vencido" : null;
+    case "simulado":
+      return guard.simuladoAtivo === false ? "sem_simulado_abaixo_meta" : null;
+    case "discursiva":
+      return guard.discursivaAtiva === false ? "sem_discursiva_pendente" : null;
+    case "edital_cobertura":
+      return guard.editalAtivo === false ? "sem_cobertura_baixa" : null;
+    case "tempo_materia":
+      return guard.tempoMateriaMinutos != null && guard.tempoMateriaMinutos <= 0
+        ? "sem_tempo_materia"
+        : null;
+    case "redacao":
+      return guard.redacoes != null && guard.redacoes <= 0
+        ? "sem_redacao"
+        : null;
     default:
+      // Intent desconhecido (ou sem campo no guard): passthrough.
       return null;
   }
 }

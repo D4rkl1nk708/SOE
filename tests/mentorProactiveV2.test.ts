@@ -109,11 +109,20 @@ describe("novidade por fato", () => {
     }).find((s) => s.intent === "revisao_vencida")!;
     expect(changed.fingerprint).not.toBe(signal.fingerprint);
     expect(mentorFactIsNovel(changed.fingerprint, history, now)).toBe(true);
-    // fora da janela de 48h, pode repetir
+    // Cooldown estável de 72h: a 49h ainda cala (era a janela antiga de
+    // 48h sobre fingerprint com relógio, que repetia todo dia).
     expect(
       mentorFactIsNovel(
         signal.fingerprint,
         [{ fingerprint: signal.fingerprint, at: now - 49 * 3600_000 }],
+        now,
+      ),
+    ).toBe(false);
+    // Fora do cooldown de 72h, pode repetir.
+    expect(
+      mentorFactIsNovel(
+        signal.fingerprint,
+        [{ fingerprint: signal.fingerprint, at: now - 73 * 3600_000 }],
         now,
       ),
     ).toBe(true);
@@ -203,7 +212,10 @@ describe("aprendizado por feedback", () => {
   });
 
   it("1-2 ignores não mudam nada; 3+ reduz teto sem zerar", () => {
-    expect(learnMentorPreferences([ev("ignored", 1), ev("ignored", 2)], now).capDelta).toBe(0);
+    expect(
+      learnMentorPreferences([ev("ignored", 1), ev("ignored", 2)], now)
+        .capDelta,
+    ).toBe(0);
     const learned = learnMentorPreferences(
       [ev("ignored", 1), ev("ignored", 2), ev("dismissed", 3)],
       now,

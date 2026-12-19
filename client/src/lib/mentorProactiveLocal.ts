@@ -14,8 +14,18 @@ import {
   MENTOR_DAILY_CAP_HARD,
   assertRecado,
   decideMentorDelivery,
+  mentorDailyCapForDay,
   mentorPauseSkipReason,
 } from "@shared/mentorPolicy";
+import {
+  learnMentorPreferences,
+  mentorEffectiveDailyCap,
+  sanitizeMentorFeedbackEvents,
+} from "@shared/mentorProactiveV2";
+import {
+  MENTOR_BEAT_MIN_GAP_MS,
+  mentorIntentCooldowns,
+} from "@shared/mentorBeatV21";
 import { buildMentorStudentModel } from "@shared/mentorModel";
 import { mentorVerdictBreakdown } from "@shared/mentorVerdict";
 import {
@@ -83,7 +93,11 @@ export async function runMentorProactiveLocalCycle(input?: {
   const history: MentorOpportunityRecord[] = await localMentorDecisionList({
     limit: 500,
   });
-  const deliveredToday = turns.deliveredToday;
+  const deliveredToday = turns.turns.filter(
+    (turn) =>
+      turn.delivered &&
+      !String(turn.contextHash ?? "").startsWith("follow_up:"),
+  ).length;
   const breakerTripped = deliveredToday >= MENTOR_DAILY_CAP_HARD;
   const lastDeliveredAt = turns.turns
     .filter((turn) => turn.delivered)
@@ -92,6 +106,33 @@ export async function runMentorProactiveLocalCycle(input?: {
     .sort((a, b) => b - a)[0];
   const cycleDelivered =
     lastDeliveredAt != null && now - lastDeliveredAt < 15 * 60_000 ? 1 : 0;
+  // Teto aprendido, cooldown por intent e gap: mesma conta do servidor,
+  // aplicada depois do plano (retorno antecipado apagava fatos/prepared).
+  const feedbackEvents = sanitizeMentorFeedbackEvents(
+    (settings as any)?.mentorProactiveFeedback,
+  );
+  const learned = learnMentorPreferences(feedbackEvents, now);
+  const effectiveCap = mentorEffectiveDailyCap(
+    mentorDailyCapForDay((settings as any)?.mentorDailyCap, 3),
+    learned,
+  );
+  const intentCooldowns = mentorIntentCooldowns(feedbackEvents, now);
+  const lastDeliveredMs = turns.turns
+    .filter(
+      (turn) =>
+        turn.delivered &&
+        !String(turn.contextHash ?? "").startsWith("follow_up:"),
+    )
+    .map((turn) => Date.parse(turn.at))
+    .filter(Number.isFinite)
+    .sort((a, b) => b - a)[0];
+  const capOrGapReason =
+    deliveredToday >= effectiveCap
+      ? "teto_atingido"
+      : lastDeliveredMs != null &&
+          now - lastDeliveredMs < MENTOR_BEAT_MIN_GAP_MS
+        ? "intervalo_minimo"
+        : null;
   // Fase 0: quem cala é o dono; a pausa vem da política única.
   const pauseReason = mentorPauseSkipReason(settings, now);
   const deliveryEnabled = settings.mentorOpportunityDelivery !== false;
@@ -203,6 +244,39 @@ export async function runMentorProactiveLocalCycle(input?: {
 
   const chosen = plan.verdict.chosen;
   const candidate = chosen.candidate;
+  if (capOrGapReason) {
+    const reason =
+      capOrGapReason === "teto_atingido" && breakerTripped
+        ? "disjuntor"
+        : capOrGapReason;
+    await localMentorTurnRecord({
+      kind: "proactive",
+      contextHash: chosen.candidateKey,
+      skipReason: reason,
+      breakerTripped,
+      measurements,
+      delivered: false,
+      at: new Date(now).toISOString(),
+    });
+    result.skipped.push({ key: candidate.key, reason });
+    return result;
+  }
+  if (
+    intentCooldowns.has(candidate.signalId) ||
+    intentCooldowns.has(candidate.group)
+  ) {
+    await localMentorTurnRecord({
+      kind: "proactive",
+      contextHash: chosen.candidateKey,
+      skipReason: "cooldown_intent",
+      breakerTripped,
+      measurements,
+      delivered: false,
+      at: new Date(now).toISOString(),
+    });
+    result.skipped.push({ key: candidate.key, reason: "cooldown_intent" });
+    return result;
+  }
   const opportunity = await localMentorOpportunityUpsert({
     key: candidate.key,
     kind: catalogActionKind(candidate),
@@ -285,7 +359,7 @@ export async function runMentorProactiveLocalCycle(input?: {
     now,
     data: catalogPolicyData(policyData, candidate),
     facts: candidateFactLites(candidate),
-    dailyCap: MENTOR_DAILY_CAP_HARD,
+    dailyCap: effectiveCap,
     deliveredToday,
     recentTexts,
     contextSalt: chosen.candidateKey,

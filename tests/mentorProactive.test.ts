@@ -192,7 +192,8 @@ describe("mentor.proactiveTurn", () => {
       at: madrugada.getTime(),
     });
     expect(result.delivered).toBe(true);
-    expect(result.skipReason).toBeUndefined();
+    // Forma única de retorno: entregue devolve skipReason null (não some).
+    expect(result.skipReason).toBeNull();
   });
 });
 
@@ -817,7 +818,7 @@ describe("mentor.proactiveTurn: segunda rodada do QA", () => {
 
     const delivered: Array<{
       day: string;
-      formato?: string;
+      formato?: string | null;
       pergunta: boolean;
     }> = [];
     for (const slot of plan.slots) {

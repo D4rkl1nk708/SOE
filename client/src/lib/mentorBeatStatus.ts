@@ -44,6 +44,16 @@ export interface MentorBeatSlotResult {
   notificationId?: number;
 }
 
+/** Decisão registrada para o status: ação e motivo legíveis, sem código cru. */
+export interface MentorBeatDecisionRecord {
+  at: number;
+  action: string;
+  reason: string | null;
+  intent?: string | null;
+  /** Só true quando a entrega aconteceu de fato neste aparelho. */
+  delivered?: boolean;
+}
+
 export interface MentorBeatStatus {
   version: 1;
   state: MentorBeatState;
@@ -70,6 +80,12 @@ export interface MentorBeatStatus {
   skipReasons: Record<string, number>;
   slotResults: Record<string, MentorBeatSlotResult>;
   queue: MentorBeatQueueItem[];
+  /** Teto efetivo do plano (já com aprendizado), para a tela conferir a fila. */
+  dailyCap: number | null;
+  /** Quando o snapshot enviado ao worker foi gerado; idade visível no status. */
+  snapshotUpdatedAt: number | null;
+  /** Últimas decisões (mais nova por último), com motivo traduzível. */
+  decisions: MentorBeatDecisionRecord[];
 }
 
 export interface MentorBeatStorage {
@@ -115,6 +131,9 @@ export function emptyMentorBeatStatus(now = Date.now()): MentorBeatStatus {
     skipReasons: {},
     slotResults: {},
     queue: [],
+    dailyCap: null,
+    snapshotUpdatedAt: null,
+    decisions: [],
   };
 }
 
@@ -174,9 +193,131 @@ const REASON_LABELS: Record<string, string> = {
   recado_anterior_preservado: "Recado anterior preservado",
   orcamento_esgotado: "Tempo da ignição esgotado; retoma na próxima tentativa",
   plano_indisponivel: "Plano do Mentor indisponível",
+  motivo_morto: "O motivo do recado não existe mais nos dados atuais",
+  motivo_vivo: "O motivo do recado continua nos dados atuais",
+  sinal_mais_forte: "Um fato mais forte substituiu o recado planejado",
+  fato_atualizado: "O fato mudou e o texto foi atualizado na entrega",
+  sem_novidade_fato: "Esse fato já foi entregue recentemente",
+  intervalo_minimo: "Espaçamento mínimo entre recados ainda não venceu",
+  cooldown_intent: "Assunto em pausa porque recados dele foram ignorados",
+  not_useful_now: "Dia da prova: recado comum não ajuda agora",
+  fora_da_validade: "O recado venceu antes de ser entregue",
+  mensagem_ausente: "A mensagem do recado não foi encontrada",
+  pausado_ate: "Mentor pausado pelo dono",
+  disjuntor: "Limite técnico de segurança de recados atingido",
+  sem_fato: "Nenhum fato novo para recado",
+  ausencia_declarada: "Ausência declarada pelo aluno",
+  substituido_por_plano_novo: "Substituído por um plano mais novo",
+  repetido_14d: "Texto parecido já foi entregue nos últimos dias",
+  cliche: "Texto genérico demais para entregar",
+  sem_ancora: "Texto sem dado concreto do aluno",
+  promessa: "Texto prometia o que não dá para garantir",
+  fato_colado: "Texto juntava fatos sem relação",
+  duas_perguntas: "Texto tinha perguntas demais",
+  muitos_numeros: "Texto tinha números demais",
+  pergunta_em_relatorio: "Relatório não pode terminar em pergunta",
+  total_sem_recorte: "Total grande sem o recorte do dia",
+  vazio: "Texto vazio",
+  desktop_sem_entrega:
+    "No desktop a decisão foi registrada, mas nenhuma notificação foi entregue",
+  sem_worker: "Sem worker neste aparelho: nada decide com o app encerrado",
+  snapshot_velho: "Snapshot antigo demais para decidir com segurança",
+  gerado: "Recado gerado e agendado",
 };
 
 export function mentorBeatReasonLabel(reason: string | null | undefined) {
   if (!reason) return "—";
   return REASON_LABELS[reason] ?? reason.replaceAll("_", " ");
+}
+
+const STATE_LABELS: Record<MentorBeatState, string> = {
+  idle: "aguardando",
+  running: "executando",
+  ok: "funcionando",
+  blocked: "bloqueado",
+  skipped: "calou com motivo",
+  partial: "parcial",
+  error: "erro",
+  paused: "pausado",
+};
+
+export function mentorBeatStateLabel(state: string | null | undefined) {
+  return STATE_LABELS[state as MentorBeatState] ?? "desconhecido";
+}
+
+const INTENT_LABELS: Record<string, string> = {
+  revisao_vencida: "Revisão vencida",
+  revisao_vencendo: "Revisão vencendo",
+  sequencia_risco: "Sequência em risco",
+  erro_recorrente: "Erro recorrente",
+  erro_reteste: "Re-teste de erro",
+  tempo_materia: "Tempo por matéria",
+  dias_parado: "Dias parado",
+  redacao: "Redação",
+  simulado: "Simulado",
+  discursiva: "Discursiva",
+  edital_cobertura: "Cobertura do edital",
+  prova_proxima: "Prova próxima",
+  progresso: "Progresso",
+  retorno_pausa: "Retorno após pausa",
+  vespera_prova: "Véspera da prova",
+  dia_prova: "Dia da prova",
+  pos_simulado: "Pós-simulado",
+  meta_semanal: "Meta semanal",
+};
+
+export function mentorBeatIntentLabel(intent: string | null | undefined) {
+  if (!intent) return "sem assunto registrado";
+  return INTENT_LABELS[intent] ?? intent.replaceAll("_", " ");
+}
+
+/**
+ * Frase honesta de uma decisão: "notificou" só quando `delivered` é true.
+ * Decisão de desktop/worker sem entrega registrada vira "decidiu, sem
+ * entregar", nunca notificação imaginada.
+ */
+export function mentorBeatDecisionLabel(
+  decision: MentorBeatDecisionRecord | null | undefined,
+): string {
+  if (!decision) return "Nenhuma decisão registrada ainda";
+  const reason = mentorBeatReasonLabel(decision.reason);
+  const intent = decision.intent
+    ? ` (${mentorBeatIntentLabel(decision.intent)})`
+    : "";
+  switch (decision.action) {
+    case "notify":
+    case "deliver":
+      return decision.delivered
+        ? `Entregou o recado${intent} — ${reason}`
+        : `Decidiu entregar${intent}, mas a entrega não foi confirmada — ${reason}`;
+    case "swap":
+      return decision.delivered
+        ? `Trocou pelo fato atual e entregou${intent} — ${reason}`
+        : `Trocou pelo fato atual${intent}, sem entrega confirmada — ${reason}`;
+    case "generated":
+      return `Gerou e agendou${intent} — ${reason}`;
+    case "failed":
+      return `Falhou ao gerar${intent} — ${reason}`;
+    default:
+      return `Calou${intent} — ${reason}`;
+  }
+}
+
+/** Idade do snapshot em texto curto; sem snapshot, diz que não há. */
+export function mentorSnapshotAgeLabel(
+  snapshotUpdatedAt: number | null | undefined,
+  now: number = Date.now(),
+): string {
+  if (!snapshotUpdatedAt || !Number.isFinite(snapshotUpdatedAt))
+    return "sem snapshot registrado";
+  const ageMs = Math.max(0, now - snapshotUpdatedAt);
+  const minutes = Math.floor(ageMs / 60_000);
+  if (minutes < 1) return "snapshot de agora há pouco";
+  if (minutes < 60)
+    return `snapshot de ${minutes} ${minutes === 1 ? "minuto" : "minutos"} atrás`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48)
+    return `snapshot de ${hours} ${hours === 1 ? "hora" : "horas"} atrás`;
+  const days = Math.floor(hours / 24);
+  return `snapshot de ${days} ${days === 1 ? "dia" : "dias"} atrás`;
 }

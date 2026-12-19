@@ -8,11 +8,18 @@ import {
   mentorNativeDecisionLog,
   requestMentorNotificationPermission,
 } from "@/lib/mentorBeat";
-import type { MentorNativeDecision } from "@shared/mentorNativeSnapshot";
+import {
+  mentorNativeReasonLabel,
+  type MentorNativeDecision,
+} from "@shared/mentorNativeSnapshot";
 import {
   MENTOR_BEAT_RERUN_EVENT,
   MENTOR_BEAT_STATUS_EVENT,
+  mentorBeatDecisionLabel,
+  mentorBeatIntentLabel,
   mentorBeatReasonLabel,
+  mentorBeatStateLabel,
+  mentorSnapshotAgeLabel,
   readMentorBeatStatus,
   type MentorBeatStatus,
 } from "@/lib/mentorBeatStatus";
@@ -70,19 +77,6 @@ export function parseMentorLearnedFeedback(
   return { capDelta, preferredHour, tone, explanations };
 }
 
-const INTENT_LABELS: Record<string, string> = {
-  revisao_vencida: "Revisão vencida",
-  revisao_vencendo: "Revisão vencendo",
-  sequencia_risco: "Sequência em risco",
-  erro_recorrente: "Erro recorrente",
-  erro_reteste: "Re-teste de erro",
-  tempo_materia: "Tempo por matéria",
-  dias_parado: "Dias parado",
-  redacao: "Redação",
-  prova_proxima: "Prova próxima",
-  sem_intent: "Sem assunto registrado",
-};
-
 const BAND_LABELS: Record<string, string> = {
   madrugada: "0h-5h",
   manha: "6h-11h",
@@ -135,8 +129,9 @@ export function MentorProactivityStatus({
     testNextAt?: number | null;
   } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [lastDecision, setLastDecision] =
-    useState<MentorNativeDecision | null>(null);
+  const [lastDecision, setLastDecision] = useState<MentorNativeDecision | null>(
+    null,
+  );
 
   const refreshNative = useCallback(async () => {
     setStatus(readMentorBeatStatus());
@@ -226,8 +221,24 @@ export function MentorProactivityStatus({
     [
       "Último resultado",
       status
-        ? `${status.state} — ${mentorBeatReasonLabel(status.reason)}`
+        ? `${mentorBeatStateLabel(status.state)} — ${mentorBeatReasonLabel(status.reason)}`
         : "nenhuma tentativa registrada",
+    ],
+    [
+      "Teto diário efetivo",
+      status?.dailyCap != null
+        ? `${status.dailyCap} recado(s)/dia`
+        : plan?.dailyCap != null
+          ? `${plan.dailyCap} recado(s)/dia`
+          : "—",
+    ],
+    [
+      "Snapshot do worker",
+      mentorSnapshotAgeLabel(
+        status?.snapshotUpdatedAt ??
+          (plan as { snapshot?: { updatedAt?: number } } | undefined)?.snapshot
+            ?.updatedAt,
+      ),
     ],
     ["Recados agendados", String(scheduledCount)],
     ["Próximo recado", formatAt(nextAt)],
@@ -361,14 +372,20 @@ export function MentorProactivityStatus({
         {lastDecision ? (
           <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
             Última decisão: {formatAt(lastDecision.at)} —{" "}
-            {lastDecision.action === "notify"
-              ? "notificou"
-              : lastDecision.action === "deliver"
-                ? "entregou o recado"
-                : lastDecision.action === "swap"
-                  ? "trocou pelo fato mais forte"
-                  : "calou"}{" "}
-            ({lastDecision.reason})
+            {(lastDecision as { delivered?: boolean }).delivered === false &&
+            lastDecision.action !== "skip"
+              ? "decidiu, sem entregar"
+              : lastDecision.action === "notify"
+                ? "notificou"
+                : lastDecision.action === "deliver"
+                  ? "entregou o recado"
+                  : lastDecision.action === "swap"
+                    ? "trocou pelo fato mais forte"
+                    : "calou"}{" "}
+            ({mentorNativeReasonLabel(lastDecision.reason)})
+            {lastDecision.intent
+              ? ` · ${mentorBeatIntentLabel(lastDecision.intent)}`
+              : ""}
             {lastDecision.fact ? `: ${lastDecision.fact}` : ""}
           </p>
         ) : (
@@ -377,6 +394,29 @@ export function MentorProactivityStatus({
           </p>
         )}
       </div>
+
+      {status?.decisions && status.decisions.length > 0 ? (
+        <div className="mt-3 rounded-xl border border-border/70 bg-background/40 px-3 py-2.5">
+          <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            <Clock3 size={12} className="text-primary" />
+            Últimas decisões da ignição
+          </span>
+          <ul className="mt-2 space-y-1">
+            {[...status.decisions]
+              .slice(-5)
+              .reverse()
+              .map((decision, index) => (
+                <li
+                  key={`${decision.at}-${index}`}
+                  className="flex flex-wrap items-baseline justify-between gap-2 text-[11px] text-muted-foreground"
+                >
+                  <span>{mentorBeatDecisionLabel(decision)}</span>
+                  <span>{formatAt(decision.at)}</span>
+                </li>
+              ))}
+          </ul>
+        </div>
+      ) : null}
 
       {efficacy ? (
         <div className="mt-3 rounded-xl border border-border/70 bg-background/40 px-3 py-2.5">
@@ -426,9 +466,18 @@ export function MentorProactivityStatus({
                 ))}
               </dl>
               <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-                Viraram estudo = estudo registrado em até 2h depois da
-                abertura do recado.
+                Viraram estudo = estudo registrado em até 2h depois da abertura
+                do recado.
               </p>
+              {(efficacy as { coverage?: { note?: string } }).coverage?.note ? (
+                <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                  Cobertura:{" "}
+                  {
+                    (efficacy as { coverage?: { note?: string } }).coverage
+                      ?.note
+                  }
+                </p>
+              ) : null}
               {efficacy.byIntent.length > 0 ? (
                 <ul className="mt-2 space-y-1">
                   {efficacy.byIntent.map((row) => (
@@ -437,7 +486,7 @@ export function MentorProactivityStatus({
                       className="flex flex-wrap items-baseline justify-between gap-2 text-[11px] text-muted-foreground"
                     >
                       <span className="font-semibold text-foreground">
-                        {INTENT_LABELS[row.key] ?? row.key}
+                        {mentorBeatIntentLabel(row.key)}
                       </span>
                       <span>
                         {row.delivered} entregues, {row.opened} abertos (
@@ -461,8 +510,7 @@ export function MentorProactivityStatus({
                       </span>
                       <span>
                         {row.delivered} entregues, {row.opened} abertos (
-                        {percent(row.openRate)}), {row.converted} viraram
-                        estudo
+                        {percent(row.openRate)}), {row.converted} viraram estudo
                       </span>
                     </li>
                   ))}

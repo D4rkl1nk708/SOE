@@ -63,7 +63,9 @@ export interface MentorBeatPlanLike {
     tone?: string;
     counts?: Record<string, number>;
     explanations?: string[];
+    intentCooldowns?: Record<string, { until: number; count: number }>;
   } | null;
+  snapshot?: { updatedAt?: number } | null;
 }
 
 export interface MentorBeatNativePending {
@@ -186,15 +188,18 @@ export async function runMentorBeatIgnition(
     keyPresent,
     pausedUntil,
   };
-  // Resultados de outro ciclo não podem bloquear o plano novo.
-  if (previous?.cycleKey !== cycleKey) {
-    base.slotResults = {};
-    base.generated = 0;
-    base.skipped = 0;
-    base.failed = 0;
-    base.skipReasons = {};
-    base.queue = [];
-  }
+  // Plano persistente: resultado de slot futuro vale entre aberturas e
+  // entre ciclos; só o passado sai. Zerar a cada dia fazia a cauda do
+  // plano (dias 5-6) nunca chegar, porque tudo era refeito do dia 0.
+  base.slotResults = Object.fromEntries(
+    Object.entries(previous?.slotResults ?? {}).filter(
+      ([, result]) => result.at > startedAt - 24 * 60 * 60 * 1000,
+    ),
+  );
+  base.queue = (previous?.queue ?? []).filter((item) => item.at > startedAt);
+  base.dailyCap = plan.dailyCap ?? previous?.dailyCap ?? null;
+  base.snapshotUpdatedAt =
+    plan.snapshot?.updatedAt ?? previous?.snapshotUpdatedAt ?? null;
   writeMentorBeatStatus(base, storage);
 
   let native: MentorBeatNativePending | null = null;
@@ -303,7 +308,7 @@ export async function runMentorBeatIgnition(
     .filter((slot) => Number.isFinite(slot.atMs) && slot.atMs > now())
     .sort((a, b) => a.atMs - b.atMs);
   const slotResults: Record<string, MentorBeatSlotResult> = {
-    ...(previous?.cycleKey === cycleKey ? previous.slotResults : {}),
+    ...(base.slotResults ?? {}),
   };
   const cycleAlreadyComplete = Boolean(
     cycleKey && storage?.getItem(MENTOR_BEAT_CYCLE_KEY) === cycleKey,
@@ -315,12 +320,32 @@ export async function runMentorBeatIgnition(
   const deadline = startedAt + (deps.budgetMs ?? MENTOR_BEAT_BUDGET_MS);
   const generatedItems: MentorBeatQueueItem[] = [];
   const preservedIds = new Set<number>();
-  const previousQueue =
-    previous?.cycleKey === cycleKey ? (previous.queue ?? []) : [];
+  const previousQueue = (previous?.queue ?? []).filter(
+    (item) => item.at > now(),
+  );
   const preservedPrevious: MentorBeatQueueItem[] = [];
   let attemptedGeneration = false;
 
-  for (const slot of slots) {
+  // Ordem de geração em rodízio por dia: o primeiro slot de cada dia vem
+  // antes do segundo slot de hoje. Com orçamento curto, a cauda do plano
+  // (dias 5-6) gera em vez de morrer sempre no fim da fila.
+  const rankByDay = new Map<number, number>();
+  const generationOrder = [...slots]
+    .sort((a, b) => a.atMs - b.atMs)
+    .map((slot) => {
+      const rank = rankByDay.get(slot.dayOffset) ?? 0;
+      rankByDay.set(slot.dayOffset, rank + 1);
+      return { slot, rank };
+    })
+    .sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        a.slot.dayOffset - b.slot.dayOffset ||
+        a.slot.atMs - b.slot.atMs,
+    )
+    .map((row) => row.slot);
+
+  for (const slot of generationOrder) {
     const slotKey = `${slot.atMs}|${slot.intent}|${slot.formato ?? ""}`;
     const prior = slotResults[slotKey];
     const existingAtSlot =
@@ -450,7 +475,7 @@ export async function runMentorBeatIgnition(
   // Recado preservado de versão anterior pode não ter rota/validade
   // gravadas: a validade nasce do contrato (disparo + 6h) e a rota, se
   // existir, é revalidada antes de ir para o Android.
-  const queue = dedupeQueue([
+  const rawQueue = dedupeQueue([
     ...keptExisting,
     ...preservedPrevious,
     ...generatedItems,
@@ -463,6 +488,38 @@ export async function runMentorBeatIgnition(
           validUntil: parseValidUntil(item.validUntil, item.at),
         },
   );
+  // Teto e gap valem também na fila final do aparelho: plano velho, item
+  // preservado e recado novo somados nunca passam do teto do dia nem
+  // encostam um no outro. Follow-up explícito fica fora da conta.
+  const trimmed: Array<{ item: MentorBeatQueueItem; reason: string }> = [];
+  const queue: MentorBeatQueueItem[] = [];
+  const byDay = new Map<string, number[]>();
+  for (const item of rawQueue) {
+    if (item.kind === "follow_up") {
+      queue.push(item);
+      continue;
+    }
+    const day = localDayKey(item.at);
+    const times = byDay.get(day) ?? [];
+    if (times.length >= dailyCap) {
+      trimmed.push({ item, reason: "teto_atingido" });
+      continue;
+    }
+    if (times.some((time) => Math.abs(time - item.at) < 30 * 60 * 1000)) {
+      trimmed.push({ item, reason: "intervalo_minimo" });
+      continue;
+    }
+    times.push(item.at);
+    byDay.set(day, times);
+    queue.push(item);
+  }
+  for (const { item } of trimmed) {
+    if (
+      localDayKey(item.at) !== today &&
+      !obsolete.some((row) => row.id === item.id)
+    )
+      obsolete.push(item);
+  }
 
   let clearError: string | null = null;
   if (obsolete.length > 0) {
@@ -540,6 +597,34 @@ export async function runMentorBeatIgnition(
       skipReasons,
       slotResults,
       queue,
+      dailyCap,
+      snapshotUpdatedAt: base.snapshotUpdatedAt,
+      decisions: [
+        ...Object.values(slotResults)
+          .sort((a, b) => a.at - b.at)
+          .slice(-8)
+          .map((result) => ({
+            at: result.at,
+            action:
+              result.outcome === "generated"
+                ? "generated"
+                : result.outcome === "failed"
+                  ? "failed"
+                  : "skip",
+            reason:
+              result.reason ??
+              (result.outcome === "generated" ? "gerado" : null),
+            intent: result.intent ?? null,
+            delivered: false,
+          })),
+        ...trimmed.map(({ item, reason }) => ({
+          at: item.at,
+          action: "skip",
+          reason,
+          intent: item.intent ?? null,
+          delivered: false,
+        })),
+      ].slice(-10),
       cycleComplete: complete,
     });
   }
@@ -565,6 +650,34 @@ export async function runMentorBeatIgnition(
       skipReasons,
       slotResults,
       queue,
+      dailyCap,
+      snapshotUpdatedAt: base.snapshotUpdatedAt,
+      decisions: [
+        ...Object.values(slotResults)
+          .sort((a, b) => a.at - b.at)
+          .slice(-8)
+          .map((result) => ({
+            at: result.at,
+            action:
+              result.outcome === "generated"
+                ? "generated"
+                : result.outcome === "failed"
+                  ? "failed"
+                  : "skip",
+            reason:
+              result.reason ??
+              (result.outcome === "generated" ? "gerado" : null),
+            intent: result.intent ?? null,
+            delivered: false,
+          })),
+        ...trimmed.map(({ item, reason }) => ({
+          at: item.at,
+          action: "skip",
+          reason,
+          intent: item.intent ?? null,
+          delivered: false,
+        })),
+      ].slice(-10),
       cycleComplete: false,
     });
   }
@@ -585,6 +698,34 @@ export async function runMentorBeatIgnition(
       skipReasons,
       slotResults,
       queue,
+      dailyCap,
+      snapshotUpdatedAt: base.snapshotUpdatedAt,
+      decisions: [
+        ...Object.values(slotResults)
+          .sort((a, b) => a.at - b.at)
+          .slice(-8)
+          .map((result) => ({
+            at: result.at,
+            action:
+              result.outcome === "generated"
+                ? "generated"
+                : result.outcome === "failed"
+                  ? "failed"
+                  : "skip",
+            reason:
+              result.reason ??
+              (result.outcome === "generated" ? "gerado" : null),
+            intent: result.intent ?? null,
+            delivered: false,
+          })),
+        ...trimmed.map(({ item, reason }) => ({
+          at: item.at,
+          action: "skip",
+          reason,
+          intent: item.intent ?? null,
+          delivered: false,
+        })),
+      ].slice(-10),
       cycleComplete: false,
     });
   }
@@ -605,6 +746,34 @@ export async function runMentorBeatIgnition(
       skipReasons,
       slotResults,
       queue,
+      dailyCap,
+      snapshotUpdatedAt: base.snapshotUpdatedAt,
+      decisions: [
+        ...Object.values(slotResults)
+          .sort((a, b) => a.at - b.at)
+          .slice(-8)
+          .map((result) => ({
+            at: result.at,
+            action:
+              result.outcome === "generated"
+                ? "generated"
+                : result.outcome === "failed"
+                  ? "failed"
+                  : "skip",
+            reason:
+              result.reason ??
+              (result.outcome === "generated" ? "gerado" : null),
+            intent: result.intent ?? null,
+            delivered: false,
+          })),
+        ...trimmed.map(({ item, reason }) => ({
+          at: item.at,
+          action: "skip",
+          reason,
+          intent: item.intent ?? null,
+          delivered: false,
+        })),
+      ].slice(-10),
       cycleComplete: false,
     });
   }
@@ -656,6 +825,33 @@ export async function runMentorBeatIgnition(
     skipReasons,
     slotResults,
     queue,
+    dailyCap,
+    snapshotUpdatedAt: base.snapshotUpdatedAt,
+    decisions: [
+      ...Object.values(slotResults)
+        .sort((a, b) => a.at - b.at)
+        .slice(-8)
+        .map((result) => ({
+          at: result.at,
+          action:
+            result.outcome === "generated"
+              ? "generated"
+              : result.outcome === "failed"
+                ? "failed"
+                : "skip",
+          reason:
+            result.reason ?? (result.outcome === "generated" ? "gerado" : null),
+          intent: result.intent ?? null,
+          delivered: false,
+        })),
+      ...trimmed.map(({ item, reason }) => ({
+        at: item.at,
+        action: "skip",
+        reason,
+        intent: item.intent ?? null,
+        delivered: false,
+      })),
+    ].slice(-10),
     cycleComplete: failed === 0,
   });
 }

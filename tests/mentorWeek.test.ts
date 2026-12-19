@@ -188,7 +188,9 @@ describe("fim do dia: o plano nunca devolve horário vencido", () => {
     }
   });
 
-  test("com teto cheio e pouco minuto restante, um recado só, no piso", () => {
+  test("às 23:56 o silêncio noturno já vale: nada hoje, amanhã normal", () => {
+    // Diagnóstico v2.1: abrir o app de madrugada agendava recado para a
+    // madrugada. Com a janela 22h–7h, hoje não ganha slot nenhum.
     const base = lateNow(56);
     const slots = planMentorWeek({
       now: base,
@@ -196,14 +198,17 @@ describe("fim do dia: o plano nunca devolve horário vencido", () => {
       intents: [...allIntents] as MentorIntent[],
     });
     const todaySlots = slots.filter((slot) => slot.dayOffset === 0);
-    expect(todaySlots).toHaveLength(1);
-    expect(todaySlots[0].at).toBe(base + MENTOR_WEEK_LEAD_MS);
+    expect(todaySlots).toHaveLength(0);
+    for (const slot of slots) {
+      const hour = new Date(slot.at).getHours();
+      expect(hour >= 22 || hour < 7).toBe(false);
+    }
 
     // E o dia seguinte continua normal, de manhã e à noite.
     const tomorrow = slots.filter((slot) => slot.dayOffset === 1);
     expect(tomorrow.length).toBeGreaterThan(0);
     for (const slot of tomorrow) {
-      expect(slot.at).toBeGreaterThan(todaySlots[0].at);
+      expect(slot.at).toBeGreaterThan(base + MENTOR_WEEK_LEAD_MS);
     }
   });
 

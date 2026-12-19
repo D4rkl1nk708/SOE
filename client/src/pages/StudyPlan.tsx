@@ -4,6 +4,7 @@ import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatCard } from "@/components/ui/stat-card";
+import { ConcursosPlano } from "@/components/ConcursosPlano";
 import {
   AlertTriangle,
   ArrowRight,
@@ -145,7 +146,7 @@ export default function StudyPlan() {
       <PageHeader
         eyebrow="Decisão"
         title="Plano de aprovação"
-        description="Cobertura do edital, domínio real e o que estudar agora."
+        description="Concursos, cobertura do edital, domínio real e o que estudar agora."
         actions={
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             <span className="text-[9px] font-bold uppercase tracking-widest text-muted-foreground opacity-50 whitespace-nowrap">
@@ -167,6 +168,8 @@ export default function StudyPlan() {
           </div>
         }
       />
+
+      <ConcursosPlano />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[

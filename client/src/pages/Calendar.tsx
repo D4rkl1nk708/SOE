@@ -412,7 +412,7 @@ export default function Calendar() {
                     }
                     onClick={() => toggleCompleted(activity.id, completed)}
                     disabled={pending}
-                    className={`mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border transition-colors ${
+                    className={`relative mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border transition-colors after:absolute after:-inset-3 after:content-[''] ${
                       completed
                         ? "border-primary bg-primary text-primary-foreground"
                         : "border-border hover:border-primary"

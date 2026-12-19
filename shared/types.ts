@@ -383,6 +383,13 @@ export interface UserSettings {
    */
   mentorPausedUntil?: string | null;
   /**
+   * Janela de silêncio noturno do Mentor (horas locais [start, end)).
+   * Ausente = padrão 22h–7h; null = desligada por escolha do dono.
+   */
+  mentorQuietWindow?: { startHour: number; endHour: number } | null;
+  /** Plano persistente do beat v2.1 (âncora + slots + aging), opaco aqui. */
+  mentorBeatPlanV21?: unknown;
+  /**
    * F2: entrega do item do motor dentro da conversa. Ligada por padrão;
    * desligar volta ao mudo do 6.10.5, sem migração e sem perder dado.
    */

@@ -78,6 +78,9 @@ vi.mock("@/lib/trpc", () => {
         dashboard: { getStats: { invalidate: vi.fn() } },
         topic: { list: { invalidate: vi.fn() } },
       }),
+      exam: {
+        list: { useQuery: () => ({ data: [], isLoading: false }) },
+      },
       dashboard: {
         getStats: {
           useQuery: () => ({

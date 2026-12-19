@@ -81,7 +81,11 @@ beforeEach(async () => {
       startedAt: `${addLocalDays(today, index - 12)}T09:00:00`,
       endedAt: `${addLocalDays(today, index - 12)}T09:30:00`,
     })),
-    studyStreak: { current: 12, best: 20, lastStudyDate: addLocalDays(today, -1) },
+    studyStreak: {
+      current: 12,
+      best: 20,
+      lastStudyDate: addLocalDays(today, -1),
+    },
     dailyGoalMinutes: 60,
     exams: [],
   } as any);
@@ -151,7 +155,9 @@ describe("conversa real v2 — Mentor proativo", () => {
 
     // 1. Sinais ricos no plano + chamada por iniciativa com ação.
     const plan = await caller.mentor.beatPlan();
-    say(`  [beatPlan] intents=${JSON.stringify(plan.intents)} cap=${plan.dailyCap}`);
+    say(
+      `  [beatPlan] intents=${JSON.stringify(plan.intents)} cap=${plan.dailyCap}`,
+    );
     expect(plan.intents).toContain("revisao_vencida");
     expect(plan.intents).toContain("sequencia_risco");
     expect(plan.intents).toContain("erro_recorrente");
@@ -166,7 +172,9 @@ describe("conversa real v2 — Mentor proativo", () => {
     });
     expect(dispatch1.delivered).toBe(1);
     let messages = await storage.listMentorMessagesForUser(userId, 50);
-    const recado1 = messages.find((m) => m.id !== turn1.messageId && m.proactive)!;
+    const recado1 = messages.find(
+      (m) => m.id !== turn1.messageId && m.proactive,
+    )!;
     expect(recado1.proactive?.intent).toBe("revisao_vencida");
     expect(recado1.proactive?.actionLabel).toBeTruthy();
     say(
@@ -182,12 +190,18 @@ describe("conversa real v2 — Mentor proativo", () => {
     });
     expect(repeat.delivered).toBe(false);
     expect(repeat.skipReason).toBe("sem_novidade_fato");
-    say(`  [repetir mesmo fato] skip=${repeat.skipReason} (não chamou de novo)`);
+    say(
+      `  [repetir mesmo fato] skip=${repeat.skipReason} (não chamou de novo)`,
+    );
 
     // 3. Padrão de erro novo em outro tópico → fato novo, ação nova.
+    // O espaçamento mínimo de 30 min entre recados vale também aqui
+    // (diagnóstico v2.1): o segundo recado é agendado para depois do gap,
+    // não empilhado no mesmo minuto do primeiro.
     await seedError(atosTopicId, 4);
     const turn2 = await caller.mentor.proactiveTurn({
       intent: "erro_recorrente",
+      at: Date.parse(turn1.at!) + 31 * 60_000,
     });
     expect(turn2.delivered).toBe(true);
     expect(turn2.actionRoute).toContain(
@@ -200,9 +214,7 @@ describe("conversa real v2 — Mentor proativo", () => {
     messages = await storage.listMentorMessagesForUser(userId, 50);
     const recado2 = messages.filter((m) => m.proactive).at(-1)!;
     expect(recado2.proactive?.intent).toBe("erro_recorrente");
-    say(
-      `[${fmt(recado2.createdAt)}] Mentor (fato novo): ${recado2.content}`,
-    );
+    say(`[${fmt(recado2.createdAt)}] Mentor (fato novo): ${recado2.content}`);
     say(
       `  [ação] ${recado2.proactive!.actionLabel} → ${recado2.proactive!.actionRoute}`,
     );
@@ -210,7 +222,7 @@ describe("conversa real v2 — Mentor proativo", () => {
     // 4. Recado agendado, aluno estuda antes → motivo morto, silêncio.
     const turn3 = await caller.mentor.proactiveTurn({
       intent: "dias_parado",
-      at: Date.now() + 5 * 60_000,
+      at: Date.parse(turn2.at!) + 31 * 60_000,
     });
     expect(turn3.delivered).toBe(true);
     const before = (await storage.listMentorMessagesForUser(userId, 50)).length;
