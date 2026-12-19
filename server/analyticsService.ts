@@ -638,7 +638,7 @@ export async function runMonteCarloSimulation(
 
   for (let i = 0; i < 1000; i++) {
     // Box-Muller transform para geração de números normais
-    const u1 = Math.random();
+    const u1 = 1 - Math.random(); // (0,1]: log(0) gerava NaN na simulação
     const u2 = Math.random();
     const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
     const simulatedAccuracy = mean + z * stdDev;

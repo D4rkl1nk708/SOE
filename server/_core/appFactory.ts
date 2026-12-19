@@ -147,7 +147,10 @@ export async function configureApp(): Promise<{
   // Compatibilidade silenciosa: extensão antiga instalada ainda chama as
   // rotas anteriores à renomeação para "Browser"; reescreve para as novas.
   app.use((req: any, _res: any, next: any) => {
-    if (req.url.startsWith("/api/tec-browser/") || req.url === "/api/tec-browser") {
+    if (
+      req.url.startsWith("/api/tec-browser/") ||
+      req.url === "/api/tec-browser"
+    ) {
       req.url = "/api/browser-proxy" + req.url.slice("/api/tec-browser".length);
     } else if (req.url.startsWith("/api/tec/") || req.url === "/api/tec") {
       req.url = "/api/browser" + req.url.slice("/api/tec".length);
@@ -552,6 +555,8 @@ export async function configureApp(): Promise<{
         revisions: any[],
         intervalDays: number,
       ) {
+        // 0 = simulados desativados; sem a guarda o while não avança.
+        if (!Number.isFinite(intervalDays) || intervalDays <= 0) return [];
         const tests: any[] = [];
         let prev = new Date(studyDate);
         let n = 1;
@@ -587,11 +592,7 @@ export async function configureApp(): Promise<{
       }[] = [];
 
       for (const row of rows) {
-        const discName = (
-          row.disciplina ||
-          disciplinaHint ||
-          "Browser"
-        ).trim();
+        const discName = (row.disciplina || disciplinaHint || "Browser").trim();
         const assuntoName = (row.assunto || "").trim();
         if (!assuntoName) continue;
 

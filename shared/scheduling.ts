@@ -89,6 +89,9 @@ export function generateRandomTests(
   revisions: Pick<ScheduledActivity, "date" | "revisionNumber">[],
   testIntervalDays: number,
 ): ScheduledActivity[] {
+  // 0 = simulados desativados (ScheduleDialog); sem esta guarda o while
+  // abaixo nunca avança a data e trava a aba/servidor em loop infinito.
+  if (!Number.isFinite(testIntervalDays) || testIntervalDays <= 0) return [];
   const tests: ScheduledActivity[] = [];
   let previousDate = new Date(studyDate);
   let testNumber = 1;

@@ -29,7 +29,18 @@ import {
   revalidateMentorRecado,
   type MentorDeliveredFact,
 } from "../shared/mentorProactiveV2";
-import type { MentorIntent } from "../shared/mentorWeek";
+import {
+  mentorIntentFallback,
+  mentorIntentsWithData,
+  type MentorIntent,
+} from "../shared/mentorWeek";
+import { localDayFrom, localDayISO } from "../shared/localDay";
+import {
+  MENTOR_BEAT_MIN_GAP_MS,
+  buildMentorExtraSignals,
+  isMentorExtraIntent,
+  type MentorProgressData,
+} from "./mentorBeatV21";
 
 export interface MentorAgendaDispatchResult {
   delivered: number;
@@ -55,6 +66,13 @@ export async function dispatchMentorAgendaServer(
     policyData: MentorPolicyData;
     facts?: any[];
     timeZone?: string;
+    /** Teto efetivo do dia (com aprendizado); despacho também respeita. */
+    dailyCap?: number;
+    progress?: MentorProgressData;
+    /** Cooldown por intent ignorado: intent -> epoch ms até quando cala. */
+    intentCooldownUntil?: Record<string, number>;
+    /** Cooldown aprendido do núcleo, repassado à revalidação. */
+    cooldownMsByIntent?: Record<string, number>;
   },
 ): Promise<MentorAgendaDispatchResult> {
   const now = input.now;
@@ -68,6 +86,51 @@ export async function dispatchMentorAgendaServer(
   };
   const agenda = await storage.listMentorAgenda(userId, { state: "pending" });
   const pauseReason = mentorPauseSkipReason(input.settings ?? {}, now);
+  const dailyCap = Math.max(1, Math.round(input.dailyCap ?? 3));
+  const today = localDayISO(new Date(now));
+  // Carga real do dia: agenda entregue + turnos entregues (card), sem
+  // follow-up e sem contar a mesma mensagem duas vezes.
+  const deliveredAgenda = await storage.listMentorAgenda(userId, {
+    state: "delivered",
+  });
+  const turnsToday = await storage.getMentorTurnsForLocalDay(userId, today);
+  const deliveredMessageIds = new Set<number>();
+  const deliveredTimes: number[] = [];
+  for (const row of deliveredAgenda) {
+    if (row.kind === "follow_up") continue;
+    const at = Date.parse(row.deliveredAt ?? row.at);
+    if (!Number.isFinite(at) || localDayFrom(new Date(at)) !== today) continue;
+    if (row.messageId != null) deliveredMessageIds.add(Number(row.messageId));
+    deliveredTimes.push(at);
+  }
+  const pendingMessageIds = new Set(
+    agenda
+      .map((item) => item.messageId)
+      .filter((id) => id != null)
+      .map(Number),
+  );
+  for (const turn of turnsToday) {
+    if (!turn.delivered) continue;
+    // Turno de geração do próprio item pendente não é entrega anterior:
+    // contá-lo faria o gap barrar o despacho do recado que ele gerou.
+    if (turn.messageId != null && pendingMessageIds.has(Number(turn.messageId)))
+      continue;
+    if (String(turn.contextHash ?? "").startsWith("follow_up:")) continue;
+    if (
+      turn.messageId != null &&
+      deliveredMessageIds.has(Number(turn.messageId))
+    )
+      continue;
+    if (turn.messageId != null) deliveredMessageIds.add(Number(turn.messageId));
+    const at = Date.parse(turn.at);
+    if (Number.isFinite(at)) deliveredTimes.push(at);
+  }
+  let deliveredToday = deliveredTimes.length;
+  let deferredUntil: number | null = null;
+  const extraSignals = buildMentorExtraSignals(input.policyData ?? {}, {
+    ...(input.progress ?? {}),
+    today,
+  });
 
   const cancel = async (
     item: { id: number },
@@ -95,7 +158,13 @@ export async function dispatchMentorAgendaServer(
       await cancel(item, pauseReason);
       continue;
     }
-    if (input.daysToExam === 0) {
+    // Dia da prova cala recado comum, mas não o lembrete que o aluno pediu
+    // nem o recado do próprio dia da prova.
+    if (
+      input.daysToExam === 0 &&
+      item.kind !== "follow_up" &&
+      item.intent !== "dia_prova"
+    ) {
       await cancel(item, "not_useful_now");
       continue;
     }
@@ -108,7 +177,9 @@ export async function dispatchMentorAgendaServer(
       // Dedupe por id do item: mensagem já gravada não duplica.
       if (item.messageId) {
         const existing = await storage.listMentorMessagesForUser(userId, 500);
-        if (existing.some((m: any) => Number(m.id) === Number(item.messageId))) {
+        if (
+          existing.some((m: any) => Number(m.id) === Number(item.messageId))
+        ) {
           await storage.updateMentorAgendaState(userId, item.id, "delivered", {
             deliveredAt: iso,
             messageId: item.messageId,
@@ -213,11 +284,65 @@ export async function dispatchMentorAgendaServer(
       continue;
     }
 
+    // Teto, gap e cooldown valem no despacho também: item agendado por
+    // caminho antigo não fura o dia. Gap adia (fica pendente); teto e
+    // cooldown cancelam com motivo.
+    const cooldownUntil = item.intent
+      ? input.intentCooldownUntil?.[item.intent]
+      : undefined;
+    if (cooldownUntil != null && cooldownUntil > now) {
+      if (item.messageId)
+        await storage.deleteMentorMessages(userId, [item.messageId]);
+      await cancel(item, "cooldown_intent");
+      continue;
+    }
+    if (deliveredToday >= dailyCap) {
+      if (item.messageId)
+        await storage.deleteMentorMessages(userId, [item.messageId]);
+      await cancel(item, "teto_atingido");
+      continue;
+    }
+    const lastDeliveredAt = deliveredTimes.length
+      ? Math.max(...deliveredTimes)
+      : null;
+    if (
+      lastDeliveredAt != null &&
+      now - lastDeliveredAt < MENTOR_BEAT_MIN_GAP_MS
+    ) {
+      deferredUntil = lastDeliveredAt + MENTOR_BEAT_MIN_GAP_MS;
+      result.skipped.push({
+        id: item.id,
+        key: `agenda:${item.id}`,
+        reason: "intervalo_minimo",
+      });
+      continue;
+    }
+
     // Recado planejado: decisão fresca com a fotografia de agora. Motivo
-    // morto ou fato repetido cala com motivo; sinal mais forte troca o texto.
+    // morto ou fato repetido cala com motivo; fato que mudou atualiza o
+    // texto na entrega em vez de entregar o texto velho.
     let swapText: string | null = null;
     let swapProactive: any = null;
-    if (item.intent) {
+    let swapNumbers: number[] = [];
+    if (item.intent && isMentorExtraIntent(item.intent)) {
+      const signal = extraSignals.find((row) => row.intent === item.intent);
+      if (!signal) {
+        if (item.messageId)
+          await storage.deleteMentorMessages(userId, [item.messageId]);
+        await cancel(item, "motivo_morto");
+        continue;
+      }
+      if (item.fingerprint !== signal.fingerprint) {
+        swapText = signal.fact;
+        swapNumbers = signal.numbers;
+        swapProactive = {
+          intent: signal.intent,
+          fingerprint: signal.fingerprint,
+          actionRoute: signal.action.route,
+          actionLabel: signal.action.label,
+        };
+      }
+    } else if (item.intent) {
       const delivered = await storage.listMentorAgenda(userId, {
         state: "delivered",
       });
@@ -233,12 +358,37 @@ export async function dispatchMentorAgendaServer(
         data: input.policyData ?? {},
         history,
         now,
+        cooldownMsByIntent: input.cooldownMsByIntent,
       });
       if (fresh.action === "skip") {
-        if (item.messageId)
-          await storage.deleteMentorMessages(userId, [item.messageId]);
-        await cancel(item, fresh.reason);
-        continue;
+        // Motivo só morreu se o dado sumiu de verdade: intent sem sinal v2
+        // (tempo_materia, redacao) continua vivo enquanto tem dado.
+        const stillHasData = mentorIntentsWithData(
+          input.policyData ?? {},
+        ).includes(item.intent as MentorIntent);
+        if (fresh.reason === "motivo_morto" && stillHasData) {
+          swapText = mentorIntentFallback(
+            item.intent as MentorIntent,
+            input.policyData ?? {},
+          );
+        } else {
+          if (item.messageId)
+            await storage.deleteMentorMessages(userId, [item.messageId]);
+          await cancel(item, fresh.reason);
+          continue;
+        }
+      } else if (fresh.action === "deliver") {
+        // Fato mudou desde o planejamento: entrega o fato atual, não o
+        // texto velho que só passava porque o fingerprint era diferente.
+        if (item.fingerprint && item.fingerprint !== fresh.signal.fingerprint) {
+          swapText = fresh.signal.fact;
+          swapProactive = {
+            intent: fresh.signal.intent,
+            fingerprint: fresh.signal.fingerprint,
+            actionRoute: fresh.signal.action.route,
+            actionLabel: fresh.signal.action.label,
+          };
+        }
       }
       if (fresh.action === "swap") {
         swapText = fresh.signal.fact;
@@ -266,7 +416,7 @@ export async function dispatchMentorAgendaServer(
       now,
       data: input.policyData ?? {},
       facts: (input.facts ?? []) as any,
-      allowedNumbers: policyNumbers(input.policyData),
+      allowedNumbers: [...policyNumbers(input.policyData), ...swapNumbers],
       contextSalt: `recado:${item.id}`,
       formato: "relatorio",
     };
@@ -296,6 +446,19 @@ export async function dispatchMentorAgendaServer(
       deliveredAt: iso,
       messageId: fresh.id,
     });
+    // Turno entregue: é ele que faz teto/status/eficácia enxergarem a
+    // entrega planejada. Gerado e entregue no mesmo dia já tem turno de
+    // geração entregue; registrar outro duplicaria a conta do dia.
+    if (localDayFrom(stored.createdAt) !== today)
+      await storage.recordMentorTurn(userId, {
+        kind: "proactive",
+        contextHash: `agenda:${item.id}`,
+        delivered: true,
+        messageId: fresh.id,
+        at: iso,
+      });
+    deliveredToday += 1;
+    deliveredTimes.push(now);
     result.delivered += 1;
   }
 
@@ -306,6 +469,9 @@ export async function dispatchMentorAgendaServer(
     .map((item) => Date.parse(item.at))
     .filter((value) => Number.isFinite(value) && value > now)
     .sort((a, b) => a - b)[0];
-  result.nextAt = next ?? null;
+  result.nextAt =
+    deferredUntil != null && (next == null || deferredUntil < next)
+      ? deferredUntil
+      : (next ?? null);
   return result;
 }

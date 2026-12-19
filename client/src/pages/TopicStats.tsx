@@ -12,6 +12,7 @@ import {
   Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { QueryError, QueryLoading } from "@/components/QueryState";
 
 type SortKey = "name" | "accuracy" | "questions" | "studyTime";
 type SortDir = "asc" | "desc";
@@ -40,7 +41,12 @@ function AccuracyBadge({ pct }: { pct: number | null }) {
 }
 
 export default function TopicStats() {
-  const { data: stats } = trpc.dashboard.getStats.useQuery();
+  const {
+    data: stats,
+    isLoading,
+    isError,
+    refetch,
+  } = trpc.dashboard.getStats.useQuery();
   const [search, setSearch] = useState("");
   const [filterDisc, setFilterDisc] = useState<number | null>(null);
   const [sortKey, setSortKey] = useState<SortKey>("accuracy");
@@ -145,6 +151,16 @@ export default function TopicStats() {
       )
     ) : (
       <ArrowUpDown className="h-3 w-3 inline ml-1 opacity-20" />
+    );
+
+  if (isLoading && !stats)
+    return <QueryLoading label="Carregando performance por tema..." />;
+  if (isError && !stats)
+    return (
+      <QueryError
+        message="Não foi possível carregar a performance por tema."
+        onRetry={() => void refetch()}
+      />
     );
 
   return (
