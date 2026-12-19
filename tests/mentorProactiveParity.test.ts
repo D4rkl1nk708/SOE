@@ -32,7 +32,13 @@ describe("mentorProactiveParity: servidor e celular", () => {
       expect(source).toContain("mentorPauseSkipReason(");
       expect(source).not.toContain("mentorQuietHoursEnabled");
       expect(source).not.toMatch(/quietHours|quiet_hours/);
-      expect(source).not.toContain("mentorDailyCapForDay");
+      // Teto/gap/cooldown valem nos dois caminhos (diagnóstico v2.1: o card
+      // furava o teto aprendido e o espaçamento que o plano respeitava).
+      expect(source).toContain("mentorDailyCapForDay(");
+      expect(source).toContain("mentorEffectiveDailyCap(");
+      expect(source).toContain("MENTOR_BEAT_MIN_GAP_MS");
+      expect(source).toContain("mentorIntentCooldowns(");
+      expect(source).toContain("capOrGapReason");
       expect(source).not.toContain("pushDecision: push");
     }
   });

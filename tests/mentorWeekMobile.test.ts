@@ -72,7 +72,9 @@ describe("plano da semana no celular", () => {
 
     const plan = await localDb.localMentorBeatPlan();
 
-    expect(plan.window).toBe(`${plan.today}:7`);
+    // Janela ancorada do plano persistente v2.1 (igual ao servidor):
+    // abrir amanhã não refaz a semana nem troca a janela.
+    expect(plan.window).toBe(`v21:${plan.today}:7`);
     expect(plan.dailyCap).toBeGreaterThanOrEqual(1);
     expect(plan.dailyCap).toBeLessThanOrEqual(8);
     const days = Array.from(
