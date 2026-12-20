@@ -141,7 +141,10 @@ describe("veredito P0", () => {
     expect(verdict.rejected[0].reason).toBe("sem_materialidade");
   });
 
-  it("mesmo valor entregue é sem_delta", () => {
+  it("mesmo valor entregue fala de novo (sem_delta não cala)", () => {
+    // 6.10.25: sem_delta/repetido/descanso/persistência/disjuntor eram
+    // cooldown disfarçado — viraram score/rodízio, não portão.
+
     const candidate = fixture().candidates[0];
     const verdict = decideMentorVerdict(
       one({
@@ -155,10 +158,10 @@ describe("veredito P0", () => {
         ],
       }),
     );
-    expect(verdict.rejected[0].reason).toBe("sem_delta");
+    expect(verdict.action).toBe("speak");
   });
 
-  it("grupo já falou na janela é repetido", () => {
+  it("grupo já falou na janela fala de novo (repetido não cala)", () => {
     const candidate = fixture().candidates[0];
     const verdict = decideMentorVerdict(
       one({
@@ -172,26 +175,23 @@ describe("veredito P0", () => {
         ],
       }),
     );
-    expect(verdict.rejected[0].reason).toBe("repetido");
+    expect(verdict.action).toBe("speak");
   });
 
-  it("23h fala igual a meio-dia; dia de prova é silencioso", () => {
+  it("23h fala igual a meio-dia; dia de prova também fala", () => {
     const at23 = new Date(2026, 11, 8, 23, 0, 0).getTime();
     expect(decideMentorVerdict(one({ now: at23 })).action).toBe("speak");
-    expect(decideMentorVerdict(one({ daysToExam: 0 })).rejected[0].reason).toBe(
-      "silencioso",
-    );
+    expect(decideMentorVerdict(one({ daysToExam: 0 })).action).toBe("speak");
   });
 
-  it("25 entregas no dia acionam o disjuntor", () => {
+  it("25 entregas no dia não acionam disjuntor nenhum", () => {
     const verdict = decideMentorVerdict(
       one({ disjuntor: { deliveriesToday: 25, maxPerDay: 24 } }),
     );
-    expect(verdict.action).toBe("silence");
-    expect(verdict.rejected[0].reason).toBe("disjuntor");
+    expect(verdict.action).toBe("speak");
   });
 
-  it("com muitos aprovados fala 1 e grava ritmo/disjuntor nos outros", () => {
+  it("com muitos aprovados entrega todos os grupos no ciclo", () => {
     const { candidates, facts } = fixture();
     const validCandidate = candidates.find(
       (candidate) => !candidate.precheckRefusal && candidate.prepared.count > 0,
@@ -207,13 +207,11 @@ describe("veredito P0", () => {
     );
     expect(verdict.action).toBe("speak");
     expect(verdict.chosen?.candidateKey).toBeTruthy();
-    expect(verdict.rejected.length).toBe(6);
-    expect(verdict.rejected.every((row) => row.reason === "disjuntor")).toBe(
-      true,
-    );
+    expect(verdict.choices).toHaveLength(7);
+    expect(verdict.rejected).toHaveLength(0);
   });
 
-  it("agregado entregue volta só depois de 14 dias", () => {
+  it("agregado entregue volta no ciclo seguinte (sem descanso de 14d)", () => {
     const candidate = fixture().candidates.find(
       (row) =>
         row.form === "aggregated" &&
@@ -237,11 +235,11 @@ describe("veredito P0", () => {
           ],
         }),
       );
-    expect(verdict(13).rejected[0]?.reason).toBe("repetido");
+    expect(verdict(13).action).toBe("speak");
     expect(verdict(14).action).toBe("speak");
   });
 
-  it("agregado usa o descanso antes da novidade pela contagem", () => {
+  it("agregado fala com ou sem novidade pela contagem", () => {
     const candidate = fixture().candidates.find(
       (row) =>
         row.form === "aggregated" &&
@@ -271,9 +269,9 @@ describe("veredito P0", () => {
         }),
       );
 
-    expect(run(40, 13).rejected[0]?.reason).toBe("repetido");
+    expect(run(40, 13).action).toBe("speak");
     expect(run(40, 14).action).toBe("speak");
-    expect(run(20, 14).rejected[0]?.reason).toBe("sem_delta");
+    expect(run(20, 14).action).toBe("speak");
     expect(run(40).action).toBe("speak");
   });
 
@@ -305,7 +303,7 @@ describe("veredito P0", () => {
     expect(verdict.action).toBe("speak");
   });
 
-  it("individual mantém a janela antiga da fila e do delta", () => {
+  it("individual fala de novo sem janela de repetição", () => {
     const candidates = fixture().candidates;
     const queue = candidates.find(
       (row) => row.signalId === "prazo.overdue_queue.student.day",
@@ -332,9 +330,9 @@ describe("veredito P0", () => {
         }),
       );
 
-    expect(delivered(queue, 23 / 24).rejected[0]?.reason).toBe("repetido");
+    expect(delivered(queue, 23 / 24).action).toBe("speak");
     expect(delivered(queue, 25 / 24).action).toBe("speak");
-    expect(delivered(delta, 3).rejected[0]?.reason).toBe("repetido");
+    expect(delivered(delta, 3).action).toBe("speak");
     expect(delivered(delta, 8).action).toBe("speak");
   });
 
@@ -364,7 +362,7 @@ describe("veredito P0", () => {
     });
   });
 
-  it("fato visto em um dia só não fala, exceto prazo", () => {
+  it("fato visto em um dia só já fala (persistência é score)", () => {
     const candidate = fixture().candidates.find(
       (row) => row.reason !== "prazo",
     )!;
@@ -373,10 +371,9 @@ describe("veredito P0", () => {
         candidates: [{ ...candidate, observedDays: ["2026-12-01"] }],
       }),
     );
-    expect(verdict.action).toBe("silence");
-    expect(verdict.rejected[0].reason).toBe("sem_persistencia");
+    expect(verdict.action).toBe("speak");
   });
-  it("duas dispensas não são necessárias: uma dispensa já bloqueia 30 dias", () => {
+  it("dispensa explícita do aluno bloqueia o grupo por 30 dias", () => {
     const candidate = fixture().candidates[0];
     const verdict = decideMentorVerdict(
       one({
