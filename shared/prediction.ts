@@ -310,3 +310,104 @@ export function summarizeThreeWayCalibration(
     note,
   };
 }
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * Previsão pré-simulado × resultado, separada dos blocos de estudo.
+ *
+ * Misturar simulado com bloco esconde o sinal que importa na véspera:
+ * quanto a expectativa antes de uma prova inteira desvia do resultado.
+ * Só entram registros de forecast com origem de simulado e resultado
+ * registrado; registro antigo sem origem não é presumido simulado.
+ * ───────────────────────────────────────────────────────────────────────── */
+
+export interface MockExamPredictionRecordLike extends JudgedPredictionLike {
+  source?: string | null;
+  createdAt?: string | null;
+  finishedAt?: string | null;
+}
+
+export interface MockExamPredictionSummary {
+  sample: number;
+  available: boolean;
+  predictedAvg: number | null;
+  actualAvg: number | null;
+  /** Obtido − previsto médio, em pontos percentuais. */
+  gapPoints: number | null;
+  /** Erro absoluto médio da previsão, em pontos percentuais. */
+  meanAbsErrorPoints: number | null;
+  /** Diferença do simulado mais recente, em pontos percentuais. */
+  lastGapPoints: number | null;
+  message: string;
+}
+
+const MOCK_EXAM_SOURCES = new Set(["simulado", "mock_exam", "mockExam"]);
+
+export function isMockExamPrediction(
+  record: MockExamPredictionRecordLike | null | undefined,
+): boolean {
+  return (
+    normalizePredictionKind(record?.kind) === "forecast" &&
+    MOCK_EXAM_SOURCES.has(String(record?.source ?? ""))
+  );
+}
+
+export function summarizeMockExamPredictions(
+  records: MockExamPredictionRecordLike[] | null | undefined,
+): MockExamPredictionSummary {
+  const items = judgedItems(
+    (Array.isArray(records) ? records : []).filter(isMockExamPrediction),
+  ) as MockExamPredictionRecordLike[];
+  if (items.length === 0) {
+    return {
+      sample: 0,
+      available: false,
+      predictedAvg: null,
+      actualAvg: null,
+      gapPoints: null,
+      meanAbsErrorPoints: null,
+      lastGapPoints: null,
+      message:
+        "Ainda não há previsão pré-simulado com resultado registrado. Prever antes do próximo simulado mostra quanto a expectativa desvia do resultado.",
+    };
+  }
+  const ordered = [...items].sort((a, b) =>
+    String(a.finishedAt ?? a.createdAt ?? "").localeCompare(
+      String(b.finishedAt ?? b.createdAt ?? ""),
+    ),
+  );
+  const predictedAvg =
+    items.reduce((sum, item) => sum + Number(item.predictedPct), 0) /
+    items.length;
+  const actualAvg =
+    items.reduce((sum, item) => sum + Number(item.actualPct), 0) /
+    items.length;
+  const gapPoints = Math.round(actualAvg - predictedAvg);
+  const meanAbsErrorPoints = round2(
+    items.reduce(
+      (sum, item) =>
+        sum + Math.abs(Number(item.actualPct) - Number(item.predictedPct)),
+      0,
+    ) / items.length,
+  );
+  const last = ordered[ordered.length - 1];
+  const lastGapPoints = predictionErrorPoints(
+    Number(last.predictedPct),
+    Number(last.actualPct),
+  );
+  const message =
+    Math.abs(gapPoints) < 5
+      ? `Em ${items.length} ${items.length === 1 ? "simulado" : "simulados"}, a previsão ficou perto do resultado (erro médio de ${meanAbsErrorPoints} p.p.).`
+      : gapPoints > 0
+        ? `Em ${items.length} ${items.length === 1 ? "simulado" : "simulados"}, o resultado ficou em média ${gapPoints} p.p. acima da previsão.`
+        : `Em ${items.length} ${items.length === 1 ? "simulado" : "simulados"}, o resultado ficou em média ${Math.abs(gapPoints)} p.p. abaixo da previsão; vale prever com mais margem no próximo.`;
+  return {
+    sample: items.length,
+    available: true,
+    predictedAvg: round2(predictedAvg),
+    actualAvg: round2(actualAvg),
+    gapPoints,
+    meanAbsErrorPoints,
+    lastGapPoints,
+    message,
+  };
+}

@@ -65,6 +65,7 @@ vi.mock("@/lib/trpc", () => {
         dashboard: { getStats: { invalidate: vi.fn() } },
         topic: { list: { invalidate: vi.fn() } },
       }),
+      v10: { updateV10Settings: mockMutation() },
       exam: {
         list: { useQuery: () => ({ data: [], isLoading: false }) },
       },
@@ -160,6 +161,7 @@ vi.mock("@/lib/trpc", () => {
           },
           { message: { id: 1 } },
         ),
+        proactiveFeedback: mockMutation(),
         threadDelete: mockMutation(null, { deleted: true }),
         messageAppend: mockMutation(null, { message: { id: 1 } }),
         threadMessages: {

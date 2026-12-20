@@ -308,6 +308,21 @@ export interface QuestionAttempt {
     variant: "A" | "B";
     override: boolean;
   } | null;
+  /**
+   * Houve ajuda do tutor/IA nesta tentativa. Ausente/null = legado sem
+   * marca; acerto sem IA e assistido são contados separados.
+   */
+  assisted?: boolean | null;
+  /** Intervenções de 1 toque usadas (dica/exemplo/por_que_errei). */
+  tutorInterventions?: string[];
+  /** Modo de estudo rotulado em que a tentativa foi feita. */
+  studyMode?: "diagnostico" | "aprendizagem" | "revisao" | "simulado" | null;
+  /** Nível de assistência (fading) vigente no tópico nesta tentativa. */
+  assistanceLevel?: "exemplo" | "lacunas" | "sozinho" | null;
+  /** Alternativa marcada pelo aluno (o distrator, quando erra). */
+  chosenAnswer?: string | null;
+  /** Variante sem ajuda resolvida depois de ajuda na questão anterior. */
+  variantAfterHelp?: boolean;
   createdAt: string;
 }
 
@@ -368,6 +383,18 @@ export interface UserSettings {
     current: number;
     best: number;
     lastStudyDate: string | null;
+    /** Derivados na leitura (streak reparável, meta 5/7); ausentes em dado antigo. */
+    totalActiveDays?: number;
+    activeDaysLast7?: number;
+    weeklyGoalDays?: number;
+    weeklyGoalMet?: boolean;
+    weeklyGoalRemaining?: number;
+    state?: string;
+    displayStreak?: number;
+    repairedCurrent?: number;
+    repairsUsed?: number;
+    canRepairToday?: boolean;
+    message?: string;
   };
   /** Dias entre testes (padrão 3) */
   testIntervalDays?: number;
@@ -387,6 +414,23 @@ export interface UserSettings {
    * Ausente = padrão 22h–7h; null = desligada por escolha do dono.
    */
   mentorQuietWindow?: { startHour: number; endHour: number } | null;
+  mentorDeliveryWindows?: Array<{ hour: number; minute: number }>;
+  /** Retenção-alvo do scheduler de revisões (0..1); ausente = 90%. */
+  retentionTarget?: number;
+  mentorIntentControls?: Record<
+    string,
+    {
+      mode: "normal" | "menos" | "pausado";
+      updatedAt: number;
+      lessUntil?: number | null;
+    }
+  >;
+  mentorWeeklyPlan?: {
+    trigger: string;
+    action: string;
+    weekday: number;
+    updatedAt: number;
+  } | null;
   /** Plano persistente do beat v2.1 (âncora + slots + aging), opaco aqui. */
   mentorBeatPlanV21?: unknown;
   /**
@@ -394,6 +438,29 @@ export interface UserSettings {
    * desligar volta ao mudo do 6.10.5, sem migração e sem perder dado.
    */
   mentorOpportunityDelivery?: boolean;
+  /**
+   * Experimentos n=1 opt-in (E1–E6): ausente = todos desligados. Só o aluno
+   * liga, no painel de eficácia; desligado não muda comportamento nenhum.
+   * Campo aditivo opcional (frente de medição, 6.10.23).
+   */
+  mentorExperiments?: Array<{
+    experimentId: string;
+    enabled: boolean;
+    enrolledAt?: string | null;
+    disabledAt?: string | null;
+  }>;
+  /**
+   * Shadow mode: oportunidades elegíveis não enviadas, registradas para o
+   * painel comparar com o que foi enviado. Campo aditivo opcional.
+   */
+  mentorShadowOpportunities?: Array<{
+    key: string;
+    intent: string;
+    at: string;
+    reason: string;
+    reasonDetail?: string | null;
+    subjectKey?: string | null;
+  }>;
   /** Feedback de recados proativos (abriu/ignorou/adiou/👍/👎) — aprendizado v2. */
   mentorProactiveFeedback?: Array<{
     type: string;
@@ -490,6 +557,8 @@ export interface UserSettings {
     hintLevel: number;
     mayRevealAnswer: boolean;
     questionId?: string | null;
+    /** Intervenção de 1 toque que originou o turno, quando houver. */
+    intervention?: string | null;
     createdAt: string;
   }>;
   /** v6.9.11 (B7/4.11): micro-recuperações por seção do leitor. */
@@ -730,6 +799,16 @@ export interface QuestionError {
   retestCount?: number;
   lastRetestAt?: string | null;
   lastRetestResult?: "acertei" | "errei" | null;
+  /** Confiança pré-gabarito (chute/parcial/seguro na tela). */
+  confidence?: "chute" | "acho" | "certeza" | null;
+  confidencePhase?: "before_result" | "after_result" | null;
+  /** Letra do distrator escolhido. */
+  chosenDistractor?: string | null;
+  /** Intervenções de 1 toque usadas neste erro. */
+  errorInterventions?: Array<{
+    kind: "dica" | "exemplo" | "por_que_errei";
+    at: string;
+  }>;
   distractorPattern?:
     | "absolutist"
     | "partial"
@@ -875,6 +954,8 @@ export interface MentorMessage {
     fingerprint: string;
     actionRoute: string;
     actionLabel: string;
+    whyNow?: string;
+    source?: string;
   } | null;
   /** Reações de emoji do aluno e do Mentor a esta fala (ver MentorReaction). */
   reactions?: MentorMessageReactions;

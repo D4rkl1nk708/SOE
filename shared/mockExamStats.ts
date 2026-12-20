@@ -190,3 +190,148 @@ export function isBlankSubmission(input: {
 }): boolean {
   return answeredCount(input) === 0;
 }
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * Simulado de baixo risco com fidelidade crescente e sono protegido.
+ *
+ * Prática frequente, privada e refazível reduz a ansiedade de prova; a
+ * fidelidade (tamanho, cronômetro, régua da banca) sobe conforme o aluno
+ * acumula simulados concluídos, em vez de começar sempre em condições
+ * plenas. A correção é no mesmo dia, enquanto o raciocínio ainda está
+ * acessível. Nada aqui é prescrição clínica: sono é autorrelato opcional
+ * e só ajusta a carga sugerida do dia.
+ * ───────────────────────────────────────────────────────────────────────── */
+
+export type MockExamFidelity = "leve" | "intermediario" | "fiel";
+
+export interface MockExamProtocolStep {
+  fidelity: MockExamFidelity;
+  label: string;
+  /** Fração do tamanho da prova real sugerida neste nível (0–1). */
+  questionFraction: number;
+  timed: boolean;
+  /** Resultado privado: não entra em ranking nem comparação com terceiros. */
+  privateResult: true;
+  redoable: true;
+  /** Correção comentada no mesmo dia da entrega. */
+  sameDayCorrection: true;
+  description: string;
+}
+
+export const MOCK_EXAM_PROTOCOL: MockExamProtocolStep[] = [
+  {
+    fidelity: "leve",
+    label: "Leve",
+    questionFraction: 0.25,
+    timed: false,
+    privateResult: true,
+    redoable: true,
+    sameDayCorrection: true,
+    description:
+      "Bloco curto, sem cronômetro rígido, para retomar o formato da prova. Pode refazer; a correção é no mesmo dia.",
+  },
+  {
+    fidelity: "intermediario",
+    label: "Intermediário",
+    questionFraction: 0.5,
+    timed: true,
+    privateResult: true,
+    redoable: true,
+    sameDayCorrection: true,
+    description:
+      "Metade da prova com tempo proporcional e a régua da banca. Pode refazer; a correção é no mesmo dia.",
+  },
+  {
+    fidelity: "fiel",
+    label: "Fiel à prova",
+    questionFraction: 1,
+    timed: true,
+    privateResult: true,
+    redoable: true,
+    sameDayCorrection: true,
+    description:
+      "Prova inteira nas condições reais de tempo e pontuação. O resultado é privado e a correção é no mesmo dia.",
+  },
+];
+
+/** Noite muito curta autorrelatada: abaixo disso a carga pesada sai do dia. */
+export const VERY_SHORT_SLEEP_HOURS = 5;
+
+export interface MockExamRecommendation {
+  step: MockExamProtocolStep;
+  /** Questões sugeridas quando o tamanho da prova real é conhecido. */
+  suggestedQuestions: number | null;
+  /** Aprendizagem pesada (simulado fiel, conteúdo novo denso) cabe hoje. */
+  heavyLearningToday: boolean;
+  /** Véspera ou dia da prova: proteger sono e evitar carga nova. */
+  examEveProtected: boolean;
+  shortSleep: boolean;
+  reasons: string[];
+}
+
+export function recommendMockExamProtocol(input: {
+  /** Simulados concluídos e contáveis já registrados. */
+  completedCount?: number | null;
+  /** Tamanho da prova real, quando conhecido. */
+  fullExamQuestions?: number | null;
+  /** Dias até a prova real; null quando não há data marcada. */
+  daysToExam?: number | null;
+  /** Horas de sono da noite passada, autorrelatadas; null sem relato. */
+  sleepHoursLastNight?: number | null;
+}): MockExamRecommendation {
+  const completed = Math.max(0, Math.trunc(Number(input?.completedCount) || 0));
+  const daysToExam =
+    input?.daysToExam == null || !Number.isFinite(Number(input.daysToExam))
+      ? null
+      : Math.trunc(Number(input.daysToExam));
+  const sleepHours =
+    input?.sleepHoursLastNight == null ||
+    !Number.isFinite(Number(input.sleepHoursLastNight))
+      ? null
+      : Number(input.sleepHoursLastNight);
+  const shortSleep = sleepHours != null && sleepHours < VERY_SHORT_SLEEP_HOURS;
+  const examEveProtected = daysToExam != null && daysToExam <= 1;
+
+  let index = completed >= 4 ? 2 : completed >= 1 ? 1 : 0;
+  const reasons: string[] = [];
+  if (examEveProtected) {
+    index = 0;
+    reasons.push(
+      daysToExam === 0
+        ? "Hoje é dia de prova: nada de carga nova; só o essencial e o sono protegido."
+        : "Véspera protegida: revisão leve do que já foi estudado e sono em dia valem mais que um simulado completo agora.",
+    );
+  } else if (shortSleep) {
+    index = Math.min(index, 0);
+    reasons.push(
+      "Noite muito curta relatada: hoje a sugestão é carga leve (revisão e bloco curto), sem aprendizagem pesada. É ajuste de carga do dia, não orientação de saúde.",
+    );
+  } else if (index === 0) {
+    reasons.push(
+      "Começando pelo nível leve: formato da prova em bloco curto, sem cronômetro rígido, e a fidelidade sobe nos próximos.",
+    );
+  } else if (index === 1) {
+    reasons.push(
+      "Com simulado já concluído, o passo seguinte é metade da prova com tempo proporcional.",
+    );
+  } else {
+    reasons.push(
+      "Com prática acumulada, o simulado fiel reproduz tempo e pontuação da prova real.",
+    );
+  }
+  reasons.push(
+    "Resultado privado, refazível quando quiser, com correção no mesmo dia.",
+  );
+
+  const step = MOCK_EXAM_PROTOCOL[index];
+  const full = Math.max(0, Math.trunc(Number(input?.fullExamQuestions) || 0));
+  return {
+    step,
+    suggestedQuestions:
+      full > 0 ? Math.max(1, Math.round(full * step.questionFraction)) : null,
+    heavyLearningToday: !shortSleep && !examEveProtected,
+    examEveProtected,
+    shortSleep,
+    reasons,
+  };
+}

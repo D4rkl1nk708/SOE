@@ -57,7 +57,7 @@ describe("calibração certeza × acerto (item 1)", () => {
     expect(summary.taxaChute).toBe(75);
     const advice = calibrationAdvice(summary).join(" ");
     expect(advice).toMatch(/2 dos seus acertos vieram de chute/);
-    expect(advice).toMatch(/Cebraspe/);
+    expect(advice).toMatch(/desconto por erro/);
   });
 
   it("mistura: cada nível tem total, acerto e percentual próprio", () => {

@@ -14,10 +14,22 @@ const h = vi.hoisted(() => ({
   decisionLog: vi.fn(),
   plan: undefined as any,
   efficacy: undefined as any,
+  updateSettings: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    useUtils: () => ({
+      mentor: { efficacy: { invalidate: vi.fn() } },
+    }),
+    v10: {
+      updateV10Settings: {
+        useMutation: () => ({
+          mutate: h.updateSettings,
+          isPending: false,
+        }),
+      },
+    },
     mentor: {
       beatPlan: {
         useQuery: () => ({ data: h.plan }),
@@ -157,12 +169,62 @@ describe("MentorProactivityStatus", () => {
       openRate: 0.5,
       conversionRate: 0.5,
     };
+    const fullRow = {
+      ...row,
+      optOut: 0,
+      action60: 2,
+      completed24: 1,
+      action60Rate: 0.5,
+      completed24Rate: 0.25,
+      ignoredRate: 0.25,
+      dismissedRate: 0.25,
+    };
     h.efficacy = {
       windowDays: 30,
       studyWindowMs: 2 * 60 * 60 * 1000,
-      totals: row,
-      byIntent: [{ ...row, key: "revisao_vencida" }],
-      byHourBand: [{ ...row, key: "noite" }],
+      totals: fullRow,
+      byIntent: [{ ...fullRow, key: "revisao_vencida" }],
+      byHourBand: [{ ...fullRow, key: "noite" }],
+      shadow: {
+        total: 3,
+        byIntent: [],
+        byReason: [],
+        studied60: 1,
+        studied60Rate: 1 / 3,
+        studied24: 2,
+        studied24Rate: 2 / 3,
+      },
+      autonomy: {
+        studyDays: 5,
+        studyDaysWithoutNotification: 3,
+        studyWithoutNotificationRate: 0.6,
+        gapReturns: 1,
+        returnsWithNotification: 0,
+        returnsWithoutNotification: 1,
+        currentGapDays: 0,
+      },
+      learning: {
+        retention: [
+          { days: 7, sample: 12, correct: 9, accuracy: 0.75, available: true },
+          { days: 30, sample: 4, correct: 2, accuracy: 0.5, available: false },
+        ],
+        unaided: { sample: 0, correct: 0, accuracy: 0, available: false },
+      },
+      habituation: [],
+      gaps: ["acerto_sem_ia_sem_marcador", "opt_out_sem_evento"],
+      experiments: [
+        {
+          id: "enviar_vs_shadow",
+          code: "E1",
+          name: "Enviar × shadow mode",
+          description: "Parte das oportunidades é só registrada.",
+          primaryMetric: "sessão iniciada em 60min",
+          arms: { controle: "shadow", tratamento: "envia" },
+          enabled: false,
+          enrolledAt: null,
+          disabledAt: null,
+        },
+      ],
     };
 
     render(
@@ -178,6 +240,28 @@ describe("MentorProactivityStatus", () => {
     ).toBeTruthy();
     expect(screen.getByText("Viraram estudo")).toBeTruthy();
     expect(screen.getByText(/Revisão vencida/)).toBeTruthy();
+    expect(screen.getByText("Ação em 60min")).toBeTruthy();
+    expect(screen.getByText("Conclusão em 24h")).toBeTruthy();
+    expect(screen.getByText(/Abertos \(métrica fraca\)/)).toBeTruthy();
+    expect(screen.getByText(/Shadow mode: 3/)).toBeTruthy();
+    expect(screen.getByText(/Estudo sem notificação: 3 de 5/)).toBeTruthy();
+    expect(screen.getByText(/Retorno pós-falta: 1/)).toBeTruthy();
+    expect(screen.getByText(/7 dias 75%/)).toBeTruthy();
+    expect(screen.getAllByText(/Lacuna de medição:/)).toHaveLength(2);
+
+    const toggle = screen.getByRole("switch", {
+      name: /E1 Enviar × shadow mode/,
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(h.updateSettings).toHaveBeenCalledWith({
+      mentorExperiments: [
+        expect.objectContaining({
+          experimentId: "enviar_vs_shadow",
+          enabled: true,
+        }),
+      ],
+    });
   });
 
   test("sem feedback no plano, a seção some e o status continua", async () => {

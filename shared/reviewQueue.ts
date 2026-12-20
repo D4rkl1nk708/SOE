@@ -6,7 +6,9 @@
  * ordena o que já venceu e corta o topo em N, para a fila não virar ruído
  * (o usuário real tinha 8.316 revisões vencidas e 688 feitas na vida).
  *
- * Score = fraqueza do tópico × peso da disciplina × fator de atraso (saturado).
+ * Score = fraqueza do tópico × peso da disciplina × fator de atraso
+ * (saturado) × peso no edital × proximidade da prova. Os dois últimos só
+ * entram quando o chamador informa; sem eles o comportamento é o de antes.
  */
 
 export interface ReviewLike {
@@ -43,6 +45,12 @@ export interface PrioritizedReview<T extends ReviewLike = ReviewLike> {
   disciplineWeight: number;
   lateness: number;
   daysLate: number;
+  /** Peso do tópico no edital (incidência 0..1), quando conhecido. */
+  editalWeight?: number;
+  /** Fator de proximidade da prova aplicado (1 = sem efeito). */
+  examProximity?: number;
+  /** Por que este item está nesta posição, em linguagem do aluno. */
+  priorityReason?: string;
   /** Outras revisões pendentes do MESMO tópico (o tópico é um cartão só). */
   sameTopicPending?: number;
 }
@@ -137,18 +145,77 @@ export function latenessFactor(daysLate: number): number {
   return Math.min(MAX_LATENESS_FACTOR, 1 + Math.log2(1 + safe));
 }
 
+/**
+ * Fator de proximidade da prova: longe ou sem data vale 1 (sem efeito);
+ * conforme a prova chega, revisar o que já venceu vale mais que abrir
+ * frente nova. Satura em 2,2 para a proximidade não atropelar fraqueza
+ * e peso no edital.
+ */
+export function examProximityFactor(
+  daysUntilExam: number | null | undefined,
+): number {
+  if (daysUntilExam == null) return 1;
+  const days = Number(daysUntilExam);
+  if (!Number.isFinite(days) || days < 0 || days >= 90) return 1;
+  return Math.round((1 + 1.2 * (1 - days / 90) ** 2) * 1000) / 1000;
+}
+
+/** Incidência no edital (0..1 ou 0..100) vira fator 1..2; ausente vale 1. */
+export function editalWeightFactor(
+  editalWeight: number | null | undefined,
+): number {
+  const raw = Number(editalWeight);
+  if (!Number.isFinite(raw) || raw <= 0) return 1;
+  const fraction = raw > 1 ? raw / 100 : raw;
+  return 1 + Math.min(1, fraction);
+}
+
+export interface ScoreReviewOptions {
+  editalWeight?: number | null;
+  daysUntilExam?: number | null;
+}
+
 export function scoreReview<T extends ReviewLike>(
   revision: T,
   topic: QueueTopicLike | null | undefined,
   discipline: QueueDisciplineLike | null | undefined,
   today: Date,
+  options: ScoreReviewOptions = {},
 ): PrioritizedReview<T> {
   const scheduled = parseDbDate(revision.scheduledDate);
   const daysLate = scheduled ? Math.max(0, daysBetween(scheduled, today)) : 0;
   const weakness = topicWeakness(topic);
   const weight = disciplineWeightFactor(discipline);
   const lateness = latenessFactor(daysLate);
-  const score = Math.round(weakness * weight * lateness * 1e6) / 1e6;
+  const edital = editalWeightFactor(options.editalWeight);
+  const proximity = examProximityFactor(options.daysUntilExam);
+  const score =
+    Math.round(weakness * weight * lateness * edital * proximity * 1e6) / 1e6;
+
+  const parts: string[] = [];
+  if (weakness > 1) parts.push("tópico ainda sem questões registradas");
+  else if (weakness >= 0.5) parts.push("acerto baixo no tópico");
+  if (edital > 1.05) {
+    const raw = Number(options.editalWeight);
+    const pct = Math.round(raw > 1 ? raw : raw * 100);
+    parts.push(`peso de ${pct}% no edital`);
+  }
+  if (
+    proximity > 1.05 &&
+    options.daysUntilExam != null &&
+    Number.isFinite(Number(options.daysUntilExam))
+  ) {
+    const days = Math.max(0, Math.floor(Number(options.daysUntilExam)));
+    parts.push(
+      days === 0
+        ? "a prova é hoje"
+        : `prova em ${days} ${days === 1 ? "dia" : "dias"}`,
+    );
+  }
+  if (daysLate > 0) {
+    parts.push(`vencida há ${daysLate} ${daysLate === 1 ? "dia" : "dias"}`);
+  }
+
   return {
     revision,
     score,
@@ -156,6 +223,10 @@ export function scoreReview<T extends ReviewLike>(
     disciplineWeight: weight,
     lateness,
     daysLate,
+    editalWeight:
+      options.editalWeight == null ? undefined : Number(options.editalWeight),
+    examProximity: proximity,
+    priorityReason: parts.length > 0 ? parts.join(" · ") : undefined,
   };
 }
 
@@ -169,6 +240,10 @@ export interface PrioritizeOptions {
   topicsDoneToday?: Iterable<number>;
   /** Um cartão por tópico em vez de um por revisão (padrão: true). */
   onePerTopic?: boolean;
+  /** Dias até a prova do concurso ativo; ausente = sem fator de proximidade. */
+  daysUntilExam?: number | null;
+  /** Incidência do tópico no edital por topicId (0..1 ou 0..100). */
+  editalWeightByTopic?: Map<number, number> | Record<number, number>;
 }
 
 export function prioritizeReviews<T extends ReviewLike>(
@@ -200,7 +275,16 @@ export function prioritizeReviews<T extends ReviewLike>(
     const discipline = topic
       ? disciplineById.get(topic.disciplineId)
       : undefined;
-    due.push(scoreReview(revision, topic, discipline, reference));
+    const editalWeight =
+      options.editalWeightByTopic instanceof Map
+        ? options.editalWeightByTopic.get(revision.topicId)
+        : options.editalWeightByTopic?.[revision.topicId];
+    due.push(
+      scoreReview(revision, topic, discipline, reference, {
+        editalWeight: editalWeight ?? null,
+        daysUntilExam: options.daysUntilExam ?? null,
+      }),
+    );
   }
 
   due.sort((a, b) => {

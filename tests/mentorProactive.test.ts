@@ -220,16 +220,17 @@ describe("mentor.chat persiste a conversa", () => {
     );
   });
 
-  it("beatPlan usa a escolha do perfil sob o disjuntor de 8", async () => {
+  it("beatPlan usa a escolha do perfil limitada às janelas", async () => {
     await storage.updateUserSettings(userId, { mentorDailyCap: 2 } as any);
     const plan = await caller().mentor.beatPlan();
     expect(plan.dailyCap).toBe(2);
     expect(plan.remaining).toBeLessThanOrEqual(2);
 
-    // A faixa do perfil vai até 12 e o disjuntor (24) fica acima dela.
+    // Ciência 6.10.23: teto é limitado pelas até 3 janelas escolhidas;
+    // pedir 12 não preenche cota nem fura as janelas.
     await storage.updateUserSettings(userId, { mentorDailyCap: 12 } as any);
     const capped = await caller().mentor.beatPlan();
-    expect(capped.dailyCap).toBe(12);
+    expect(capped.dailyCap).toBe(3);
   });
 
   it("recado de dia futuro não consome o teto de hoje e não duplica", async () => {
@@ -787,7 +788,7 @@ describe("mentor.proactiveTurn: segunda rodada do QA", () => {
     ).toBe("vou começar pela regra");
   });
 
-  it("semana de 7 dias: 3 conversas, 4 relatórios e 1 pergunta por dia (B5)", async () => {
+  it("semana de 7 dias: conversas e relatórios com check-in semanal e 1 pergunta por dia (B5)", async () => {
     await storage.updateUserSettings(userId, { mentorDailyCap: 1 } as any);
     const relatorios = [
       "Faltam 5 dias para a prova. Comece por Atos administrativos.",
@@ -841,11 +842,12 @@ describe("mentor.proactiveTurn: segunda rodada do QA", () => {
       });
     }
 
+    // 6.10.23: o check-in semanal ocupa um slot da semana como relatório.
     expect(delivered.filter((row) => row.formato === "conversa")).toHaveLength(
-      3,
+      2,
     );
     expect(delivered.filter((row) => row.formato === "relatorio")).toHaveLength(
-      4,
+      5,
     );
     for (const day of new Set(delivered.map((row) => row.day))) {
       const rows = delivered.filter((row) => row.day === day);

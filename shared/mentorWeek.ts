@@ -10,10 +10,14 @@ import {
 } from "./mentorPolicy";
 import { mentorAddressPromptBlock } from "./mentorMemory";
 import {
+  MENTOR_DELIVERY_WINDOW_GRACE_MS,
+  mentorDeliveryWindowStart,
   mentorNativeHourOutsideQuiet,
   mentorNativeInQuietWindow,
   mentorNativeQuietEndsAt,
+  sanitizeMentorDeliveryWindows,
   sanitizeMentorNativeQuietWindow,
+  type MentorDeliveryWindow,
   type MentorNativeQuietWindow,
 } from "./mentorQuiet";
 // Núcleo v2 importa MENTOR_INTENTS daqui e daqui importamos os predicados e
@@ -195,6 +199,8 @@ export interface MentorWeekPlanInput {
   preferredHour?: number | null;
   /** Janela de silêncio das settings; ausente = padrão 22h–7h, null = desligada. */
   quietWindow?: MentorNativeQuietWindow | null;
+  deliveryWindows?: MentorDeliveryWindow[] | null;
+  occupiedAts?: number[];
   /** Sinais v2 + histórico de entrega: ordena os intents com aging. */
   signals?: MentorSignalV2[];
   history?: MentorDeliveredFact[];
@@ -224,8 +230,40 @@ function dayTimes(
   count: number,
   preferredHour?: number | null,
   quietWindow?: MentorNativeQuietWindow | null,
+  deliveryWindows?: MentorDeliveryWindow[] | null,
+  occupiedAts?: number[],
 ): number[] {
   if (count <= 0) return [];
+  if (deliveryWindows !== undefined && deliveryWindows !== null) {
+    const windows = sanitizeMentorDeliveryWindows(
+      deliveryWindows,
+      quietWindow,
+    );
+    const start = mentorWeekDayStart(now, dayOffset);
+    const times: number[] = [];
+    for (const window of windows) {
+      const at = mentorDeliveryWindowStart(start, window);
+      if (
+        (occupiedAts ?? []).some(
+          (occupied) =>
+            occupied >= at &&
+            occupied < at + MENTOR_DELIVERY_WINDOW_GRACE_MS,
+        )
+      ) {
+        continue;
+      }
+      if (dayOffset === 0 && at <= now) {
+        if (now < at + MENTOR_DELIVERY_WINDOW_GRACE_MS) {
+          times.push(now + MENTOR_WEEK_LEAD_MS);
+        }
+        continue;
+      }
+      if (at > now) times.push(at);
+    }
+    return times
+      .filter((time) => !mentorNativeInQuietWindow(time, quietWindow))
+      .slice(0, count);
+  }
   const start = mentorWeekDayStart(now, dayOffset);
   const end = start + 24 * 60 * 60 * 1000;
   const quiet = sanitizeMentorNativeQuietWindow(quietWindow);
@@ -327,8 +365,17 @@ export function planMentorWeek(input: MentorWeekPlanInput): MentorWeekSlot[] {
     intents = [...ranked, ...intents.filter((intent) => !seen.has(intent))];
   }
 
+  const windowCap =
+    input.deliveryWindows === undefined || input.deliveryWindows === null
+      ? MENTOR_DAILY_CAP_HARD
+      : sanitizeMentorDeliveryWindows(
+          input.deliveryWindows,
+          input.quietWindow,
+        ).length;
+  if (windowCap === 0) return [];
   const cap = Math.min(
     MENTOR_DAILY_CAP_HARD,
+    windowCap,
     mentorDailyCapForDay(input.dailyCapChoice, intents.length),
   );
   const slots: MentorWeekSlot[] = [];
@@ -351,9 +398,11 @@ export function planMentorWeek(input: MentorWeekPlanInput): MentorWeekSlot[] {
     const count =
       dayOffset === 0
         ? Math.min(cap, today)
-        : intents.length >= 3
-          ? Math.min(cap, 2)
-          : Math.min(cap, 1);
+        : input.deliveryWindows != null
+          ? cap
+          : intents.length >= 3
+            ? Math.min(cap, 2)
+            : Math.min(cap, 1);
     if (count <= 0) continue;
 
     const chosen = dayIntents(intents, dayOffset, count, previous);
@@ -363,6 +412,8 @@ export function planMentorWeek(input: MentorWeekPlanInput): MentorWeekSlot[] {
       chosen.length,
       input.preferredHour,
       input.quietWindow,
+      input.deliveryWindows,
+      input.occupiedAts,
     );
     const day = addLocalDays(localDayISO(new Date(input.now)), dayOffset);
 
