@@ -9,7 +9,11 @@ import { z } from "zod";
 import * as storage from "./jsonStorage";
 import { addLocalDays, localDayFrom, localDayISO } from "../shared/localDay";
 import { classifyTutorIntent, decideTutorMove } from "../shared/tutorPolicy";
-import { buildTutorContext, fallbackTutorReply } from "./tutorGuard";
+import {
+  buildTutorContext,
+  fallbackTutorReply,
+  guardTutorReply,
+} from "./tutorGuard";
 import fs from "fs";
 import path from "path";
 
@@ -119,13 +123,21 @@ import {
   collectStudyActivity,
   deriveStudyStreakFromData,
 } from "../shared/studyStreak";
-import { aggregateMentorEfficacy } from "../shared/mentorEfficacy";
+import { buildMentorEfficacyPanel } from "../shared/mentorEfficacy";
 import { buildMentorNativeGuard } from "../shared/mentorNativeGuard";
-import type { MentorNativeQuietWindow } from "../shared/mentorQuiet";
+import {
+  mentorIntentControlAllows,
+  type MentorNativeQuietWindow,
+} from "../shared/mentorQuiet";
 import {
   buildMentorNativeSnapshotBase,
+  buildMentorProactiveConfig,
   finalizeMentorNativeSnapshot,
 } from "../shared/mentorNativeSnapshot";
+import {
+  mentorFadeAllows,
+  mentorWhyNow,
+} from "../shared/mentorProactiveV2";
 import {
   mentorReactionInvalidMessage,
   mentorReactionsPromptBlock,
@@ -509,6 +521,7 @@ async function mentorPolicyDataFor(userId: number): Promise<{
   progress: MentorProgressData;
   quietWindow: MentorNativeQuietWindow | null | undefined;
   address: string | null;
+  proactiveConfig: ReturnType<typeof buildMentorProactiveConfig>;
 }> {
   const unavailableSources: string[] = [];
   const [
@@ -520,6 +533,7 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     disciplines,
     facts,
     agenda,
+    deliveredAgenda,
     essays,
     mockExams,
     contextSettings,
@@ -532,6 +546,7 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     storage.getDisciplinesByUser(userId),
     storage.listMentorFacts(userId),
     storage.listMentorAgenda(userId, { state: "pending" }),
+    storage.listMentorAgenda(userId, { state: "delivered" }),
     readContextSource(
       unavailableSources,
       "discursivas",
@@ -708,12 +723,25 @@ async function mentorPolicyDataFor(userId: number): Promise<{
         )
       : null;
 
+  const proactiveConfig = buildMentorProactiveConfig({
+    settings: contextSettings as any,
+    studyDays,
+    notificationDays: (deliveredAgenda as any[])
+      .filter((item) => item.kind !== "follow_up" && item.deliveredAt)
+      .map((item) => localDayFrom(item.deliveredAt))
+      .filter((value): value is string => Boolean(value)),
+    today,
+    quietWindow: (contextSettings as any)?.mentorQuietWindow,
+  });
   return {
+    proactiveConfig,
     progress: {
       weeklyMinutes: fullContext.plan.minutes7d.reduce(
         (sum, row) => sum + row.minutes,
         0,
       ),
+      studyDaysLast7: proactiveConfig.studyDaysLast7,
+      weeklyPlan: proactiveConfig.weeklyPlan,
       dailyGoalMinutes: fullContext.plan.dailyGoalMinutes,
       returnGapDays,
       today,
@@ -2615,6 +2643,20 @@ Mentor:`;
         text: z.string().min(1),
         studentAttempts: z.number().int().min(0).max(99).default(0),
         alreadyExplained: z.boolean().optional().default(false),
+        hasRegisteredAttempt: z.boolean().optional(),
+        attemptOutcome: z.enum(["correct", "wrong"]).nullable().optional(),
+        studyMode: z
+          .enum(["diagnostico", "aprendizagem", "revisao", "simulado"])
+          .nullable()
+          .optional(),
+        assistanceLevel: z
+          .enum(["exemplo", "lacunas", "sozinho"])
+          .nullable()
+          .optional(),
+        intervention: z
+          .enum(["dica", "exemplo", "por_que_errei"])
+          .nullable()
+          .optional(),
         question: z
           .object({
             id: z.union([z.string(), z.number()]).optional(),
@@ -2643,6 +2685,11 @@ Mentor:`;
         intent,
         studentAttempts: input.studentAttempts,
         alreadyExplained: input.alreadyExplained,
+        hasRegisteredAttempt: input.hasRegisteredAttempt,
+        attemptOutcome: input.attemptOutcome ?? null,
+        studyMode: input.studyMode ?? null,
+        assistanceLevel: input.assistanceLevel ?? null,
+        intervention: input.intervention ?? null,
       });
 
       let question = (input.question ?? null) as any;
@@ -2684,6 +2731,7 @@ Mentor:`;
         hintLevel: move.hintLevel,
         mayRevealAnswer: move.mayRevealAnswer,
         questionId,
+        intervention: input.intervention ?? null,
         createdAt: new Date().toISOString(),
       });
 
@@ -2703,7 +2751,11 @@ Mentor:`;
 TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a política proibir a solução completa, NÃO confirme qual opção está certa: dê uma dica e devolva uma pergunta.`;
       try {
         const reply = await callAI(input.provider, input.apiKey, prompt, 800);
-        return { move, reply: (reply || "").trim() || fallback, questionId };
+        return {
+          move,
+          reply: guardTutorReply((reply || "").trim(), move),
+          questionId,
+        };
       } catch {
         return { move, reply: fallback, questionId };
       }
@@ -3854,6 +3906,7 @@ Retorne um JSON:
       progress,
       quietWindow,
       address,
+      proactiveConfig,
     } = await mentorPolicyDataFor(ctx.user.id);
     const today = localDayISO();
     // Fase 0: pausa do dono cala o push. Sem pausa, o plano roda como sempre.
@@ -3905,7 +3958,13 @@ Retorne um JSON:
               fingerprint: item.fingerprint ?? null,
               at: Date.parse(item.at),
             })),
+          deliveryWindows: proactiveConfig.deliveryWindows,
+          intentControls: proactiveConfig.intentControls,
+          intentFade: proactiveConfig.intentFade,
+          weeklyPlan: proactiveConfig.weeklyPlan,
+          studyWithoutNotification: proactiveConfig.studyWithoutNotification,
         }),
+        proactiveConfig,
         feedback: pausedLearned,
       };
     }
@@ -3940,13 +3999,37 @@ Retorne um JSON:
       agingHistory,
       Date.now(),
     );
-    const intents = allIntents.filter((intent) => !cooldowns.has(intent));
-    const liveExtras = extraSignals.filter(
-      (signal) => !cooldowns.has(signal.intent),
+    const lastDeliveredByIntent = new Map<string, number>();
+    for (const row of agingHistory) {
+      const intent = row.fingerprint.split("|")[0];
+      lastDeliveredByIntent.set(
+        intent,
+        Math.max(lastDeliveredByIntent.get(intent) ?? 0, row.at),
+      );
+    }
+    const intentAllowed = (intent: string) =>
+      mentorIntentControlAllows(
+        proactiveConfig.intentControls[intent],
+        Date.now(),
+        lastDeliveredByIntent.get(intent) ?? null,
+      ) &&
+      mentorFadeAllows(
+        proactiveConfig.intentFade[intent],
+        Date.now(),
+        lastDeliveredByIntent.get(intent) ?? null,
+      );
+    const intents = allIntents.filter(
+      (intent) => !cooldowns.has(intent) && intentAllowed(intent),
     );
-    const dailyCap = mentorEffectiveDailyCap(
-      mentorDailyCapForDay(capChoice, intents.length + liveExtras.length),
-      learned,
+    const liveExtras = extraSignals.filter(
+      (signal) => !cooldowns.has(signal.intent) && intentAllowed(signal.intent),
+    );
+    const dailyCap = Math.min(
+      proactiveConfig.deliveryWindows.length,
+      mentorEffectiveDailyCap(
+        mentorDailyCapForDay(capChoice, intents.length + liveExtras.length),
+        learned,
+      ),
     );
     const now = Date.now();
     // Teto aprendido entra no plano, não só no retorno: o gerador semanal
@@ -3960,6 +4043,10 @@ Retorne um JSON:
       intents,
       preferredHour: learned.preferredHour,
       quietWindow,
+      deliveryWindows: proactiveConfig.deliveryWindows,
+      occupiedAts: agenda
+        .filter((item) => item.kind !== "follow_up")
+        .map((item) => Date.parse(item.at)),
       signals: buildMentorSignalsV2(policyData),
       history: agingHistory,
     });
@@ -4009,6 +4096,7 @@ Retorne um JSON:
         intent: signal.intent,
         targetDayOffset: signal.targetDayOffset,
       })),
+      deliveryWindows: proactiveConfig.deliveryWindows,
     });
     const slots = builtPlan.slots;
     if (
@@ -4028,23 +4116,32 @@ Retorne um JSON:
       ...extraSignals.map((signal) => signal.intent),
     ]);
     for (const item of agenda) {
-      if (
-        item.kind === "follow_up" ||
-        !item.intent ||
-        Date.parse(item.at) <= now
-      )
-        continue;
+      if (item.kind === "follow_up" || !item.intent) continue;
+      const atMs = Date.parse(item.at);
+      const expired =
+        atMs + 45 * 60 * 1000 <= now ||
+        (item.validUntil != null && Date.parse(item.validUntil) <= now);
+      if (!expired && atMs <= now) continue;
       const inCooldown = cooldowns.has(item.intent);
-      if (!inCooldown && liveIntents.has(item.intent)) continue;
+      const blocked = !intentAllowed(item.intent);
+      if (!expired && !inCooldown && !blocked && liveIntents.has(item.intent))
+        continue;
+      const cancelReason = expired
+        ? "expirado_suprimido"
+        : blocked
+          ? "intencao_pausada"
+          : inCooldown
+            ? "cooldown_intent"
+            : "motivo_morto";
       await storage.updateMentorAgendaState(ctx.user.id, item.id, "cancelled", {
-        reason: inCooldown ? "cooldown_intent" : "motivo_morto",
+        reason: cancelReason,
       });
       if (item.messageId)
         await storage.deleteMentorMessages(ctx.user.id, [item.messageId]);
       await storage.recordMentorTurn(ctx.user.id, {
         kind: "proactive",
         contextHash: `agenda:${item.id}`,
-        skipReason: inCooldown ? "cooldown_intent" : "motivo_morto",
+        skipReason: cancelReason,
         delivered: false,
       });
       item.state = "cancelled" as any;
@@ -4118,7 +4215,13 @@ Retorne um JSON:
             fingerprint: item.fingerprint ?? null,
             at: Date.parse(item.at),
           })),
+        deliveryWindows: proactiveConfig.deliveryWindows,
+        intentControls: proactiveConfig.intentControls,
+        intentFade: proactiveConfig.intentFade,
+        weeklyPlan: proactiveConfig.weeklyPlan,
+        studyWithoutNotification: proactiveConfig.studyWithoutNotification,
       }),
+      proactiveConfig,
       feedback: {
         ...learned,
         intentCooldowns: Object.fromEntries(
@@ -4260,6 +4363,7 @@ Retorne um JSON:
             "dia_prova",
             "pos_simulado",
             "meta_semanal",
+            "checkin_semanal",
           ])
           .optional(),
         /** 6.10.2: 0 = hoje, 1 = amanhã, ... 6 = daqui a seis dias */
@@ -4751,6 +4855,7 @@ DADOS:
               fingerprint: signal.fingerprint,
               actionRoute: signal.action.route,
               actionLabel: signal.action.label,
+              ...mentorWhyNow({ intent: signal.intent, fact: (signal as any).fact }),
             }
           : null,
       });
@@ -4978,45 +5083,46 @@ DADOS:
 
   /** Painel de eficácia: entregue/aberto/ignorado/adiado/avaliado/virou estudo. */
   efficacy: protectedProcedure.query(async ({ ctx }) => {
-    const [agenda, turns, feedback, settings, revisions, errors] =
-      await Promise.all([
-        storage.listMentorAgenda(ctx.user.id, { state: "delivered" }),
-        storage.listMentorTurns(ctx.user.id, { limit: 400 }),
-        mentorFeedbackEvents(ctx.user.id),
-        storage.getUserSettings(ctx.user.id) as Promise<any>,
-        storage.getRevisionsByUser(ctx.user.id),
-        storage
-          .getQuestionErrorsByUser(ctx.user.id, { limit: 200 })
-          .then((rows) => rows.items),
-      ]);
-    const delivered = [
-      ...agenda
-        .filter((item) => item.kind !== "follow_up")
-        .map((item) => ({
-          messageId: item.messageId,
-          intent: item.intent ?? null,
-          at: item.deliveredAt ?? item.at,
-        })),
-      ...turns
-        .filter(
-          (turn) =>
-            turn.delivered &&
-            turn.messageId != null &&
-            !String(turn.contextHash ?? "").startsWith("follow_up:") &&
-            !String(turn.contextHash ?? "").startsWith("agenda:"),
-        )
-        .map((turn) => ({
-          messageId: turn.messageId,
-          intent: null,
-          at: turn.at,
-        })),
-    ];
-    const studyAt = collectStudyActivity({
+    const [
+      agenda,
+      turns,
+      feedback,
       settings,
       revisions,
       errors,
-    }).filter((value): value is string => Boolean(value));
-    const efficacy = aggregateMentorEfficacy({ delivered, feedback, studyAt });
+      opportunities,
+      attempts,
+    ] = await Promise.all([
+      storage.listMentorAgenda(ctx.user.id, { state: "delivered" }),
+      storage.listMentorTurns(ctx.user.id, { limit: 400 }),
+      mentorFeedbackEvents(ctx.user.id),
+      storage.getUserSettings(ctx.user.id) as Promise<any>,
+      storage.getRevisionsByUser(ctx.user.id),
+      storage
+        .getQuestionErrorsByUser(ctx.user.id, { limit: 200 })
+        .then((rows) => rows.items),
+      storage.listMentorOpportunities(ctx.user.id, { limit: 500 }),
+      storage.getQuestionAttempts(ctx.user.id, 3000),
+    ]);
+    const deliveredCount =
+      agenda.filter((item) => item.kind !== "follow_up").length +
+      turns.filter(
+        (turn) =>
+          turn.delivered &&
+          turn.messageId != null &&
+          !String(turn.contextHash ?? "").startsWith("follow_up:") &&
+          !String(turn.contextHash ?? "").startsWith("agenda:"),
+      ).length;
+    const efficacy = buildMentorEfficacyPanel({
+      agenda,
+      turns,
+      feedback,
+      settings,
+      revisions,
+      errors,
+      opportunities,
+      attempts,
+    });
     return {
       ...efficacy,
       // Cobertura honesta: o servidor só enxerga agenda entregue e turnos.
@@ -5026,7 +5132,7 @@ DADOS:
         agendaDelivered: agenda.filter((item) => item.kind !== "follow_up")
           .length,
         turnDelivered:
-          delivered.length -
+          deliveredCount -
           agenda.filter((item) => item.kind !== "follow_up").length,
         nativeWorker: "sem_registro_no_servidor" as const,
         note: "Eficácia conta recados com entrega registrada no servidor (agenda e turnos); notificações do worker sem esse registro ficam fora.",

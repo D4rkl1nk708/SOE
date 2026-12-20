@@ -30,10 +30,42 @@ export const questionErrorRouter = router({
         cause: z
           .enum(["conceito", "literalidade", "leitura", "desatencao", "banca"])
           .optional(),
+        /** Confiança pré-gabarito e distrator escolhido (erro seguro fura a fila). */
+        confidence: z.enum(["chute", "acho", "certeza"]).nullable().optional(),
+        confidencePhase: z
+          .enum(["before_result", "after_result"])
+          .nullable()
+          .optional(),
+        chosenDistractor: z.string().max(2).nullable().optional(),
+        errorInterventions: z
+          .array(
+            z.object({
+              kind: z.enum(["dica", "exemplo", "por_que_errei"]),
+              at: z.string(),
+            }),
+          )
+          .max(50)
+          .optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       return storage.saveQuestionError({ ...input, userId: ctx.user.id });
+    }),
+
+  /** Registra o uso de uma intervenção de 1 toque neste erro. */
+  recordIntervention: protectedProcedure
+    .input(
+      z.object({
+        id: z.number(),
+        kind: z.enum(["dica", "exemplo", "por_que_errei"]),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      return storage.recordQuestionErrorIntervention(
+        ctx.user.id,
+        input.id,
+        input.kind,
+      );
     }),
 
   /** v6.9.11 (B6/4.10): classifica a causa do erro em 1 toque. */
@@ -132,13 +164,13 @@ ${e.userAnswer ? `Aluno marcou: ${e.userAnswer}${chosenText ? ` — "${chosenTex
 ${e.correctAnswer ? `Gabarito: ${e.correctAnswer}${correctText ? ` — "${correctText}"` : ""}` : ""}
 ${e.errorOrigin ? `Tipo do erro classificado: ${e.errorOrigin}` : ""}
 
-Com base na questão acima, responda de forma direta e técnica:
+Com base na questão acima, responda de forma direta e técnica, sempre na tarefa, no processo e no próximo passo. Sem elogio à pessoa, sem apelido e sem culpa. Entregar só a letra não ensina: o porquê do distrator é obrigatório.
 
-1. **Onde está o erro**: Explique EXATAMENTE por que a alternativa correta é a correta e por que a marcada está errada. Use os próprios textos das alternativas — não fale de forma genérica.
+1. **Na tarefa**: Explique EXATAMENTE por que a alternativa correta é a correta e por que a marcada está errada. Use os próprios textos das alternativas — não fale de forma genérica.
 
-2. **Conceito cobrado**: Qual é o ponto de lei, doutrina ou jurisprudência que essa questão testa? Enuncie-o de forma clara.
+2. **No processo**: Qual é o ponto de lei, doutrina ou jurisprudência que decide entre as opções? Enuncie a regra que separa a marcada da correta.
 
-3. **Como não errar de novo**: Uma regra mnemônica, distinção-chave ou dica prática específica para esse conteúdo.
+3. **Próximo passo**: Uma distinção-chave aplicável e a instrução de resolver uma questão variante do mesmo tema sem ajuda.
 
 Responda em português, máximo 300 palavras. Sem introduções — vá direto ao diagnóstico.`;
 
@@ -191,10 +223,10 @@ ${e.errorOrigin ? `Tipo do erro: ${e.errorOrigin}` : ""}
 
 Escreva uma dica de revisão com exatamente este formato:
     - 1 linha de título em negrito com o conceito-chave
-    - Explicação detalhada da regra ou distinção fundamental de forma direta e completa
-    - 1 linha de macete ou frase para fixar na memória (pode usar emoji se ajudar)
-    
-    Sem limite de palavras, seja completo e didático. Sem introdução. Vá direto ao ponto.`;
+    - A regra ou distinção fundamental de forma direta, seguida de uma pergunta de recuperação para o aluno responder sem consultar
+    - 1 linha de próximo passo: que tipo de questão variante resolver sem ajuda
+
+    Sem elogio à pessoa, sem apelido, sem culpa e sem emoji. Resumo pronto não substitui a recuperação: termine com a pergunta, não com a resposta dela. Sem introdução. Vá direto ao ponto.`;
 
       try {
         const tip = await callAiProvider(
@@ -229,7 +261,7 @@ Escreva uma dica de revisão com exatamente este formato:
       const e = errors.find((err) => err.id === input.id);
       if (!e) throw new Error("Questão não encontrada.");
 
-      const prompt = `Você é um professor de concursos públicos. Com base na questão abaixo, sugira 3 questões similares que o aluno deveria buscar para praticar.
+      const prompt = `Você é um professor de concursos públicos. Com base na questão abaixo, sugira 3 questões variantes (mesmo conceito, enunciado diferente) para o aluno resolver SEM ajuda depois do erro. Não inclua gabarito nem explicação das variantes: elas são o reteste sem IA.
 
 Questão original (${e.banca || "banca"} ${e.year || ""}):
 ${e.statement}

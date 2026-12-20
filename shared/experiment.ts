@@ -220,3 +220,289 @@ export function summarizeExperiment(
     message,
   };
 }
+
+/**
+ * Experimentos n=1 opt-in (E1–E6 da leva científica).
+ *
+ * Regra que manda aqui: nada randomiza o comportamento do aluno sem ele
+ * ligar. Todo experimento nasce desligado, o aluno liga/desliga no painel, e
+ * desligado significa comportamento idêntico ao de hoje — a função de decisão
+ * devolve `participates: false` e nenhum braço. Prazo crítico nunca entra em
+ * shadow. Isto é registro/configuração e a conta de decisão; quem consome
+ * (motor proativo, tutor) só age quando o aluno ligou.
+ */
+export type MentorExperimentId =
+  | "enviar_vs_shadow"
+  | "cooldown_baixa_urgencia"
+  | "janela_fixa_vs_ocioso"
+  | "dica_escalonada_vs_direta"
+  | "gamificacao_dominio"
+  | "formato_conteudo";
+
+export interface MentorExperimentSpec {
+  id: MentorExperimentId;
+  code: string;
+  name: string;
+  /** O que muda entre os braços, em linguagem do aluno. */
+  description: string;
+  primaryMetric: string;
+  arms: { controle: string; tratamento: string };
+}
+
+export const MENTOR_N1_EXPERIMENTS: MentorExperimentSpec[] = [
+  {
+    id: "enviar_vs_shadow",
+    code: "E1",
+    name: "Enviar × shadow mode",
+    description:
+      "Em dias elegíveis de recado não urgente, parte das oportunidades é só registrada (shadow) em vez de enviada, para medir se o recado causa o estudo.",
+    primaryMetric: "sessão iniciada em 60min e concluída em 24h",
+    arms: { controle: "shadow (não envia)", tratamento: "envia o recado" },
+  },
+  {
+    id: "cooldown_baixa_urgencia",
+    code: "E2",
+    name: "Cooldown de 24h × 72h",
+    description:
+      "Alterna o intervalo mínimo entre recados do mesmo assunto de baixa urgência.",
+    primaryMetric: "ação, descarte e opt-out por intenção",
+    arms: { controle: "cooldown de 72h", tratamento: "cooldown de 24h" },
+  },
+  {
+    id: "janela_fixa_vs_ocioso",
+    code: "E3",
+    name: "Janela fixa × momento ocioso",
+    description:
+      "Microações de até 10 minutos chegam na janela escolhida ou num momento ocioso detectado com sinais consentidos.",
+    primaryMetric: "conclusão da microação",
+    arms: { controle: "janela fixa escolhida", tratamento: "momento ocioso" },
+  },
+  {
+    id: "dica_escalonada_vs_direta",
+    code: "E4",
+    name: "Dica escalonada × explicação direta",
+    description:
+      "Após um erro, alterna entre dica graduada e explicação direta, medindo a questão seguinte sem ajuda.",
+    primaryMetric: "acerto isomórfico sem ajuda",
+    arms: { controle: "explicação direta", tratamento: "dica escalonada" },
+  },
+  {
+    id: "gamificacao_dominio",
+    code: "E5",
+    name: "Gamificação por domínio × sem gamificação",
+    description:
+      "Pontos atrelados a domínio sem ajuda em alguns períodos, nenhum ponto em outros.",
+    primaryMetric: "retenção em 30 dias (não clique)",
+    arms: { controle: "sem gamificação", tratamento: "pontos por domínio" },
+  },
+  {
+    id: "formato_conteudo",
+    code: "E6",
+    name: "Formato do recado",
+    description:
+      "Mantém a intenção e rotaciona o formato: tarefa concreta, saliência curta ou progresso.",
+    primaryMetric: "ação em 24h",
+    arms: {
+      controle: "tarefa concreta",
+      tratamento: "saliência curta ou progresso",
+    },
+  },
+];
+
+export interface MentorExperimentConfig {
+  experimentId: MentorExperimentId;
+  enabled: boolean;
+  /** ISO de quando o aluno ligou pela última vez. */
+  enrolledAt?: string | null;
+  /** ISO de quando desligou (histórico preservado, nada é apagado). */
+  disabledAt?: string | null;
+}
+
+const EXPERIMENT_IDS = new Set<string>(
+  MENTOR_N1_EXPERIMENTS.map((spec) => spec.id),
+);
+
+/** Configuração válida ou lista vazia; ausente = tudo desligado. */
+export function sanitizeMentorExperimentConfigs(
+  value: unknown,
+): MentorExperimentConfig[] {
+  if (!Array.isArray(value)) return [];
+  const byId = new Map<MentorExperimentId, MentorExperimentConfig>();
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (
+      typeof row.experimentId !== "string" ||
+      !EXPERIMENT_IDS.has(row.experimentId)
+    ) {
+      continue;
+    }
+    const id = row.experimentId as MentorExperimentId;
+    byId.set(id, {
+      experimentId: id,
+      enabled: row.enabled === true,
+      enrolledAt:
+        typeof row.enrolledAt === "string" &&
+        Number.isFinite(Date.parse(row.enrolledAt))
+          ? row.enrolledAt
+          : null,
+      disabledAt:
+        typeof row.disabledAt === "string" &&
+        Number.isFinite(Date.parse(row.disabledAt))
+          ? row.disabledAt
+          : null,
+    });
+  }
+  return [...byId.values()];
+}
+
+/** Liga/desliga um experimento preservando os demais e o histórico. */
+export function setMentorExperimentEnabled(
+  configs: MentorExperimentConfig[] | null | undefined,
+  experimentId: MentorExperimentId,
+  enabled: boolean,
+  now: number = Date.now(),
+): MentorExperimentConfig[] {
+  const current = sanitizeMentorExperimentConfigs(configs ?? []);
+  const at = new Date(now).toISOString();
+  const existing = current.find((row) => row.experimentId === experimentId);
+  const next: MentorExperimentConfig = {
+    experimentId,
+    enabled,
+    enrolledAt: enabled ? at : (existing?.enrolledAt ?? null),
+    disabledAt: enabled ? null : at,
+  };
+  return [...current.filter((row) => row.experimentId !== experimentId), next];
+}
+
+export function mentorExperimentEnabled(
+  configs: MentorExperimentConfig[] | null | undefined,
+  experimentId: MentorExperimentId,
+): boolean {
+  return sanitizeMentorExperimentConfigs(configs ?? []).some(
+    (row) => row.experimentId === experimentId && row.enabled,
+  );
+}
+
+export type MentorExperimentArm = "controle" | "tratamento";
+
+export interface MentorExperimentDecision {
+  participates: boolean;
+  arm: MentorExperimentArm | null;
+  reason:
+    | "desligado_pelo_aluno"
+    | "prazo_critico_fora_do_experimento"
+    | "nao_elegivel"
+    | "sorteio_do_ponto_de_decisao";
+}
+
+/**
+ * Braço de um ponto de decisão. Só sorteia (determinístico pela chave do
+ * ponto, para reprocessar não trocar o braço) quando o aluno ligou o
+ * experimento, o ponto é elegível e não é prazo crítico. Fora disso não
+ * participa e o comportamento é o padrão de sempre.
+ */
+export function mentorExperimentDecision(
+  configs: MentorExperimentConfig[] | null | undefined,
+  experimentId: MentorExperimentId,
+  context: {
+    /** Identidade estável do ponto de decisão (intent|sujeito|dia). */
+    decisionKey: string;
+    eligible: boolean;
+    critical?: boolean;
+  },
+): MentorExperimentDecision {
+  if (!mentorExperimentEnabled(configs, experimentId)) {
+    return {
+      participates: false,
+      arm: null,
+      reason: "desligado_pelo_aluno",
+    };
+  }
+  if (context.critical) {
+    return {
+      participates: false,
+      arm: null,
+      reason: "prazo_critico_fora_do_experimento",
+    };
+  }
+  if (!context.eligible) {
+    return { participates: false, arm: null, reason: "nao_elegivel" };
+  }
+  const arm =
+    hashString(`${experimentId}:${context.decisionKey}`) % 2 === 0
+      ? "controle"
+      : "tratamento";
+  return { participates: true, arm, reason: "sorteio_do_ponto_de_decisao" };
+}
+
+/** Desfecho registrado de um ponto de decisão que participou. */
+export interface MentorExperimentOutcome {
+  experimentId: MentorExperimentId;
+  arm: MentorExperimentArm;
+  at: string;
+  acted60?: boolean;
+  completed24?: boolean;
+  dismissed?: boolean;
+}
+
+export interface MentorExperimentArmSummary {
+  arm: MentorExperimentArm;
+  label: string;
+  n: number;
+  acted60Rate: number;
+  completed24Rate: number;
+  dismissedRate: number;
+}
+
+export interface MentorExperimentSummary {
+  experimentId: MentorExperimentId;
+  code: string;
+  name: string;
+  primaryMetric: string;
+  enabled: boolean;
+  arms: MentorExperimentArmSummary[];
+  /** Menor n entre os braços: é ele que limita qualquer leitura. */
+  minN: number;
+  insufficient: boolean;
+}
+
+/** Resume os desfechos de um experimento sem concluir com amostra pequena. */
+export function summarizeMentorExperiment(
+  configs: MentorExperimentConfig[] | null | undefined,
+  experimentId: MentorExperimentId,
+  outcomes: MentorExperimentOutcome[] | null | undefined,
+  minSample: number = EXPERIMENT_MIN_SAMPLE,
+): MentorExperimentSummary {
+  const spec = MENTOR_N1_EXPERIMENTS.find((row) => row.id === experimentId)!;
+  const rows = (outcomes ?? []).filter(
+    (row) =>
+      row &&
+      row.experimentId === experimentId &&
+      (row.arm === "controle" || row.arm === "tratamento"),
+  );
+  const arms = (["controle", "tratamento"] as const).map((arm) => {
+    const armRows = rows.filter((row) => row.arm === arm);
+    const rate = (pick: (row: MentorExperimentOutcome) => boolean) =>
+      armRows.length > 0 ? armRows.filter(pick).length / armRows.length : 0;
+    return {
+      arm,
+      label: spec.arms[arm],
+      n: armRows.length,
+      acted60Rate: rate((row) => row.acted60 === true),
+      completed24Rate: rate((row) => row.completed24 === true),
+      dismissedRate: rate((row) => row.dismissed === true),
+    };
+  });
+  const minN = Math.min(...arms.map((row) => row.n));
+  return {
+    experimentId,
+    code: spec.code,
+    name: spec.name,
+    primaryMetric: spec.primaryMetric,
+    enabled: mentorExperimentEnabled(configs, experimentId),
+    arms,
+    minN,
+    insufficient: minN < Math.max(1, Math.floor(minSample)),
+  };
+}

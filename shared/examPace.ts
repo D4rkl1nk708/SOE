@@ -301,3 +301,18 @@ export function summarizePace(
     conclusion,
   };
 }
+
+/**
+ * Alvo de ritmo por fidelidade do simulado: no nível leve o cronômetro é
+ * referência frouxa; no fiel, vale o ritmo da banca. Sem fidelidade
+ * informada, o alvo é o da banca.
+ */
+export function paceTargetForFidelity(
+  bancaSeconds: number,
+  fidelity?: "leve" | "intermediario" | "fiel" | null,
+): number {
+  const base = toSeconds(bancaSeconds) || 90;
+  if (fidelity === "leve") return Math.round(base * 1.5);
+  if (fidelity === "intermediario") return Math.round(base * 1.15);
+  return base;
+}

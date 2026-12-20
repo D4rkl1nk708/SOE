@@ -2,7 +2,10 @@ import { AlertTriangle, BarChart3, Dices, ShieldCheck } from "lucide-react";
 import { Card, ProgressBar, SectionLabel, StatTile } from "@/components/apple";
 import { cn } from "@/lib/utils";
 import type { CalibrationSummary } from "@shared/calibration";
-import type { ThreeWayCalibration } from "@shared/prediction";
+import type {
+  MockExamPredictionSummary,
+  ThreeWayCalibration,
+} from "@shared/prediction";
 
 type Bucket = CalibrationSummary["buckets"][number];
 
@@ -17,7 +20,16 @@ export interface CalibrationCardProps {
   summary: CalibrationSummary | null | undefined;
   advice?: string[];
   byDiscipline?: Array<
-    CalibrationSummary & { disciplineId: number; disciplineName?: string }
+    CalibrationSummary & {
+      disciplineId: number;
+      disciplineName?: string;
+      certezaTotal?: number;
+      certezaAccuracy?: number | null;
+      chuteTotal?: number;
+      chuteAccuracy?: number | null;
+      discriminationPoints?: number | null;
+      sampleSufficient?: boolean;
+    }
   >;
   /** Relatório de sessão: sem tiles grandes, sem recorte por disciplina. */
   compact?: boolean;
@@ -43,6 +55,8 @@ export interface CalibrationCardProps {
   brier?: number | null;
   /** v6.9.15 (A): previsto antes × estimado depois × real. */
   threeWay?: ThreeWayCalibration | null;
+  /** Previsão pré-simulado × resultado, separada dos blocos. */
+  mockPredictions?: MockExamPredictionSummary | null;
 }
 
 /**
@@ -130,6 +144,7 @@ export function CalibrationCard({
   predictionCurve = [],
   brier,
   threeWay = null,
+  mockPredictions = null,
 }: CalibrationCardProps) {
   const total = summary?.total ?? 0;
   const invite =
@@ -291,6 +306,32 @@ export function CalibrationCard({
 
       {threeWay && <ThreeWayBlock threeWay={threeWay} />}
 
+      {mockPredictions && (
+        <div
+          data-testid="mock-prediction-block"
+          className="mt-3 rounded-[10px] border border-border bg-secondary/20 px-3 py-2.5"
+        >
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Previsão pré-simulado × resultado
+          </span>
+          {mockPredictions.available ? (
+            <p className="mt-1 text-[12px] text-foreground">
+              Previu <strong>{mockPredictions.predictedAvg}%</strong>, obteve{" "}
+              <strong>{mockPredictions.actualAvg}%</strong> ·{" "}
+              {mockPredictions.gapPoints !== null &&
+              mockPredictions.gapPoints > 0
+                ? "+"
+                : ""}
+              {mockPredictions.gapPoints} p.p. em {mockPredictions.sample}{" "}
+              {mockPredictions.sample === 1 ? "simulado" : "simulados"}
+            </p>
+          ) : null}
+          <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+            {mockPredictions.message}
+          </p>
+        </div>
+      )}
+
       {advice.length > 0 && (
         <div className="mt-3 rounded-[10px] border border-[color-mix(in_srgb,var(--accent-amber)_28%,transparent)] bg-[color-mix(in_srgb,var(--accent-amber)_10%,transparent)] px-3 py-2.5">
           <div className="flex items-start gap-2">
@@ -314,18 +355,32 @@ export function CalibrationCard({
 
       {!compact && byDiscipline.length > 0 && (
         <div className="mt-4">
-          <SectionLabel>Onde o chute pesa</SectionLabel>
+          <SectionLabel>Confiança × acerto por disciplina</SectionLabel>
           <div className="mt-2 space-y-2">
             {byDiscipline.map((row) => (
               <div key={row.disciplineId} className="flex items-center gap-3">
                 <span className="min-w-0 flex-1 truncate text-[12px] text-foreground">
                   {row.disciplineName}
                 </span>
-                <span className="apple-num shrink-0 text-[11.5px] text-muted-foreground">
-                  {row.chutesAcertados} chute
-                  {row.chutesAcertados === 1 ? "" : "s"} certo
-                  {row.chutesAcertados === 1 ? "" : "s"} · {row.overallAccuracy}
-                  %
+                <span className="apple-num shrink-0 text-right text-[11.5px] text-muted-foreground">
+                  {row.sampleSufficient ? (
+                    <>
+                      certeza {row.certezaAccuracy}% (n={row.certezaTotal}) ·
+                      chute {row.chuteAccuracy}% (n={row.chuteTotal})
+                      {row.discriminationPoints !== null &&
+                      row.discriminationPoints !== undefined
+                        ? ` · diferença ${row.discriminationPoints} p.p.`
+                        : ""}
+                    </>
+                  ) : (
+                    <>
+                      {row.chutesAcertados} chute
+                      {row.chutesAcertados === 1 ? "" : "s"} certo
+                      {row.chutesAcertados === 1 ? "" : "s"} ·{" "}
+                      {row.overallAccuracy}% · amostra pequena para comparar
+                      certeza × chute
+                    </>
+                  )}
                 </span>
                 {row.chutesAcertados === 0 && (
                   <ShieldCheck

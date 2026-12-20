@@ -1,6 +1,11 @@
 import { trpc } from "@/lib/trpc";
 import { PaceCard } from "@/components/apple/PaceCard";
-import { summarizePace } from "@shared/examPace";
+import { paceTargetForFidelity, summarizePace } from "@shared/examPace";
+import {
+  MOCK_EXAM_PROTOCOL,
+  recommendMockExamProtocol,
+  type MockExamFidelity,
+} from "@shared/mockExamStats";
 import { formatDateForDb } from "@shared/scheduling";
 import { toast } from "sonner";
 import { useState, useEffect, useRef, useMemo } from "react";
@@ -36,6 +41,7 @@ interface SimuladoConfig {
   banca: ExamBanca;
   negativeMarking: boolean;
   predictedAccuracy: number;
+  fidelity?: MockExamFidelity;
 }
 
 const BANCA_RULES: Record<
@@ -73,6 +79,7 @@ function formatTime(secs: number) {
 function ConfigScreen({
   disciplines,
   examRules,
+  daysToExam = null,
   onStart,
 }: {
   disciplines: any[];
@@ -82,6 +89,7 @@ function ConfigScreen({
     timePerQuestionSec: number;
     totalItems: number;
   } | null;
+  daysToExam?: number | null;
   onStart: (config: SimuladoConfig) => void;
 }) {
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -96,6 +104,37 @@ function ConfigScreen({
     examRules?.negativeMarking ?? false,
   );
   const [predicted, setPredicted] = useState(60);
+  const [fidelity, setFidelity] = useState<MockExamFidelity>("intermediario");
+  const [sleepHours, setSleepHours] = useState("");
+  const protocol = recommendMockExamProtocol({
+    daysToExam,
+    sleepHoursLastNight:
+      sleepHours.trim() === "" ? null : Number(sleepHours.replace(",", ".")),
+  });
+  const applyFidelity = (next: MockExamFidelity) => {
+    setFidelity(next);
+    const step = MOCK_EXAM_PROTOCOL.find((item) => item.fidelity === next);
+    if (step && examRules?.totalItems) {
+      const questions = Math.max(
+        1,
+        Math.round(examRules.totalItems * step.questionFraction),
+      );
+      setTotalQ(questions);
+      setTimeLimit(
+        Math.max(
+          1,
+          Math.ceil(
+            (questions *
+              paceTargetForFidelity(
+                BANCA_RULES[banca].timePerQuestionSec,
+                next,
+              )) /
+              60,
+          ),
+        ),
+      );
+    }
+  };
 
   const applyBanca = (next: ExamBanca) => {
     setBanca(next);
@@ -304,6 +343,71 @@ function ConfigScreen({
           </p>
         </div>
 
+        <div>
+          <p className="text-xs mb-2" style={{ color: "var(--muted-text)" }}>
+            Fidelidade do simulado (baixo risco, resultado privado, refazível,
+            correção no mesmo dia):
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {MOCK_EXAM_PROTOCOL.map((step) => (
+              <button
+                key={step.fidelity}
+                onClick={() => applyFidelity(step.fidelity)}
+                className="text-xs px-3 py-1.5 rounded-full font-semibold"
+                style={{
+                  background:
+                    fidelity === step.fidelity
+                      ? "color-mix(in srgb, var(--primary) 14%, transparent)"
+                      : "var(--stat-bg)",
+                  border: `1px solid ${
+                    fidelity === step.fidelity
+                      ? "var(--primary)"
+                      : "var(--card-border)"
+                  }`,
+                  color:
+                    fidelity === step.fidelity
+                      ? "var(--primary)"
+                      : "var(--muted-text)",
+                }}
+              >
+                {step.label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px]" style={{ color: "var(--muted-text)" }}>
+            {
+              MOCK_EXAM_PROTOCOL.find((step) => step.fidelity === fidelity)
+                ?.description
+            }
+          </p>
+          <label
+            className="mt-3 flex flex-wrap items-center gap-2 text-[11px]"
+            style={{ color: "var(--muted-text)" }}
+          >
+            Horas de sono na noite passada (opcional, só ajusta a carga de
+            hoje):
+            <input
+              type="number"
+              min={0}
+              max={24}
+              step={0.5}
+              value={sleepHours}
+              onChange={(e) => setSleepHours(e.target.value)}
+              className="w-20 px-2 py-1.5 rounded-lg text-sm outline-none text-center"
+              style={inputStyle}
+              placeholder="—"
+            />
+          </label>
+          {(protocol.shortSleep || protocol.examEveProtected) && (
+            <p
+              className="mt-2 text-[11px]"
+              style={{ color: "var(--muted-text)" }}
+            >
+              {protocol.reasons[0]} Você pode seguir com o nível que escolher.
+            </p>
+          )}
+        </div>
+
         {/* Previsão antes do bloco (B4/4.7) */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
@@ -397,6 +501,7 @@ function ConfigScreen({
             banca,
             negativeMarking,
             predictedAccuracy: predicted,
+            fidelity,
           })
         }
         className="w-full py-4 rounded-2xl font-bold text-lg text-white disabled:opacity-40 transition-all hover:opacity-90 active:scale-[0.99] flex items-center justify-center gap-3"
@@ -1201,6 +1306,18 @@ export default function Simulado() {
       <ConfigScreen
         disciplines={disciplines}
         examRules={examRules}
+        daysToExam={(() => {
+          const raw = settings.examDate;
+          if (!raw) return null;
+          const target = new Date(`${String(raw).slice(0, 10)}T12:00:00`); // sweep-ok: data local da prova
+          if (Number.isNaN(target.getTime())) return null;
+          const today = new Date();
+          today.setHours(12, 0, 0, 0);
+          const diff = Math.round(
+            (target.getTime() - today.getTime()) / 86_400_000,
+          );
+          return diff >= 0 ? diff : null;
+        })()}
         onStart={(cfg) => {
           setConfig(cfg);
           setSaved(false);

@@ -480,7 +480,10 @@ export function recordMentorDesktopDecision(
         decision.action === "deliver" ||
         decision.action === "swap";
       if (wantsDeliver && permission === "granted" && decision.fact) {
-        new Notification("Mentor SOE", { body: String(decision.fact) });
+        new Notification("Mentor SOE", {
+          body: String(decision.fact),
+          silent: true,
+        });
         delivered = true;
       }
     }

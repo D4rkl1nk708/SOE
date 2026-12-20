@@ -43,6 +43,11 @@ import {
   DEFAULT_DAILY_REVIEW_CAP,
   prioritizeReviews,
 } from "@shared/reviewQueue";
+import {
+  estimateStabilityDays,
+  retentionLoadEstimate,
+  sanitizeRetentionTarget,
+} from "@shared/scheduling";
 
 const PAGE_SIZE = 15;
 
@@ -95,6 +100,7 @@ export default function Revisions() {
   // Nada é apagado nem reagendado — a geração 25/50 não é tocada.
   const [waitingOpen, setWaitingOpen] = useState(false);
   const [capInput, setCapInput] = useState("");
+  const [retentionTarget, setRetentionTarget] = useState(0.9);
   const [pages, setPages] = useState({
     scheduled: PAGE_SIZE,
     overdue: PAGE_SIZE,
@@ -166,6 +172,11 @@ export default function Revisions() {
     onError: () => toast.error("Não foi possível salvar o limite."),
   });
 
+  const saveRetentionTarget = trpc.v10.updateV10Settings.useMutation({
+    onSuccess: () => utils.dashboard.getStats.invalidate(),
+    onError: () => toast.error("Não foi possível salvar a retenção-alvo."),
+  });
+
   const markIgnored = trpc.revision.markIgnored.useMutation({
     onSuccess: () => {
       utils.revision.list.invalidate();
@@ -230,6 +241,40 @@ export default function Revisions() {
     ? Number((stats?.settings as any)?.dailyReviewCap)
     : DEFAULT_DAILY_REVIEW_CAP;
 
+  // Prioridade da fila: peso no edital x proximidade da prova, quando o
+  // concurso ativo tem edital e data. Sem isso, os fatores valem 1.
+  const examPriority = useMemo(() => {
+    const settings = (stats?.settings as any) || {};
+    const exams = Array.isArray(settings.exams) ? settings.exams : [];
+    const exam =
+      exams.find((item: any) => item?.id === settings.activeExamId) ||
+      exams[0] ||
+      null;
+    let daysUntilExam: number | null = null;
+    if (exam?.date) {
+      const examDay = localDayFrom(exam.date);
+      const todayDay = localDayFrom(new Date().toISOString());
+      if (examDay && todayDay) {
+        const diff = Math.round(
+          (Date.parse(`${examDay}T12:00:00`) -
+            Date.parse(`${todayDay}T12:00:00`)) /
+            86400000,
+        );
+        if (Number.isFinite(diff) && diff >= 0) daysUntilExam = diff;
+      }
+    }
+    const editalWeightByTopic = new Map<number, number>();
+    for (const row of exam?.editalRows || []) {
+      const incidencia = Number(row?.incidencia);
+      if (!Number.isFinite(incidencia) || incidencia <= 0) continue;
+      for (const topicId of row?.topicIds || []) {
+        const current = editalWeightByTopic.get(topicId) || 0;
+        editalWeightByTopic.set(topicId, current + incidencia);
+      }
+    }
+    return { daysUntilExam, editalWeightByTopic };
+  }, [stats]);
+
   const queue = useMemo(() => {
     if (!enrichedRevisions.length) {
       return {
@@ -257,15 +302,64 @@ export default function Revisions() {
       (topicsData?.disciplines || []) as any,
       new Date(),
       dailyReviewCap,
-      { topicsDoneToday },
+      {
+        topicsDoneToday,
+        daysUntilExam: examPriority.daysUntilExam,
+        editalWeightByTopic: examPriority.editalWeightByTopic,
+      },
     );
     return {
-      queue: result.queue.map((item) => item.revision),
+      queue: result.queue.map((item) => ({
+        ...item.revision,
+        priorityReason: item.priorityReason,
+      })),
       waiting: result.waiting.map((item) => item.revision),
       dueTotal: result.dueTotal,
       cap: result.cap,
     };
-  }, [enrichedRevisions, topicsData, dailyReviewCap]);
+  }, [enrichedRevisions, topicsData, dailyReviewCap, examPriority]);
+
+  // Custo carga x retenção do alvo escolhido, estimado do histórico real
+  // (revisões concluídas + acerto por tópico). É simulação de leitura:
+  // trocar o alvo aqui não reescreve nenhum agendamento existente.
+  const retentionLoad = useMemo(() => {
+    const completedDaysByTopic = new Map<number, string[]>();
+    for (const revision of enrichedRevisions as any[]) {
+      if (!revision?.completed) continue;
+      const day =
+        localDayFrom(revision.completedAt) ||
+        localDayFrom(revision.scheduledDate);
+      if (!day) continue;
+      const list = completedDaysByTopic.get(revision.topicId) || [];
+      list.push(day);
+      completedDaysByTopic.set(revision.topicId, list);
+    }
+    const stabilities = (topicsData?.topics || [])
+      .map((topic: any) =>
+        estimateStabilityDays({
+          correctRecallDays: completedDaysByTopic.get(topic.id) || [],
+          accuracy: topic.performance?.accuracy ?? null,
+          questionsResolved: topic.performance?.questionsResolved,
+        }),
+      )
+      .filter((estimate) => estimate.measured || estimate.spacedRecalls > 0)
+      .map((estimate) => estimate.stabilityDays);
+    return [0.85, 0.9].map((target) =>
+      retentionLoadEstimate({
+        stabilityDaysList: stabilities,
+        retentionTarget: target,
+        dailyCap: dailyReviewCap,
+        backlog: queue.dueTotal,
+      }),
+    );
+  }, [enrichedRevisions, topicsData, dailyReviewCap, queue.dueTotal]);
+
+  useEffect(() => {
+    const saved = sanitizeRetentionTarget(
+      (stats?.settings as any)?.retentionTarget,
+    );
+    if (saved !== null) setRetentionTarget(saved);
+  }, [stats]);
 
   useEffect(() => {
     setCapInput(String(dailyReviewCap));
@@ -400,6 +494,11 @@ export default function Revisions() {
                       >
                         {rev.topicName}
                       </p>
+                      {(rev as any).priorityReason && !rev.completed && (
+                        <p className="text-[11px] text-muted-foreground">
+                          Prioridade: {(rev as any).priorityReason}
+                        </p>
+                      )}
                       {/* F04 - Rate button for completed unrated revisions */}
                       {rev.completed && !(rev as any).recallRating && (
                         <button
@@ -640,6 +739,59 @@ export default function Revisions() {
               {dailyReviewCap === 0 ? "sem limite" : "0 = sem limite"}
             </span>
           </div>
+        </div>
+
+        <div className="rounded-xl border border-border/70 bg-secondary/20 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+              Retenção-alvo
+            </span>
+            {[0.85, 0.9].map((target) => (
+              <Button
+                key={target}
+                size="sm"
+                variant={retentionTarget === target ? "default" : "outline"}
+                className="h-7 px-2 text-[11px] font-bold"
+                onClick={() => {
+                  setRetentionTarget(target);
+                  saveRetentionTarget.mutate({ retentionTarget: target });
+                }}
+              >
+                {Math.round(target * 100)}%
+              </Button>
+            ))}
+            <span className="text-[11px] text-muted-foreground">
+              Alvo maior revisa mais cedo e custa mais revisões por dia.
+            </span>
+          </div>
+          <div className="mt-2 grid gap-1 text-[11px] text-muted-foreground sm:grid-cols-2">
+            {retentionLoad.map((load) => (
+              <p
+                key={load.retentionTarget}
+                className={
+                  retentionTarget === load.retentionTarget
+                    ? "font-semibold text-foreground"
+                    : undefined
+                }
+              >
+                {Math.round(load.retentionTarget * 100)}%: ~{load.reviewsPerDay}{" "}
+                revisões/dia (~{load.minutesPerDay} min/dia) em {load.topics}{" "}
+                tópicos com histórico
+                {load.overCap
+                  ? ` — acima do teto de ${load.dailyCap}/dia, a fila atrasaria`
+                  : ""}
+                {load.backlogDays
+                  ? `; backlog atual levaria ~${load.backlogDays} dias no teto`
+                  : ""}
+                .
+              </p>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            Estimativa pelo seu histórico, não garantia de retenção. Trocar o
+            alvo salva a preferência e simula o custo: nenhum agendamento existente é apagado
+            ou movido, e o teto diário continua valendo.
+          </p>
         </div>
 
         {queue.dueTotal === 0 ? (

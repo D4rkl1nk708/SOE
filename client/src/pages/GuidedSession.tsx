@@ -19,6 +19,7 @@ import { BrowserPendingClassifications } from "@/components/browser/BrowserPendi
 import { CalibrationCard } from "@/components/apple/CalibrationCard";
 import { calibrationAdvice, summarizeCalibration } from "@shared/calibration";
 import { decideNextBlock, decideReviewGap } from "@shared/decisions";
+import { studyModePolicy, type StudyMode } from "@shared/feedbackMode";
 import { addLocalDays, localDayISO } from "@shared/localDay";
 import {
   ArrowLeft,
@@ -616,6 +617,19 @@ export default function GuidedSession() {
         description="O mentor escolhe, explica e acompanha. Você só executa."
         actions={headerActions}
       />
+      {(() => {
+        const kind = String(activeBlock?.kind ?? "").toLowerCase();
+        const mode: StudyMode =
+          activeBlock?.revisionId || kind.includes("revis")
+            ? "revisao"
+            : "aprendizagem";
+        const policy = studyModePolicy(mode);
+        return (
+          <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+            Modo {policy.label} · {policy.description}
+          </p>
+        );
+      })()}
       {phase === "briefing" && (
         <div className="space-y-4">
           <div className="soe-card p-5">

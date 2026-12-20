@@ -237,6 +237,8 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "questionError.causes": () => loadDb().then((db) => db.localGetErrorCauses()),
   "questionError.setReviewState": (i) =>
     loadDb().then((db) => db.localSetQuestionErrorReviewState(i as any)),
+  "questionError.recordIntervention": (i) =>
+    loadDb().then((db) => db.localRecordQuestionErrorIntervention(i as any)),
   // Mentor / Flashcards (v10 Standalone)
   "mentor.chat": (i) => loadDb().then((db) => db.localMentorChat(i as any)),
   // 6.10.0: memória durável do Mentor (IndexedDB, nunca localStorage).

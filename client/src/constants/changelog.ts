@@ -11,6 +11,31 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.23",
+    date: "20/12/2026",
+    title: "Ciência da aprendizagem aplicada",
+    categories: [
+      {
+        title: "Aprender de verdade",
+        type: "feature",
+        items: [
+          "Tentativa antes do gabarito, dica graduada e acerto sem IA separado do assistido no painel — resposta pronta antes de tentar prejudica, e agora o app protege você disso.",
+          "Confiança antes do gabarito em 1 toque: erro com certeza vai para a frente da fila de reteste com questão variante.",
+          "Modos rotulados (diagnóstico, aprendizagem, revisão, simulado fiel), intercalação seletiva, cobertura do edital como risco e calibração visível.",
+        ],
+      },
+      {
+        title: "Mentor proativo com respeito",
+        type: "improvement",
+        items: [
+          "Até 3 janelas previsíveis escolhidas por você, 1 recado por janela e zero se nada for acionável; canal silencioso padrão e \"por que agora?\" com fonte em cada recado.",
+          "Streak reparável sem reset punitivo, lembrete que espaça quando a rotina estabiliza e check-in semanal com seu plano se-então.",
+          "Painel de eficácia mede ação, conclusão, descarte e retenção — abrir o app não conta como aprender.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.22",
     date: "20/12/2026",
     title: "Segurança, caminho real e compreensão de verdade",

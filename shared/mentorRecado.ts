@@ -27,7 +27,26 @@ export interface MentorRecadoPayload {
   at?: number;
   /** de onde o mentor tirou o recado (bloco "de onde eu tirei isso"). */
   citations?: MentorCitation[];
+  intent?: string;
+  whyNow?: string;
+  source?: string;
 }
+
+export type MentorRecadoAction =
+  | "fazer"
+  | "adiar"
+  | "menos_disso"
+  | "pausar_intencao";
+
+export const MENTOR_RECADO_ACTIONS: Array<{
+  id: MentorRecadoAction;
+  label: string;
+}> = [
+  { id: "fazer", label: "Fazer agora" },
+  { id: "adiar", label: "Adiar" },
+  { id: "menos_disso", label: "Menos disso" },
+  { id: "pausar_intencao", label: "Pausar intenção" },
+];
 
 export interface MentorSessionLike {
   id: string;
@@ -169,7 +188,21 @@ export function makeRecadoMessage(
     messageId: recado.messageId ?? recado.recadoId,
     source: "recado",
     createdAt: recado.at ?? now,
-    sources: citationSources(recado.citations),
+    sources: [
+      ...citationSources(recado.citations),
+      ...(recado.source
+        ? [{ id: "fonte", label: "Fonte", detail: recado.source }]
+        : []),
+      ...(recado.whyNow
+        ? [
+            {
+              id: "por-que-agora",
+              label: "Por que agora?",
+              detail: recado.whyNow,
+            },
+          ]
+        : []),
+    ],
   };
 }
 

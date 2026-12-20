@@ -265,6 +265,11 @@ export function MentorBeatBoot() {
         provider: current.provider,
         mentorPausedUntil: current.stats?.settings?.mentorPausedUntil ?? null,
         mentorDailyCap: current.stats?.settings?.mentorDailyCap ?? null,
+        mentorDeliveryWindows:
+          current.stats?.settings?.mentorDeliveryWindows ?? null,
+        mentorIntentControls:
+          current.stats?.settings?.mentorIntentControls ?? null,
+        mentorWeeklyPlan: current.stats?.settings?.mentorWeeklyPlan ?? null,
       });
 
     const runIgnition = async (

@@ -8,7 +8,25 @@
  * continua valendo como piso, porque atividade antiga pode ter sido podada
  * das listas; `current` e `lastStudyDate` são sempre derivados.
  */
-import { addLocalDays, localDayFrom, localDayISO } from "./localDay";
+import {
+  addLocalDays,
+  localDayFrom,
+  localDaysBetween,
+  localDayISO,
+} from "./localDay";
+
+/** Meta semanal: 5 dias de estudo em 7, não perfeição diária. */
+export const WEEKLY_STUDY_GOAL_DAYS = 5;
+export const WEEKLY_STUDY_WINDOW_DAYS = 7;
+/** Uma falta isolada pode ser reparada estudando no dia seguinte a ela. */
+export const STREAK_REPAIR_MISSED_DAYS = 1;
+
+export type StudyStreakState =
+  | "sem_registro"
+  | "estudou_hoje"
+  | "hoje_aberto"
+  | "reparavel"
+  | "pausa";
 
 export interface DerivedStudyStreak {
   current: number;
@@ -17,6 +35,28 @@ export interface DerivedStudyStreak {
   studiedToday: boolean;
   /** Dias locais distintos com atividade real, em ordem. */
   activeDays: string[];
+  /** Total acumulado de dias com estudo; nunca volta a zero. */
+  totalActiveDays: number;
+  /** Dias com estudo nos últimos 7 dias, incluindo hoje. */
+  activeDaysLast7: number;
+  weeklyGoalDays: number;
+  weeklyGoalMet: boolean;
+  /** Dias que faltam para a meta semanal (0 quando cumprida). */
+  weeklyGoalRemaining: number;
+  state: StudyStreakState;
+  /**
+   * Sequência a exibir: a atual quando viva, a anterior quando reparável ou
+   * em pausa. Nunca é um zero punitivo depois de já ter havido estudo.
+   */
+  displayStreak: number;
+  /** Cadeia atual contando só dias estudados, com faltas isoladas reparadas. */
+  repairedCurrent: number;
+  /** Faltas isoladas já reparadas dentro da cadeia atual. */
+  repairsUsed: number;
+  /** Verdadeiro quando estudar hoje reconecta a sequência anterior. */
+  canRepairToday: boolean;
+  /** Recado neutro pronto para a UI, sem culpa nem sermão. */
+  message: string;
 }
 
 export function deriveStudyStreak(
@@ -44,19 +84,67 @@ export function deriveStudyStreak(
 
   const lastStudyDate = days.length > 0 ? days[days.length - 1] : null;
   const studiedToday = lastStudyDate === today;
-  // Sequência viva: terminou hoje ou ontem. Terminou antes, já quebrou.
   const alive =
     lastStudyDate != null &&
     (studiedToday || addLocalDays(lastStudyDate, 1) === today);
-  let current = 0;
-  if (alive && lastStudyDate) {
-    const set = new Set(days);
-    let cursor = lastStudyDate;
-    while (set.has(cursor)) {
-      current += 1;
+  const set = new Set(days);
+  const runEndingAt = (end: string | null): number => {
+    let count = 0;
+    let cursor = end;
+    while (cursor && set.has(cursor)) {
+      count += 1;
       cursor = addLocalDays(cursor, -1);
     }
+    return count;
+  };
+  const current = alive ? runEndingAt(lastStudyDate) : 0;
+  const lastRun = runEndingAt(lastStudyDate);
+
+  const missedDays = lastStudyDate
+    ? Math.max(0, localDaysBetween(lastStudyDate, today) - 1)
+    : 0;
+  const canRepairToday =
+    lastStudyDate != null &&
+    !studiedToday &&
+    missedDays === STREAK_REPAIR_MISSED_DAYS;
+  const state: StudyStreakState =
+    lastStudyDate == null
+      ? "sem_registro"
+      : studiedToday
+        ? "estudou_hoje"
+        : alive
+          ? "hoje_aberto"
+          : canRepairToday
+            ? "reparavel"
+            : "pausa";
+
+  let repairedCurrent = 0;
+  let repairsUsed = 0;
+  if (lastStudyDate && state !== "pausa") {
+    let cursor: string | null = lastStudyDate;
+    while (cursor && set.has(cursor)) {
+      repairedCurrent += 1;
+      const previousDay = addLocalDays(cursor, -1);
+      if (set.has(previousDay)) {
+        cursor = previousDay;
+      } else if (set.has(addLocalDays(cursor, -2))) {
+        repairsUsed += 1;
+        cursor = addLocalDays(cursor, -2);
+      } else {
+        cursor = null;
+      }
+    }
   }
+
+  const windowStart = addLocalDays(today, -(WEEKLY_STUDY_WINDOW_DAYS - 1));
+  const activeDaysLast7 = days.filter((day) => day >= windowStart).length;
+  const weeklyGoalRemaining = Math.max(
+    0,
+    WEEKLY_STUDY_GOAL_DAYS - activeDaysLast7,
+  );
+  const totalActiveDays = days.length;
+  const displayStreak =
+    state === "pausa" ? lastRun : Math.max(repairedCurrent, lastRun);
 
   return {
     current,
@@ -64,7 +152,49 @@ export function deriveStudyStreak(
     lastStudyDate,
     studiedToday,
     activeDays: days,
+    totalActiveDays,
+    activeDaysLast7,
+    weeklyGoalDays: WEEKLY_STUDY_GOAL_DAYS,
+    weeklyGoalMet: weeklyGoalRemaining === 0,
+    weeklyGoalRemaining,
+    state,
+    displayStreak,
+    repairedCurrent,
+    repairsUsed,
+    canRepairToday,
+    message: studyStreakMessage({
+      state,
+      displayStreak,
+      totalActiveDays,
+      activeDaysLast7,
+      weeklyGoalRemaining,
+    }),
   };
+}
+
+export function studyStreakMessage(input: {
+  state: StudyStreakState;
+  displayStreak: number;
+  totalActiveDays: number;
+  activeDaysLast7: number;
+  weeklyGoalRemaining: number;
+}): string {
+  const semana =
+    input.weeklyGoalRemaining === 0
+      ? `Meta da semana cumprida: ${input.activeDaysLast7} de ${WEEKLY_STUDY_WINDOW_DAYS} dias com estudo.`
+      : `${input.activeDaysLast7} de ${WEEKLY_STUDY_GOAL_DAYS} dias da meta semanal nos últimos ${WEEKLY_STUDY_WINDOW_DAYS} dias.`;
+  switch (input.state) {
+    case "sem_registro":
+      return `A meta é estudar ${WEEKLY_STUDY_GOAL_DAYS} de ${WEEKLY_STUDY_WINDOW_DAYS} dias; uma sessão curta já conta como o primeiro dia.`;
+    case "estudou_hoje":
+      return `Hoje já contou. ${semana} Total acumulado: ${input.totalActiveDays} ${input.totalActiveDays === 1 ? "dia" : "dias"} de estudo.`;
+    case "hoje_aberto":
+      return `${semana} Estudar hoje mantém a sequência de ${input.displayStreak} ${input.displayStreak === 1 ? "dia" : "dias"}; se hoje não der, ela pode ser reparada amanhã.`;
+    case "reparavel":
+      return `Um dia ficou em branco, e isso faz parte do plano de ${WEEKLY_STUDY_GOAL_DAYS} em ${WEEKLY_STUDY_WINDOW_DAYS}. Estudar hoje reconecta a sequência de ${input.displayStreak} ${input.displayStreak === 1 ? "dia" : "dias"}; o total acumulado segue em ${input.totalActiveDays} dias.`;
+    case "pausa":
+      return `Total acumulado: ${input.totalActiveDays} ${input.totalActiveDays === 1 ? "dia" : "dias"} de estudo, e ele continua valendo. Uma sessão curta hoje retoma o ritmo rumo aos ${WEEKLY_STUDY_GOAL_DAYS} de ${WEEKLY_STUDY_WINDOW_DAYS} da semana.`;
+  }
 }
 
 interface ActivitySettingsLike {

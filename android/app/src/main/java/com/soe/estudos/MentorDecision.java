@@ -47,6 +47,8 @@ final class MentorDecision {
     static final long FACT_COOLDOWN_MS = 72L * 60L * 60L * 1000L;
     static final int DEFAULT_QUIET_START_HOUR = 22;
     static final int DEFAULT_QUIET_END_HOUR = 7;
+    static final long DELIVERY_WINDOW_GRACE_MS = 45L * 60L * 1000L;
+    static final long LESS_MIN_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L;
 
     /** Os 12 intents que o snapshot sabe revalidar (espelho do TS). */
     private static final Set<String> KNOWN_INTENTS = new HashSet<>();
@@ -884,6 +886,120 @@ final class MentorDecision {
         return last;
     }
 
+
+    private static long lastDeliveredForIntent(List<DeliveredFact> history,
+                                               String intent) {
+        long last = 0L;
+        for (DeliveredFact row : history) {
+            if (intent.equals(row.intent)) last = Math.max(last, row.at);
+        }
+        return last;
+    }
+
+    private static String intentControlBlock(JSONObject snapshot, String intent,
+                                             List<DeliveredFact> history,
+                                             long now) {
+        if (snapshot == null || intent == null) return null;
+        long last = lastDeliveredForIntent(history, intent);
+        JSONObject controls = snapshot.optJSONObject("intentControls");
+        JSONObject control = controls == null ? null : controls.optJSONObject(intent);
+        if (control != null) {
+            String mode = clean(control, "mode");
+            if ("pausado".equals(mode)) return "intencao_pausada";
+            if ("menos".equals(mode)) {
+                long lessUntil = control.optLong("lessUntil", 0L);
+                if (lessUntil <= 0 || lessUntil > now) {
+                    if (last > 0 && now - last < LESS_MIN_INTERVAL_MS) {
+                        return "menos_disso";
+                    }
+                }
+            }
+        }
+        JSONObject fades = snapshot.optJSONObject("intentFade");
+        JSONObject fade = fades == null ? null : fades.optJSONObject(intent);
+        if (fade != null && !fade.optBoolean("routineBroken", false)) {
+            int level = fade.optInt("level", 0);
+            long minIntervalDays = fade.optLong("minIntervalDays", 0L);
+            if (level > 0 && minIntervalDays > 0 && last > 0
+                    && now - last < minIntervalDays * 86400000L) {
+                return "rotina_estabilizada";
+            }
+        }
+        return null;
+    }
+
+    private static String windowBlock(JSONObject snapshot, long now) {
+        if (snapshot == null || !snapshot.has("deliveryWindows")
+                || snapshot.isNull("deliveryWindows")) {
+            return null;
+        }
+        JSONArray windows = snapshot.optJSONArray("deliveryWindows");
+        if (windows == null) return null;
+        Calendar day = Calendar.getInstance();
+        day.setTimeInMillis(now);
+        day.set(Calendar.HOUR_OF_DAY, 0);
+        day.set(Calendar.MINUTE, 0);
+        day.set(Calendar.SECOND, 0);
+        day.set(Calendar.MILLISECOND, 0);
+        long currentStart = -1L;
+        for (int i = 0; i < windows.length() && i < 3; i++) {
+            JSONObject window = windows.optJSONObject(i);
+            if (window == null || !hasNumber(window, "hour")) continue;
+            int hour = ((int) Math.round(window.optDouble("hour")) % 24 + 24) % 24;
+            int minute = hasNumber(window, "minute")
+                    ? (int) Math.round(window.optDouble("minute")) : 0;
+            if (minute < 0 || minute > 59) continue;
+            long start = day.getTimeInMillis()
+                    + (hour * 60L + minute) * 60000L;
+            if (now >= start && now < start + DELIVERY_WINDOW_GRACE_MS) {
+                currentStart = start;
+                break;
+            }
+        }
+        if (currentStart < 0) return "fora_da_janela";
+        for (DeliveredFact row : effectiveHistory(snapshot)) {
+            if (row.at >= currentStart
+                    && row.at < currentStart + DELIVERY_WINDOW_GRACE_MS) {
+                return "janela_ja_usada";
+            }
+        }
+        JSONObject ledger = snapshot.optJSONObject("ledger");
+        JSONArray deliveries = ledger == null ? null : ledger.optJSONArray("deliveries");
+        if (deliveries != null) {
+            for (int i = 0; i < deliveries.length(); i++) {
+                JSONObject row = deliveries.optJSONObject(i);
+                if (row == null) continue;
+                long at = row.optLong("at", 0L);
+                if (at >= currentStart
+                        && at < currentStart + DELIVERY_WINDOW_GRACE_MS) {
+                    return "janela_ja_usada";
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String intentSource(String intent) {
+        if (intent == null) return "dados de estudo registrados";
+        switch (intent) {
+            case "revisao_vencida": return "fila de revisões vencidas";
+            case "revisao_vencendo": return "revisões com vencimento próximo";
+            case "sequencia_risco": return "registro de estudo dos últimos dias";
+            case "erro_recorrente": return "caderno de erros";
+            case "erro_reteste": return "re-testes vencidos do caderno de erros";
+            case "tempo_materia": return "tempo de estudo e acerto por matéria";
+            case "dias_parado": return "último dia com estudo registrado";
+            case "redacao": return "redações entregues e data da prova";
+            case "simulado": return "último simulado concluído";
+            case "discursiva": return "treino de discursiva registrado";
+            case "edital_cobertura": return "cobertura do edital ativo";
+            case "prova_proxima": return "data da prova e acerto por matéria";
+            case "checkin_semanal":
+                return "estudo registrado na semana e plano que você definiu";
+            default: return "dados de estudo registrados";
+        }
+    }
+
     private static JSONObject decision(long now, String action, String reason,
                                        Signal signal, JSONObject snapshot) {
         JSONObject result = new JSONObject();
@@ -903,6 +1019,12 @@ final class MentorDecision {
             result.put("severityBand",
                     signal == null ? JSONObject.NULL : signal.severityBand);
             result.put("value", signal == null ? JSONObject.NULL : signal.value);
+            result.put("whyNow", signal == null ? JSONObject.NULL
+                    : "Sinal de " + signal.intent.replace('_', ' ')
+                    + " passou no portão nesta janela. O fato atual é: "
+                    + signal.fact);
+            result.put("source", signal == null ? JSONObject.NULL
+                    : intentSource(signal.intent));
             result.put("delivered", false);
         } catch (JSONException ignored) {
             // Decisao vazia e tratada como skip por quem chama.
@@ -973,11 +1095,32 @@ final class MentorDecision {
      */
     static JSONObject decide(JSONObject snapshot, long now, String mode,
                              String scheduledIntent, String scheduledFingerprint) {
+        return decide(snapshot, now, mode, scheduledIntent,
+                scheduledFingerprint, 0L);
+    }
+
+    static JSONObject decide(JSONObject snapshot, long now, String mode,
+                             String scheduledIntent, String scheduledFingerprint,
+                             long scheduledAt) {
         if ("scheduled".equals(mode)) {
             long pausedUntil = snapshot == null ? 0L : snapshot.optLong("pausedUntil", 0L);
             if (pausedUntil > now) return decision(now, "skip", "pausado", null, snapshot);
             if (inQuietWindow(snapshot, now)) {
                 return decision(now, "skip", "silencio_noturno", null, snapshot);
+            }
+            if (scheduledAt > 0 && now - scheduledAt > DELIVERY_WINDOW_GRACE_MS) {
+                return decision(now, "skip", "expirado_suprimido", null, snapshot);
+            }
+            if (snapshot != null && scheduledIntent != null) {
+                String controlBlock = intentControlBlock(snapshot,
+                        scheduledIntent, effectiveHistory(snapshot), now);
+                if (controlBlock != null) {
+                    return decision(now, "skip", controlBlock, null, snapshot);
+                }
+                String blockedByWindow = windowBlock(snapshot, now);
+                if (blockedByWindow != null) {
+                    return decision(now, "skip", blockedByWindow, null, snapshot);
+                }
             }
             if (snapshot == null) {
                 return passthrough(now, "sem_snapshot_passthrough",
@@ -1040,6 +1183,8 @@ final class MentorDecision {
             for (Signal signal : signals) {
                 if (signal.intent.equals(current.intent)) continue;
                 if (intentInCooldown(snapshot, signal.intent, history, now)) continue;
+                if (intentControlBlock(snapshot, signal.intent, history, now)
+                        != null) continue;
                 if (!signalIsNovel(snapshot, signal, history, now)) continue;
                 strongest = signal;
                 break;
@@ -1067,6 +1212,10 @@ final class MentorDecision {
         }
         if (inQuietWindow(snapshot, now)) {
             return decision(now, "skip", "silencio_noturno", null, snapshot);
+        }
+        String blockedByWindow = windowBlock(snapshot, now);
+        if (blockedByWindow != null) {
+            return decision(now, "skip", blockedByWindow, null, snapshot);
         }
 
         List<Signal> signals = buildSignals(snapshot, now);
@@ -1116,6 +1265,7 @@ final class MentorDecision {
         }
         List<Signal> novel = new ArrayList<>();
         boolean cooled = false;
+        String controlBlock = null;
         for (Signal signal : signals) {
             if (reservedFacts.contains(signal.fingerprint)
                     || reservedFacts.contains(signal.intent)) continue;
@@ -1123,11 +1273,18 @@ final class MentorDecision {
                 cooled = true;
                 continue;
             }
+            String blocked = intentControlBlock(snapshot, signal.intent,
+                    history, now);
+            if (blocked != null) {
+                if (controlBlock == null) controlBlock = blocked;
+                continue;
+            }
             if (signalIsNovel(snapshot, signal, history, now)) novel.add(signal);
         }
         if (novel.isEmpty()) {
             return decision(now, "skip",
-                    cooled ? "cooldown_intent"
+                    controlBlock != null ? controlBlock
+                            : cooled ? "cooldown_intent"
                             : signals.isEmpty() ? "sem_sinal" : "sem_novidade_fato",
                     null, snapshot);
         }

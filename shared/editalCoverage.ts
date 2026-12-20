@@ -19,6 +19,12 @@ export interface EditalRowLike {
   completed: boolean;
   isHeader?: boolean;
   topicIds?: number[];
+  /** Incidência na banca/concurso (0..1 ou 0..100), quando registrada. */
+  incidencia?: number;
+  /** Questões registradas na linha (importação/planilha). */
+  quantidade?: number;
+  /** Acerto registrado na linha (0..1), quando houver. */
+  acerto?: number;
 }
 
 export interface CoverageTopicLike {
@@ -45,6 +51,8 @@ export interface TopicSuggestion {
   reason: string;
 }
 
+export type EditalRiskLevel = "alto" | "medio" | "baixo";
+
 export interface CoverageBlock {
   discipline: string;
   disciplineId: number | null;
@@ -57,6 +65,24 @@ export interface CoverageBlock {
   errors: number;
   accuracy: number | null;
   covered: boolean;
+  /**
+   * Risco de aprendizagem (M5): linha nunca testada é risco, não fraqueza
+   * medida — sem questão respondida não há evidência nem de saber nem de
+   * não saber, e a transferência para o não testado é fraca.
+   */
+  rowsTested: number;
+  rowsNeverTested: number;
+  testedPercent: number;
+  neverTestedTopics: string[];
+  riskLevel: EditalRiskLevel;
+}
+
+export interface NeverTestedRow {
+  rowId: string;
+  discipline: string;
+  topic: string;
+  /** Incidência normalizada 0..1, quando registrada. */
+  incidencia: number | null;
 }
 
 export interface EditalCoverageResult {
@@ -70,9 +96,18 @@ export interface EditalCoverageResult {
     errors: number;
     accuracy: number | null;
     coveragePercent: number;
+    rowsTested: number;
+    rowsNeverTested: number;
+    /** % das linhas do edital com alguma questão registrada. */
+    testedPercent: number;
+    /** % testado ponderado pela incidência; null sem incidência registrada. */
+    weightedTestedPercent: number | null;
+    riskLevel: EditalRiskLevel;
   };
   /** Blocos do edital sem nenhuma questão registrada. */
   emptyBlocks: string[];
+  /** Linhas nunca testadas, maior incidência primeiro. */
+  neverTestedRows: NeverTestedRow[];
 }
 
 const STOPWORDS = new Set([
@@ -220,6 +255,10 @@ export function computeEditalCoverage(
     return { correct, errors, resolved };
   };
 
+  const neverTestedRows: NeverTestedRow[] = [];
+  let incidenciaTotal = 0;
+  let incidenciaTested = 0;
+
   for (const row of rows || []) {
     if (!row || row.isHeader) continue;
     const blockName = row.discipline || "Sem disciplina";
@@ -237,6 +276,11 @@ export function computeEditalCoverage(
         errors: 0,
         accuracy: null,
         covered: false,
+        rowsTested: 0,
+        rowsNeverTested: 0,
+        testedPercent: 0,
+        neverTestedTopics: [],
+        riskLevel: "baixo",
       };
       blocks.set(blockName, block);
     }
@@ -244,15 +288,40 @@ export function computeEditalCoverage(
     if (row.completed) block.rowsCompleted += 1;
     const linked = Array.isArray(row.topicIds) ? row.topicIds : [];
     if (linked.length > 0) block.rowsLinked += 1;
+
+    let rowQuestions = 0;
     for (const topicId of linked) {
+      const topic = topicById.get(topicId);
+      if (topic) rowQuestions += questionTotals(topic).resolved;
       if (block.linkedTopicIds.includes(topicId)) continue;
       block.linkedTopicIds.push(topicId);
-      const topic = topicById.get(topicId);
       if (!topic) continue;
       const totals = questionTotals(topic);
       block.questions += totals.resolved;
       block.correct += totals.correct;
       block.errors += totals.errors;
+    }
+
+    const tested =
+      rowQuestions > 0 ||
+      Number(row.quantidade) > 0 ||
+      (typeof row.acerto === "number" && Number.isFinite(row.acerto));
+    const incidencia = normalizeIncidencia(row.incidencia);
+    if (incidencia !== null) {
+      incidenciaTotal += incidencia;
+      if (tested) incidenciaTested += incidencia;
+    }
+    if (tested) {
+      block.rowsTested += 1;
+    } else {
+      block.rowsNeverTested += 1;
+      block.neverTestedTopics.push(row.topic);
+      neverTestedRows.push({
+        rowId: row.id,
+        discipline: blockName,
+        topic: row.topic,
+        incidencia,
+      });
     }
   }
 
@@ -262,8 +331,17 @@ export function computeEditalCoverage(
     block.accuracy =
       answered > 0 ? Math.round((block.correct / answered) * 100) : null;
     block.covered = block.linkedTopicIds.length > 0;
+    block.testedPercent =
+      block.rows > 0 ? Math.round((block.rowsTested / block.rows) * 100) : 0;
+    block.riskLevel = editalRiskLevel(block.testedPercent, block.rows);
     result.push(block);
   }
+  neverTestedRows.sort(
+    (a, b) =>
+      (b.incidencia ?? -1) - (a.incidencia ?? -1) ||
+      a.discipline.localeCompare(b.discipline, "pt-BR") ||
+      a.topic.localeCompare(b.topic, "pt-BR"),
+  );
   result.sort((a, b) => {
     if (a.questions !== b.questions) return b.questions - a.questions;
     return a.discipline.localeCompare(b.discipline, "pt-BR");
@@ -279,6 +357,10 @@ export function computeEditalCoverage(
   const errors = result.reduce((sum, block) => sum + block.errors, 0);
   const answered = correct + errors;
 
+  const rowsTested = result.reduce((sum, block) => sum + block.rowsTested, 0);
+  const testedPercent =
+    totalsRows > 0 ? Math.round((rowsTested / totalsRows) * 100) : 0;
+
   return {
     blocks: result,
     totals: {
@@ -291,10 +373,91 @@ export function computeEditalCoverage(
       accuracy: answered > 0 ? Math.round((correct / answered) * 100) : null,
       coveragePercent:
         totalsRows > 0 ? Math.round((rowsLinked / totalsRows) * 100) : 0,
+      rowsTested,
+      rowsNeverTested: totalsRows - rowsTested,
+      testedPercent,
+      weightedTestedPercent:
+        incidenciaTotal > 0
+          ? Math.round((incidenciaTested / incidenciaTotal) * 100)
+          : null,
+      riskLevel: editalRiskLevel(testedPercent, totalsRows),
     },
     emptyBlocks: result
       .filter((block) => block.questions === 0)
       .map((b) => b.discipline),
+    neverTestedRows,
+  };
+}
+
+/** Incidência em 0..1 ou 0..100 vira fração; inválida/ausente vira null. */
+export function normalizeIncidencia(value: unknown): number | null {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  return Math.min(1, numeric > 1 ? numeric / 100 : numeric);
+}
+
+/**
+ * Risco pelo percentual testado. Os cortes são convenção de leitura, não
+ * lei: servem para ordenar atenção, não para prever nota.
+ */
+export function editalRiskLevel(
+  testedPercent: number,
+  rows: number,
+): EditalRiskLevel {
+  if (rows <= 0) return "baixo";
+  if (testedPercent < 50) return "alto";
+  if (testedPercent < 80) return "medio";
+  return "baixo";
+}
+
+export interface EditalLearningRisk {
+  rows: number;
+  rowsTested: number;
+  rowsNeverTested: number;
+  testedPercent: number;
+  weightedTestedPercent: number | null;
+  riskLevel: EditalRiskLevel;
+  /** Nunca testadas de maior incidência (ou primeiras, sem incidência). */
+  topNeverTested: NeverTestedRow[];
+  explanation: string;
+}
+
+/**
+ * Resumo de risco do edital para tela e Mentor. Tópico fraco tem acerto
+ * baixo medido; tópico nunca testado não tem medida nenhuma — tratá-lo
+ * como "ok" porque não aparece nos fracos é o erro que isto corrige.
+ */
+export function editalLearningRisk(
+  rows: EditalRowLike[],
+  topics: CoverageTopicLike[] = [],
+  disciplines: CoverageDisciplineLike[] = [],
+  topLimit = 5,
+): EditalLearningRisk {
+  const coverage = computeEditalCoverage(rows, topics, disciplines);
+  const { totals } = coverage;
+  const topNeverTested = coverage.neverTestedRows.slice(
+    0,
+    Math.max(0, Math.trunc(topLimit)),
+  );
+  const weighted =
+    totals.weightedTestedPercent !== null
+      ? ` Ponderado pela incidência registrada, ${totals.weightedTestedPercent}% do peso já foi testado.`
+      : "";
+  const explanation =
+    totals.rows === 0
+      ? "Sem edital importado: não há cobertura para medir."
+      : totals.rowsNeverTested === 0
+        ? `Todas as ${totals.rows} linhas do edital já têm alguma questão registrada.${weighted}`
+        : `${totals.testedPercent}% do edital já foi testado (${totals.rowsTested} de ${totals.rows} linhas). ${totals.rowsNeverTested} ${totals.rowsNeverTested === 1 ? "linha nunca foi testada" : "linhas nunca foram testadas"}: isso é risco, não fraqueza medida — sem questão respondida não há evidência de domínio, e acertar o resto não garante transferência para o que nunca caiu no treino.${weighted}`;
+  return {
+    rows: totals.rows,
+    rowsTested: totals.rowsTested,
+    rowsNeverTested: totals.rowsNeverTested,
+    testedPercent: totals.testedPercent,
+    weightedTestedPercent: totals.weightedTestedPercent,
+    riskLevel: totals.riskLevel,
+    topNeverTested,
+    explanation,
   };
 }
 

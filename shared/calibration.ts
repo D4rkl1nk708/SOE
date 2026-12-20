@@ -174,10 +174,52 @@ export function summarizeCalibration(
   };
 }
 
+/** Mínimo por nível para comparar certeza × chute sem ler ruído como sinal. */
+export const MIN_CALIBRATION_LEVEL_SAMPLE = 3;
+
 /** Resumo por disciplina (usado pela UI; ordena por volume respondido). */
 export interface CalibrationDisciplineSummary extends CalibrationSummary {
   disciplineId: number;
   disciplineName?: string;
+  certezaTotal: number;
+  certezaAccuracy: number | null;
+  chuteTotal: number;
+  chuteAccuracy: number | null;
+  /**
+   * Acerto com certeza menos acerto de chute, em pontos percentuais.
+   * Perto de zero ou negativo: a confiança declarada não separa o que o
+   * aluno sabe do que ele chuta naquela disciplina. Null sem amostra mínima
+   * nos dois níveis.
+   */
+  discriminationPoints: number | null;
+  sampleSufficient: boolean;
+}
+
+export function calibrationDiscrimination(summary: CalibrationSummary): {
+  certezaTotal: number;
+  certezaAccuracy: number | null;
+  chuteTotal: number;
+  chuteAccuracy: number | null;
+  discriminationPoints: number | null;
+  sampleSufficient: boolean;
+} {
+  const certeza = summary.buckets.find((bucket) => bucket.level === "certeza");
+  const chute = summary.buckets.find((bucket) => bucket.level === "chute");
+  const certezaTotal = certeza?.total ?? 0;
+  const chuteTotal = chute?.total ?? 0;
+  const sampleSufficient =
+    certezaTotal >= MIN_CALIBRATION_LEVEL_SAMPLE &&
+    chuteTotal >= MIN_CALIBRATION_LEVEL_SAMPLE;
+  return {
+    certezaTotal,
+    certezaAccuracy: certezaTotal > 0 ? (certeza?.accuracy ?? 0) : null,
+    chuteTotal,
+    chuteAccuracy: chuteTotal > 0 ? (chute?.accuracy ?? 0) : null,
+    discriminationPoints: sampleSufficient
+      ? (certeza?.accuracy ?? 0) - (chute?.accuracy ?? 0)
+      : null,
+    sampleSufficient,
+  };
 }
 
 export function summarizeCalibrationByDiscipline(
@@ -205,6 +247,7 @@ export function summarizeCalibrationByDiscipline(
     if (!summary.calibrated) continue;
     rows.push({
       ...summary,
+      ...calibrationDiscrimination(summary),
       disciplineId,
       disciplineName: names.get(disciplineId) || `Disciplina ${disciplineId}`,
     });
@@ -239,7 +282,7 @@ export function calibrationAdvice(summary: CalibrationSummary): string[] {
 
   if (summary.chutesAcertados > 0) {
     advice.push(
-      `${summary.chutesAcertados} dos seus acertos vieram de chute: na prova Cebraspe isso costuma virar erro e desconta.`,
+      `${summary.chutesAcertados} dos seus acertos vieram de chute: esse trecho do resultado não se repete de forma confiável e, em prova com desconto por erro, pode virar ponto negativo.`,
     );
   }
 

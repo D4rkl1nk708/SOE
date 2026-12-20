@@ -1616,6 +1616,21 @@ ${input.text.substring(0, 8000)}`;
            */
           mentorOpportunityDelivery: z.boolean().optional(),
           /**
+           * Experimentos n=1 opt-in: o aluno liga/desliga no painel.
+           * Sem esta linha o zod descartaria a escolha em silêncio.
+           */
+          mentorExperiments: z
+            .array(
+              z.object({
+                experimentId: z.string().max(64),
+                enabled: z.boolean(),
+                enrolledAt: z.string().nullable().optional(),
+                disabledAt: z.string().nullable().optional(),
+              }),
+            )
+            .max(16)
+            .optional(),
+          /**
            * Fase 0: pausa do dono. ISO do fim (23h59 do dia local escolhido);
            * null = retomar. Sem esta linha o zod descarta a chave e o botão
            * "pausar" mentiria, como já aconteceu com o interruptor antigo.
@@ -1629,6 +1644,35 @@ ${input.text.substring(0, 8000)}`;
             })
             .nullable()
             .optional(),
+          mentorDeliveryWindows: z
+            .array(
+              z.object({
+                hour: z.number().int().min(0).max(23),
+                minute: z.number().int().min(0).max(59),
+              }),
+            )
+            .max(3)
+            .optional(),
+          mentorIntentControls: z
+            .record(
+              z.string().max(64),
+              z.object({
+                mode: z.enum(["normal", "menos", "pausado"]),
+                updatedAt: z.number().int().min(0),
+                lessUntil: z.number().int().min(0).nullable().optional(),
+              }),
+            )
+            .optional(),
+          mentorWeeklyPlan: z
+            .object({
+              trigger: z.string().max(160),
+              action: z.string().max(160),
+              weekday: z.number().int().min(0).max(6),
+              updatedAt: z.number().int().min(0),
+            })
+            .nullable()
+            .optional(),
+          retentionTarget: z.number().min(0.7).max(0.97).optional(),
           activeExamId: z.string().optional(),
           /** v6.9.13: posição do leitor paginado por documento + seção. */
           readingPosition: z

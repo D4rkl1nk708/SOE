@@ -20,16 +20,28 @@ interface SessionLog {
   accuracy: number;
 }
 
+export interface StudyStreakView {
+  current?: number;
+  displayStreak?: number;
+  totalActiveDays?: number;
+  activeDaysLast7?: number;
+  weeklyGoalDays?: number;
+  canRepairToday?: boolean;
+  message?: string;
+}
+
 interface StudyHeatmapProps {
   logs?: SessionLog[];
   compact?: boolean;
   showStreakCard?: boolean;
+  streak?: StudyStreakView | null;
 }
 
 export function StudyHeatmap({
   logs = [],
   compact,
   showStreakCard,
+  streak,
 }: StudyHeatmapProps) {
   const days = useMemo(() => {
     const end = startOfToday();
@@ -86,9 +98,40 @@ export function StudyHeatmap({
     "var(--primary)", // 4
   ];
 
+  const displayStreak = streak?.displayStreak ?? streak?.current ?? null;
   return (
     <TooltipProvider>
       <div className="flex flex-col gap-2">
+        {showStreakCard && streak && displayStreak !== null && (
+          <div
+            data-testid="study-streak-card"
+            className="mb-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-md border border-border/50 bg-secondary/30 px-3 py-2"
+          >
+            <span className="text-sm font-bold text-foreground">
+              {displayStreak} {displayStreak === 1 ? "dia" : "dias"} de
+              sequência
+              {streak.canRepairToday ? " (reparável hoje)" : ""}
+            </span>
+            {typeof streak.activeDaysLast7 === "number" && (
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {streak.activeDaysLast7} de {streak.weeklyGoalDays ?? 5} dias
+                da meta semanal
+              </span>
+            )}
+            {typeof streak.totalActiveDays === "number" && (
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {streak.totalActiveDays}{" "}
+                {streak.totalActiveDays === 1 ? "dia" : "dias"} no total
+                acumulado
+              </span>
+            )}
+            {streak.message && (
+              <span className="w-full text-[11px] leading-relaxed text-muted-foreground">
+                {streak.message}
+              </span>
+            )}
+          </div>
+        )}
         <div className="flex justify-between items-center mb-2">
           <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground opacity-60">
             Consistência (18 semanas)

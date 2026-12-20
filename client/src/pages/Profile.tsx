@@ -55,6 +55,12 @@ import {
 } from "@shared/mentorPolicy";
 import { MentorBeat } from "@/lib/mentorBeat";
 import { MentorProactivityStatus } from "@/components/MentorProactivityStatus";
+import {
+  applyMentorIntentControlAction,
+  sanitizeMentorDeliveryWindows,
+  sanitizeMentorIntentControls,
+} from "@shared/mentorQuiet";
+import { MENTOR_INTENTS, mentorIntentLabel } from "@shared/mentorWeek";
 import Revisions from "./Revisions";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -201,6 +207,15 @@ function SettingsTab() {
   // F2: o card de sugestão dentro da conversa. Ligado por padrão, como no
   // motor (`mentorOpportunityDelivery !== false`).
   const [opportunityDelivery, setOpportunityDelivery] = useState(true);
+  const [deliveryWindows, setDeliveryWindows] = useState<
+    Array<{ hour: number; minute: number }>
+  >(() => sanitizeMentorDeliveryWindows(undefined));
+  const [intentControls, setIntentControls] = useState<
+    Record<string, { mode: string; updatedAt: number; lessUntil?: number | null }>
+  >({});
+  const [weeklyTrigger, setWeeklyTrigger] = useState("");
+  const [weeklyAction, setWeeklyAction] = useState("");
+  const [weeklyWeekday, setWeeklyWeekday] = useState(1);
   // v6.9.11 (B2/4.5): gabarito em bloco é o padrão; reversível aqui.
   const [feedbackMode, setFeedbackMode] = useState<"block" | "immediate">(
     "block",
@@ -252,6 +267,13 @@ function SettingsTab() {
           : null,
       );
       setOpportunityDelivery(s.mentorOpportunityDelivery !== false);
+      setDeliveryWindows(
+        sanitizeMentorDeliveryWindows(s.mentorDeliveryWindows),
+      );
+      setIntentControls(sanitizeMentorIntentControls(s.mentorIntentControls));
+      setWeeklyTrigger(s.mentorWeeklyPlan?.trigger ?? "");
+      setWeeklyAction(s.mentorWeeklyPlan?.action ?? "");
+      setWeeklyWeekday(s.mentorWeeklyPlan?.weekday ?? 1);
       setScheduler(s.scheduler === "fsrs" ? "fsrs" : "classic");
       const captureMode =
         s.browserCaptureMode === "manual" || s.browserCaptureMode === "import"
@@ -307,6 +329,41 @@ function SettingsTab() {
   const handleResume = () => savePause(null);
   const pauseActive =
     mentorPausedUntil({ mentorPausedUntil: pausedUntil }, Date.now()) != null;
+  const saveDeliveryWindows = (
+    windows: Array<{ hour: number; minute: number }>,
+  ) => {
+    const clean = sanitizeMentorDeliveryWindows(windows);
+    setDeliveryWindows(clean);
+    updateSettings.mutate({ mentorDeliveryWindows: clean } as any);
+  };
+  const saveIntentControl = (
+    intent: string,
+    action: "menos_disso" | "pausar_intencao" | "retomar_intencao",
+  ) => {
+    const controls = applyMentorIntentControlAction(
+      intentControls as any,
+      intent,
+      action,
+      Date.now(),
+    );
+    setIntentControls(controls);
+    updateSettings.mutate({ mentorIntentControls: controls } as any);
+  };
+  const saveWeeklyPlan = () => {
+    updateSettings.mutate(
+      {
+        mentorWeeklyPlan:
+          weeklyTrigger.trim() || weeklyAction.trim()
+            ? {
+                trigger: weeklyTrigger.trim(),
+                action: weeklyAction.trim(),
+                weekday: weeklyWeekday,
+                updatedAt: Date.now(),
+              }
+            : null,
+      } as any,
+    );
+  };
 
   const isFocus = uiMode === "focused";
 
@@ -619,9 +676,10 @@ function SettingsTab() {
 
             <div className="space-y-3">
               <p className="ml-1 text-[10px] leading-relaxed text-muted-foreground">
-                O Mentor não tem teto diário: ele fala quando há novidade de
-                verdade, uma vez por agrupamento e no máximo uma vez por ciclo.
-                Sem dado novo, cala.
+                O Mentor chama em até três janelas que você escolhe, com um
+                item principal por janela. Sem fato relevante e acionável, a
+                janela fica vazia: cota não é meta. Recado proativo é
+                silencioso; lembrete que você pediu no chat continua audível.
               </p>
               <div className="rounded-2xl border border-border/70 bg-secondary/20 p-4">
                 <div className="min-w-0">
@@ -631,7 +689,7 @@ function SettingsTab() {
                   <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
                     {pauseActive
                       ? `Pausado até ${new Date(pausedUntil as string).toLocaleDateString("pt-BR")}. Até lá ele não abre assunto na conversa nem avisa por notificação.`
-                      : "Ele não respeita horário: fala a qualquer hora quando há novidade de verdade. Se quiser silêncio, pause aqui pelo tempo que quiser."}
+                      : "Ele respeita suas janelas e o silêncio noturno configurado. Se quiser silêncio total, pause aqui pelo tempo que quiser."}
                   </span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -670,6 +728,197 @@ function SettingsTab() {
                 pausedUntil={pausedUntil}
                 pauseActive={pauseActive}
               />
+              <div className="rounded-2xl border border-border/70 bg-secondary/20 p-4 space-y-3">
+                <span className="block text-xs font-bold text-foreground">
+                  Janelas do Mentor
+                </span>
+                <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                  Até três horários previsíveis por dia, um item por janela.
+                  Horário dentro do silêncio noturno não é usado.
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {deliveryWindows.map((window, index) => (
+                    <label
+                      key={index}
+                      className="flex items-center gap-2 text-[11px] text-muted-foreground"
+                    >
+                      Janela {index + 1}
+                      <input
+                        type="time"
+                        aria-label={`Janela ${index + 1} do Mentor`}
+                        value={`${String(window.hour).padStart(2, "0")}:${String(window.minute).padStart(2, "0")}`}
+                        onChange={(event) => {
+                          const [hour, minute] = event.target.value
+                            .split(":")
+                            .map(Number);
+                          if (!Number.isFinite(hour)) return;
+                          const next = [...deliveryWindows];
+                          next[index] = { hour, minute: minute || 0 };
+                          saveDeliveryWindows(next);
+                        }}
+                        className="min-h-11 rounded-xl border border-border/70 bg-card px-3 text-xs text-foreground"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Remover janela ${index + 1}`}
+                        onClick={() =>
+                          saveDeliveryWindows(
+                            deliveryWindows.filter((_, i) => i !== index),
+                          )
+                        }
+                        className="min-h-11 rounded-xl border border-border/70 px-3 text-[10px] font-black uppercase tracking-widest text-muted-foreground"
+                      >
+                        Remover
+                      </button>
+                    </label>
+                  ))}
+                  {deliveryWindows.length < 3 ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        saveDeliveryWindows([
+                          ...deliveryWindows,
+                          { hour: 19, minute: 0 },
+                        ])
+                      }
+                      className="min-h-11 rounded-xl border border-border/70 px-3 text-[10px] font-black uppercase tracking-widest text-muted-foreground"
+                    >
+                      Adicionar janela
+                    </button>
+                  ) : null}
+                </div>
+                {deliveryWindows.length === 0 ? (
+                  <span className="block text-[11px] text-muted-foreground">
+                    Sem janela: o Mentor não chama sozinho. Ele continua
+                    respondendo no chat e nos lembretes que você pedir.
+                  </span>
+                ) : null}
+              </div>
+              <div className="rounded-2xl border border-border/70 bg-secondary/20 p-4 space-y-3">
+                <span className="block text-xs font-bold text-foreground">
+                  Tipos de recado
+                </span>
+                <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                  Controle cada tipo: menos disso espaça, pausar cala até você
+                  retomar. Ignorar nunca aumenta a frequência.
+                </span>
+                <div className="space-y-2">
+                  {[...MENTOR_INTENTS, "checkin_semanal" as const].map(
+                    (intent) => {
+                      const mode =
+                        intentControls[intent]?.mode ?? "normal";
+                      const label =
+                        intent === "checkin_semanal"
+                          ? "check-in semanal"
+                          : mentorIntentLabel(intent as any);
+                      return (
+                        <div
+                          key={intent}
+                          className="flex flex-wrap items-center gap-2"
+                        >
+                          <span className="min-w-36 flex-1 text-[11px] text-foreground">
+                            {label}
+                            {mode !== "normal" ? ` (${mode})` : ""}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Menos recados de ${label}`}
+                            onClick={() =>
+                              saveIntentControl(intent, "menos_disso")
+                            }
+                            className="min-h-11 rounded-xl border border-border/70 px-3 text-[10px] font-black uppercase tracking-widest text-muted-foreground"
+                          >
+                            Menos
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Pausar recados de ${label}`}
+                            onClick={() =>
+                              saveIntentControl(intent, "pausar_intencao")
+                            }
+                            className="min-h-11 rounded-xl border border-border/70 px-3 text-[10px] font-black uppercase tracking-widest text-muted-foreground"
+                          >
+                            Pausar
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Retomar recados de ${label}`}
+                            disabled={mode === "normal"}
+                            onClick={() =>
+                              saveIntentControl(intent, "retomar_intencao")
+                            }
+                            className="min-h-11 rounded-xl border border-border/70 px-3 text-[10px] font-black uppercase tracking-widest text-muted-foreground disabled:opacity-40"
+                          >
+                            Retomar
+                          </button>
+                        </div>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+              <div className="rounded-2xl border border-border/70 bg-secondary/20 p-4 space-y-3">
+                <span className="block text-xs font-bold text-foreground">
+                  Check-in semanal e plano se-então
+                </span>
+                <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                  Uma vez por semana o Mentor mostra o resumo do estudo e
+                  lembra o gatilho que você escolher.
+                </span>
+                <label className="block text-[11px] text-muted-foreground">
+                  Dia do check-in
+                  <select
+                    aria-label="Dia do check-in semanal"
+                    value={weeklyWeekday}
+                    onChange={(event) =>
+                      setWeeklyWeekday(Number(event.target.value))
+                    }
+                    className="mt-1 min-h-11 w-full rounded-xl border border-border/70 bg-card px-3 text-xs text-foreground"
+                  >
+                    {[
+                      "Domingo",
+                      "Segunda",
+                      "Terça",
+                      "Quarta",
+                      "Quinta",
+                      "Sexta",
+                      "Sábado",
+                    ].map((label, index) => (
+                      <option key={label} value={index}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-[11px] text-muted-foreground">
+                  Se acontecer este gatilho
+                  <input
+                    aria-label="Gatilho do plano semanal"
+                    value={weeklyTrigger}
+                    onChange={(event) => setWeeklyTrigger(event.target.value)}
+                    placeholder="Ex.: eu terminar o café da manhã"
+                    className="mt-1 min-h-11 w-full rounded-xl border border-border/70 bg-card px-3 text-xs text-foreground"
+                  />
+                </label>
+                <label className="block text-[11px] text-muted-foreground">
+                  Então eu faço esta ação
+                  <input
+                    aria-label="Ação do plano semanal"
+                    value={weeklyAction}
+                    onChange={(event) => setWeeklyAction(event.target.value)}
+                    placeholder="Ex.: abro as revisões vencidas por 15 minutos"
+                    className="mt-1 min-h-11 w-full rounded-xl border border-border/70 bg-card px-3 text-xs text-foreground"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={saveWeeklyPlan}
+                  disabled={updateSettings.isPending}
+                  className="min-h-11 rounded-xl bg-primary px-4 text-[10px] font-black uppercase tracking-widest text-white disabled:opacity-40"
+                >
+                  Salvar plano semanal
+                </button>
+              </div>
               <button
                 type="button"
                 aria-label="Apagar histórico de proatividade do mentor"

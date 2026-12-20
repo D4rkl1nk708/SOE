@@ -93,6 +93,9 @@ final class MentorScheduler {
     static final String KEY_LEDGER = "ledger";
     /** Action do deleteIntent: aluno dispensou a notificacao proativa. */
     static final String ACTION_DISMISSED = "com.soe.estudos.MENTOR_DISMISSED";
+    static final String ACTION_SNOOZE = "com.soe.estudos.MENTOR_SNOOZE";
+    static final String ACTION_LESS = "com.soe.estudos.MENTOR_LESS";
+    static final String ACTION_PAUSE_INTENT = "com.soe.estudos.MENTOR_PAUSE_INTENT";
     static final String EXTRA_FINGERPRINT = "fingerprint";
     static final int DECISION_NOTIFICATION_ID = 1900000001;
     private static final int DECISION_REQUEST_CODE = 1900000002;
@@ -464,7 +467,27 @@ final class MentorScheduler {
         JSONObject snapshot = storedSnapshot(context);
         if (snapshot != null) {
             try {
-                snapshot.put("ledger", ledger);
+                JSONObject previousControls = previous == null ? null
+                    : previous.optJSONObject("intentControls");
+            if (previousControls != null) {
+                JSONObject controls = snapshot.optJSONObject("intentControls");
+                if (controls == null) controls = new JSONObject();
+                java.util.Iterator<String> keys = previousControls.keys();
+                while (keys.hasNext()) {
+                    String intent = keys.next();
+                    JSONObject previousControl =
+                            previousControls.optJSONObject(intent);
+                    JSONObject currentControl = controls.optJSONObject(intent);
+                    if (previousControl != null
+                            && (currentControl == null
+                            || previousControl.optLong("updatedAt", 0L)
+                            > currentControl.optLong("updatedAt", 0L))) {
+                        controls.put(intent, previousControl);
+                    }
+                }
+                snapshot.put("intentControls", controls);
+            }
+            snapshot.put("ledger", ledger);
                 JSONArray history = new JSONArray();
                 JSONArray deliveries = ledger.optJSONArray("deliveries");
                 if (deliveries != null) {
@@ -523,6 +546,8 @@ final class MentorScheduler {
             for (String key : new String[]{
                     "quietWindow", "tone", "address", "preferredHour",
                     "intentCooldownUntil", "intentCooldownMs",
+                    "deliveryWindows", "intentFade", "weeklyPlan",
+                    "studyWithoutNotification",
                     "diasParadoSubject"}) {
                 if (!snapshot.has(key) && previous != null && previous.has(key)) {
                     snapshot.put(key, previous.get(key));
@@ -995,6 +1020,39 @@ final class MentorScheduler {
         cancelDecisionAlarm(context);
     }
 
+    static long storedAt(Context context, int notificationId) {
+        JSONArray items = storedItems(context);
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item != null && item.optInt("id", 0) == notificationId) {
+                return item.optLong("at", 0L);
+            }
+        }
+        return 0L;
+    }
+
+    static void applyIntentControl(Context context, String intent,
+                                   String mode, long now) {
+        if (intent == null || intent.isEmpty()) return;
+        try {
+            JSONObject snapshot = storedSnapshot(context);
+            if (snapshot == null) snapshot = new JSONObject();
+            JSONObject controls = snapshot.optJSONObject("intentControls");
+            if (controls == null) controls = new JSONObject();
+            JSONObject control = new JSONObject();
+            control.put("mode", mode);
+            control.put("updatedAt", now);
+            if ("menos".equals(mode)) {
+                control.put("lessUntil", now + 14L * 86400000L);
+            }
+            controls.put(intent, control);
+            snapshot.put("intentControls", controls);
+            prefs(context).edit()
+                    .putString(KEY_SNAPSHOT, snapshot.toString()).apply();
+        } catch (JSONException ignored) {
+        }
+    }
+
     /** Fingerprint do recado guardado, para revalidar novidade no disparo. */
     static String storedFingerprint(Context context, int notificationId) {
         JSONArray items = storedItems(context);
@@ -1236,6 +1294,35 @@ final class MentorScheduler {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
             );
             if (delete != null) builder.setDeleteIntent(delete);
+        }
+
+        if (!followUp && !KIND_TEST.equals(kind)
+                && intent != null && !intent.isEmpty()) {
+            String[][] actions = {
+                    {ACTION_SNOOZE, "Adiar"},
+                    {ACTION_LESS, "Menos disso"},
+                    {ACTION_PAUSE_INTENT, "Pausar intenção"},
+            };
+            for (int i = 0; i < actions.length; i++) {
+                Intent actionIntent = new Intent(context,
+                        MentorDecisionReceiver.class);
+                actionIntent.setAction(actions[i][0]);
+                actionIntent.setData(Uri.parse(
+                        "soe://mentor/action/" + notificationId + "/" + i));
+                actionIntent.putExtra(EXTRA_ID, notificationId);
+                actionIntent.putExtra(EXTRA_INTENT, intent);
+                actionIntent.putExtra(EXTRA_FINGERPRINT,
+                        fingerprint == null ? "" : fingerprint);
+                PendingIntent pending = PendingIntent.getBroadcast(
+                        context,
+                        notificationId * 10 + i + 1,
+                        actionIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                                | PendingIntent.FLAG_IMMUTABLE);
+                if (pending != null) {
+                    builder.addAction(0, actions[i][1], pending);
+                }
+            }
         }
 
         try {

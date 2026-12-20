@@ -1,12 +1,12 @@
 /**
- * IntercalacaoPlanner - F06 + F14
- * Planejamento de sessões com intercalação forçada + sugestão automática
+ * IntercalacaoPlanner - grade semanal + intercalação seletiva (M3).
  *
- * Base científica (Cap 5.11 + 7.3):
- * - Prática intercalada: 20% vs 63% de acerto (Rohrer & Taylor, 2007)
- * - "Intercalar disciplinas relacionadas detecta semelhanças e diferenças" (Chaves)
- * - "Quanto mais longe a prova, maior o espaçamento ideal" (Küpper-Tetzel et al., 2014)
- * - Birnbaum et al. (2012): discriminação entre conceitos relacionados melhora com intercalação
+ * A evidência é condicional (Brunmair & Richter, 2019; Rohrer et al.,
+ * 2020): intercalar ajuda onde há confusão discriminável — institutos
+ * parecidos, tipos de questão — e pode atrapalhar em vocabulário/
+ * definição isolada e no primeiro contato. A grade abaixo organiza
+ * disciplinas; o painel de contraste mostra onde a mistura de tópicos
+ * realmente vale, e onde o bloco vence.
  */
 import { trpc } from "@/lib/trpc";
 import { useState, useMemo } from "react";
@@ -14,6 +14,7 @@ import { Shuffle, Info, Plus, X, ArrowRight, CheckCircle2, BookOpen } from "luci
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
+import { planSelectiveInterleave } from "@shared/confusable";
 
 const DAYS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 const SLOTS = ["Manhã", "Tarde", "Noite"];
@@ -85,6 +86,22 @@ export default function IntercalacaoPlanner() {
 
   const suggestion = useMemo(() => getInterleaveSuggestion(disciplines), [disciplines]);
 
+  const selectivePlan = useMemo(
+    () =>
+      planSelectiveInterleave(
+        (topicsData?.topics || []).map((topic: any) => ({
+          id: topic.id,
+          name: topic.name,
+          disciplineId: topic.disciplineId,
+          attempts:
+            topic.performance?.questionsResolved ??
+            (topic.performance?.correctCount || 0) +
+              (topic.performance?.errorCount || 0),
+        })),
+      ),
+    [topicsData],
+  );
+
   const autoFill = () => {
     if (disciplines.length === 0) return;
     const newAssignments: Assignment[] = [];
@@ -110,10 +127,49 @@ export default function IntercalacaoPlanner() {
       <div>
         <h1 className="text-2xl font-black" style={{ color: "var(--app-fg)" }}>Planejador de Intercalação</h1>
         <p className="text-sm mt-1" style={{ color: "var(--muted-text)" }}>
-          Monte sua grade semanal intercalando disciplinas. Pesquisas mostram que a prática intercalada
-          pode triplicar a retenção em relação ao estudo em blocos. (Rohrer & Taylor, 2007)
+          Monte sua grade semanal e veja onde intercalar tópicos realmente
+          ajuda: só onde há confusão discriminável entre institutos ou tipos
+          de questão. Vocabulário, definição isolada e primeiro contato
+          rendem mais em bloco.
         </p>
       </div>
+
+      <section
+        className="rounded-xl border p-4"
+        style={{ background: "var(--stat-bg)", borderColor: "var(--card-border)" }}
+      >
+        <h2 className="text-sm font-bold" style={{ color: "var(--app-fg)" }}>
+          Intercalação seletiva dos seus tópicos
+        </h2>
+        <p className="mt-1 text-sm" style={{ color: "var(--muted-text)" }}>
+          {selectivePlan.explanation}
+        </p>
+        {selectivePlan.pairs.length > 0 && (
+          <ul className="mt-3 space-y-2">
+            {selectivePlan.pairs.map((pair) => (
+              <li key={`${pair.a}-${pair.b}`} className="text-sm">
+                <span className="font-semibold" style={{ color: "var(--app-fg)" }}>
+                  {pair.aName} x {pair.bName}
+                </span>
+                <span style={{ color: "var(--muted-text)" }}> — {pair.reason}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {selectivePlan.blocked.length > 0 && (
+          <p className="mt-3 text-xs" style={{ color: "var(--muted-text)" }}>
+            Em bloco, fora da mistura:{" "}
+            {selectivePlan.blocked
+              .slice(0, 6)
+              .map((item) => item.name)
+              .join(", ")}
+            {selectivePlan.blocked.length > 6
+              ? ` e mais ${selectivePlan.blocked.length - 6}`
+              : ""}
+            .
+          </p>
+        )}
+      </section>
 
       {showTip && (
         <div className="flex items-start gap-3 p-3 rounded-xl border" style={{ background: "color-mix(in srgb, var(--primary) 8%, transparent)", borderColor: "color-mix(in srgb, var(--primary) 25%, transparent)" }}>
@@ -246,7 +302,7 @@ export default function IntercalacaoPlanner() {
       {interleaveQuality && interleaveQuality.issues > 0 && (
         <div className="p-3 rounded-lg text-sm" style={{ background: "color-mix(in srgb, #f97316 8%, transparent)", borderColor: "#f97316" }}>
           <p className="font-semibold" style={{ color: "#f97316" }}>
-            ⚠️ {interleaveQuality.issues} bloco(s) com mesma disciplina em posições consecutivas
+            {interleaveQuality.issues} bloco(s) com mesma disciplina em posições consecutivas
           </p>
           <p className="text-xs mt-1" style={{ color: "var(--app-fg)" }}>
             Tente espaçar disciplinas iguais pelo menos 1 posição para maximizar o efeito de intercalação.
@@ -255,7 +311,7 @@ export default function IntercalacaoPlanner() {
       )}
 
       <p className="text-xs text-center" style={{ color: "var(--muted-text)" }}>
-        Ref: Birnbaum et al. (2012) · Rohrer & Taylor (2007) · Agarwal & Agostinelli (2020)
+        Ref: Brunmair & Richter (2019) · Rohrer et al. (2020)
       </p>
     </div>
   );

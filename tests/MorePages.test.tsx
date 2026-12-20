@@ -279,6 +279,7 @@ describe("QuestionSession Component", () => {
     await waitFor(() => expect(screen.getByText(/Questão 1/i)).toBeTruthy(), {
       timeout: 10000,
     });
+    fireEvent.click(screen.getByText("Parcial"));
     fireEvent.click(screen.getByText("ERREI"));
     await waitFor(() =>
       expect(screen.getByText(/O que causou o erro?/i)).toBeTruthy(),

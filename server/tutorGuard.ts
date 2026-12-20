@@ -11,7 +11,11 @@
  * Ou seja: a "coleira" é estrutural — o modelo não consegue entregar o que não
  * recebeu. Ver `tests/tutorGuard.test.ts`.
  */
-import type { TutorMove } from "../shared/tutorPolicy";
+import {
+  findPersonFocusedFeedback,
+  TUTOR_FORBIDDEN_TERMS,
+  type TutorMove,
+} from "../shared/tutorPolicy";
 
 export interface TutorAlternativeLike {
   letter?: string | null;
@@ -100,12 +104,18 @@ export function buildTutorContext(input: BuildTutorContextInput): string {
   lines.push(clean(move.instruction));
   lines.push(
     reveal
-      ? "Solução completa: LIBERADA nesta resposta."
+      ? "Solução completa: LIBERADA nesta resposta. Explique por que o distrator escolhido falha; entregar só a letra não ensina. Feche pedindo a questão variante sem ajuda."
       : "Solução completa: PROIBIDA nesta resposta. Não confirme qual opção está certa e não resolva a questão por ele.",
   );
+  if (move.requiresRegisteredAttempt) {
+    lines.push(
+      "Ainda não há tentativa registrada: peça a alternativa escolhida e a confiança antes de qualquer explicação.",
+    );
+  }
   if (move.mustAskBack) {
     lines.push("Termine devolvendo uma pergunta ao aluno.");
   }
+  lines.push(`Próximo passo a indicar: ${move.nextStep}`);
 
   if (question) {
     const discipline = clean(question.disciplineName);
@@ -196,4 +206,28 @@ export function buildTutorContext(input: BuildTutorContextInput): string {
     return redacted;
   }
   return output;
+}
+
+/**
+ * Filtro da resposta do modelo antes de chegar ao aluno:
+ * - sem liberação, qualquer termo que entregue a resposta troca a resposta
+ *   inteira pela pergunta padrão (a instrução sozinha não é confiável);
+ * - frases com elogio à pessoa, apelido ou culpa saem; o resto fica.
+ */
+export function guardTutorReply(reply: string, move: TutorMove): string {
+  const text = clean(reply);
+  if (!text) return fallbackTutorReply(move);
+  if (!move.mayRevealAnswer) {
+    const lowered = text.toLowerCase();
+    if (TUTOR_FORBIDDEN_TERMS.some((term) => lowered.includes(term))) {
+      return fallbackTutorReply(move);
+    }
+  }
+  if (findPersonFocusedFeedback(text).length === 0) return text;
+  const kept = text
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => findPersonFocusedFeedback(sentence).length === 0)
+    .join(" ")
+    .trim();
+  return kept || fallbackTutorReply(move);
 }

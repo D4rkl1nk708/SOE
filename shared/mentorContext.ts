@@ -52,6 +52,11 @@ export interface MentorFullContext {
     coveragePercent: number;
     accuracy: number | null;
     emptyBlocks: string[];
+    /** Risco de aprendizagem (M5): % do edital já testado e o nunca testado. */
+    testedPercent: number;
+    rowsNeverTested: number;
+    weightedTestedPercent: number | null;
+    neverTestedTop: string[];
     blocks: Array<{
       discipline: string;
       rows: number;
@@ -59,6 +64,8 @@ export interface MentorFullContext {
       questions: number;
       accuracy: number | null;
       incidenciaPct: number | null;
+      testedPercent: number;
+      rowsNeverTested: number;
     }>;
     topRows: Array<{
       discipline: string;
@@ -297,6 +304,12 @@ export function buildMentorFullContext(
       coveragePercent: coverage.totals.coveragePercent,
       accuracy: coverage.totals.accuracy,
       emptyBlocks: coverage.emptyBlocks,
+      testedPercent: coverage.totals.testedPercent,
+      rowsNeverTested: coverage.totals.rowsNeverTested,
+      weightedTestedPercent: coverage.totals.weightedTestedPercent,
+      neverTestedTop: coverage.neverTestedRows
+        .slice(0, 5)
+        .map((row) => `${row.discipline} > ${row.topic}`),
       blocks: coverage.blocks.map((block) => ({
         discipline: block.discipline,
         rows: block.rows,
@@ -304,6 +317,8 @@ export function buildMentorFullContext(
         questions: block.questions,
         accuracy: block.accuracy,
         incidenciaPct: incidenciaByBlock.get(block.discipline) ?? null,
+        testedPercent: block.testedPercent,
+        rowsNeverTested: block.rowsNeverTested,
       })),
       topRows: [...contentRows]
         .sort(
@@ -690,7 +705,7 @@ export function buildMentorFullContext(
       label: "Edital do concurso do Mentor",
       count: edital?.rows ?? 0,
       detail: edital
-        ? `${edital.rowsLinked} de ${edital.rows} linhas ligadas a tópicos, cobertura de ${edital.coveragePercent}%`
+        ? `${edital.rowsLinked} de ${edital.rows} linhas ligadas a tópicos, cobertura de ${edital.coveragePercent}%, ${edital.testedPercent}% do edital já testado, ${edital.rowsNeverTested} linhas nunca testadas`
         : editalLegacyRows > 0
           ? `${editalLegacyRows} linhas de edital legado sem concurso vinculado, não atribuídas a nenhum concurso`
           : "nenhum edital importado para o concurso do Mentor",
@@ -841,6 +856,11 @@ export function buildWeeklyPriorities(
           ? "sem questões registradas"
           : `acerto de ${block.accuracy}% em ${block.questions} questões`,
       );
+      if (block.rowsNeverTested > 0) {
+        parts.push(
+          `${block.rowsNeverTested} ${block.rowsNeverTested === 1 ? "linha nunca testada" : "linhas nunca testadas"} (risco, não fraqueza medida)`,
+        );
+      }
       if (daysRemaining != null) parts.push(daysLabelText(daysRemaining));
       return {
         discipline: block.discipline,
@@ -894,9 +914,12 @@ export function mentorContextPromptBlock(context: PromptInput): string {
     lines.push(
       `- Edital: ${edital.rows} linhas, ${edital.rowsCompleted} concluídas, ${edital.rowsLinked} ligadas a tópicos, cobertura de ${edital.coveragePercent}%${edital.accuracy != null ? `, acerto nos tópicos ligados de ${edital.accuracy}%` : ""}${edital.emptyBlocks.length > 0 ? `, blocos sem nenhuma questão: ${edital.emptyBlocks.join(", ")}` : ""}. [fonte: edital]`,
     );
+    lines.push(
+      `- Risco de cobertura do edital: ${edital.testedPercent}% das linhas já foram testadas${edital.weightedTestedPercent != null ? ` (${edital.weightedTestedPercent}% ponderado pela incidência registrada)` : ""}; ${edital.rowsNeverTested} ${edital.rowsNeverTested === 1 ? "linha nunca foi testada" : "linhas nunca foram testadas"}${edital.neverTestedTop.length > 0 ? `, entre elas: ${edital.neverTestedTop.join("; ")}` : ""}. Linha nunca testada é risco sem medida, não tópico fraco nem tópico dominado: não afirme domínio sobre ela. [fonte: edital]`,
+    );
     for (const block of edital.blocks.slice(0, 8)) {
       lines.push(
-        `  - Bloco ${block.discipline}: ${block.rows} linhas (${block.rowsLinked} ligadas), ${block.questions} questões${block.accuracy != null ? `, acerto de ${block.accuracy}%` : ", sem acerto registrado"}${block.incidenciaPct != null ? `, incidência somada de ${block.incidenciaPct}%` : ", sem incidência registrada"}. [fonte: edital]`,
+        `  - Bloco ${block.discipline}: ${block.rows} linhas (${block.rowsLinked} ligadas), ${block.questions} questões${block.accuracy != null ? `, acerto de ${block.accuracy}%` : ", sem acerto registrado"}${block.incidenciaPct != null ? `, incidência somada de ${block.incidenciaPct}%` : ", sem incidência registrada"}, ${block.testedPercent}% do bloco testado${block.rowsNeverTested > 0 ? `, ${block.rowsNeverTested} linhas nunca testadas` : ""}. [fonte: edital]`,
       );
     }
     for (const row of edital.topRows.filter(

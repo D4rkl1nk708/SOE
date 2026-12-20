@@ -23,6 +23,7 @@ import {
   mentorIntentLabel,
   type MentorIntent,
 } from "./mentorWeek";
+import { addLocalDays } from "./localDay";
 
 /** Cooldown do mesmo fato (intent+assunto) sem mudança material: 72h. */
 export const MENTOR_FACT_COOLDOWN_MS = 72 * 60 * 60 * 1000;
@@ -1404,4 +1405,178 @@ export function buildMentorErrorPattern(input: {
     byKey.set(key, row);
   }
   return [...byKey.values()].sort((a, b) => b.count - a.count).slice(0, 8);
+}
+
+export type MentorFadeLevel = 0 | 1 | 2;
+
+export interface MentorIntentFade {
+  intent: string;
+  level: MentorFadeLevel;
+  minIntervalDays: number;
+  studiedLast7: number;
+  studiedLast14: number;
+  studiedLast21: number;
+  routineBroken: boolean;
+}
+
+function fadeDaySet(studyDays: string[]): Set<string> {
+  return new Set(
+    (studyDays ?? []).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day ?? "")),
+  );
+}
+
+function fadeCountInWindow(
+  days: Set<string>,
+  today: string,
+  windowDays: number,
+): number {
+  let count = 0;
+  for (let offset = 0; offset < windowDays; offset += 1) {
+    if (days.has(addLocalDays(today, -offset))) count += 1;
+  }
+  return count;
+}
+
+const FADE_EXEMPT_INTENTS = new Set([
+  "prova_proxima",
+  "edital_cobertura",
+  "checkin_semanal",
+]);
+
+export function mentorIntentFade(input: {
+  intent: string;
+  studyDays: string[];
+  today: string;
+}): MentorIntentFade {
+  const days = fadeDaySet(input.studyDays);
+  const studiedLast7 = fadeCountInWindow(days, input.today, 7);
+  const studiedLast14 = fadeCountInWindow(days, input.today, 14);
+  const studiedLast21 = fadeCountInWindow(days, input.today, 21);
+  const yesterday = addLocalDays(input.today, -1);
+  const routineBroken =
+    !days.has(input.today) && !days.has(yesterday) && studiedLast7 <= 4;
+  let level: MentorFadeLevel = 0;
+  if (!FADE_EXEMPT_INTENTS.has(input.intent) && !routineBroken) {
+    if (studiedLast7 >= 6 && studiedLast14 >= 11 && studiedLast21 >= 16) {
+      level = 2;
+    } else if (studiedLast7 >= 5 && studiedLast14 >= 9) {
+      level = 1;
+    }
+  }
+  return {
+    intent: input.intent,
+    level,
+    minIntervalDays: level === 2 ? 7 : level === 1 ? 3 : 0,
+    studiedLast7,
+    studiedLast14,
+    studiedLast21,
+    routineBroken,
+  };
+}
+
+export function mentorFadeAllows(
+  fade: MentorIntentFade | null | undefined,
+  now: number,
+  lastDeliveredAt?: number | null,
+): boolean {
+  if (!fade || fade.level === 0 || fade.routineBroken) return true;
+  if (lastDeliveredAt == null || lastDeliveredAt <= 0) return true;
+  return now - lastDeliveredAt >= fade.minIntervalDays * 86_400_000;
+}
+
+export interface MentorStudyWithoutNotificationDay {
+  day: string;
+  studied: boolean;
+  notified: boolean;
+  studiedWithoutNotification: boolean;
+}
+
+export function mentorStudyWithoutNotification(input: {
+  studyDays: string[];
+  notificationDays: string[];
+  today: string;
+  windowDays?: number;
+}): {
+  days: MentorStudyWithoutNotificationDay[];
+  studiedDays: number;
+  notifiedStudyDays: number;
+  studiedWithoutNotificationDays: number;
+  ratioWithoutNotification: number | null;
+} {
+  const windowDays = Math.max(1, Math.min(90, input.windowDays ?? 28));
+  const study = fadeDaySet(input.studyDays);
+  const notified = fadeDaySet(input.notificationDays);
+  const days: MentorStudyWithoutNotificationDay[] = [];
+  for (let offset = windowDays - 1; offset >= 0; offset -= 1) {
+    const day = addLocalDays(input.today, -offset);
+    const studied = study.has(day);
+    const wasNotified = notified.has(day);
+    days.push({
+      day,
+      studied,
+      notified: wasNotified,
+      studiedWithoutNotification: studied && !wasNotified,
+    });
+  }
+  const studiedDays = days.filter((row) => row.studied).length;
+  const without = days.filter(
+    (row) => row.studiedWithoutNotification,
+  ).length;
+  return {
+    days,
+    studiedDays,
+    notifiedStudyDays: studiedDays - without,
+    studiedWithoutNotificationDays: without,
+    ratioWithoutNotification:
+      studiedDays > 0 ? without / studiedDays : null,
+  };
+}
+
+const MENTOR_INTENT_SOURCE: Record<string, string> = {
+  revisao_vencida: "fila de revisões vencidas",
+  revisao_vencendo: "revisões com vencimento próximo",
+  sequencia_risco: "registro de estudo dos últimos dias",
+  erro_recorrente: "caderno de erros",
+  erro_reteste: "re-testes vencidos do caderno de erros",
+  tempo_materia: "tempo de estudo e acerto por matéria",
+  dias_parado: "último dia com estudo registrado",
+  redacao: "redações entregues e data da prova",
+  simulado: "último simulado concluído",
+  discursiva: "treino de discursiva registrado",
+  edital_cobertura: "cobertura do edital ativo",
+  prova_proxima: "data da prova e acerto por matéria",
+  checkin_semanal: "estudo registrado na semana e plano que você definiu",
+  progresso: "registro de estudo da semana",
+  meta_semanal: "minutos de estudo da semana",
+  retorno_pausa: "registro de estudo após a pausa",
+  vespera_prova: "data da prova",
+  dia_prova: "data da prova",
+  pos_simulado: "simulado concluído recentemente",
+};
+
+export function mentorWhyNow(input: {
+  intent: string;
+  fact?: string | null;
+  windowLabel?: string | null;
+  severityBand?: string | null;
+}): { whyNow: string; source: string } {
+  const source =
+    MENTOR_INTENT_SOURCE[input.intent] ?? "dados de estudo registrados";
+  const label = (() => {
+    try {
+      return mentorIntentLabel(input.intent as MentorIntent) ?? input.intent.replaceAll("_", " ");
+    } catch {
+      return input.intent.replaceAll("_", " ");
+    }
+  })();
+  const windowPart = input.windowLabel
+    ? ` na janela de ${input.windowLabel} que você escolheu`
+    : " nesta janela";
+  const factPart = input.fact?.trim()
+    ? ` O fato atual é: ${input.fact.trim()}`
+    : "";
+  return {
+    whyNow: `Sinal de ${label} passou no portão${windowPart}.${factPart}`,
+    source,
+  };
 }

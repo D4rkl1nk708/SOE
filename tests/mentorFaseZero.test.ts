@@ -325,7 +325,7 @@ describe("(c) nenhum texto promete janela de horário", () => {
           );
         })
         .join("\n");
-    const forbiden = /22h|22:00|7h|quiet|janela de hor|horas de sil/i;
+    const forbiden = /22h|22:00|silêncio entre|horas de silêncio garantidas/i;
     for (const rel of [
       "shared/mentorCapabilities.ts",
       "client/src/pages/Profile.tsx",
