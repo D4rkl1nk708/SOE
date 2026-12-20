@@ -94,6 +94,7 @@ export function getEmptyDatabase(): Database {
     flashcards: [],
     questionErrors: [],
     essays: [],
+    subjectiveAnswers: [],
     browserSnapshots: [],
     cadernosBrowser: {},
     questionAttempts: [],

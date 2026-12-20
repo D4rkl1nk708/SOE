@@ -17,6 +17,7 @@ import { studyRouter } from "./studyRouter";
 import { browserRouter } from "./browserRouter";
 import { callAiProvider } from "./aiProviders";
 import { bancaPaceSeconds, summarizePace } from "../shared/examPace";
+import { mockExamScore } from "../shared/mockExamStats";
 import {
   buildSchedule,
   formatDateForDb,
@@ -200,7 +201,7 @@ export const appRouter = router({
           id: z.string().optional(),
           name: z.string().min(1).max(255),
           date: z.string().min(1),
-          targetScore: z.number().min(0).max(100).optional(),
+          targetScore: z.number().min(0).max(100).nullable().optional(),
         }),
       )
       .mutation(async ({ ctx, input }) => {
@@ -217,7 +218,10 @@ export const appRouter = router({
                     ...e,
                     name: input.name,
                     date: input.date,
-                    targetScore: input.targetScore ?? (e as any).targetScore,
+                    targetScore:
+                      input.targetScore === undefined
+                        ? (e as any).targetScore
+                        : input.targetScore,
                   }
                 : e,
             )
@@ -227,7 +231,9 @@ export const appRouter = router({
                 id: nextId,
                 name: input.name,
                 date: input.date,
-                targetScore: input.targetScore ?? 70,
+                ...(input.targetScore != null
+                  ? { targetScore: input.targetScore }
+                  : {}),
               },
             ];
         await storage.updateUserSettings(ctx.user.id, { exams: updatedExams });
@@ -860,7 +866,7 @@ export const appRouter = router({
         }),
       )
       .mutation(async ({ ctx, input }) => {
-        const score = input.correct - input.wrong;
+        const score = mockExamScore(input);
         return storage.createMockExam({ ...input, userId: ctx.user.id, score });
       }),
     update: protectedProcedure
@@ -905,7 +911,11 @@ export const appRouter = router({
         const newWrong = data.wrong ?? current?.wrong ?? 0;
         await storage.updateMockExam(id, ctx.user.id, {
           ...data,
-          score: newCorrect - newWrong,
+          score: mockExamScore({
+            correct: newCorrect,
+            wrong: newWrong,
+            mode: data.mode ?? current?.mode,
+          }),
         });
         return { success: true };
       }),

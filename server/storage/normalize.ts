@@ -229,6 +229,7 @@ export function normalizeDatabase(raw: unknown): {
   if (!db.flashcards) db.flashcards = [];
   if (!db.questionErrors) db.questionErrors = [];
   if (!db.essays) db.essays = [];
+  if (!Array.isArray(db.subjectiveAnswers)) db.subjectiveAnswers = [];
   if (!db.browserSnapshots) db.browserSnapshots = [];
   if (!db.cadernosBrowser) db.cadernosBrowser = {};
   if (!db.questionAttempts) db.questionAttempts = [];

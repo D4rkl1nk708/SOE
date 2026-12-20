@@ -64,9 +64,28 @@ export function buildMentorNativeGuard(
   quietWindow?: MentorNativeQuietWindow | null,
 ): MentorNativeGuard {
   const streak = data?.streak;
-  const topMinutes = [...(data?.minutesByDiscipline ?? [])]
-    .filter((row) => (row.minutes ?? 0) > 0)
+  // Gate v2 do tempo_materia: muito tempo E acerto baixo conhecido.
+  const timeSink = [...(data?.minutesByDiscipline ?? [])]
+    .map((row) => ({
+      ...row,
+      accuracy:
+        (row as { accuracy?: number }).accuracy ??
+        (data?.weakDisciplines ?? []).find(
+          (weak) => weak.name === row.name,
+        )?.accuracy,
+    }))
+    .filter(
+      (row) =>
+        row.minutes >= 90 && row.accuracy != null && row.accuracy <= 60,
+    )
     .sort((a, b) => b.minutes - a.minutes)[0];
+  // Gate v2 da redacao: sem discursiva ativa e prova dentro de 60 dias.
+  const redacaoAtiva =
+    !mentorEssaySignalApplies(data ?? {}) &&
+    (data?.essays ?? 0) > 0 &&
+    data?.daysToExam != null &&
+    data.daysToExam >= 0 &&
+    data.daysToExam <= 60;
   return {
     updatedAt: now,
     pausedUntil: pausedUntil ?? null,
@@ -85,8 +104,8 @@ export function buildMentorNativeGuard(
     simuladoAtivo: mentorMockSignalApplies(data ?? {}),
     discursivaAtiva: mentorEssaySignalApplies(data ?? {}),
     editalAtivo: mentorEditalSignalApplies(data ?? {}),
-    tempoMateriaMinutos: Math.max(0, Math.round(topMinutes?.minutes ?? 0)),
-    redacoes: Math.max(0, Math.round(data?.essays ?? 0)),
+    tempoMateriaMinutos: Math.max(0, Math.round(timeSink?.minutes ?? 0)),
+    redacoes: redacaoAtiva ? Math.max(0, Math.round(data?.essays ?? 0)) : 0,
   };
 }
 

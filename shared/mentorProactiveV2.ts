@@ -52,6 +52,19 @@ export const MENTOR_PROVA_PROXIMA_MAX_DAYS = 60;
 export const MENTOR_ERRO_RECORRENTE_MIN = 2;
 /** Teto do cooldown aprendido por ignores repetidos do mesmo intent. */
 export const MENTOR_IGNORE_COOLDOWN_MAX_MS = 14 * 24 * 60 * 60 * 1000;
+/**
+ * Orçamento compartilhado do caminho fechado (worker + fila agendada + JS):
+ * constantes únicas daqui; snapshot nativo importa e o Java espelha os
+ * mesmos valores (paridade travada em teste que lê o fonte Java).
+ */
+/** Worker periódico acorda neste período. */
+export const MENTOR_WORKER_PERIOD_MS = 30 * 60 * 1000;
+/** Espaçamento mínimo entre notificações do worker periódico. */
+export const MENTOR_WORKER_MIN_GAP_MS = 4 * 60 * 60 * 1000;
+/** Espaçamento mínimo do recado agendado contra a última entrega. */
+export const MENTOR_SCHEDULED_MIN_GAP_MS = 30 * 60 * 1000;
+/** Snapshot mais velho que isto não autoriza fato novo do worker. */
+export const MENTOR_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type MentorSeverityBand = "baixa" | "media" | "alta" | "critica";
 
@@ -196,6 +209,10 @@ export function parseMentorFingerprint(
     case "edital_cobertura":
       subject = parts[3] ?? "";
       break;
+    case "redacao":
+      // Legado nativo era redacao|contagem|examDay: contagem não é assunto.
+      subject = "redacao";
+      break;
     default:
       subject = parts[1] ?? "";
   }
@@ -293,6 +310,10 @@ export function isMentorMaterialWorsening(
   const a = resolveFactRef(previous);
   const b = resolveFactRef(next);
   if (a.intent !== b.intent || a.subject !== b.subject) return true;
+  // dias_parado piora só pelo relógio: 2 -> 4 dias dentro do cooldown é a
+  // mesma ausência envelhecendo, não fato novo. Sem furo por faixa/valor;
+  // o cooldown de 72h libera sozinho quando a ausência persiste.
+  if (b.intent === "dias_parado") return false;
   if (
     a.severityBand != null &&
     b.severityBand != null &&
@@ -343,6 +364,126 @@ function bandByThresholds(
   return fallback;
 }
 
+/**
+ * Faixa de severidade por intent: fonte única do fingerprint estável.
+ * O snapshot nativo (TS) importa daqui e o Java espelha os limiares;
+ * faixa diferente entre JS e nativo quebraria a novidade compartilhada.
+ */
+export function mentorRevisaoVencidaBand(
+  pending: number,
+  overdueDays: number,
+): MentorSeverityBand {
+  return pending >= 10 || overdueDays >= 14
+    ? "critica"
+    : pending >= 5 || overdueDays >= 7
+      ? "alta"
+      : pending >= 2 || overdueDays >= 3
+        ? "media"
+        : "baixa";
+}
+
+export function mentorRevisaoVencendoBand(count: number): MentorSeverityBand {
+  return bandByThresholds(count, [
+    [5, "alta"],
+    [2, "media"],
+  ]);
+}
+
+export function mentorProvaProximaBand(days: number): MentorSeverityBand {
+  return days <= 7
+    ? "critica"
+    : days <= 14
+      ? "alta"
+      : days <= 30
+        ? "media"
+        : "baixa";
+}
+
+export function mentorErroRecorrenteBand(count: number): MentorSeverityBand {
+  return bandByThresholds(count, [
+    [6, "critica"],
+    [4, "alta"],
+    [3, "media"],
+  ]);
+}
+
+export function mentorErroRetesteBand(
+  due: number,
+  overdueDays: number,
+): MentorSeverityBand {
+  return due >= 8 || overdueDays >= 14
+    ? "critica"
+    : due >= 4 || overdueDays >= 7
+      ? "alta"
+      : due >= 2
+        ? "media"
+        : "baixa";
+}
+
+export function mentorSequenciaRiscoBand(current: number): MentorSeverityBand {
+  return bandByThresholds(current, [
+    [30, "alta"],
+    [14, "media"],
+  ]);
+}
+
+export function mentorDiasParadoBand(days: number): MentorSeverityBand {
+  return bandByThresholds(days, [
+    [14, "critica"],
+    [7, "alta"],
+    [4, "media"],
+  ]);
+}
+
+export function mentorTempoMateriaBand(accuracy: number): MentorSeverityBand {
+  return accuracy <= 40 ? "alta" : accuracy <= 50 ? "media" : "baixa";
+}
+
+export function mentorSimuladoBand(input: {
+  below: boolean;
+  gap: number;
+  weakestAccuracy?: number | null;
+}): MentorSeverityBand {
+  return input.below
+    ? bandByThresholds(input.gap, [
+        [20, "critica"],
+        [10, "alta"],
+        [0.01, "media"],
+      ])
+    : (input.weakestAccuracy ?? 100) <= 35
+      ? "alta"
+      : "media";
+}
+
+export function mentorDiscursivaBand(input: {
+  falling: boolean;
+  count: number;
+  daysSinceLast?: number | null;
+}): MentorSeverityBand {
+  return input.falling
+    ? "alta"
+    : input.count === 0
+      ? "media"
+      : bandByThresholds(input.daysSinceLast ?? 0, [
+          [30, "alta"],
+          [14, "media"],
+        ]);
+}
+
+export function mentorRedacaoBand(daysToExam: number): MentorSeverityBand {
+  return daysToExam <= 14 ? "alta" : daysToExam <= 30 ? "media" : "baixa";
+}
+
+export function mentorEditalCoberturaBand(
+  coveragePercent: number,
+): MentorSeverityBand {
+  return coveragePercent < 25
+    ? "critica"
+    : coveragePercent < 40
+      ? "alta"
+      : "media";
+}
+
 function signal(
   base: Omit<MentorSignalV2, "fingerprint" | "subject"> & {
     subjectRaw?: string;
@@ -386,14 +527,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "revisao_vencida",
         subjectRaw: topic ?? discipline ?? "fila",
-        severityBand:
-          pending >= 10 || overdueDays >= 14
-            ? "critica"
-            : pending >= 5 || overdueDays >= 7
-              ? "alta"
-              : pending >= 2 || overdueDays >= 3
-                ? "media"
-                : "baixa",
+        severityBand: mentorRevisaoVencidaBand(pending, overdueDays),
         value: pending,
         strength: Math.min(1, 0.55 + pending / 40 + overdueDays / 30),
         fact: topic
@@ -422,10 +556,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "revisao_vencendo",
         subjectRaw: top.topic ?? top.discipline ?? "fila",
-        severityBand: bandByThresholds(dueSoon.length, [
-          [5, "alta"],
-          [2, "media"],
-        ]),
+        severityBand: mentorRevisaoVencendoBand(dueSoon.length),
         value: dueSoon.length,
         strength: 0.5,
         fact: top.topic
@@ -454,14 +585,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "prova_proxima",
         subjectRaw: weak?.name ?? "prova",
-        severityBand:
-          days <= 7
-            ? "critica"
-            : days <= 14
-              ? "alta"
-              : days <= 30
-                ? "media"
-                : "baixa",
+        severityBand: mentorProvaProximaBand(days),
         value: days,
         strength: days <= 7 ? 0.95 : days <= 30 ? 0.75 : 0.55,
         fact: weak
@@ -488,11 +612,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "erro_recorrente",
         subjectRaw: place,
-        severityBand: bandByThresholds(pattern.count ?? 0, [
-          [6, "critica"],
-          [4, "alta"],
-          [3, "media"],
-        ]),
+        severityBand: mentorErroRecorrenteBand(pattern.count ?? 0),
         value: pattern.count ?? 0,
         strength: Math.min(0.9, 0.45 + (pattern.count ?? 0) / 12),
         fact: `${place} de novo: ${plural(pattern.count ?? 0, "erro", "erros")} recentes no mesmo ponto.`,
@@ -517,14 +637,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "erro_reteste",
         subjectRaw: place ?? "caderno",
-        severityBand:
-          retest.due >= 8 || (retest.overdueDays ?? 0) >= 14
-            ? "critica"
-            : retest.due >= 4 || (retest.overdueDays ?? 0) >= 7
-              ? "alta"
-              : retest.due >= 2
-                ? "media"
-                : "baixa",
+        severityBand: mentorErroRetesteBand(retest.due, retest.overdueDays ?? 0),
         value: retest.due,
         strength: Math.min(
           0.9,
@@ -553,10 +666,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "sequencia_risco",
         subjectRaw: "sequencia",
-        severityBand: bandByThresholds(streak.current, [
-          [30, "alta"],
-          [14, "media"],
-        ]),
+        severityBand: mentorSequenciaRiscoBand(streak.current),
         value: streak.current,
         strength: Math.min(0.85, 0.5 + streak.current / 40),
         fact: `Sua sequência está em ${plural(streak.current, "dia", "dias")} e hoje ainda não entrou estudo. Uma revisão curta mantém ela viva.`,
@@ -573,11 +683,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "dias_parado",
         subjectRaw: where ?? "ritmo",
-        severityBand: bandByThresholds(days, [
-          [14, "critica"],
-          [7, "alta"],
-          [4, "media"],
-        ]),
+        severityBand: mentorDiasParadoBand(days),
         value: days,
         strength: Math.min(0.9, 0.4 + days / 14),
         fact: where
@@ -616,12 +722,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "tempo_materia",
         subjectRaw: timeSink.name,
-        severityBand:
-          timeSink.accuracy! <= 40
-            ? "alta"
-            : timeSink.accuracy! <= 50
-              ? "media"
-              : "baixa",
+        severityBand: mentorTempoMateriaBand(timeSink.accuracy!),
         value: timeSink.minutes,
         strength: Math.min(
           0.68,
@@ -643,15 +744,11 @@ export function buildMentorSignalsV2(
       signal({
         intent: "simulado",
         subjectRaw: mock.weakestDiscipline ?? "simulado",
-        severityBand: below
-          ? bandByThresholds(gap, [
-              [20, "critica"],
-              [10, "alta"],
-              [0.01, "media"],
-            ])
-          : (mock.weakestAccuracy ?? 100) <= 35
-            ? "alta"
-            : "media",
+        severityBand: mentorSimuladoBand({
+          below,
+          gap,
+          weakestAccuracy: mock.weakestAccuracy,
+        }),
         value: mock.scorePct,
         strength: below ? Math.min(0.92, 0.65 + gap / 60) : 0.6,
         fact: below
@@ -672,14 +769,11 @@ export function buildMentorSignalsV2(
       signal({
         intent: "discursiva",
         subjectRaw: essay.weakestCriterion ?? "discursiva",
-        severityBand: falling
-          ? "alta"
-          : essay.count === 0
-            ? "media"
-            : bandByThresholds(essay.daysSinceLast ?? 0, [
-                [30, "alta"],
-                [14, "media"],
-              ]),
+        severityBand: mentorDiscursivaBand({
+          falling,
+          count: essay.count,
+          daysSinceLast: essay.daysSinceLast,
+        }),
         value: essay.daysSinceLast ?? essay.count,
         strength: falling ? 0.68 : 0.58,
         fact: falling
@@ -703,7 +797,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "redacao",
         subjectRaw: d.redacaoTraining?.weakestCriterion ?? "redacao",
-        severityBand: days <= 14 ? "alta" : days <= 30 ? "media" : "baixa",
+        severityBand: mentorRedacaoBand(days),
         value: redacaoCount,
         strength: days <= 14 ? 0.66 : days <= 30 ? 0.56 : 0.46,
         fact:
@@ -724,12 +818,7 @@ export function buildMentorSignalsV2(
       signal({
         intent: "edital_cobertura",
         subjectRaw: where ?? "edital",
-        severityBand:
-          edital.coveragePercent < 25
-            ? "critica"
-            : edital.coveragePercent < 40
-              ? "alta"
-              : "media",
+        severityBand: mentorEditalCoberturaBand(edital.coveragePercent),
         value: edital.coveragePercent,
         strength:
           (d.daysToExam ?? 60) <= 14

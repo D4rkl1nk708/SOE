@@ -10,6 +10,10 @@ import { appRouter } from "../routers";
 import { createContext } from "./context";
 import * as storage from "../jsonStorage";
 import { syncCors } from "./syncCors";
+import {
+  createRequireTokenIfRemote,
+  isAllowedBrowserOrigin,
+} from "./lanSecurity";
 import { gzipResponses } from "./compress";
 import { handleBrowserAnswer } from "../browserCaptureService";
 import {
@@ -110,39 +114,14 @@ export async function configureApp(): Promise<{
   app.use("/api/backup", syncCors);
 
   // ── Guarda de acesso remoto ───────────────────────────────────────────
-  // Loopback (desktop, Electron, userscript no próprio PC) é confiável.
-  // Qualquer acesso vindo da rede precisa apresentar o push token do usuário,
-  // senão /api/sync/export entregava o banco inteiro (com chaves de IA) para
-  // qualquer dispositivo no mesmo Wi-Fi.
-  const LOOPBACK_ADDRESSES = new Set([
-    "127.0.0.1",
-    "::1",
-    "::ffff:127.0.0.1",
-    "localhost",
-  ]);
-
-  const isLoopbackRequest = (req: any): boolean => {
-    const address = req.socket?.remoteAddress || "";
-    return LOOPBACK_ADDRESSES.has(address);
-  };
-
-  const requireTokenIfRemote = async (req: any, res: any, next: any) => {
-    try {
-      if (req.method === "OPTIONS" || isLoopbackRequest(req)) return next();
-      const rawToken =
-        (req.headers["x-soe-token"] as string) || (req.query.token as string);
-      if (rawToken) {
-        const user = await storage.getUserByPushToken(String(rawToken));
-        if (user) return next();
-      }
-      return res.status(401).json({
-        error:
-          "Acesso remoto exige o token de sincronização (header X-SOE-Token).",
-      });
-    } catch (error) {
-      next(error);
-    }
-  };
+  // Loopback livre, rede só com push token (ver lanSecurity.ts). Vale para
+  // sync, backup, browser e tRPC: o contexto tRPC é sempre o admin local,
+  // então sem o guarda qualquer dispositivo no Wi-Fi lia o banco inteiro,
+  // chave de IA incluída. O cliente local (Electron/web no próprio PC) vem
+  // de loopback e o Android usa link local + sync com token, sem tRPC.
+  const requireTokenIfRemote = createRequireTokenIfRemote((token) =>
+    storage.getUserByPushToken(token),
+  );
 
   // Compatibilidade silenciosa: extensão antiga instalada ainda chama as
   // rotas anteriores à renomeação para "Browser"; reescreve para as novas.
@@ -161,6 +140,7 @@ export async function configureApp(): Promise<{
   app.use("/api/sync", requireTokenIfRemote);
   app.use("/api/backup", requireTokenIfRemote);
   app.use("/api/browser", requireTokenIfRemote);
+  app.use("/api/trpc", requireTokenIfRemote);
 
   // CSRF: um <form> de site malicioso consegue POSTar text/plain mesmo sem
   // CORS. Exigimos JSON (ou o header X-SOE-Sync, que dispara preflight).
@@ -179,23 +159,8 @@ export async function configureApp(): Promise<{
 
   // CORS for Browser real-time push (userscript Tampermonkey / extensão).
   // Antes era "*", o que deixava qualquer site disparar /api/browser/ai-mentor
-  // (gasto de créditos de IA) e gravar dados. Agora só origens conhecidas.
-  const BROWSER_ALLOWED_ORIGINS = new Set([
-    "https://www.tecconcursos.com.br",
-    "https://tecconcursos.com.br",
-  ]);
-
-  const isAllowedBrowserOrigin = (origin: string): boolean => {
-    if (BROWSER_ALLOWED_ORIGINS.has(origin)) return true;
-    return (
-      origin.startsWith("chrome-extension://") ||
-      origin.startsWith("moz-extension://") ||
-      origin.startsWith("capacitor://") ||
-      origin.startsWith("http://localhost") ||
-      origin.startsWith("http://127.0.0.1") ||
-      origin.startsWith("https://localhost")
-    );
-  };
+  // (gasto de créditos de IA) e gravar dados. Agora só origens conhecidas,
+  // com hostname exato (isAllowedBrowserOrigin em lanSecurity.ts).
 
   app.use("/api/browser", (req: any, res: any, next: any) => {
     const origin = req.headers.origin as string | undefined;
@@ -520,10 +485,19 @@ export async function configureApp(): Promise<{
 
       // Helpers reusados do fluxo XLSX
       function getScheduleParamsLocal(settings: any) {
+        // Mesma faixa de shared/scheduling (isValidRevisionSecondPhaseDays):
+        // settings gravadas pelo caminho local antigo podem trazer <= 0.
+        const secondPhase = settings?.revisionSecondPhaseDays;
         return {
           testIntervalDays: settings?.testIntervalDays ?? 3,
           revisionIntervalDays: settings?.revisionIntervalDays ?? 25,
-          revisionSecondPhaseDays: settings?.revisionSecondPhaseDays ?? 50,
+          revisionSecondPhaseDays:
+            typeof secondPhase === "number" &&
+            Number.isFinite(secondPhase) &&
+            secondPhase >= 1 &&
+            secondPhase <= 365
+              ? secondPhase
+              : 50,
         };
       }
 

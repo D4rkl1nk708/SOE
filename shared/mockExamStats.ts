@@ -68,6 +68,33 @@ export function countableMockExams<T extends MockExamLike>(
   return (exams || []).filter((exam) => isCountableMockExam(exam));
 }
 
+/**
+ * Pontuação do simulado pelo modo: só Certo/Errado desconta erro. Múltipla
+ * escolha (e registro antigo sem modo) vale os acertos. O campo gravado
+ * `score` não entra na conta: ele foi gravado como acertos − erros para
+ * todos os modos e transformava 40/8/50 em 64% em vez de 80%.
+ */
+export function mockExamScore(exam: {
+  correct: number;
+  wrong: number;
+  mode?: string | null;
+}): number {
+  const correct = Math.max(0, Number(exam?.correct) || 0);
+  const wrong = Math.max(0, Number(exam?.wrong) || 0);
+  return exam?.mode === "cebraspe" ? correct - wrong : correct;
+}
+
+export function mockExamScorePct(exam: MockExamLike): number {
+  const total = Math.max(
+    Number(exam?.totalQuestions) || 0,
+    (Number(exam?.correct) || 0) +
+      (Number(exam?.wrong) || 0) +
+      (Number(exam?.blank) || 0),
+  );
+  if (total <= 0) return 0;
+  return Math.round((mockExamScore(exam) / total) * 100);
+}
+
 export function mockExamAccuracy(exam: MockExamLike): number | null {
   const answered = answeredCount(exam);
   if (answered === 0) return null;
@@ -104,9 +131,7 @@ export function summarizeMockExams(
     (sum, exam) => sum + answeredCount(exam),
     0,
   );
-  const netScores = valid.map(
-    (exam) => Number(exam.correct || 0) - Number(exam.wrong || 0),
-  );
+  const netScores = valid.map((exam) => mockExamScore(exam));
 
   return {
     total: all.length,

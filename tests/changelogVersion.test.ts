@@ -13,6 +13,13 @@ describe("changelog acompanha a versão", () => {
     expect(new Set(versions).size).toBe(versions.length);
   });
 
+  it("o CHANGELOG.md da raiz é ponteiro, não cópia parada", () => {
+    const root = readFileSync("CHANGELOG.md", "utf-8");
+    expect(root).toContain("client/src/constants/changelog.ts");
+    expect(root).toContain("github.com/D4rkl1nk708/SOE/releases");
+    expect(root).not.toMatch(/^## \d+\.\d+\.\d+/m);
+  });
+
   it("a entrada mais recente tem conteúdo", () => {
     const latest = CHANGELOG_DATA[0];
     expect(latest.title.length).toBeGreaterThan(10);
