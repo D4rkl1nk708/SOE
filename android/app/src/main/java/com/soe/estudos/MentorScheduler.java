@@ -467,27 +467,7 @@ final class MentorScheduler {
         JSONObject snapshot = storedSnapshot(context);
         if (snapshot != null) {
             try {
-                JSONObject previousControls = previous == null ? null
-                    : previous.optJSONObject("intentControls");
-            if (previousControls != null) {
-                JSONObject controls = snapshot.optJSONObject("intentControls");
-                if (controls == null) controls = new JSONObject();
-                java.util.Iterator<String> keys = previousControls.keys();
-                while (keys.hasNext()) {
-                    String intent = keys.next();
-                    JSONObject previousControl =
-                            previousControls.optJSONObject(intent);
-                    JSONObject currentControl = controls.optJSONObject(intent);
-                    if (previousControl != null
-                            && (currentControl == null
-                            || previousControl.optLong("updatedAt", 0L)
-                            > currentControl.optLong("updatedAt", 0L))) {
-                        controls.put(intent, previousControl);
-                    }
-                }
-                snapshot.put("intentControls", controls);
-            }
-            snapshot.put("ledger", ledger);
+                snapshot.put("ledger", ledger);
                 JSONArray history = new JSONArray();
                 JSONArray deliveries = ledger.optJSONArray("deliveries");
                 if (deliveries != null) {
@@ -552,6 +532,29 @@ final class MentorScheduler {
                 if (!snapshot.has(key) && previous != null && previous.has(key)) {
                     snapshot.put(key, previous.get(key));
                 }
+            }
+            // Controles por intent gravados no aparelho (acoes da
+            // notificacao) sobrevivem ao snapshot novo do JS: por intent,
+            // vence o updatedAt maior.
+            JSONObject previousControls = previous == null ? null
+                    : previous.optJSONObject("intentControls");
+            if (previousControls != null) {
+                JSONObject controls = snapshot.optJSONObject("intentControls");
+                if (controls == null) controls = new JSONObject();
+                java.util.Iterator<String> keys = previousControls.keys();
+                while (keys.hasNext()) {
+                    String intent = keys.next();
+                    JSONObject previousControl =
+                            previousControls.optJSONObject(intent);
+                    JSONObject currentControl = controls.optJSONObject(intent);
+                    if (previousControl != null
+                            && (currentControl == null
+                            || previousControl.optLong("updatedAt", 0L)
+                            > currentControl.optLong("updatedAt", 0L))) {
+                        controls.put(intent, previousControl);
+                    }
+                }
+                snapshot.put("intentControls", controls);
             }
             snapshot.put("ledger", ledger);
             String today = localDay(now);
