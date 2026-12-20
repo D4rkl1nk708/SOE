@@ -521,7 +521,9 @@ final class MentorScheduler {
             // JS antigo (v1) nao manda estes campos: preserva os do anterior
             // em vez de voltar ao padrao sem o dono pedir.
             for (String key : new String[]{
-                    "quietWindow", "tone", "address", "preferredHour"}) {
+                    "quietWindow", "tone", "address", "preferredHour",
+                    "intentCooldownUntil", "intentCooldownMs",
+                    "diasParadoSubject"}) {
                 if (!snapshot.has(key) && previous != null && previous.has(key)) {
                     snapshot.put(key, previous.get(key));
                 }
@@ -607,6 +609,18 @@ final class MentorScheduler {
      */
     static void markNativeDelivered(Context context, String fingerprint,
                                     String intent, String source, long now) {
+        markNativeDelivered(context, fingerprint, intent, source, now,
+                null, null, null);
+    }
+
+    /**
+     * So quem notificou de fato chama isto: sem permissao nao registra
+     * entregue nem consome cooldown/teto.
+     */
+    static void markNativeDelivered(Context context, String fingerprint,
+                                    String intent, String source, long now,
+                                    String subject, String severityBand,
+                                    Double value) {
         try {
             JSONObject delivery = new JSONObject();
             delivery.put("fingerprint",
@@ -617,6 +631,14 @@ final class MentorScheduler {
                             ? JSONObject.NULL : intent);
             delivery.put("at", now);
             delivery.put("source", source == null ? "worker" : source);
+            delivery.put("subject",
+                    subject == null || subject.isEmpty()
+                            ? JSONObject.NULL : subject);
+            delivery.put("severityBand",
+                    severityBand == null || severityBand.isEmpty()
+                            ? JSONObject.NULL : severityBand);
+            delivery.put("value",
+                    value == null ? JSONObject.NULL : value.doubleValue());
             JSONObject addition = emptyLedger();
             addition.put("deliveries", new JSONArray().put(delivery));
             addition.put("feedback", new JSONArray().put(
@@ -771,6 +793,8 @@ final class MentorScheduler {
                     : validateRoute(rawRoute, messageId);
             long validUntil = followUp ? 0L : parseValidUntil(item);
             String intent = followUp ? "" : optCleanString(item, "intent");
+            String fingerprint = followUp
+                    ? "" : optCleanString(item, "fingerprint");
 
             try {
                 item.put("kind", kind);
@@ -780,12 +804,14 @@ final class MentorScheduler {
                 else item.remove("validUntil");
                 if (intent.isEmpty()) item.remove("intent");
                 else item.put("intent", intent);
+                if (fingerprint.isEmpty()) item.remove("fingerprint");
+                else item.put("fingerprint", fingerprint);
             } catch (JSONException ignored) {
                 // Extras do alarme carregam os mesmos campos; nao bloqueia.
             }
             setAlarm(context, at, alarmIntent(
                     context, id, messageId, title, body, kind,
-                    route, validUntil, intent));
+                    route, validUntil, intent, fingerprint));
             future.put(item);
             count++;
         }
@@ -799,7 +825,7 @@ final class MentorScheduler {
         if (notificationId == 0) return false;
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         PendingIntent pi = alarmIntent(
-                context, notificationId, 0L, "", "", KIND_FOLLOWUP, null, 0L, "");
+                context, notificationId, 0L, "", "", KIND_FOLLOWUP, null, 0L, "", "");
         if (am != null && pi != null) am.cancel(pi);
         if (pi != null) pi.cancel();
         removeStoredFrom(context, KEY_FOLLOWUP_ITEMS, notificationId);
@@ -817,7 +843,7 @@ final class MentorScheduler {
             if (id == 0) continue;
             PendingIntent pi = alarmIntent(
                     context, id, messageId, "", "", item.optString("kind", ""),
-                    null, 0L, "");
+                    null, 0L, "", "");
             if (am != null && pi != null) am.cancel(pi);
             if (pi != null) pi.cancel();
         }
@@ -868,6 +894,7 @@ final class MentorScheduler {
                     KIND_TEST,
                     null,
                     0L,
+                    "",
                     ""
             ));
             futureTests.put(item);
@@ -919,8 +946,10 @@ final class MentorScheduler {
         int id = 1000000000 + (int) (System.currentTimeMillis() % 900000000L);
         String title = "Mentor SOE";
         String body = "Teste do Mentor SOE: notificacoes funcionando.";
+        boolean postedNow = false;
         if (delayMs <= 0) {
-            notifyNow(context, id, 0L, title, body, KIND_TEST, null, 0L, "");
+            postedNow = notifyNow(
+                    context, id, 0L, title, body, KIND_TEST, null, 0L, "");
         } else {
             JSONObject item = new JSONObject();
             item.put("id", id);
@@ -932,10 +961,10 @@ final class MentorScheduler {
             tests.put(item);
             prefs(context).edit().putString(KEY_TEST_ITEMS, tests.toString()).apply();
             setAlarm(context, at, alarmIntent(
-                    context, id, 0L, title, body, KIND_TEST, null, 0L, ""));
+                    context, id, 0L, title, body, KIND_TEST, null, 0L, "", ""));
         }
         JSONObject result = new JSONObject();
-        result.put("scheduled", canNotify(context));
+        result.put("scheduled", delayMs <= 0 ? postedNow : canNotify(context));
         result.put("canNotify", canNotify(context));
         result.put("canScheduleExact", canScheduleExact(context));
         result.put("at", at);
@@ -952,7 +981,7 @@ final class MentorScheduler {
             int id = item.optInt("id", 0);
             if (id == 0) continue;
             PendingIntent pi = alarmIntent(
-                    context, id, 0L, "", "", "", null, 0L, "");
+                    context, id, 0L, "", "", "", null, 0L, "", "");
             if (am != null && pi != null) am.cancel(pi);
             if (pi != null) pi.cancel();
         }
@@ -1077,17 +1106,17 @@ final class MentorScheduler {
         manager.createNotificationChannel(channel);
     }
 
-    static void notifyNow(
+    static boolean notifyNow(
             Context context,
             int notificationId,
             long messageId,
             String title,
             String body
     ) {
-        notifyNow(context, notificationId, messageId, title, body, "");
+        return notifyNow(context, notificationId, messageId, title, body, "");
     }
 
-    static void notifyNow(
+    static boolean notifyNow(
             Context context,
             int notificationId,
             long messageId,
@@ -1095,11 +1124,11 @@ final class MentorScheduler {
             String body,
             String kind
     ) {
-        notifyNow(context, notificationId, messageId, title, body, kind,
+        return notifyNow(context, notificationId, messageId, title, body, kind,
                 null, 0L, "");
     }
 
-    static void notifyNow(
+    static boolean notifyNow(
             Context context,
             int notificationId,
             long messageId,
@@ -1110,11 +1139,11 @@ final class MentorScheduler {
             long validUntil,
             String intent
     ) {
-        notifyNow(context, notificationId, messageId, title, body, kind,
+        return notifyNow(context, notificationId, messageId, title, body, kind,
                 route, validUntil, intent, null);
     }
 
-    static void notifyNow(
+    static boolean notifyNow(
             Context context,
             int notificationId,
             long messageId,
@@ -1130,8 +1159,10 @@ final class MentorScheduler {
         // Recado vencido (aparelho desligado alem da validade) nao notifica:
         // aviso velho como se fosse de agora seria mentira. Quem chamou ja
         // tirou o item da fila guardada.
-        if (recadoExpired(kind, validUntil, System.currentTimeMillis())) return;
-        if (!canNotify(context)) return;
+        if (recadoExpired(kind, validUntil, System.currentTimeMillis())) {
+            return false;
+        }
+        if (!canNotify(context)) return false;
         ensureChannel(context);
         ensureFollowUpChannel(context);
 
@@ -1209,8 +1240,10 @@ final class MentorScheduler {
 
         try {
             NotificationManagerCompat.from(context).notify(notificationId, builder.build());
+            return true;
         } catch (SecurityException ignored) {
-            // POST_NOTIFICATIONS negado: nada a fazer aqui.
+            // POST_NOTIFICATIONS negado: nao entregou, nao registra.
+            return false;
         }
     }
 
@@ -1237,7 +1270,8 @@ final class MentorScheduler {
             String kind,
             String route,
             long validUntil,
-            String mentorIntent
+            String mentorIntent,
+            String fingerprint
     ) {
         Intent intent = new Intent(context, MentorAlarmReceiver.class);
         // data + action definem a identidade do PendingIntent (extras nao contam),
@@ -1252,6 +1286,8 @@ final class MentorScheduler {
         intent.putExtra(EXTRA_ROUTE, route == null ? "" : route);
         intent.putExtra(EXTRA_VALID_UNTIL, validUntil);
         intent.putExtra(EXTRA_INTENT, mentorIntent == null ? "" : mentorIntent);
+        intent.putExtra(EXTRA_FINGERPRINT,
+                fingerprint == null ? "" : fingerprint);
         return PendingIntent.getBroadcast(
                 context,
                 notificationId,

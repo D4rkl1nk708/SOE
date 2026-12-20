@@ -7,6 +7,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
+import { isValidRevisionSecondPhaseDays } from "@shared/scheduling";
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -65,7 +66,7 @@ export function useExams() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [examDateInput, setExamDateInput] = useState("");
   const [examNameInput, setExamNameInput] = useState("");
-  const [examTargetInput, setExamTargetInput] = useState("70");
+  const [examTargetInput, setExamTargetInput] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const save = trpc.exam.upsert.useMutation({
@@ -75,7 +76,7 @@ export function useExams() {
       setDialogOpen(false);
       setExamNameInput("");
       setExamDateInput("");
-      setExamTargetInput("70");
+      setExamTargetInput("");
       setEditingId(null);
     },
     onError: (err) => toast.error(err.message),
@@ -92,7 +93,7 @@ export function useExams() {
   const openCreate = useCallback(() => {
     setExamDateInput("");
     setExamNameInput("");
-    setExamTargetInput("70");
+    setExamTargetInput("");
     setEditingId(null);
     setDialogOpen(true);
   }, []);
@@ -106,7 +107,7 @@ export function useExams() {
     }) => {
       setExamNameInput(exam.name);
       setExamDateInput(exam.date);
-      setExamTargetInput(String(exam.targetScore ?? 70));
+      setExamTargetInput(exam.targetScore != null ? String(exam.targetScore) : "");
       setEditingId(exam.id);
       setDialogOpen(true);
     },
@@ -122,7 +123,10 @@ export function useExams() {
       id: editingId ?? undefined,
       name: examNameInput.trim(),
       date: examDateInput,
-      targetScore: Math.max(0, Math.min(100, Number(examTargetInput) || 70)),
+      targetScore:
+        examTargetInput.trim() === ""
+          ? null
+          : Math.max(0, Math.min(100, Number(examTargetInput))),
     });
   }, [examNameInput, examDateInput, examTargetInput, editingId, save]);
 
@@ -172,6 +176,22 @@ export function useScheduleSettings(onSuccess?: () => void) {
       isNaN(revisionSecondPhase)
     ) {
       toast.error("Preencha todos os campos com valores válidos.");
+      return;
+    }
+    // Mesmas faixas do servidor e do caminho local: sem isto o servidor
+    // recusava com erro cru do zod e o aparelho aceitava em silêncio.
+    if (testInterval < 0 || testInterval > 30) {
+      toast.error("Intervalo de testes deve ficar entre 0 e 30 dias.");
+      return;
+    }
+    if (revisionInterval < 0 || revisionInterval > 365) {
+      toast.error("Intervalo de revisões deve ficar entre 0 e 365 dias.");
+      return;
+    }
+    if (!isValidRevisionSecondPhaseDays(revisionSecondPhase)) {
+      toast.error(
+        "Intervalo da segunda fase de revisões deve ficar entre 1 e 365 dias.",
+      );
       return;
     }
     updateSettings.mutate({

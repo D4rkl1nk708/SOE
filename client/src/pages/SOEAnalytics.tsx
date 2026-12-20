@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { differenceInDays, parseISO } from "date-fns";
 import { formatPlainTextHtml } from "@/lib/sanitize";
+import { QueryError, QueryLoading } from "@/components/QueryState";
 import { motion, AnimatePresence } from "framer-motion";
 
 // ─── Utilitários ──────────────────────────────────────────────────────────────
@@ -539,7 +540,12 @@ export {
 // ─── Componente principal ─────────────────────────────────────────────────────
 
 export default function SOEAnalytics() {
-  const { data: stats } = trpc.dashboard.getStats.useQuery();
+  const {
+    data: stats,
+    isLoading: statsLoading,
+    isError: statsError,
+    refetch: refetchStats,
+  } = trpc.dashboard.getStats.useQuery();
   const { data: allRevisions = [] } = trpc.revision.list.useQuery({});
   const { data: forgettingStats } = trpc.v10.getForgettingVelocity.useQuery();
   const { data: rebalance } = trpc.v10.getDisciplineRebalance.useQuery();
@@ -667,15 +673,16 @@ export default function SOEAnalytics() {
     riskScores.length ||
     bancaAffinity.length;
 
-  if (!stats)
+  if (statsError && !stats)
     return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div
-          className="w-8 h-8 border-2 border-t-transparent rounded-full animate-spin"
-          style={{ borderColor: "var(--gold)", borderTopColor: "transparent" }}
-        />
-      </div>
+      <QueryError
+        message="Não foi possível carregar a análise."
+        onRetry={() => void refetchStats()}
+      />
     );
+
+  if (statsLoading || !stats)
+    return <QueryLoading label="Carregando a análise..." />;
 
   if (!hasAny)
     return (

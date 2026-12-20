@@ -15,8 +15,9 @@ import org.json.JSONObject;
  *
  * Silencio noturno (padrao 22h-7h) cala o worker de madrugada; o proximo
  * despertar e o fim da janela se ele vier antes do periodo de 30 min.
- * Entrega do worker entra no ledger unico (teto/gap/novidade/feedback),
- * que snapshot novo do JS nao apaga.
+ * Entrega do worker so entra no ledger unico (teto/gap/novidade/feedback)
+ * se a notificacao foi postada de fato: sem permissao nao registra
+ * entregue nem consome cooldown, e o log diz isso.
  *
  * Tambem recebe o deleteIntent da notificacao proativa: dispensar e
  * feedback "dismissed" no ledger, sem reagendar o worker.
@@ -46,15 +47,15 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
             JSONObject snapshot = MentorScheduler.storedSnapshot(context);
             JSONObject decision = MentorDecision.decide(
                     snapshot, now, "periodic", null, null);
-            MentorScheduler.recordDecision(context, decision);
             String action = decision.optString("action", "skip");
             if ("notify".equals(action)) {
                 String fact = decision.optString("fact", "");
                 String route = decision.optString("route", "");
                 String mentorIntent = decision.optString("intent", "");
                 String fingerprint = decision.optString("fingerprint", "");
+                boolean posted = false;
                 if (!fact.isEmpty()) {
-                    MentorScheduler.notifyNow(
+                    posted = MentorScheduler.notifyNow(
                             context,
                             MentorScheduler.DECISION_NOTIFICATION_ID,
                             0L,
@@ -66,10 +67,29 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
                             mentorIntent,
                             fingerprint
                     );
-                    MentorScheduler.markNativeDelivered(
-                            context, fingerprint, mentorIntent, "worker", now);
+                    if (posted) {
+                        Double value = decision.has("value")
+                                && !decision.isNull("value")
+                                ? decision.optDouble("value", 0) : null;
+                        MentorScheduler.markNativeDelivered(
+                                context, fingerprint, mentorIntent, "worker", now,
+                                decision.optString("subject", ""),
+                                decision.optString("severityBand", ""),
+                                value);
+                    }
                 }
-            } else if ("silencio_noturno".equals(decision.optString("reason", ""))) {
+                try {
+                    decision.put("delivered", posted);
+                    if (!posted) {
+                        decision.put("action", "skip");
+                        decision.put("reason", "sem_permissao_notificacao");
+                    }
+                } catch (org.json.JSONException ignored) {
+                    // Log parcial nao pode quebrar o worker.
+                }
+            }
+            MentorScheduler.recordDecision(context, decision);
+            if ("silencio_noturno".equals(decision.optString("reason", ""))) {
                 long quietEndsAt = MentorDecision.quietEndsAt(snapshot, now);
                 if (quietEndsAt > now && quietEndsAt < nextAt) {
                     nextAt = quietEndsAt;

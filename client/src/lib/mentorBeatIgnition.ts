@@ -33,6 +33,8 @@ export interface MentorBeatPlanLike {
   today?: string;
   window?: string;
   dailyCap?: number;
+  /** Já entregue hoje (worker incluído): a fila não pode somar além do teto. */
+  deliveredToday?: number;
   intents?: string[];
   pausedUntil?: string | null;
   slots?: Array<{
@@ -142,6 +144,7 @@ function normalizeItems(
       route: followUp ? null : validateMentorActionRoute(row.route),
       validUntil: followUp ? null : parseValidUntil(row.validUntil, at),
       intent: followUp ? null : (row.intent ?? null),
+      fingerprint: followUp ? null : (row.fingerprint ?? null),
     });
   }
   return [...byId.values()].sort((a, b) => a.at - b.at || a.id - b.id);
@@ -427,6 +430,7 @@ export async function runMentorBeatIgnition(
           route: validateMentorActionRoute(result.actionRoute ?? result.route),
           validUntil: parseValidUntil(result.validUntil, at),
           intent: result.intent ?? slot.intent ?? null,
+          fingerprint: result.fingerprint ?? null,
         };
         generatedItems.push(item);
         slotResults[slotKey] = {
@@ -494,6 +498,9 @@ export async function runMentorBeatIgnition(
   const trimmed: Array<{ item: MentorBeatQueueItem; reason: string }> = [];
   const queue: MentorBeatQueueItem[] = [];
   const byDay = new Map<string, number[]>();
+  const deliveredByDay = new Map<string, number>([
+    [today, Math.max(0, Math.round(plan.deliveredToday ?? 0))],
+  ]);
   for (const item of rawQueue) {
     if (item.kind === "follow_up") {
       queue.push(item);
@@ -501,7 +508,7 @@ export async function runMentorBeatIgnition(
     }
     const day = localDayKey(item.at);
     const times = byDay.get(day) ?? [];
-    if (times.length >= dailyCap) {
+    if (times.length + (deliveredByDay.get(day) ?? 0) >= dailyCap) {
       trimmed.push({ item, reason: "teto_atingido" });
       continue;
     }
@@ -553,12 +560,13 @@ export async function runMentorBeatIgnition(
     queue.some(
       (item) =>
         item.kind !== "follow_up" &&
-        (item.route || item.validUntil) &&
+        (item.route || item.validUntil || item.fingerprint) &&
         !previousQueue.some(
           (old) =>
             old.id === item.id &&
             (old.route ?? null) === (item.route ?? null) &&
-            (old.validUntil ?? null) === (item.validUntil ?? null),
+            (old.validUntil ?? null) === (item.validUntil ?? null) &&
+            (old.fingerprint ?? null) === (item.fingerprint ?? null),
         ),
     );
   const nativeMatches =

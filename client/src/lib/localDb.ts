@@ -11,6 +11,7 @@ import {
   buildSchedule,
   formatDateForDb,
   getScheduleParams,
+  isValidRevisionSecondPhaseDays,
 } from "@shared/scheduling";
 import {
   addLocalDays,
@@ -157,6 +158,7 @@ import {
   type MentorLearnedPreferences,
 } from "@shared/mentorProactiveV2";
 import { mentorCapabilitiesPromptBlock } from "@shared/mentorCapabilities";
+import { mockExamScore } from "@shared/mockExamStats";
 import {
   dueQuestionErrorRetests,
   initialQuestionErrorReview,
@@ -182,8 +184,13 @@ import {
   type MentorProgressData,
 } from "@shared/mentorBeatV21";
 import {
+  MENTOR_NATIVE_LEDGER_JS_KEY,
   buildMentorNativeSnapshotBase,
   finalizeMentorNativeSnapshot,
+  mentorNativeLedgerDeliveredOn,
+  mentorNativeLedgerHistory,
+  parseMentorNativeLedger,
+  type MentorNativeLedger,
   type MentorNativeSnapshot,
 } from "@shared/mentorNativeSnapshot";
 import {
@@ -892,6 +899,17 @@ export async function localAuthMe(): Promise<User | null> {
 export async function localUpdateSettings(
   input: Record<string, unknown>,
 ): Promise<{ success: boolean }> {
+  // Paridade com o zod do servidor: o Dexie não valida nada sozinho, e um
+  // intervalo de 2ª fase <= 0 gravado aqui agendava revisões para trás.
+  if (
+    "revisionSecondPhaseDays" in input &&
+    input.revisionSecondPhaseDays !== undefined &&
+    !isValidRevisionSecondPhaseDays(input.revisionSecondPhaseDays)
+  ) {
+    throw new Error(
+      "Intervalo da segunda fase de revisões deve ficar entre 1 e 365 dias.",
+    );
+  }
   const u = await ensureLocalUser();
   const settings = { ...(u.settings as Record<string, unknown>), ...input };
   await db.users.update(LOCAL_USER_ID, { settings, updatedAt: now() });
@@ -928,7 +946,7 @@ export async function localExamUpsert(input: {
   id?: string;
   name: string;
   date: string;
-  targetScore?: number;
+  targetScore?: number | null;
 }): Promise<{ success: boolean; id: string }> {
   const u = await ensureLocalUser();
   const exams =
@@ -948,7 +966,10 @@ export async function localExamUpsert(input: {
               ...e,
               name: input.name,
               date: input.date,
-              targetScore: input.targetScore ?? e.targetScore,
+              targetScore:
+                input.targetScore === undefined
+                  ? e.targetScore
+                  : input.targetScore,
             }
           : e,
       )
@@ -958,7 +979,9 @@ export async function localExamUpsert(input: {
           id: nextId,
           name: input.name,
           date: input.date,
-          targetScore: input.targetScore ?? 70,
+          ...(input.targetScore != null
+            ? { targetScore: input.targetScore }
+            : {}),
         },
       ];
   await db.users.update(LOCAL_USER_ID, {
@@ -3106,7 +3129,7 @@ export async function localMockExamCreate(input: {
   completedAt?: string;
 }): Promise<MockExam> {
   const id = await incCounter("mockExams");
-  const score = input.correct - input.wrong;
+  const score = mockExamScore(input);
   const exam: MockExam = {
     id,
     userId: LOCAL_USER_ID,
@@ -3178,7 +3201,10 @@ export async function localMockExamUpdate(input: {
   const { id, ...data } = input;
   const correct = data.correct ?? exam.correct;
   const wrong = data.wrong ?? exam.wrong;
-  await db.mockExams.update(id, { ...data, score: correct - wrong });
+  await db.mockExams.update(id, {
+    ...data,
+    score: mockExamScore({ correct, wrong, mode: data.mode ?? exam.mode }),
+  });
   return { success: true };
 }
 
@@ -3919,29 +3945,15 @@ export async function localMentorChat(input: {
   // data deixa de ser chutada.
   const chatNow = Date.now();
   const chatTz = mentorTimeZone();
-  if (!String(input.apiKey ?? "").trim()) {
-    const honest =
-      "Cadastre sua chave de IA no Perfil para eu conseguir responder. Sua mensagem ficou guardada aqui.";
-    const saved = await localMentorMessageAppend({
-      threadId: thread.id,
-      role: "assistant",
-      content: honest,
-      kind: "briefing",
-    });
-    return {
-      reply: honest,
-      threadId: thread.id,
-      messageId: saved.id,
-      userMessageId: savedUser.id,
-      mentorReaction: null,
-    };
-  }
-  // Leva A, item 3: follow-up decidido por REGRA determinística, nunca pelo modelo.
+  // Follow-up decidido por REGRA determinística, ANTES do gate de chave:
+  // agendar/cancelar/corrigir não depende de IA. Os pendentes entram na
+  // decisão para cancelamento e correção mirarem o alvo certo.
   const pendingAgenda = await localMentorAgendaList({ state: "pending" });
-  const followUpToday = pendingAgenda.filter(
-    (item) =>
-      item.kind === "follow_up" &&
-      localDayFrom(item.at) === mentorLocalDay(chatNow, chatTz),
+  const followUpItems = pendingAgenda.filter(
+    (item) => item.kind === "follow_up",
+  );
+  const followUpToday = followUpItems.filter(
+    (item) => localDayFrom(item.at) === mentorLocalDay(chatNow, chatTz),
   ).length;
   // Anáfora ("essa frase novamente") resolve da conversa visível, o mesmo
   // recorte da tela e do prompt: recado pendente não é antecedente.
@@ -3957,57 +3969,91 @@ export async function localMentorChat(input: {
     topicNames: topics.map((t: any) => String(t?.name ?? "")),
     disciplineNames: disciplines.map((d: any) => String(d?.name ?? "")),
     previousMessages,
+    pendingItems: followUpItems,
   });
+  // Tratamento registrado junto com outro pedido é confirmado na mesma
+  // resposta, sem sequestrar o pedido.
+  let deterministicPrefix =
+    addressRequest && !addressRequest.standalone
+      ? mentorAddressAck(addressRequest)
+      : "";
+  const hasApiKey = Boolean(String(input.apiKey ?? "").trim());
   if (followUpDecision.action !== "none") {
-    if (followUpDecision.action === "cancel") {
-      for (const item of pendingAgenda) {
-        if (item.kind === "follow_up") {
-          await localMentorAgendaSetState({
-            id: item.id,
-            state: "cancelled",
-            reason: "cancelado_pelo_aluno",
-          });
-        }
-      }
+    const cancelIds =
+      followUpDecision.action === "cancel"
+        ? (followUpDecision.cancelTargetIds ??
+          followUpItems.map((item) => item.id))
+        : followUpDecision.action === "schedule"
+          ? followUpDecision.cancelTargetIds
+          : [];
+    for (const id of cancelIds) {
+      await localMentorAgendaSetState({
+        id,
+        state: "cancelled",
+        reason: "cancelado_pelo_aluno",
+      });
     }
     if (followUpDecision.action === "schedule") {
       await localMentorAgendaSchedule({
-        items: [
-          {
-            at: new Date(followUpDecision.at).toISOString(),
-            kind: "follow_up",
-            question: input.message,
-            ...(followUpDecision.literalText
-              ? { literalText: followUpDecision.literalText }
-              : {}),
-            ...(followUpDecision.reminderText
-              ? { reminderText: followUpDecision.reminderText }
-              : {}),
-            // Texto final já nasce com o item quando é do aluno (literal/
-            // lembrete): a fila nativa entrega com o app fechado mesmo se o
-            // app morrer antes da sincronização. Genérico é preenchido na
-            // sincronização nativa (mentorFollowUpNative).
-            ...(mentorFollowUpUserText(followUpDecision)
-              ? { body: mentorFollowUpUserText(followUpDecision)! }
-              : {}),
-            threadId: thread.id,
-            title: "Mentor SOE",
-          },
-        ],
+        items: followUpDecision.schedules.map((item) => ({
+          at: new Date(item.at).toISOString(),
+          kind: "follow_up" as const,
+          question: input.message,
+          ...(item.literalText ? { literalText: item.literalText } : {}),
+          ...(item.reminderText ? { reminderText: item.reminderText } : {}),
+          // Texto final já nasce com o item quando é do aluno (literal/
+          // lembrete): a fila nativa entrega com o app fechado mesmo se o
+          // app morrer antes da sincronização. Genérico é preenchido na
+          // sincronização nativa (mentorFollowUpNative).
+          ...(mentorFollowUpUserText(item)
+            ? { body: mentorFollowUpUserText(item)! }
+            : {}),
+          threadId: thread.id,
+          title: "Mentor SOE",
+        })),
       });
     }
     // Rearma o timer exato já: sem isto o disparo esperava o tick de 5 min.
     try {
       window.dispatchEvent(new CustomEvent(MENTOR_AGENDA_EVENT));
     } catch {}
+    const deterministicReply = deterministicPrefix
+      ? `${deterministicPrefix} ${followUpDecision.reply}`
+      : followUpDecision.reply;
+    // Pedido composto com pergunta: a parte determinística já foi executada
+    // e confirmada; a pergunta segue para a IA com o ack como prefixo, em
+    // vez de ser sequestrada pelo agendamento.
+    if (!followUpDecision.pendingQuestion || !hasApiKey) {
+      const reply = followUpDecision.pendingQuestion
+        ? `${deterministicReply} Para responder o restante do pedido, cadastre sua chave de IA no Perfil.`
+        : deterministicReply;
+      const saved = await localMentorMessageAppend({
+        threadId: thread.id,
+        role: "assistant",
+        content: reply,
+        kind: MENTOR_FOLLOWUP_ACK_KIND,
+      });
+      return {
+        reply,
+        threadId: thread.id,
+        messageId: saved.id,
+        userMessageId: savedUser.id,
+        mentorReaction: null,
+      };
+    }
+    deterministicPrefix = deterministicReply;
+  } else if (!hasApiKey) {
+    const honest = deterministicPrefix
+      ? `${deterministicPrefix} Cadastre sua chave de IA no Perfil para eu conseguir responder o restante. Sua mensagem ficou guardada aqui.`
+      : "Cadastre sua chave de IA no Perfil para eu conseguir responder. Sua mensagem ficou guardada aqui.";
     const saved = await localMentorMessageAppend({
       threadId: thread.id,
       role: "assistant",
-      content: followUpDecision.reply,
-      kind: MENTOR_FOLLOWUP_ACK_KIND,
+      content: honest,
+      kind: "briefing",
     });
     return {
-      reply: followUpDecision.reply,
+      reply: honest,
       threadId: thread.id,
       messageId: saved.id,
       userMessageId: savedUser.id,
@@ -4088,7 +4134,7 @@ REGRA DE TEMPO E COMPROMISSO (obrigatória):
 Histórico:
 ${transcript}
 
-Aluno: ${input.message}
+${deterministicPrefix ? "A parte de agendamento/cancelamento/tratamento da mensagem já foi executada pelo app e confirmada ao aluno; responda só o restante do pedido, sem prometer agendar de novo.\n" : ""}Aluno: ${input.message}
 Mentor:`;
 
   let reply: string;
@@ -4170,6 +4216,8 @@ Mentor:`;
   if (createdCount > 0)
     finalReply += `\n\n✨ *(Criei ${createdCount} flashcard${createdCount > 1 ? "s" : ""} para você!)*`;
 
+  if (deterministicPrefix)
+    finalReply = `${deterministicPrefix}\n\n${finalReply}`;
   const savedReply = await localMentorMessageAppend({
     threadId: thread.id,
     role: "assistant",
@@ -6785,13 +6833,31 @@ ${messages
  * sinais, senão o celular agenda um assunto e escreve outro.
  */
 
+/** Leitura que falhou vira fonte indisponível, nunca lista vazia fingida. */
+async function readContextSource<T>(
+  unavailable: string[],
+  id: string,
+  read: () => Promise<T>,
+  fallback: T,
+): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    unavailable.push(id);
+    return fallback;
+  }
+}
+
 /** Contexto completo do Mentor a partir do Dexie (mesma conta do servidor). */
 export async function localMentorFullContext(): Promise<MentorFullContext> {
+  const unavailableSources: string[] = [];
+  const read = <T,>(id: string, fn: () => Promise<T>, fallback: T) =>
+    readContextSource(unavailableSources, id, fn, fallback);
   const [
     user,
     catalog,
     revisions,
-    errors,
+    errorPage,
     mockExams,
     essays,
     subjectiveAnswers,
@@ -6799,26 +6865,36 @@ export async function localMentorFullContext(): Promise<MentorFullContext> {
     notes,
   ] = await Promise.all([
     db.users.get(LOCAL_USER_ID),
-    localTopicList().catch(() => ({ topics: [], disciplines: [] }) as any),
-    localRevisionList(),
-    localGetQuestionErrors({}).then((rows) => rows.items),
-    localMockExamList().catch(() => [] as any[]),
-    localEssayList().catch(() => [] as any[]),
-    localGetSubjectiveAnswers().catch(() => [] as any[]),
-    localFlashcardList().catch(() => [] as any[]),
-    localNoteList().catch(() => [] as any[]),
+    read(
+      "questoes",
+      () => localTopicList(),
+      { topics: [], disciplines: [] } as any,
+    ),
+    read("revisoes", () => localRevisionList(), [] as any[]),
+    read(
+      "caderno_erros",
+      () => localGetQuestionErrors({}),
+      { items: [] as any[], total: 0 } as any,
+    ),
+    read("simulados", () => localMockExamList(), [] as any[]),
+    read("discursivas", () => localEssayList(), [] as any[]),
+    read("discursivas", () => localGetSubjectiveAnswers(), [] as any[]),
+    read("flashcards", () => localFlashcardList(), [] as any[]),
+    read("anotacoes", () => localNoteList(), [] as any[]),
   ]);
   return buildMentorFullContext({
     settings: (user?.settings as any) ?? {},
     disciplines: catalog.disciplines ?? [],
     topics: catalog.topics ?? [],
     revisions,
-    errors,
+    errors: errorPage.items,
+    errorsTotal: errorPage.total,
     mockExams,
     essays,
     subjectiveAnswers,
     flashcards,
     notes,
+    unavailableSources,
   });
 }
 
@@ -6839,6 +6915,9 @@ export async function localMentorPolicyDataFor(): Promise<{
   quietWindow: MentorNativeQuietWindow | null | undefined;
   address: string | null;
 }> {
+  const unavailableSources: string[] = [];
+  const read = <T,>(id: string, fn: () => Promise<T>, fallback: T) =>
+    readContextSource(unavailableSources, id, fn, fallback);
   const [
     stats,
     revisions,
@@ -6856,11 +6935,15 @@ export async function localMentorPolicyDataFor(): Promise<{
     localGetQuestionErrors({ limit: 200 }),
     localMentorFactList(),
     localMentorAgendaList({ state: "pending" }),
-    localEssayList().catch(() => [] as any[]),
+    read("discursivas", () => localEssayList(), [] as any[]),
     db.users.get(LOCAL_USER_ID),
-    localTopicList().catch(() => ({ topics: [], disciplines: [] }) as any),
-    localMockExamList().catch(() => [] as any[]),
-    localGetSubjectiveAnswers().catch(() => [] as any[]),
+    read(
+      "questoes",
+      () => localTopicList(),
+      { topics: [], disciplines: [] } as any,
+    ),
+    read("simulados", () => localMockExamList(), [] as any[]),
+    read("discursivas", () => localGetSubjectiveAnswers(), [] as any[]),
   ]);
 
   const today = localDayISO();
@@ -6978,9 +7061,11 @@ export async function localMentorPolicyDataFor(): Promise<{
     topics: catalog.topics ?? [],
     revisions,
     errors: errors.items,
+    errorsTotal: errors.total,
     mockExams,
     essays,
     subjectiveAnswers,
+    unavailableSources,
   });
   const policyData: MentorPolicyData = {
     pendingRevisions: pending.length,
@@ -7066,6 +7151,38 @@ export async function localMentorPolicyDataFor(): Promise<{
 }
 
 /**
+ * Ledger JS importado do worker (merge na abertura, mentorBeat.ts): é a
+ * conta compartilhada de teto/novidade do que saiu com o app fechado.
+ * Fora do WebView (teste) não há localStorage: ledger vazio.
+ */
+function localMentorJsLedger(): MentorNativeLedger {
+  try {
+    return parseMentorNativeLedger(
+      typeof window !== "undefined"
+        ? window.localStorage.getItem(MENTOR_NATIVE_LEDGER_JS_KEY)
+        : null,
+    );
+  } catch {
+    return parseMentorNativeLedger(null);
+  }
+}
+
+function localMentorCooldownRecords(
+  learned: MentorLearnedPreferences,
+  cooldowns: ReturnType<typeof mentorIntentCooldowns>,
+): {
+  intentCooldownUntil: Record<string, number>;
+  intentCooldownMs: Record<string, number>;
+} {
+  return {
+    intentCooldownUntil: Object.fromEntries(
+      [...cooldowns.values()].map((row) => [row.intent, row.until]),
+    ),
+    intentCooldownMs: { ...(learned.intentCooldownMs ?? {}) },
+  };
+}
+
+/**
  * Snapshot fresco para o worker nativo decidir com o app fechado.
  * Chamado a cada escrita relevante (hooks do Dexie) e no beatPlan.
  */
@@ -7079,7 +7196,10 @@ export async function localMentorNativeSnapshot(): Promise<MentorNativeSnapshot>
     },
     Date.now(),
   );
-  const learned = learnMentorPreferences(await localMentorFeedbackEvents());
+  const feedbackEvents = await localMentorFeedbackEvents();
+  const learned = learnMentorPreferences(feedbackEvents);
+  const cooldowns = mentorIntentCooldowns(feedbackEvents, Date.now());
+  const jsLedger = localMentorJsLedger();
   const intents = mentorIntentsWithData(policyData);
   const dailyCap =
     pausedUntil != null
@@ -7093,17 +7213,25 @@ export async function localMentorNativeSnapshot(): Promise<MentorNativeSnapshot>
   return finalizeMentorNativeSnapshot(snapshotBase, {
     pausedUntil,
     dailyCap,
-    deliveredToday: mentorProactiveDeliveredCount(turns.turns),
+    deliveredToday: Math.max(
+      mentorProactiveDeliveredCount(turns.turns),
+      mentorNativeLedgerDeliveredOn(jsLedger, localDayISO()),
+    ),
     quietWindow,
     preferredHour: learned.preferredHour,
     tone: learned.tone,
     address,
-    history: deliveredAgenda
-      .filter((item) => item.fingerprint)
-      .map((item) => ({
-        fingerprint: item.fingerprint!,
-        at: Date.parse(item.deliveredAt ?? item.at),
-      })),
+    ledger: jsLedger,
+    ...localMentorCooldownRecords(learned, cooldowns),
+    history: [
+      ...deliveredAgenda
+        .filter((item) => item.fingerprint)
+        .map((item) => ({
+          fingerprint: item.fingerprint!,
+          at: Date.parse(item.deliveredAt ?? item.at),
+        })),
+      ...mentorNativeLedgerHistory(jsLedger),
+    ],
     scheduled: agenda
       .filter((item) => item.kind !== "follow_up" && item.intent)
       .map((item) => ({
@@ -7175,8 +7303,11 @@ export async function localMentorBeatPlan(): Promise<{
     Date.now(),
   );
   if (pausedUntil != null) {
-    const pausedLearned = learnMentorPreferences(
-      await localMentorFeedbackEvents(),
+    const pausedFeedback = await localMentorFeedbackEvents();
+    const pausedLearned = learnMentorPreferences(pausedFeedback);
+    const pausedCooldowns = mentorIntentCooldowns(
+      pausedFeedback,
+      Date.now(),
     );
     return {
       today,
@@ -7204,6 +7335,8 @@ export async function localMentorBeatPlan(): Promise<{
         preferredHour: pausedLearned.preferredHour,
         tone: pausedLearned.tone,
         address,
+        ledger: localMentorJsLedger(),
+        ...localMentorCooldownRecords(pausedLearned, pausedCooldowns),
         scheduled: agenda
           .filter((item) => item.kind !== "follow_up" && item.intent)
           .map((item) => ({
@@ -7222,7 +7355,13 @@ export async function localMentorBeatPlan(): Promise<{
   const turns = await localMentorTurnList({ limit: 100 });
   // Follow-up não ocupa slot proativo: 3 lembretes pedidos hoje não podem
   // zerar o recado do dia, e lembrete entregue não come o teto.
-  const deliveredToday = mentorProactiveDeliveredCount(turns.turns);
+  const jsLedger = localMentorJsLedger();
+  // Entrega do worker com o app fechado conta no teto de hoje: sem isto o
+  // plano somava slots por cima e o dia passava do teto.
+  const deliveredToday = Math.max(
+    mentorProactiveDeliveredCount(turns.turns),
+    mentorNativeLedgerDeliveredOn(jsLedger, today),
+  );
   const pendingToday = agenda.filter(
     (item) => item.kind !== "follow_up" && localDayFrom(item.at) === today,
   );
@@ -7230,12 +7369,15 @@ export async function localMentorBeatPlan(): Promise<{
   const deliveredForAging = await localMentorAgendaList({
     state: "delivered",
   });
-  const agingHistory = deliveredForAging
-    .filter((item) => item.fingerprint)
-    .map((item) => ({
-      fingerprint: item.fingerprint!,
-      at: Date.parse(item.deliveredAt ?? item.at),
-    }));
+  const agingHistory = [
+    ...deliveredForAging
+      .filter((item) => item.fingerprint)
+      .map((item) => ({
+        fingerprint: item.fingerprint!,
+        at: Date.parse(item.deliveredAt ?? item.at),
+      })),
+    ...mentorNativeLedgerHistory(jsLedger),
+  ];
   const extraSignals = buildMentorExtraSignals(policyData, progress);
   const allIntents = mentorIntentsWithData(policyData, agingHistory, now);
   const intents = allIntents.filter((intent) => !cooldowns.has(intent));
@@ -7395,12 +7537,17 @@ export async function localMentorBeatPlan(): Promise<{
       preferredHour: learned.preferredHour,
       tone: learned.tone,
       address,
-      history: deliveredAgenda
-        .filter((item) => item.fingerprint)
-        .map((item) => ({
-          fingerprint: item.fingerprint!,
-          at: Date.parse(item.deliveredAt ?? item.at),
-        })),
+      ledger: jsLedger,
+      ...localMentorCooldownRecords(learned, cooldowns),
+      history: [
+        ...deliveredAgenda
+          .filter((item) => item.fingerprint)
+          .map((item) => ({
+            fingerprint: item.fingerprint!,
+            at: Date.parse(item.deliveredAt ?? item.at),
+          })),
+        ...mentorNativeLedgerHistory(jsLedger),
+      ],
       scheduled: agenda
         .filter(
           (item) =>

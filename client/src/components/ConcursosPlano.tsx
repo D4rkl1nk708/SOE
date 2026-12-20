@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import { selectMentorExam } from "@shared/mentorExam";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -156,9 +157,11 @@ export function buildConcursosView(input: {
     return a.name.localeCompare(b.name, "pt-BR");
   });
 
-  const target = views.find(
-    (view) => view.daysRemaining !== null && view.daysRemaining >= 0,
+  const mentorExam = selectMentorExam(
+    { exams: input.exams, activeExamId: input.activeExamId ?? undefined },
+    today,
   );
+  const target = views.find((view) => view.id === mentorExam?.id);
   if (target) target.isTarget = true;
   return views;
 }
@@ -270,9 +273,9 @@ export function ConcursosPlano() {
     }
     const targetScore =
       form.targetScore.trim() === ""
-        ? undefined
+        ? null
         : Math.max(0, Math.min(100, Number(form.targetScore)));
-    if (targetScore !== undefined && !Number.isFinite(targetScore)) {
+    if (targetScore !== null && !Number.isFinite(targetScore)) {
       toast.error("Meta inválida. Use um número de 0 a 100.");
       return;
     }
@@ -341,7 +344,7 @@ export function ConcursosPlano() {
           {view.isTarget && (
             <span className="inline-flex min-h-6 items-center gap-1 rounded-full bg-primary/10 px-2 text-[9px] font-bold uppercase tracking-wider text-primary">
               <Target className="h-3 w-3" aria-hidden />
-              Prova-alvo
+              Prova do Mentor
             </span>
           )}
           {view.isActive && (
@@ -483,9 +486,9 @@ export function ConcursosPlano() {
             </h2>
           </div>
           <p className="mt-1.5 max-w-2xl text-[11px] leading-relaxed text-muted-foreground">
-            Os concursos que você está fazendo e os que ainda vai fazer. A
-            prova-alvo é a próxima data; o concurso ativo é o dono do edital em
-            uso e a prova que o Mentor enxerga.
+            Os concursos que você está fazendo e os que ainda vai fazer. A prova
+            do Mentor é o concurso ativo; sem ativo, é a próxima prova futura. É
+            essa prova que entra no contexto dele.
           </p>
         </div>
         <Button
@@ -552,7 +555,8 @@ export function ConcursosPlano() {
           {!hasActive && (
             <p className="rounded-lg bg-secondary/30 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground">
               Nenhum concurso está marcado como ativo. Sem essa marca, o Mentor
-              usa a próxima prova como referência. Use “Tornar ativo” para fixar
+              usa a próxima prova futura como referência; se não houver prova
+              futura, ele fica sem prova-alvo. Use “Tornar ativo” para fixar
               qual edital e qual prova ele deve enxergar.
             </p>
           )}

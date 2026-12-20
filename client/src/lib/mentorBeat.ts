@@ -2,7 +2,11 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { MentorRecadoPayload } from "@shared/mentorRecado";
 import type { MentorNativeGuard } from "@shared/mentorNativeGuard";
 import {
+  MENTOR_NATIVE_LEDGER_JS_KEY,
   mentorNativeLedgerFeedbackEvents,
+  mergeMentorNativeLedger,
+  parseMentorNativeLedger,
+  recordMentorNativeDelivery,
   type MentorNativeDecision,
   type MentorNativeLedger,
   type MentorNativeSnapshot,
@@ -29,6 +33,8 @@ export interface MentorBeatQueueItemInput {
   validUntil?: number | null;
   /** Intenção do sinal (v2), devolvida no toque para o feedback de abertura. */
   intent?: string | null;
+  /** Fingerprint estável do fato, guardado na fila Android. */
+  fingerprint?: string | null;
 }
 
 export interface MentorBeatScheduleResult {
@@ -271,6 +277,37 @@ export async function importMentorNativeLedgerFeedback(
   return count;
 }
 
+/**
+ * Importa as entregas do worker/agendado para o ledger JS persistido no
+ * aparelho (merge com dedupe, nunca sobrescrita). É essa conta que o plano
+ * lê ao abrir: teto, gap e novidade enxergam o que saiu com o app fechado.
+ * Devolve quantas entregas novas entraram.
+ */
+export async function importMentorNativeLedgerDeliveries(
+  storage?: {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+  } | null,
+): Promise<number> {
+  const ledger = await mentorNativeLedger();
+  if (!ledger) return 0;
+  const store =
+    storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+  if (!store) return 0;
+  let current = parseMentorNativeLedger(null);
+  try {
+    current = parseMentorNativeLedger(
+      store.getItem(MENTOR_NATIVE_LEDGER_JS_KEY),
+    );
+  } catch {}
+  const merged = mergeMentorNativeLedger(current, ledger);
+  const added = merged.deliveries.length - current.deliveries.length;
+  try {
+    store.setItem(MENTOR_NATIVE_LEDGER_JS_KEY, JSON.stringify(merged));
+  } catch {}
+  return Math.max(0, added);
+}
+
 /** Decisões recentes do background nativo, para o status no Perfil. */
 export async function mentorNativeDecisionLog(): Promise<
   MentorNativeDecision[]
@@ -317,13 +354,76 @@ export async function requestMentorNotificationPermission(): Promise<boolean> {
 }
 
 export const MENTOR_DESKTOP_DECISION_KEY = "soe_mentor_last_decision";
+/** Ledger do desktop: entrega gravada é o que impede o loop de 5 min. */
+export const MENTOR_DESKTOP_LEDGER_KEY = "soe_mentor_desktop_ledger";
+
+type MentorLedgerStorage = {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+};
+
+function mentorLedgerStore(
+  storage?: MentorLedgerStorage | null,
+): MentorLedgerStorage | null {
+  return (
+    storage ??
+    (typeof window !== "undefined" ? window.localStorage : null)
+  );
+}
+
+export function readMentorDesktopLedger(
+  storage?: MentorLedgerStorage | null,
+): MentorNativeLedger {
+  try {
+    return parseMentorNativeLedger(
+      mentorLedgerStore(storage)?.getItem(MENTOR_DESKTOP_LEDGER_KEY),
+    );
+  } catch {
+    return parseMentorNativeLedger(null);
+  }
+}
+
+/**
+ * Snapshot desktop com o ledger local fundido: a decisão seguinte enxerga
+ * teto/gap/novidade do que este processo já entregou, em vez de notificar
+ * o mesmo fato a cada tick de 5 minutos.
+ */
+export function applyMentorDesktopLedger(
+  snapshot: MentorNativeSnapshot,
+  storage?: MentorLedgerStorage | null,
+): MentorNativeSnapshot {
+  const ledger = mergeMentorNativeLedger(
+    snapshot.ledger,
+    readMentorDesktopLedger(storage),
+  );
+  return {
+    ...snapshot,
+    ledger,
+    lastNotifyAt: ledger.lastNotifyAt,
+    history: ledger.deliveries
+      .filter((row) => row.fingerprint)
+      .map((row) => ({
+        fingerprint: row.fingerprint!,
+        at: row.at,
+        intent: row.intent ?? undefined,
+        subject: row.subject ?? undefined,
+        severityBand: row.severityBand ?? undefined,
+        value: row.value ?? undefined,
+      }))
+      .slice(-50),
+  };
+}
 
 export interface MentorDesktopDecisionLike {
   at?: number;
   action?: string;
   reason?: string;
   intent?: string | null;
+  fingerprint?: string | null;
   fact?: string | null;
+  subject?: string | null;
+  severityBand?: "baixa" | "media" | "alta" | "critica" | null;
+  value?: number | null;
   delivered?: boolean;
   [key: string]: unknown;
 }
@@ -368,7 +468,7 @@ export function honestMentorDesktopDecision(
  */
 export function recordMentorDesktopDecision(
   decision: MentorDesktopDecisionLike,
-  storage?: { setItem(key: string, value: string): void } | null,
+  storage?: MentorLedgerStorage | null,
 ): MentorDesktopDecisionLike & { delivered: boolean } {
   let permission = "unsupported";
   let delivered = false;
@@ -392,9 +492,29 @@ export function recordMentorDesktopDecision(
     delivered,
   });
   try {
-    const store =
-      storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+    const store = mentorLedgerStore(storage);
     store?.setItem(MENTOR_DESKTOP_DECISION_KEY, JSON.stringify(honest));
+    // Entregou de verdade: grava no ledger desktop. Sem isto, o próximo
+    // tick decidia com o mesmo snapshot e notificava de novo em 5 min.
+    if (honest.delivered && store) {
+      const at =
+        typeof decision.at === "number" && Number.isFinite(decision.at)
+          ? decision.at
+          : Date.now();
+      const ledger = recordMentorNativeDelivery(
+        readMentorDesktopLedger(store),
+        {
+          fingerprint: decision.fingerprint ?? null,
+          intent: decision.intent ?? null,
+          at,
+          source: "js",
+          subject: decision.subject ?? null,
+          severityBand: decision.severityBand ?? null,
+          value: decision.value ?? null,
+        },
+      );
+      store.setItem(MENTOR_DESKTOP_LEDGER_KEY, JSON.stringify(ledger));
+    }
   } catch {}
   return honest;
 }

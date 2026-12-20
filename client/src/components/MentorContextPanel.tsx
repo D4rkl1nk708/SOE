@@ -13,8 +13,8 @@ export type MentorExamView = MentorFullContext["exam"];
  * Painel "O que o Mentor vê": as fontes reais que alimentam o contexto do
  * chat e os sinais proativos, com contagem e última atualização. Fonte sem
  * dado aparece como sem dado, para o aluno saber o que falta registrar.
- * A prova-alvo é a mesma do contexto do Mentor (concurso ativo, ou a
- * próxima prova quando nenhum está marcado como ativo).
+ * A prova é a mesma do contexto do Mentor, pela definição única de
+ * `selectMentorExam` (ativo; sem ativo, a próxima futura; senão nenhuma).
  */
 export function MentorContextSources({
   sources,
@@ -46,13 +46,19 @@ export function MentorContextSources({
                 : "Sem data cadastrada"}
               {exam.targetScore != null
                 ? ` · meta de ${exam.targetScore}%`
-                : ""}
+                : " · sem meta cadastrada"}
+              {exam.selection === "next"
+                ? " · próxima prova (nenhum concurso marcado como ativo)"
+                : exam.selection === "active"
+                  ? " · concurso ativo"
+                  : ""}
             </p>
           </>
         ) : (
           <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
-            Nenhum concurso cadastrado. Sem nome e data de prova, o Mentor não
-            tem prova-alvo para usar no plano.
+            {totalConcursos != null && totalConcursos > 0
+              ? "Nenhum concurso ativo nem prova futura: o Mentor está sem prova-alvo. Marque um concurso como ativo em Plano · Concursos."
+              : "Nenhum concurso cadastrado. Sem nome e data de prova, o Mentor não tem prova-alvo para usar no plano."}
           </p>
         )}
         {totalConcursos != null && totalConcursos > 1 && (
@@ -82,7 +88,9 @@ export function MentorContextSources({
             <p className="text-[11.5px] font-semibold leading-snug text-foreground/90">
               {source.label}
             </p>
-            <b className="text-[11.5px] text-foreground">{source.count}</b>
+            <b className="text-[11.5px] text-foreground">
+              {source.status === "error" ? "—" : source.count}
+            </b>
           </div>
           <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
             {source.detail}
@@ -128,10 +136,20 @@ export function MentorContextPanel() {
   }
   if (!overview.data) {
     return (
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        Não consegui montar o contexto agora. Suas conversas continuam
-        guardadas.
-      </p>
+      <div className="space-y-1">
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          Não consegui montar o contexto agora. Isso é falha de leitura, não
+          quer dizer que seus dados estejam vazios. Suas conversas continuam
+          guardadas.
+        </p>
+        <button
+          type="button"
+          onClick={() => void overview.refetch()}
+          className="inline-flex min-h-11 items-center text-[11px] font-semibold text-primary underline-offset-2 hover:underline"
+        >
+          Tentar de novo
+        </button>
+      </div>
     );
   }
   return (

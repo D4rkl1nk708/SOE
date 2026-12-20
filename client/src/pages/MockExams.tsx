@@ -23,6 +23,7 @@ import { format, parseISO } from "date-fns";
 import {
   countableMockExams,
   mockExamAccuracy,
+  mockExamScore,
   summarizeMockExams,
 } from "@shared/mockExamStats";
 import { ptBR } from "date-fns/locale";
@@ -155,7 +156,7 @@ export default function MockExams() {
   const chartData = countable
     .map((e: any) => ({
       name: format(parseISO(e.date), "dd/MM"),
-      score: e.score,
+      score: mockExamScore(e),
       accuracy:
         mockExamAccuracy(e as any) ??
         Math.round((e.correct / Math.max(1, e.totalQuestions)) * 100),
@@ -169,7 +170,7 @@ export default function MockExams() {
   );
   const avgAccuracy = summary.averageAccuracy ?? 0;
   const bestScore = countable.reduce(
-    (best: number, exam: any) => Math.max(best, exam.score || 0),
+    (best: number, exam: any) => Math.max(best, mockExamScore(exam)),
     0,
   );
 
@@ -193,7 +194,7 @@ export default function MockExams() {
         { label: "Simulados", value: totalExams },
         { label: "Questões", value: totalQuestions },
         { label: "Acurácia média", value: `${avgAccuracy}%` },
-        { label: "Melhor líquido", value: bestScore },
+        { label: "Melhor pontuação", value: bestScore },
       ]}
     >
       {summary.discarded > 0 && (
@@ -395,7 +396,7 @@ export default function MockExams() {
           <div className="soe-card p-4">
             <div className="mb-3 flex items-center gap-2 text-xs font-semibold">
               <TrendingUp className="h-3.5 w-3.5 text-primary" /> Evolução de
-              pontos líquidos
+              pontos
             </div>
             <div className="h-[250px] sm:h-[300px]">
               <ResponsiveContainer width="100%" height="100%">
@@ -491,10 +492,12 @@ export default function MockExams() {
                 </div>
                 <div className="px-2 sm:px-4 py-2 bg-primary/10 rounded-lg border border-primary/20">
                   <div className="text-xs font-bold uppercase text-primary">
-                    Líquido
+                    {(exam as any).mode === "cebraspe"
+                      ? "Líquido (C/E)"
+                      : "Pontos"}
                   </div>
                   <div className="text-lg sm:text-xl font-bold text-primary">
-                    {exam.score}
+                    {mockExamScore(exam as any)}
                   </div>
                 </div>
               </div>

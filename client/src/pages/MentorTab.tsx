@@ -41,6 +41,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { MentorMemoryList } from "@/components/MentorMemoryPanel";
 import { MentorContextPanel } from "@/components/MentorContextPanel";
+import { selectMentorExam } from "@shared/mentorExam";
 import {
   MentorReactionBar,
   type MentorMessageReactions,
@@ -147,30 +148,17 @@ export default function MentorTab() {
     readFocusedMessageId(),
   );
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const { data: stats, isSuccess: statsLoaded } =
-    trpc.dashboard.getStats.useQuery();
+  const {
+    data: stats,
+    isSuccess: statsLoaded,
+    isError: statsFailed,
+  } = trpc.dashboard.getStats.useQuery();
   const apiKey = (stats?.settings as any)?.aiApiKey ?? "";
   // Só bloqueia depois que stats resolve: durante a carga/falha, a conversa
   // (inclusive recados proativos gravados) continua visível.
   const mentorBlocked = statsLoaded && !apiKey;
-  const daysToExam = (() => {
-    const exams = ((stats?.settings as any)?.exams || []) as Array<{
-      date?: string;
-    }>;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const next = exams
-      .filter((exam) => exam.date)
-      .map((exam) =>
-        Math.ceil(
-          (new Date(`${exam.date}T00:00:00`).getTime() - today.getTime()) /
-            86400000,
-        ),
-      )
-      .filter((days) => Number.isFinite(days) && days >= 0)
-      .sort((a, b) => a - b)[0];
-    return typeof next === "number" ? next : null;
-  })();
+  const mentorExam = selectMentorExam((stats?.settings as any) ?? {});
+  const daysToExam = mentorExam?.daysRemaining ?? null;
 
   const isFocus =
     ((stats?.settings as any)?.uiMode ?? "focused") !== "complete";
@@ -1507,15 +1495,25 @@ export default function MentorTab() {
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-muted-foreground">Concurso</span>
                     <b className="truncate text-right text-foreground">
-                      {(stats?.settings as any)?.exams?.[0]?.name ||
-                        "Transpetro"}
+                      {mentorExam?.name ??
+                        (statsFailed
+                          ? "Não consegui ler agora"
+                          : statsLoaded
+                            ? "Nenhum concurso cadastrado"
+                            : "Carregando...")}
                     </b>
                   </div>
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-muted-foreground">
                       Dias restantes
                     </span>
-                    <b className="text-foreground">{daysToExam ?? "—"}</b>
+                    <b className="text-foreground">
+                      {daysToExam == null
+                        ? "—"
+                        : daysToExam >= 0
+                          ? daysToExam
+                          : `passou há ${Math.abs(daysToExam)}d`}
+                    </b>
                   </div>
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-muted-foreground">Sessão</span>

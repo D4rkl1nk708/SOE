@@ -43,6 +43,8 @@ export interface MentorNativeQueueItem {
   validUntil?: number | null;
   /** Intenção do sinal (v2), para o feedback de abertura aprender com ela. */
   intent?: string | null;
+  /** Fingerprint estável do fato; o Android revalida novidade com ele. */
+  fingerprint?: string | null;
 }
 
 /** Validade do recado pré-gerado: 6h depois do disparo (contrato v2). */

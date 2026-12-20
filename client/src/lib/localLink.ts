@@ -31,7 +31,7 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "exam.upsert": (i) =>
     loadDb().then((db) =>
       db.localExamUpsert(
-        i as { id?: string; name: string; date: string; targetScore?: number },
+        i as { id?: string; name: string; date: string; targetScore?: number | null },
       ),
     ),
   "exam.delete": (i) =>

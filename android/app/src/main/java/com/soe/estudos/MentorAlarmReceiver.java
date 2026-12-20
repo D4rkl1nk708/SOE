@@ -19,8 +19,10 @@ import org.json.JSONObject;
  * Motivo morto cala com log, fato mais forte troca texto/rota, motivo vivo
  * entrega o original. Intent desconhecido, snapshot ausente ou velho fazem
  * passthrough (entrega o original): desconhecimento nunca e motivo morto.
- * Pausa e silencio noturno (padrao 22h-7h) calam mesmo no passthrough.
- * Sem snapshot, vale o guard. Entrega entra no ledger unico.
+ * Pausa, silencio noturno (padrao 22h-7h), teto, gap e novidade calam
+ * mesmo no passthrough. Sem snapshot, vale o guard. Entrega so entra no
+ * ledger unico se a notificacao foi postada de fato: sem permissao nao
+ * registra entregue nem consome cooldown, e o log diz isso.
  */
 public class MentorAlarmReceiver extends BroadcastReceiver {
 
@@ -37,6 +39,9 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
         String mentorIntent = intent.getStringExtra(MentorScheduler.EXTRA_INTENT);
         if (notificationId == 0 || body == null || body.isEmpty()) return;
         String fingerprint = MentorScheduler.storedFingerprint(context, notificationId);
+        if (fingerprint == null || fingerprint.isEmpty()) {
+            fingerprint = intent.getStringExtra(MentorScheduler.EXTRA_FINGERPRINT);
+        }
         // Sai da fila nos dois caminhos: entregue ou vencido, nao fica fantasma.
         MentorScheduler.removeStored(context, notificationId);
         long now = System.currentTimeMillis();
@@ -47,12 +52,15 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
                 && !MentorScheduler.KIND_TEST.equals(kind)
                 && mentorIntent != null && !mentorIntent.isEmpty();
         String deliveredFingerprint = fingerprint;
+        JSONObject decision = null;
         if (proactive) {
             JSONObject snapshot = MentorScheduler.storedSnapshot(context);
             if (snapshot != null) {
-                JSONObject decision = MentorDecision.decide(
+                decision = MentorDecision.decide(
                         snapshot, now, "scheduled", mentorIntent, fingerprint);
-                MentorScheduler.recordDecision(context, decision);
+                if ("skip".equals(decision.optString("action", "skip"))) {
+                    MentorScheduler.recordDecision(context, decision);
+                }
                 String action = decision.optString("action", "skip");
                 if ("skip".equals(action)) return;
                 if ("swap".equals(action)) {
@@ -78,7 +86,7 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
                 if (blockReason != null) return;
             }
         }
-        MentorScheduler.notifyNow(
+        boolean posted = MentorScheduler.notifyNow(
                 context,
                 notificationId,
                 messageId,
@@ -90,9 +98,30 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
                 mentorIntent == null ? "" : mentorIntent,
                 deliveredFingerprint
         );
-        if (proactive) {
+        if (proactive && posted) {
+            String subject = decision == null
+                    ? null : decision.optString("subject", "");
+            String severityBand = decision == null
+                    ? null : decision.optString("severityBand", "");
+            Double value = decision != null && decision.has("value")
+                    && !decision.isNull("value")
+                    ? decision.optDouble("value", 0) : null;
             MentorScheduler.markNativeDelivered(
-                    context, deliveredFingerprint, mentorIntent, "scheduled", now);
+                    context, deliveredFingerprint, mentorIntent, "scheduled", now,
+                    subject, severityBand, value);
+        }
+        if (decision != null
+                && !"skip".equals(decision.optString("action", "skip"))) {
+            try {
+                decision.put("delivered", posted);
+                if (!posted) {
+                    decision.put("action", "skip");
+                    decision.put("reason", "sem_permissao_notificacao");
+                }
+            } catch (org.json.JSONException ignored) {
+                // Log parcial nao pode quebrar o disparo.
+            }
+            MentorScheduler.recordDecision(context, decision);
         }
     }
 }

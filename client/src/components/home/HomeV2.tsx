@@ -245,11 +245,6 @@ export function HomeV2() {
   );
   const overallAccuracy =
     totalQuestions > 0 ? Math.round((totalCorrect / totalQuestions) * 100) : 0;
-  const targetScore = Math.max(
-    0,
-    Math.min(100, Number(exam?.targetScore) || 70),
-  );
-  const scoreGap = overallAccuracy - targetScore;
 
   if (
     (statsQuery.isLoading && !stats) ||

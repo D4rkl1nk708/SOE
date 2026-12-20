@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { PageTitle, Card, SectionLabel } from "@/components/apple";
 import { BrowserCadernoImport } from "@/components/BrowserCadernoImport";
+import { QueryError } from "@/components/QueryState";
 import { trpc } from "@/lib/trpc";
 import { openBrowser } from "@/lib/openBrowser";
 
@@ -85,20 +86,31 @@ function HubTile({
 
 export default function StudyHub() {
   const [importOpen, setImportOpen] = useState(false);
-  const { data: stats } = trpc.dashboard.getStats.useQuery();
-  const { data: revisions } = trpc.revision.list.useQuery({ completed: false });
-  const { data: errorsPage } = trpc.questionError.list.useQuery({ limit: 200 });
-  const { data: exams } = trpc.mockExam.list.useQuery();
+  const statsQuery = trpc.dashboard.getStats.useQuery();
+  const revisionsQuery = trpc.revision.list.useQuery({ completed: false });
+  const errorsQuery = trpc.questionError.list.useQuery({ limit: 200 });
+  const examsQuery = trpc.mockExam.list.useQuery();
   const { data: pushTokenData } = trpc.import.getICalUrl.useQuery();
+  const stats = statsQuery.data;
+  const revisions = revisionsQuery.data;
+  const errorsPage = errorsQuery.data;
+  const exams = examsQuery.data;
+  const countQueries = [statsQuery, revisionsQuery, errorsQuery, examsQuery];
+  const countsError = countQueries.some((q) => q.isError && !q.data);
 
   const today = format(new Date(), "yyyy-MM-dd");
-  const revisionCount = (revisions ?? []).filter(
-    (revision: any) => !revision.ignored && revision.scheduledDate <= today,
-  ).length;
-  const errorCount =
-    (errorsPage as any)?.total ?? errorsPage?.items?.length ?? 0;
-  const disciplineCount = stats?.disciplineStats?.length ?? 0;
-  const examCount = exams?.length ?? 0;
+  // Contagem desconhecida (carregando ou erro sem cache) não é zero: os
+  // selos mostram "—" em vez de "em dia"/"nenhuma" inventados.
+  const revisionCount = revisions
+    ? revisions.filter(
+        (revision: any) => !revision.ignored && revision.scheduledDate <= today,
+      ).length
+    : null;
+  const errorCount = errorsPage
+    ? ((errorsPage as any)?.total ?? errorsPage?.items?.length ?? 0)
+    : null;
+  const disciplineCount = stats?.disciplineStats?.length ?? null;
+  const examCount = exams?.length ?? null;
 
   const openBrowserPanel = () => {
     void openBrowser(pushTokenData?.token || "");
@@ -126,6 +138,15 @@ export default function StudyHub() {
           </>
         }
       />
+
+      {countsError && (
+        <QueryError
+          message="Não foi possível carregar as contagens desta tela."
+          onRetry={() => {
+            for (const q of countQueries) void q.refetch();
+          }}
+        />
+      )}
 
       {/* Ferramenta principal: o Browser continua sendo o centro do fluxo. */}
       <Card
@@ -199,9 +220,11 @@ export default function StudyHub() {
             title="Revisões"
             description="O que está vencido ou vence hoje."
             count={
-              revisionCount
-                ? `${revisionCount.toLocaleString("pt-BR")} vencidas`
-                : "em dia"
+              revisionCount === null
+                ? "—"
+                : revisionCount
+                  ? `${revisionCount.toLocaleString("pt-BR")} vencidas`
+                  : "em dia"
             }
           />
           <HubTile
@@ -209,21 +232,32 @@ export default function StudyHub() {
             icon={ClipboardX}
             title="Questões erradas"
             description="Erros que ainda precisam de atenção."
-            count={errorCount ? `${errorCount} abertas` : "nenhuma"}
+            count={
+              errorCount === null
+                ? "—"
+                : errorCount
+                  ? `${errorCount} abertas`
+                  : "nenhuma"
+            }
           />
           <HubTile
             to="/flashcards"
             icon={Brain}
             title="Flashcards"
             description="Revisão ativa em sessões curtas."
-            count="48 cartões"
           />
           <HubTile
             to="/mock-exams"
             icon={FileText}
             title="Simulados"
             description="Provas completas, em papel ou na tela."
-            count={examCount ? `${examCount} feitos` : "novo"}
+            count={
+              examCount === null
+                ? "—"
+                : examCount
+                  ? `${examCount} feitos`
+                  : "novo"
+            }
           />
         </div>
       </section>
