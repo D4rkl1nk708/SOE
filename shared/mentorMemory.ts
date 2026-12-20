@@ -628,7 +628,7 @@ const ADDRESS_CONNECTORS = new Set(["de", "da", "do", "das", "dos", "e"]);
 function cleanAddressName(raw: string): string | null {
   const cut = (raw ?? "")
     .split(
-      /\s+(?:por favor|obrigad[oa]|valeu|quando|porque|pra|para|tá|ta|ok|beleza|entendeu|combinado)\b|\s+e\s+(?:me|n[ãa]o|fala|responde|ajuda|explica|mostra)\b/i,
+      /\s+(?:por favor|obrigad[oa]|valeu|quando|porque|pra|para|tá|ta|ok|beleza|entendeu|combinado)\b|\s+e\s+(?:me|n[ãa]o|fala|responde|ajuda|explica|mostra|manda|envia|lembra|avisa|cancela|repete|conta|resume|diz|escreve|pergunta|chama)\b/i,
     )[0]
     .replace(/^["'“”‘’\s]+|["'“”‘’\s.!?]+$/g, "")
     .replace(/\s+/g, " ")
@@ -650,10 +650,10 @@ function cleanAddressName(raw: string): string | null {
 }
 
 const ADDRESS_SET_PATTERN =
-  /(?:^|[.!?;]\s*|,\s*)(?:(?:oi|olá|mentor|então|entao|aí|ai|por favor),?\s+)?(?:(?:pode|podes|consegue|quero que(?:\s+voc[êe]|\s+vc)?|prefiro que(?:\s+voc[êe]|\s+vc)?|a partir de agora,?|de agora em diante,?|doravante,?)\s+)?(?:me\s+cham(?:a|e|ar)|chama-me|me\s+trat(?:a|e|ar))\s+(?:só\s+)?(?:de|por)\s+["'“]?([^.!?;,\n]+)|\b(?:prefiro|quero)\s+ser\s+chamad[oa]\s+de\s+["'“]?([^.!?;,\n]+)/gi;
+  /(?:^|[.!?;]\s*|,\s*|\s+e\s+|\s+tamb[ée]m\s+|\s+agora\s+)(?:(?:oi|olá|mentor|então|entao|aí|ai|por favor),?\s+)?(?:(?:pode|podes|consegue|quero que(?:\s+voc[êe]|\s+vc)?|prefiro que(?:\s+voc[êe]|\s+vc)?|a partir de agora,?|de agora em diante,?|doravante,?)\s+)?(?:me\s+cham(?:a|e|ar)|chama-me|me\s+trat(?:a|e|ar))\s+(?:só\s+)?(?:de|por)\s+["'“]?([^.!?;,\n]+)|\b(?:prefiro|quero)\s+ser\s+chamad[oa]\s+de\s+["'“]?([^.!?;,\n]+)/gi;
 
 const ADDRESS_CLEAR_PATTERN =
-  /(?:^|[.!?;]\s*|,\s*)(?:(?:oi|olá|mentor|então|entao|aí|ai|por favor),?\s+)?(?:(?:n[ãa]o|nunca)\s+(?:quero que(?:\s+voc[êe]|\s+vc)?\s+)?|par(?:a|e|ar)\s+de\s+)(?:me\s+cham(?:a|e|ar)|chama-me|me\s+trat(?:a|e|ar))\s+(?:só\s+)?(?:de|por)\s+["'“]?([^.!?;,\n]+)|\bn[ãa]o\s+quero\s+ser\s+chamad[oa]\s+de\s+["'“]?([^.!?;,\n]+)/gi;
+  /(?:^|[.!?;]\s*|,\s*|\s+e\s+|\s+tamb[ée]m\s+|\s+agora\s+)(?:(?:oi|olá|mentor|então|entao|aí|ai|por favor),?\s+)?(?:(?:n[ãa]o|nunca)\s+(?:quero que(?:\s+voc[êe]|\s+vc)?\s+)?|par(?:a|e|ar)\s+de\s+)(?:me\s+cham(?:a|e|ar)|chama-me|me\s+trat(?:a|e|ar))\s+(?:só\s+)?(?:de|por)\s+["'“]?([^.!?;,\n]+)|\bn[ãa]o\s+quero\s+ser\s+chamad[oa]\s+de\s+["'“]?([^.!?;,\n]+)/gi;
 
 const ADDRESS_CLEAR_GENERIC_PATTERN =
   /\b(?:sem|nada de|n[ãa]o\s+(?:quero|usa|use|precisa(?:\s+de)?))\s+(?:apelidos?|vocativos?|t[íi]tulos?)\b|\bfala comigo sem\s+(?:apelidos?|vocativos?)\b|\bn[ãa]o\s+me\s+cham(?:a|e)\s+de\s+nada\b/gi;

@@ -32,10 +32,18 @@
  * 5. Toda decisão grava log persistido com código de motivo estável
  *    (`MENTOR_NATIVE_REASON_LABELS` traduz para o status).
  *
- * Fingerprints são estáveis sem relógio: identificam o fato (intent +
- * assunto + valor/dia do fato), não "quantos dias faltam hoje" — senão a
- * novidade de 48h resetava todo dia. O texto do fato pode citar o relógio
- * (dias restantes), o fingerprint não.
+ * Fingerprint único JS=nativo: `intent|assunto|faixa`, o mesmo de
+ * buildMentorSignalsV2 (mentorProactiveV2), com os mesmos gates e faixas.
+ * Cooldown do mesmo fato: 72h nos dois lados, salvo piora material
+ * (dias_parado não fura pelo relógio). O texto pode citar o relógio, o
+ * fingerprint não.
+ *
+ * Orçamento único: worker periódico, fila agendada e JS contam do mesmo
+ * ledger. O worker reserva o teto dos slots agendados de hoje (slot
+ * planejado não morre porque o worker gastou antes), o agendado confere
+ * teto/gap na entrega, e a hora preferida aprendida segura o worker
+ * (fato crítico passa). Ignore repetido vira cooldown por intent no
+ * snapshot e cala também o worker.
  *
  * Limites honestos: o nativo não lê o Dexie nem chama IA, então o texto é o
  * fato determinístico do snapshot, nunca frase nova, e só alega dado que
@@ -49,13 +57,41 @@
  */
 import { addLocalDays, localDayFrom, localDayISO } from "./localDay";
 import type { MentorPolicyData } from "./mentorPolicy";
-import { MENTOR_NOVELTY_WINDOW_MS } from "./mentorProactiveV2";
+import {
+  MENTOR_DIAS_PARADO_MIN,
+  MENTOR_FACT_COOLDOWN_MS,
+  MENTOR_IGNORE_AFTER_MS,
+  MENTOR_SCHEDULED_MIN_GAP_MS,
+  MENTOR_SNAPSHOT_MAX_AGE_MS,
+  MENTOR_WORKER_MIN_GAP_MS,
+  MENTOR_WORKER_PERIOD_MS,
+  mentorDiasParadoBand,
+  mentorDiscursivaBand,
+  mentorEditalCoberturaBand,
+  mentorErroRecorrenteBand,
+  mentorErroRetesteBand,
+  mentorProvaProximaBand,
+  mentorRedacaoBand,
+  mentorRevisaoVencendoBand,
+  mentorRevisaoVencidaBand,
+  mentorSequenciaRiscoBand,
+  mentorSignalCooldown,
+  mentorSimuladoBand,
+  mentorStableFingerprint,
+  mentorSwapAllowed,
+  mentorTempoMateriaBand,
+  parseMentorFingerprint,
+  type MentorDeliveredFact,
+  type MentorSeverityBand,
+} from "./mentorProactiveV2";
 import { dueQuestionErrorRetests } from "./errorNotebook";
 
-export const MENTOR_NATIVE_DECISION_PERIOD_MS = 30 * 60 * 1000;
-export const MENTOR_NATIVE_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** Constantes do orçamento compartilhado: fonte única em mentorProactiveV2. */
+export const MENTOR_NATIVE_DECISION_PERIOD_MS = MENTOR_WORKER_PERIOD_MS;
+export const MENTOR_NATIVE_SNAPSHOT_MAX_AGE_MS = MENTOR_SNAPSHOT_MAX_AGE_MS;
 /** Espaçamento mínimo entre notificações periódicas nativas. */
-export const MENTOR_NATIVE_MIN_GAP_MS = 4 * 60 * 60 * 1000;
+export const MENTOR_NATIVE_MIN_GAP_MS = MENTOR_WORKER_MIN_GAP_MS;
+export { MENTOR_FACT_COOLDOWN_MS, MENTOR_SCHEDULED_MIN_GAP_MS };
 
 /**
  * Os 12 intents que o snapshot sabe revalidar (espelho de MENTOR_INTENTS em
@@ -118,6 +154,7 @@ export interface MentorNativeDueDay {
   day: string;
   count: number;
   topic?: string;
+  discipline?: string;
   topicId?: number;
   errorId?: number;
 }
@@ -128,6 +165,10 @@ export interface MentorNativeLedgerDelivery {
   intent: string | null;
   at: number;
   source: "worker" | "scheduled" | "js";
+  /** Fato rico para piora material sem depender do fingerprint legado. */
+  subject?: string | null;
+  severityBand?: MentorSeverityBand | null;
+  value?: number | null;
 }
 
 /** Feedback registrado no ledger (o worker também registra o dele). */
@@ -173,6 +214,15 @@ function sanitizeLedger(
         row.source === "worker" || row.source === "scheduled"
           ? row.source
           : ("js" as const),
+      subject: row.subject ?? null,
+      severityBand:
+        row.severityBand === "baixa" ||
+        row.severityBand === "media" ||
+        row.severityBand === "alta" ||
+        row.severityBand === "critica"
+          ? row.severityBand
+          : null,
+      value: Number.isFinite(row.value) ? (row.value as number) : null,
     }))
     .sort((a, b) => a.at - b.at)
     .slice(-LEDGER_MAX_DELIVERIES);
@@ -299,14 +349,16 @@ export function mentorNativeLedgerDeliveredOn(
  */
 export function mentorNativeLedgerFeedbackEvents(
   ledger: Partial<MentorNativeLedger> | null | undefined,
+  now: number = Date.now(),
 ): Array<{
   type: "opened" | "dismissed" | "ignored" | "snoozed";
   at: string;
   intent: string | null;
   hour: number;
 }> {
-  return sanitizeLedger(ledger)
-    .feedback.filter(
+  const clean = sanitizeLedger(ledger);
+  const events = clean.feedback
+    .filter(
       (
         row,
       ): row is MentorNativeLedgerFeedback & {
@@ -318,6 +370,65 @@ export function mentorNativeLedgerFeedbackEvents(
       at: new Date(row.at).toISOString(),
       intent: row.intent,
       hour: row.hour,
+    }));
+  // Ignore total ensina: entrega do worker/agendado sem abertura nem
+  // dispensa por 24h vira "ignored" determinístico (instante fixo, dedupe
+  // estável na importação). Sem isto, ignorar tudo com o app fechado nunca
+  // alongava cooldown nem baixava o teto.
+  for (const delivery of clean.deliveries) {
+    const ignoreAt = delivery.at + MENTOR_IGNORE_AFTER_MS;
+    if (ignoreAt > now) continue;
+    const reacted = clean.feedback.some(
+      (row) =>
+        row.type !== "delivered" &&
+        row.at >= delivery.at &&
+        ((delivery.fingerprint != null &&
+          row.fingerprint === delivery.fingerprint) ||
+          (delivery.fingerprint == null && row.intent === delivery.intent)),
+    );
+    if (reacted) continue;
+    events.push({
+      type: "ignored",
+      at: new Date(ignoreAt).toISOString(),
+      intent: delivery.intent,
+      hour: new Date(ignoreAt).getHours(),
+    });
+  }
+  return events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+/** Chave do ledger JS persistido no aparelho (importação do worker). */
+export const MENTOR_NATIVE_LEDGER_JS_KEY = "soe_mentor_native_ledger_js";
+
+/** Lê o ledger JS persistido; ilegível vira ledger vazio, nunca exceção. */
+export function parseMentorNativeLedger(
+  raw: string | null | undefined,
+): MentorNativeLedger {
+  if (!raw) return emptyMentorNativeLedger();
+  try {
+    return sanitizeLedger(JSON.parse(raw));
+  } catch {
+    return emptyMentorNativeLedger();
+  }
+}
+
+/**
+ * Histórico de entregas do ledger no formato do núcleo v2: é assim que a
+ * entrega do worker entra na conta de novidade/teto do JS ao abrir, com
+ * merge e dedupe, nunca sobrescrevendo o que o JS já tinha.
+ */
+export function mentorNativeLedgerHistory(
+  ledger: Partial<MentorNativeLedger> | null | undefined,
+): MentorDeliveredFact[] {
+  return sanitizeLedger(ledger)
+    .deliveries.filter((row) => row.fingerprint)
+    .map((row) => ({
+      fingerprint: row.fingerprint!,
+      at: row.at,
+      intent: row.intent ?? undefined,
+      subject: row.subject ?? undefined,
+      severityBand: row.severityBand ?? undefined,
+      value: row.value ?? undefined,
     }));
 }
 
@@ -368,8 +479,15 @@ export interface MentorNativeSnapshot {
     emptyBlock?: string;
     topPriority?: string;
   } | null;
-  /** Matéria com mais tempo registrado (intent tempo_materia). */
-  tempoMateria: { name: string; minutes: number; totalMinutes: number } | null;
+  /** Matéria com muito tempo e acerto baixo (intent tempo_materia, gate v2). */
+  tempoMateria: {
+    name: string;
+    minutes: number;
+    totalMinutes: number;
+    accuracy?: number;
+  } | null;
+  /** Assunto do dias_parado como o núcleo v2 monta (tópico de hoje/erro). */
+  diasParadoSubject: string | null;
   /** Redações entregues (intent redacao). */
   essays: number;
   /** Janela de silêncio noturno; null = desligada pelo dono. */
@@ -385,15 +503,33 @@ export interface MentorNativeSnapshot {
   address: string | null;
   /** Ledger único de entregas/feedback (teto/gap/novidade compartilhados). */
   ledger: MentorNativeLedger;
-  /** Espelho do ledger: fingerprints entregues (novidade de 48h). */
-  history: Array<{ fingerprint: string; at: number }>;
+  /**
+   * Cooldown aprendido por intent (ignore repetido): instante absoluto até
+   * quando o intent cala, e duração aprendida para a novidade por fato.
+   * É o que faz ignore total ensinar também o worker com o app fechado.
+   */
+  intentCooldownUntil: Record<string, number>;
+  intentCooldownMs: Record<string, number>;
+  /** Espelho do ledger: fatos entregues (cooldown de 72h). */
+  history: Array<{
+    fingerprint: string;
+    at: number;
+    intent?: string;
+    subject?: string;
+    severityBand?: MentorSeverityBand | null;
+    value?: number | null;
+  }>;
   /** Recados pré-gerados ainda pendentes no aparelho. */
   scheduled: Array<{ intent: string; fingerprint?: string | null; at: number }>;
 }
 
 export interface MentorNativeSignal {
   intent: MentorNativeIntent;
+  /** intent|assunto|faixa: idêntico ao fingerprint do núcleo v2. */
   fingerprint: string;
+  subject: string;
+  severityBand: MentorSeverityBand;
+  value: number;
   strength: number;
   fact: string;
   route: string;
@@ -419,7 +555,13 @@ export type MentorNativeReasonCode =
   | "silencio_noturno"
   | "intent_desconhecido_passthrough"
   | "sem_snapshot_passthrough"
-  | "snapshot_velho_passthrough";
+  | "snapshot_velho_passthrough"
+  | "snapshot_v1_passthrough"
+  | "snapshot_v1"
+  | "reserva_agendado"
+  | "aguardando_hora_preferida"
+  | "cooldown_intent"
+  | "sem_permissao_notificacao";
 
 /** Tradução dos códigos de motivo para o status (nunca mostrar código cru). */
 export const MENTOR_NATIVE_REASON_LABELS: Record<
@@ -444,6 +586,16 @@ export const MENTOR_NATIVE_REASON_LABELS: Record<
   sem_snapshot_passthrough: "sem snapshot para revalidar: entregou o original",
   snapshot_velho_passthrough:
     "snapshot velho não prova motivo morto: entregou o original",
+  snapshot_v1_passthrough:
+    "snapshot antigo não prova motivo morto: entregou o original",
+  snapshot_v1: "snapshot antigo demais para fato novo, calou",
+  reserva_agendado:
+    "teto do dia reservado para o recado agendado, não gastou antes",
+  aguardando_hora_preferida:
+    "antes da hora preferida aprendida, esperou para chamar",
+  cooldown_intent: "esse tipo de recado foi ignorado demais, esfriando",
+  sem_permissao_notificacao:
+    "sem permissão de notificação: não entregou nem consumiu o fato",
 };
 
 export function mentorNativeReasonLabel(
@@ -465,6 +617,11 @@ export interface MentorNativeDecision {
   fact: string | null;
   route: string | null;
   label: string | null;
+  subject?: string | null;
+  severityBand?: MentorSeverityBand | null;
+  value?: number | null;
+  /** Só true quando a notificação foi postada de fato. */
+  delivered?: boolean;
 }
 
 function slug(value: string | undefined | null): string {
@@ -525,12 +682,22 @@ export function buildMentorNativeSnapshotBase(input: {
   | "tone"
   | "address"
   | "ledger"
+  | "intentCooldownUntil"
+  | "intentCooldownMs"
 > {
   const now = input.now ?? Date.now();
   const today = localDayISO(new Date(now));
   const horizon = addLocalDays(today, 14);
   const topicName = (id?: number | null) =>
     (input.topics ?? []).find((row) => row.id === id)?.name ?? undefined;
+  const disciplineName = (id?: number | null) => {
+    const topic = (input.topics ?? []).find((row) => row.id === id);
+    return (
+      (input.disciplines ?? []).find(
+        (row) => row.id != null && row.id === topic?.disciplineId,
+      )?.name ?? undefined
+    );
+  };
   const data = input.data ?? {};
 
   const revisionMap = new Map<string, MentorNativeDueDay>();
@@ -542,6 +709,7 @@ export function buildMentorNativeSnapshotBase(input: {
     row.count += 1;
     if (!row.topic && revision.topicId != null) {
       row.topic = topicName(revision.topicId);
+      row.discipline = disciplineName(revision.topicId);
       row.topicId = revision.topicId;
     }
     revisionMap.set(day, row);
@@ -559,6 +727,7 @@ export function buildMentorNativeSnapshotBase(input: {
       row.errorId = error.id;
       row.topicId = error.topicId ?? undefined;
       row.topic = topicName(error.topicId);
+      row.discipline = disciplineName(error.topicId);
     }
     retestMap.set(day, row);
   }
@@ -576,7 +745,22 @@ export function buildMentorNativeSnapshotBase(input: {
   const minutesRows = [...(data.minutesByDiscipline ?? [])]
     .filter((row) => row?.name && (row.minutes ?? 0) > 0)
     .sort((a, b) => b.minutes - a.minutes);
-  const topMinutes = minutesRows[0];
+  // Mesmo gate do núcleo v2: muito tempo E acerto baixo conhecido.
+  // Tempo sozinho não acusa nada, nem no worker.
+  const timeSink = minutesRows
+    .map((row) => ({
+      ...row,
+      accuracy:
+        (row as { accuracy?: number }).accuracy ??
+        (data.weakDisciplines ?? []).find(
+          (weakRow) => slug(weakRow.name) === slug(row.name),
+        )?.accuracy,
+    }))
+    .filter(
+      (row) =>
+        row.minutes >= 90 && row.accuracy != null && row.accuracy <= 60,
+    )
+    .sort((a, b) => b.minutes - a.minutes)[0];
 
   return {
     version: 2,
@@ -636,17 +820,36 @@ export function buildMentorNativeSnapshotBase(input: {
           topPriority: edital.topPriority,
         }
       : null,
-    tempoMateria: topMinutes
+    tempoMateria: timeSink
       ? {
-          name: topMinutes.name,
-          minutes: Math.round(topMinutes.minutes),
+          name: timeSink.name,
+          minutes: Math.round(timeSink.minutes),
           totalMinutes: Math.round(
             minutesRows.reduce((sum, row) => sum + (row.minutes ?? 0), 0),
           ),
+          accuracy: timeSink.accuracy,
         }
       : null,
+    diasParadoSubject:
+      data.todayRevisions?.[0]?.topic ??
+      data.recentErrors?.[0]?.topic ??
+      null,
     essays: Math.max(0, Math.round(data.essays ?? 0)),
   };
+}
+
+/** Cooldown por intent vindo de settings/aprendizado: só número futuro/positivo. */
+function sanitizeIntentCooldownRecord(
+  value: Record<string, number> | null | undefined,
+  floor: number,
+): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const [intent, amount] of Object.entries(value ?? {})) {
+    if (intent && Number.isFinite(amount) && amount > floor) {
+      result[intent] = Math.round(amount);
+    }
+  }
+  return result;
 }
 
 export function finalizeMentorNativeSnapshot(
@@ -655,7 +858,10 @@ export function finalizeMentorNativeSnapshot(
     pausedUntil: number | null;
     dailyCap: number;
     deliveredToday: number;
-    history?: Array<{ fingerprint: string; at: number }>;
+    history?: MentorNativeSnapshot["history"];
+    /** Cooldown por intent aprendido do ignore (absoluto e duração). */
+    intentCooldownUntil?: Record<string, number>;
+    intentCooldownMs?: Record<string, number>;
     scheduled?: MentorNativeSnapshot["scheduled"];
     lastNotifyAt?: number | null;
     now?: number;
@@ -686,9 +892,12 @@ export function finalizeMentorNativeSnapshot(
     .filter((row) => row?.fingerprint && Number.isFinite(row.at))
     .map((row) => ({
       fingerprint: row.fingerprint,
-      intent: row.fingerprint.split("|")[0] || null,
+      intent: row.intent ?? row.fingerprint.split("|")[0] ?? null,
       at: row.at,
       source: "js" as const,
+      subject: row.subject ?? null,
+      severityBand: row.severityBand ?? null,
+      value: row.value ?? null,
     }));
   const previousLedger =
     input.ledger ??
@@ -744,9 +953,25 @@ export function finalizeMentorNativeSnapshot(
         : "padrao",
     address: input.address?.trim() ? input.address.trim() : null,
     ledger,
+    intentCooldownUntil: sanitizeIntentCooldownRecord(
+      input.intentCooldownUntil ??
+        input.previousSnapshot?.intentCooldownUntil,
+      now,
+    ),
+    intentCooldownMs: sanitizeIntentCooldownRecord(
+      input.intentCooldownMs ?? input.previousSnapshot?.intentCooldownMs,
+      0,
+    ),
     history: ledger.deliveries
       .filter((row) => row.fingerprint)
-      .map((row) => ({ fingerprint: row.fingerprint!, at: row.at }))
+      .map((row) => ({
+        fingerprint: row.fingerprint!,
+        at: row.at,
+        intent: row.intent ?? undefined,
+        subject: row.subject ?? undefined,
+        severityBand: row.severityBand ?? undefined,
+        value: row.value ?? undefined,
+      }))
       .slice(-50),
     scheduled: (input.scheduled ?? []).filter(
       (row) => row?.intent && Number.isFinite(row.at),
@@ -798,13 +1023,11 @@ function decapitalizeKnownStart(text: string): string {
 
 /**
  * Sinais recalculados na hora da decisão, com o relógio de agora sobre as
- * datas do snapshot — os 12 intents. Espelho fiel em MentorDecision.java;
- * paridade documentada nos dois arquivos (Java revisado à mão, sem JDK
- * local) e travada por casos em tests/mentorNativeV21.test.ts.
- *
- * Gates de simulado/discursiva/edital espelham mentorMockSignalApplies /
- * mentorEssaySignalApplies / mentorEditalSignalApplies (mentorPolicy.ts),
- * recalculados com daysToExam/daysSinceLast derivados das datas guardadas.
+ * datas do snapshot — os 12 intents, com os MESMOS gates, assuntos, faixas
+ * e forças de buildMentorSignalsV2 (mentorProactiveV2). Fingerprint único
+ * `intent|assunto|faixa`: fato entregue pelo JS esfria o worker e vice-versa.
+ * Espelho fiel em MentorDecision.java (Java revisado à mão, sem JDK local;
+ * constantes e limiares travados em tests/mentorCaminhoFechado.test.ts).
  */
 export function buildMentorNativeSignals(
   snapshot: MentorNativeSnapshot,
@@ -813,6 +1036,23 @@ export function buildMentorNativeSignals(
   const today = localDayISO(new Date(now));
   const signals: MentorNativeSignal[] = [];
   const daysToExam = snapshot.examDay ? dayDiff(today, snapshot.examDay) : null;
+  const push = (
+    signal: Omit<MentorNativeSignal, "fingerprint" | "subject"> & {
+      subjectRaw?: string;
+    },
+  ) => {
+    const subject = slug(signal.subjectRaw ?? "") || "geral";
+    const { subjectRaw: _ignored, ...rest } = signal;
+    signals.push({
+      ...rest,
+      subject,
+      fingerprint: mentorStableFingerprint(
+        signal.intent,
+        subject,
+        signal.severityBand,
+      ),
+    });
+  };
 
   const overdueRows = (snapshot.revisionDueDays ?? []).filter(
     (row) => row.day <= today,
@@ -821,10 +1061,11 @@ export function buildMentorNativeSignals(
   if (pending > 0) {
     const oldest = overdueRows[0];
     const overdueDays = Math.max(0, dayDiff(oldest.day, today));
-    signals.push({
+    push({
       intent: "revisao_vencida",
-      // Sem overdueDays: atraso cresce com o relógio e resetava a novidade.
-      fingerprint: `revisao_vencida|${slug(oldest.topic ?? "fila")}|${pending}`,
+      subjectRaw: oldest.topic ?? oldest.discipline ?? "fila",
+      severityBand: mentorRevisaoVencidaBand(pending, overdueDays),
+      value: pending,
       strength: Math.min(1, 0.55 + pending / 40 + overdueDays / 30),
       fact: oldest.topic
         ? `${plural(pending, "revisão vencida", "revisões vencidas")}, a mais antiga é ${oldest.topic}${overdueDays > 0 ? `, há ${plural(overdueDays, "dia", "dias")}` : ""}.`
@@ -842,9 +1083,11 @@ export function buildMentorNativeSignals(
   const dueTomorrowCount = dueTomorrow.reduce((sum, row) => sum + row.count, 0);
   if (dueTomorrowCount > 0) {
     const top = dueTomorrow[0];
-    signals.push({
+    push({
       intent: "revisao_vencendo",
-      fingerprint: `revisao_vencendo|${slug(top.topic ?? "fila")}|${dueTomorrowCount}|1`,
+      subjectRaw: top.topic ?? top.discipline ?? "fila",
+      severityBand: mentorRevisaoVencendoBand(dueTomorrowCount),
+      value: dueTomorrowCount,
       strength: 0.5,
       fact: top.topic
         ? `${top.topic} vence amanhã (${plural(dueTomorrowCount, "revisão", "revisões")} no total). Revisar hoje segura a retenção.`
@@ -854,22 +1097,41 @@ export function buildMentorNativeSignals(
     });
   }
 
-  if (snapshot.examDay && daysToExam != null) {
-    if (daysToExam >= 0 && daysToExam <= 60) {
-      const weak = snapshot.weakDiscipline;
-      signals.push({
-        intent: "prova_proxima",
-        // examDay (dia do fato), não daysToExam (relógio).
-        fingerprint: `prova_proxima|${snapshot.examDay}|${slug(weak?.name ?? "")}`,
-        strength: daysToExam <= 7 ? 0.95 : daysToExam <= 30 ? 0.75 : 0.55,
-        fact:
-          weak && weak.accuracy != null
-            ? `Faltam ${plural(daysToExam, "dia", "dias")} para a prova. ${weak.name} é o ponto mais fraco, com ${weak.accuracy}% de acerto.`
-            : `Faltam ${plural(daysToExam, "dia", "dias")} para a prova.`,
-        route: "/revisions",
-        label: "Revisar o vencido",
-      });
-    }
+  if (daysToExam != null && daysToExam >= 0 && daysToExam <= 60) {
+    const weak = snapshot.weakDiscipline;
+    push({
+      intent: "prova_proxima",
+      subjectRaw: weak?.name ?? "prova",
+      severityBand: mentorProvaProximaBand(daysToExam),
+      value: daysToExam,
+      strength: daysToExam <= 7 ? 0.95 : daysToExam <= 30 ? 0.75 : 0.55,
+      fact:
+        weak && weak.accuracy != null
+          ? `Faltam ${plural(daysToExam, "dia", "dias")} para a prova. ${weak.name} é o ponto mais fraco, com ${weak.accuracy}% de acerto.`
+          : `Faltam ${plural(daysToExam, "dia", "dias")} para a prova.`,
+      route: "/revisions",
+      label: "Revisar o vencido",
+    });
+  }
+
+  const pattern = snapshot.errorPattern;
+  const patternPlace =
+    pattern && pattern.count >= 2
+      ? (pattern.topic ?? pattern.discipline)
+      : undefined;
+  if (pattern && patternPlace) {
+    push({
+      intent: "erro_recorrente",
+      subjectRaw: patternPlace,
+      severityBand: mentorErroRecorrenteBand(pattern.count),
+      value: pattern.count,
+      strength: Math.min(0.9, 0.45 + pattern.count / 12),
+      fact: `${patternPlace} de novo: ${plural(pattern.count, "erro", "erros")} recentes no mesmo ponto.`,
+      route: pattern.topicId
+        ? `/question-session?topicId=${pattern.topicId}&topicName=${encodeURIComponent(patternPlace)}`
+        : "/question-errors",
+      label: "Treinar esse tópico",
+    });
   }
 
   const retestRows = (snapshot.retestDueDays ?? []).filter(
@@ -879,32 +1141,20 @@ export function buildMentorNativeSignals(
   if (retestDue > 0) {
     const oldest = retestRows[0];
     const overdueDays = Math.max(0, dayDiff(oldest.day, today));
-    signals.push({
+    const place = oldest.topic ?? oldest.discipline;
+    push({
       intent: "erro_reteste",
-      fingerprint: `erro_reteste|${slug(oldest.topic ?? "caderno")}|${retestDue}|${oldest.errorId ?? ""}`,
+      subjectRaw: place ?? "caderno",
+      severityBand: mentorErroRetesteBand(retestDue, overdueDays),
+      value: retestDue,
       strength: Math.min(0.9, 0.55 + retestDue / 20 + overdueDays / 60),
-      fact: oldest.topic
-        ? `${plural(retestDue, "re-teste de erro vencido", "re-testes de erro vencidos")}, o mais antigo é de ${oldest.topic}. Refaça essa questão e marque se acertou.`
+      fact: place
+        ? `${plural(retestDue, "re-teste de erro vencido", "re-testes de erro vencidos")}, o mais antigo é de ${place}. Refaça essa questão e marque se acertou.`
         : `${plural(retestDue, "re-teste de erro vencido", "re-testes de erro vencidos")} no caderno. Refaça o mais antigo e marque se acertou.`,
       route: oldest.errorId
         ? `/question-errors?errorId=${oldest.errorId}`
         : "/question-errors",
       label: "Refazer o erro",
-    });
-  }
-
-  const pattern = snapshot.errorPattern;
-  if (pattern && pattern.count >= 2 && (pattern.topic || pattern.discipline)) {
-    const place = pattern.topic ?? pattern.discipline!;
-    signals.push({
-      intent: "erro_recorrente",
-      fingerprint: `erro_recorrente|${slug(place)}|${pattern.count}`,
-      strength: Math.min(0.9, 0.45 + pattern.count / 12),
-      fact: `${place} de novo: ${plural(pattern.count, "erro", "erros")} recentes no mesmo ponto.`,
-      route: pattern.topicId
-        ? `/question-session?topicId=${pattern.topicId}&topicName=${encodeURIComponent(place)}`
-        : "/question-errors",
-      label: "Treinar esse tópico",
     });
   }
 
@@ -914,9 +1164,11 @@ export function buildMentorNativeSignals(
     lastStudyDay != null &&
     (studiedToday || dayDiff(lastStudyDay, today) === 1);
   if (streakAlive && snapshot.streakCurrent >= 3 && !studiedToday) {
-    signals.push({
+    push({
       intent: "sequencia_risco",
-      fingerprint: `sequencia_risco|${snapshot.streakCurrent}`,
+      subjectRaw: "sequencia",
+      severityBand: mentorSequenciaRiscoBand(snapshot.streakCurrent),
+      value: snapshot.streakCurrent,
       strength: Math.min(0.85, 0.5 + snapshot.streakCurrent / 40),
       fact: `Sua sequência está em ${plural(snapshot.streakCurrent, "dia", "dias")} e hoje ainda não entrou estudo. Uma revisão curta mantém ela viva.`,
       route: "/revisions",
@@ -926,12 +1178,13 @@ export function buildMentorNativeSignals(
 
   if (lastStudyDay && !studiedToday) {
     const daysWithout = dayDiff(lastStudyDay, today);
-    if (daysWithout > 0) {
-      const where = overdueRows[0]?.topic ?? pattern?.topic;
-      signals.push({
+    if (daysWithout >= MENTOR_DIAS_PARADO_MIN) {
+      const where = snapshot.diasParadoSubject ?? undefined;
+      push({
         intent: "dias_parado",
-        // lastStudyDay (dia do fato), não daysWithout (relógio).
-        fingerprint: `dias_parado|${lastStudyDay}|${slug(where ?? "")}`,
+        subjectRaw: where ?? "ritmo",
+        severityBand: mentorDiasParadoBand(daysWithout),
+        value: daysWithout,
         strength: Math.min(0.9, 0.4 + daysWithout / 14),
         fact: where
           ? `Fora há ${plural(daysWithout, "dia", "dias")} e ${where} segue esperando.`
@@ -942,7 +1195,29 @@ export function buildMentorNativeSignals(
     }
   }
 
-  // Simulado abaixo da meta/corte, ou bloco fraco dentro dele.
+  const tempo = snapshot.tempoMateria;
+  if (
+    tempo &&
+    tempo.name &&
+    tempo.minutes >= 90 &&
+    tempo.accuracy != null &&
+    tempo.accuracy <= 60
+  ) {
+    push({
+      intent: "tempo_materia",
+      subjectRaw: tempo.name,
+      severityBand: mentorTempoMateriaBand(tempo.accuracy),
+      value: tempo.minutes,
+      strength: Math.min(
+        0.68,
+        0.48 + tempo.minutes / 1200 + (60 - tempo.accuracy) / 200,
+      ),
+      fact: `${tempo.name} levou ${plural(tempo.minutes, "minuto", "minutos")} e o acerto está em ${tempo.accuracy}%. Tempo ali não é o gargalo; revisar onde o erro se repete rende mais.`,
+      route: "/question-errors",
+      label: "Revisar os erros",
+    });
+  }
+
   const mock = snapshot.mockExam;
   if (mock && Number.isFinite(mock.scorePct)) {
     const below = mock.cutoffPct != null && mock.scorePct < mock.cutoffPct;
@@ -951,12 +1226,17 @@ export function buildMentorNativeSignals(
       mock.weakestAccuracy != null &&
       mock.weakestAccuracy <= 50;
     if (below || weakBlock) {
-      signals.push({
+      const gap = below ? mock.cutoffPct! - mock.scorePct : 0;
+      push({
         intent: "simulado",
-        fingerprint: `simulado|${mock.date ?? ""}|${mock.scorePct}|${mock.cutoffPct ?? ""}|${slug(mock.weakestDiscipline ?? "")}`,
-        strength: below
-          ? Math.min(0.92, 0.65 + (mock.cutoffPct! - mock.scorePct) / 60)
-          : 0.6,
+        subjectRaw: mock.weakestDiscipline ?? "simulado",
+        severityBand: mentorSimuladoBand({
+          below,
+          gap,
+          weakestAccuracy: mock.weakestAccuracy,
+        }),
+        value: mock.scorePct,
+        strength: below ? Math.min(0.92, 0.65 + gap / 60) : 0.6,
         fact: below
           ? `Último simulado em ${mock.scorePct}%, abaixo da meta de ${mock.cutoffPct}%.${mock.weakestDiscipline ? ` ${mock.weakestDiscipline} foi o bloco mais fraco.` : ""}`
           : `${mock.weakestDiscipline} foi o bloco mais fraco do último simulado, com ${mock.weakestAccuracy}% de acerto.`,
@@ -966,8 +1246,8 @@ export function buildMentorNativeSignals(
     }
   }
 
-  // Discursiva sem treino recente, ou nota em queda.
   const essay = snapshot.essayTraining;
+  let discursivaApplies = false;
   if (essay) {
     const daysSinceLast = essay.lastDay
       ? Math.max(0, dayDiff(essay.lastDay, today))
@@ -979,9 +1259,8 @@ export function buildMentorNativeSignals(
     const stale =
       relevant &&
       (essay.count === 0 || (daysSinceLast != null && daysSinceLast >= 14));
-    if (falling || stale) {
-      // Sem dado para alegar (count>0, sem lastDay/trend/critério), sem sinal:
-      // fato inventado é pior que silêncio.
+    discursivaApplies = falling || stale;
+    if (discursivaApplies) {
       const fact = falling
         ? `A nota da discursiva caiu na última correção.${essay.weakestCriterion ? ` ${essay.weakestCriterion} é o critério mais fraco.` : ""}`
         : essay.count === 0
@@ -990,20 +1269,46 @@ export function buildMentorNativeSignals(
             ? `Faz ${plural(daysSinceLast, "dia", "dias")} sem discursiva.`
             : null;
       if (fact) {
-        signals.push({
+        push({
           intent: "discursiva",
-          // lastDay (dia do fato), não daysSinceLast (relógio).
-          fingerprint: `discursiva|${essay.count}|${essay.lastDay ?? ""}|${essay.trendDelta ?? ""}|${slug(essay.weakestCriterion ?? "")}`,
+          subjectRaw: essay.weakestCriterion ?? "discursiva",
+          severityBand: mentorDiscursivaBand({
+            falling,
+            count: essay.count,
+            daysSinceLast,
+          }),
+          value: daysSinceLast ?? essay.count,
           strength: falling ? 0.68 : 0.58,
           fact,
           route: "/question-session",
           label: "Treinar discursiva",
         });
+      } else {
+        discursivaApplies = false;
       }
     }
   }
 
-  // Cobertura do edital baixa com a prova perto.
+  const essays = Math.max(0, Math.round(snapshot.essays ?? 0));
+  if (
+    !discursivaApplies &&
+    essays > 0 &&
+    daysToExam != null &&
+    daysToExam >= 0 &&
+    daysToExam <= 60
+  ) {
+    push({
+      intent: "redacao",
+      subjectRaw: "redacao",
+      severityBand: mentorRedacaoBand(daysToExam),
+      value: essays,
+      strength: daysToExam <= 14 ? 0.66 : daysToExam <= 30 ? 0.56 : 0.46,
+      fact: `${plural(essays, "redação entregue", "redações entregues")} e faltam ${plural(daysToExam, "dia", "dias")} para a prova. A reescrita da última ensina mais que uma nova.`,
+      route: "/question-session",
+      label: "Reescrever a última",
+    });
+  }
+
   const edital = snapshot.editalCoverage;
   if (
     edital &&
@@ -1013,10 +1318,11 @@ export function buildMentorNativeSignals(
     edital.coveragePercent < 60
   ) {
     const where = edital.emptyBlock ?? edital.topPriority;
-    signals.push({
+    push({
       intent: "edital_cobertura",
-      // examDay (dia do fato), não daysToExam (relógio).
-      fingerprint: `edital_cobertura|${edital.coveragePercent}|${snapshot.examDay}|${slug(where ?? "")}`,
+      subjectRaw: where ?? "edital",
+      severityBand: mentorEditalCoberturaBand(edital.coveragePercent),
+      value: edital.coveragePercent,
       strength: daysToExam <= 14 ? 0.9 : daysToExam <= 30 ? 0.78 : 0.62,
       fact: `Cobertura do edital em ${edital.coveragePercent}% a ${plural(daysToExam, "dia", "dias")} da prova.${where ? ` Comece por ${where}.` : ""}`,
       route: "/edital",
@@ -1024,64 +1330,90 @@ export function buildMentorNativeSignals(
     });
   }
 
-  // Tempo por matéria: só alega o tempo registrado no snapshot (nada de
-  // "acerto não acompanhou" sem acerto no snapshot).
-  const tempo = snapshot.tempoMateria;
-  if (tempo && tempo.minutes > 0 && tempo.name) {
-    signals.push({
-      intent: "tempo_materia",
-      fingerprint: `tempo_materia|${slug(tempo.name)}|${tempo.minutes}`,
-      strength: 0.4,
-      fact:
-        tempo.totalMinutes > tempo.minutes
-          ? `${tempo.name} levou ${plural(tempo.minutes, "minuto", "minutos")} dos ${plural(tempo.totalMinutes, "minuto registrado", "minutos registrados")} de estudo.`
-          : `${tempo.name} levou ${plural(tempo.minutes, "minuto", "minutos")} de estudo registrados.`,
-      route: "/statistics",
-      label: "Ver tempo por matéria",
-    });
-  }
-
-  // Redação: contagem entregue (+ dias para a prova só se examDay presente).
-  const essays = Math.max(0, Math.round(snapshot.essays ?? 0));
-  if (essays > 0) {
-    signals.push({
-      intent: "redacao",
-      fingerprint: `redacao|${essays}|${snapshot.examDay ?? ""}`,
-      strength: 0.5,
-      fact:
-        daysToExam != null && daysToExam >= 0
-          ? `${plural(essays, "redação entregue", "redações entregues")} e faltam ${plural(daysToExam, "dia", "dias")} para a prova. A reescrita da última ensina mais que uma nova.`
-          : `${plural(essays, "redação entregue", "redações entregues")}. A reescrita da última ensina mais que uma nova.`,
-      route: "/question-session",
-      label: "Reescrever a última",
-    });
-  }
-
   return signals.sort((a, b) => b.strength - a.strength);
 }
 
-/**
- * Mesmo fato já entregue dentro da janela? Casa fingerprint exato e também
- * formato legado com sufixo de relógio (ex.: revisao_vencida|crase|2|3 do
- * JS vs revisao_vencida|crase|2 nativo): prefixo em fronteira de "|".
- */
-function isNovel(
-  fingerprint: string,
-  history: Array<{ fingerprint: string; at: number }>,
+/** Histórico de novidade: ledger (fonte única) + espelho, com dedupe. */
+function effectiveHistory(
+  snapshot: MentorNativeSnapshot,
+): MentorDeliveredFact[] {
+  const seen = new Set<string>();
+  const rows: MentorDeliveredFact[] = [];
+  for (const row of [
+    ...mentorNativeLedgerHistory(snapshot.ledger),
+    ...(snapshot.history ?? []),
+  ]) {
+    if (!row?.fingerprint || !Number.isFinite(row.at)) continue;
+    const key = `${row.fingerprint}|${row.at}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push({
+      fingerprint: row.fingerprint,
+      at: row.at,
+      intent: row.intent ?? undefined,
+      subject: row.subject ?? undefined,
+      severityBand: row.severityBand ?? undefined,
+      value: row.value ?? undefined,
+    });
+  }
+  return rows;
+}
+
+/** Conta compartilhada do dia: ledger + espelhos legados como piso. */
+function sharedBudget(snapshot: MentorNativeSnapshot, now: number) {
+  const today = localDayISO(new Date(now));
+  const deliveredToday = Math.max(
+    snapshot.deliveredDay === today ? snapshot.deliveredToday : 0,
+    mentorNativeLedgerDeliveredOn(snapshot.ledger, today),
+  );
+  const lastNotifyAt = Math.max(
+    snapshot.lastNotifyAt ?? 0,
+    snapshot.ledger?.lastNotifyAt ?? 0,
+    ...effectiveHistory(snapshot).map((row) => row.at),
+    0,
+  );
+  return { today, deliveredToday, lastNotifyAt };
+}
+
+/** Ignore aprendido calando este intent agora? */
+function intentInCooldown(
+  snapshot: MentorNativeSnapshot,
+  intent: string,
+  history: MentorDeliveredFact[],
   now: number,
 ): boolean {
-  return !(history ?? []).some((row) => {
-    if (!row?.fingerprint || !Number.isFinite(row.at)) return false;
-    const sameFact =
-      row.fingerprint === fingerprint ||
-      row.fingerprint.startsWith(`${fingerprint}|`) ||
-      fingerprint.startsWith(`${row.fingerprint}|`);
-    return (
-      sameFact &&
-      now - row.at > -MENTOR_NOVELTY_WINDOW_MS &&
-      now - row.at < MENTOR_NOVELTY_WINDOW_MS
-    );
-  });
+  const until = snapshot.intentCooldownUntil?.[intent];
+  if (until != null && until > now) return true;
+  const cooldownMs = snapshot.intentCooldownMs?.[intent];
+  if (cooldownMs != null && cooldownMs > MENTOR_FACT_COOLDOWN_MS) {
+    const last = history
+      .filter(
+        (row) =>
+          (row.intent ?? parseMentorFingerprint(row.fingerprint).intent) ===
+          intent,
+      )
+      .sort((a, b) => b.at - a.at)[0];
+    if (last && now - last.at < cooldownMs) return true;
+  }
+  return false;
+}
+
+/** Fato novo sob o cooldown de 72h (ou o aprendido maior) do intent. */
+function signalIsNovel(
+  snapshot: MentorNativeSnapshot,
+  signal: MentorNativeSignal,
+  history: MentorDeliveredFact[],
+  now: number,
+): boolean {
+  return mentorSignalCooldown({
+    signal,
+    history,
+    now,
+    cooldownMs: Math.max(
+      MENTOR_FACT_COOLDOWN_MS,
+      snapshot.intentCooldownMs?.[signal.intent] ?? 0,
+    ),
+  }).novel;
 }
 
 function skip(
@@ -1098,6 +1430,10 @@ function skip(
     fact: signal?.fact ?? null,
     route: signal?.route ?? null,
     label: signal?.label ?? null,
+    subject: signal?.subject ?? null,
+    severityBand: signal?.severityBand ?? null,
+    value: signal?.value ?? null,
+    delivered: false,
   };
 }
 
@@ -1117,19 +1453,22 @@ function fromSignal(
     fact: applyMentorNativeTone(signal.fact, snapshot),
     route: signal.route,
     label: signal.label,
+    subject: signal.subject,
+    severityBand: signal.severityBand,
+    value: signal.value,
   };
 }
 
 /**
- * A decisão do worker/alarm nativo.
- * - `periodic`: sem recado agendado iminente, notifica o sinal novo mais
- *   forte respeitando pausa, silêncio noturno, teto do dia (ledger),
- *   novidade e espaçamento.
+ * A decisão do worker/alarm nativo, sob um orçamento só.
+ * - `periodic`: notifica o sinal novo mais forte respeitando pausa,
+ *   silêncio, teto do dia menos a reserva dos slots agendados de hoje,
+ *   espaçamento, hora preferida, cooldown de ignore e novidade de 72h.
  * - `scheduled`: revalida o recado que ia disparar; motivo morto cala,
  *   sinal bem mais forte e novo troca texto/rota, senão entrega o original.
- *   Intent desconhecido, snapshot ausente ou velho fazem passthrough
+ *   Intent desconhecido, snapshot v1/ausente/velho fazem passthrough
  *   (entrega o original, fact=null): desconhecimento nunca é motivo morto.
- *   Pausa e silêncio noturno valem mesmo no passthrough.
+ *   Pausa, silêncio, teto, gap e novidade valem também no passthrough.
  */
 export function decideMentorNative(input: {
   snapshot: MentorNativeSnapshot | null | undefined;
@@ -1155,19 +1494,52 @@ export function decideMentorNative(input: {
       reason,
       intent: input.scheduledIntent ?? null,
       fingerprint: input.scheduledFingerprint ?? null,
-      // fact=null: quem chama mantém o texto original do recado.
       fact: null,
       route: null,
       label: null,
     });
+    // Passthrough também mora no orçamento: teto/gap/novidade do ledger
+    // valem quando o snapshot os conhece; sem snapshot, nada a conferir.
+    const budgetBlock = (checkNovelty = true): MentorNativeDecision | null => {
+      if (!snapshot) return null;
+      const { deliveredToday, lastNotifyAt } = sharedBudget(snapshot, now);
+      if (snapshot.dailyCap > 0 && deliveredToday >= snapshot.dailyCap)
+        return skip(now, "teto_atingido");
+      if (
+        lastNotifyAt > 0 &&
+        now - lastNotifyAt < MENTOR_SCHEDULED_MIN_GAP_MS
+      )
+        return skip(now, "espacamento");
+      if (checkNovelty && input.scheduledFingerprint) {
+        const parsed = parseMentorFingerprint(input.scheduledFingerprint);
+        const novel = mentorSignalCooldown({
+          signal: {
+            intent: parsed.intent,
+            subject: parsed.subject,
+            severityBand: parsed.severityBand,
+            fingerprint: input.scheduledFingerprint,
+          },
+          history: effectiveHistory(snapshot),
+          now,
+          cooldownMs: Math.max(
+            MENTOR_FACT_COOLDOWN_MS,
+            snapshot.intentCooldownMs?.[parsed.intent] ?? 0,
+          ),
+        }).novel;
+        if (!novel) return skip(now, "sem_novidade_fato");
+      }
+      return null;
+    };
     if (!snapshot) return passthrough("sem_snapshot_passthrough");
+    if (snapshot.version === 1)
+      return budgetBlock() ?? passthrough("snapshot_v1_passthrough");
     if (
       !(snapshot.updatedAt > 0) ||
       now - snapshot.updatedAt > MENTOR_NATIVE_SNAPSHOT_MAX_AGE_MS
     )
-      return passthrough("snapshot_velho_passthrough");
+      return budgetBlock() ?? passthrough("snapshot_velho_passthrough");
     if (!isMentorNativeIntent(input.scheduledIntent))
-      return passthrough("intent_desconhecido_passthrough");
+      return budgetBlock() ?? passthrough("intent_desconhecido_passthrough");
 
     const signals = buildMentorNativeSignals(snapshot, now);
     const history = effectiveHistory(snapshot);
@@ -1175,18 +1547,26 @@ export function decideMentorNative(input: {
       (signal) => signal.intent === input.scheduledIntent,
     );
     if (!current) return skip(now, "motivo_morto");
-    const sameFactDelivered =
-      !isNovel(current.fingerprint, history, now) ||
-      (input.scheduledFingerprint != null &&
-        !isNovel(input.scheduledFingerprint, history, now));
-    if (sameFactDelivered) return skip(now, "sem_novidade_fato", current);
-    const strongest = signals[0];
-    if (
-      strongest &&
-      strongest.intent !== current.intent &&
-      strongest.strength >= current.strength + 0.25 &&
-      isNovel(strongest.fingerprint, history, now)
-    ) {
+    if (intentInCooldown(snapshot, current.intent, history, now))
+      return skip(now, "cooldown_intent", current);
+    const scheduledParsed = input.scheduledFingerprint
+      ? parseMentorFingerprint(input.scheduledFingerprint)
+      : null;
+    const sameSubject =
+      !scheduledParsed ||
+      (scheduledParsed.intent === current.intent &&
+        scheduledParsed.subject === current.subject);
+    if (sameSubject && !signalIsNovel(snapshot, current, history, now))
+      return skip(now, "sem_novidade_fato", current);
+    const block = budgetBlock(false);
+    if (block) return { ...block, intent: current.intent };
+    const strongest = signals.find(
+      (signal) =>
+        signal.intent !== current.intent &&
+        !intentInCooldown(snapshot, signal.intent, history, now) &&
+        signalIsNovel(snapshot, signal, history, now),
+    );
+    if (strongest && mentorSwapAllowed(current, strongest)) {
       return fromSignal(now, "swap", "sinal_mais_forte", strongest, snapshot);
     }
     return fromSignal(now, "deliver", "motivo_vivo", current, snapshot);
@@ -1196,50 +1576,72 @@ export function decideMentorNative(input: {
   if (!snapshot) return skip(now, "sem_snapshot");
   if (snapshot.pausedUntil != null && snapshot.pausedUntil > now)
     return skip(now, "pausado");
-  if (now - snapshot.updatedAt > MENTOR_NATIVE_SNAPSHOT_MAX_AGE_MS)
+  if (snapshot.version === 1) return skip(now, "snapshot_v1");
+  if (
+    !(snapshot.updatedAt > 0) ||
+    now - snapshot.updatedAt > MENTOR_NATIVE_SNAPSHOT_MAX_AGE_MS
+  )
     return skip(now, "snapshot_velho");
   if (mentorNativeInQuietWindow(now, quiet))
     return skip(now, "silencio_noturno");
 
   const signals = buildMentorNativeSignals(snapshot, now);
   const history = effectiveHistory(snapshot);
-  const today = localDayISO(new Date(now));
-  // Teto/gap do ledger compartilhado, com os espelhos legados como piso:
-  // entrega do worker conta mesmo se o JS ainda não a importou.
-  const deliveredToday = Math.max(
-    snapshot.deliveredDay === today ? snapshot.deliveredToday : 0,
-    mentorNativeLedgerDeliveredOn(snapshot.ledger, today),
-  );
-  const lastNotifyAt = Math.max(
-    snapshot.lastNotifyAt ?? 0,
-    snapshot.ledger?.lastNotifyAt ?? 0,
-  );
+  const { today, deliveredToday, lastNotifyAt } = sharedBudget(snapshot, now);
 
-  // Recado pré-gerado iminente manda; o worker não duplica.
   const imminent = (snapshot.scheduled ?? []).some(
     (row) => row.at > now && row.at - now <= MENTOR_NATIVE_DECISION_PERIOD_MS,
   );
   if (imminent) return skip(now, "recado_agendado_iminente");
   if (snapshot.dailyCap <= 0 || deliveredToday >= snapshot.dailyCap)
     return skip(now, "teto_atingido");
+  // Reserva: slot agendado de hoje ainda por disparar já tem o teto dele.
+  // Worker que gasta antes mata o slot planejado (ou fura o teto com ele).
+  const reservedToday = (snapshot.scheduled ?? []).filter(
+    (row) => row.at > now && localDayISO(new Date(row.at)) === today,
+  ).length;
+  if (deliveredToday + reservedToday >= snapshot.dailyCap)
+    return skip(now, "reserva_agendado");
   if (lastNotifyAt > 0 && now - lastNotifyAt < MENTOR_NATIVE_MIN_GAP_MS) {
     return skip(now, "espacamento");
   }
-  const candidate = signals.find((signal) =>
-    isNovel(signal.fingerprint, history, now),
+  // Fato já agendado para hoje é do slot planejado: o worker não entrega
+  // antes o mesmo fato e mata o slot por novidade.
+  const reservedFacts = new Set(
+    (snapshot.scheduled ?? [])
+      .filter(
+        (row) => row.at > now && localDayISO(new Date(row.at)) === today,
+      )
+      .map((row) => row.fingerprint ?? row.intent),
   );
-  if (!candidate) {
-    return skip(now, signals.length > 0 ? "sem_novidade_fato" : "sem_sinal");
+  const novel = signals.filter(
+    (signal) =>
+      !reservedFacts.has(signal.fingerprint) &&
+      !reservedFacts.has(signal.intent) &&
+      !intentInCooldown(snapshot, signal.intent, history, now) &&
+      signalIsNovel(snapshot, signal, history, now),
+  );
+  if (novel.length === 0) {
+    const cooled = signals.some((signal) =>
+      intentInCooldown(snapshot, signal.intent, history, now),
+    );
+    return skip(
+      now,
+      cooled
+        ? "cooldown_intent"
+        : signals.length > 0
+          ? "sem_novidade_fato"
+          : "sem_sinal",
+    );
   }
-  return fromSignal(now, "notify", "fato_novo", candidate, snapshot);
-}
-
-/** Histórico de novidade: ledger (fonte única) + espelho legado. */
-function effectiveHistory(
-  snapshot: MentorNativeSnapshot,
-): Array<{ fingerprint: string; at: number }> {
-  const fromLedger = (snapshot.ledger?.deliveries ?? [])
-    .filter((row) => row.fingerprint)
-    .map((row) => ({ fingerprint: row.fingerprint!, at: row.at }));
-  return [...fromLedger, ...(snapshot.history ?? [])];
+  // Hora preferida aprendida segura o worker; fato crítico não espera.
+  const preferredHour = snapshot.preferredHour;
+  if (preferredHour != null && new Date(now).getHours() < preferredHour) {
+    const critical = novel.find(
+      (signal) => signal.severityBand === "critica",
+    );
+    if (!critical) return skip(now, "aguardando_hora_preferida", novel[0]);
+    return fromSignal(now, "notify", "fato_novo", critical, snapshot);
+  }
+  return fromSignal(now, "notify", "fato_novo", novel[0], snapshot);
 }

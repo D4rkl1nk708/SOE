@@ -34,6 +34,8 @@ export interface MentorBeatQueueItem {
   validUntil?: number | null;
   /** Intenção do sinal (v2), para o feedback de abertura. */
   intent?: string | null;
+  /** Fingerprint estável do fato (intent|assunto|faixa), para novidade. */
+  fingerprint?: string | null;
 }
 
 export interface MentorBeatSlotResult {

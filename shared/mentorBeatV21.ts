@@ -434,12 +434,22 @@ export function buildPersistentMentorPlan(input: {
       : today;
   const lastPlanned = { ...(input.persisted?.lastPlanned ?? {}) };
 
+  const extraIntents = new Set(
+    (input.extras ?? []).map((extra) => extra.intent),
+  );
   const kept: MentorPlanCandidateSlot[] = [];
   for (const slot of input.persisted?.slots ?? []) {
     if (!horizon.has(slot.day) || slot.at <= now) continue;
     const generated = input.generatedAts?.has(slot.at);
     if (!generated && !input.liveIntents.has(slot.intent)) continue;
-    if (!generated && !input.intents.includes(slot.intent)) continue;
+    // Extra vivo (véspera/dia da prova/progresso) não está em `intents`:
+    // sem esta exceção, o slot extra planejado morria a cada abertura.
+    if (
+      !generated &&
+      !input.intents.includes(slot.intent) &&
+      !extraIntents.has(slot.intent)
+    )
+      continue;
     kept.push({
       ...slot,
       dayOffset: dayDiff(today, slot.day),

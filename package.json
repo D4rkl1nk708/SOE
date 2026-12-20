@@ -1,6 +1,6 @@
 {
   "name": "estudo_25_50_dias",
-  "version": "6.10.21",
+  "version": "6.10.22",
   "main": "electron/main.cjs",
   "type": "module",
   "license": "MIT",

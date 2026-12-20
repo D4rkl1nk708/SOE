@@ -2,6 +2,51 @@ import { Router } from "express";
 import axios from "axios";
 import fs from "fs";
 import path from "path";
+import {
+  isAllowedBrowserOrigin,
+  isPrivateOrLocalHostname,
+} from "./_core/lanSecurity";
+
+// O uso real do proxy é um só: embutir o Browser (páginas e CDN) no app.
+// Allowlist de host fecha o SSRF — sem ela, ?url=http://127.0.0.1:<porta>
+// fazia o servidor buscar a própria máquina e a LAN para quem pedisse.
+const PROXY_ALLOWED_HOST_SUFFIX = ".tecconcursos.com.br";
+const PROXY_ALLOWED_HOST = "tecconcursos.com.br";
+
+export function validateProxyTarget(targetUrl: string): URL | null {
+  let url: URL;
+  try {
+    url = new URL(targetUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password) return null;
+  if (url.port && url.port !== "80" && url.port !== "443") return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    host !== PROXY_ALLOWED_HOST &&
+    !host.endsWith(PROXY_ALLOWED_HOST_SUFFIX)
+  ) {
+    return null;
+  }
+  if (isPrivateOrLocalHostname(host)) return null;
+  return url;
+}
+
+function escapeHtmlText(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) =>
+    ch === "&"
+      ? "&amp;"
+      : ch === "<"
+        ? "&lt;"
+        : ch === ">"
+          ? "&gt;"
+          : ch === '"'
+            ? "&quot;"
+            : "&#39;",
+  );
+}
 
 const router = Router();
 
@@ -79,18 +124,24 @@ const sanitizeCookies = (cookies: string[]): string[] => {
   );
 };
 
-// ── Middleware de CORS para permitir acesso de WebView/Mobile (Capacitor) ─────
+// ── CORS só para origens conhecidas (WebView/Mobile, desktop local) ─────────
+// Antes era "*" com Allow-Credentials: qualquer site lia respostas do proxy
+// com as credenciais que ele mesmo fornecesse. A navegação em iframe do
+// MobileBrowser não usa CORS; quem usa é o health check do app.
 router.use((req: any, res: any, next: any) => {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  const origin = req.headers.origin as string | undefined;
+  if (origin && isAllowedBrowserOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
   res.setHeader(
     "Access-Control-Allow-Methods",
     "GET, POST, PUT, DELETE, OPTIONS, HEAD, PATCH",
   );
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Content-Type, Accept, X-SOE-Token, Authorization, Cookie",
+    "Content-Type, Accept, X-SOE-Token",
   );
-  res.setHeader("Access-Control-Allow-Credentials", "true");
   if (req.method === "OPTIONS") {
     return res.sendStatus(204);
   }
@@ -135,6 +186,13 @@ router.all("*", async (req: any, res: any) => {
   if (targetUrl.includes("/api/browser-proxy")) {
     targetUrl = "https://www.tecconcursos.com.br/questoes";
   }
+
+  // SSRF: só o host do Browser (e subdomínios) pode ser buscado pelo servidor.
+  const validatedTarget = validateProxyTarget(targetUrl);
+  if (!validatedTarget) {
+    return res.status(403).json({ error: "Destino não autorizado." });
+  }
+  targetUrl = validatedTarget.href;
 
   // console.log(`[Browser Proxy] [${req.method}] -> ${targetUrl}`);
 
@@ -199,8 +257,14 @@ router.all("*", async (req: any, res: any) => {
       }
     });
 
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Credentials", "true");
+    const requestOrigin = req.headers.origin as string | undefined;
+    if (requestOrigin && isAllowedBrowserOrigin(requestOrigin)) {
+      res.setHeader("Access-Control-Allow-Origin", requestOrigin);
+      res.setHeader("Vary", "Origin");
+    } else {
+      res.removeHeader("Access-Control-Allow-Origin");
+    }
+    res.removeHeader("Access-Control-Allow-Credentials");
 
     // ── Tratamento de Cookies ──────────────────────────────────────────────
     let browserCookies = response.headers["set-cookie"];
@@ -221,14 +285,26 @@ router.all("*", async (req: any, res: any) => {
       response.status < 400 &&
       response.headers.location
     ) {
-      let redirectUrl = response.headers.location;
-      if (!redirectUrl.startsWith("http")) {
-        redirectUrl = new URL(redirectUrl, "https://www.tecconcursos.com.br")
-          .href;
+      let redirectUrl: string;
+      try {
+        const rawLocation = String(response.headers.location);
+        redirectUrl = /^https?:\/\//i.test(rawLocation)
+          ? rawLocation
+          : new URL(rawLocation, targetUrl).href;
+      } catch {
+        return res.status(502).json({ error: "Redirect inválido." });
       }
-
-      if (redirectUrl.includes("tecconcursos.com.br")) {
-        // Mantém no proxy
+      const redirectTarget = new URL(redirectUrl);
+      // Redirect para dentro da rede não sai daqui nem como ordem ao cliente.
+      if (
+        (redirectTarget.protocol !== "http:" &&
+          redirectTarget.protocol !== "https:") ||
+        isPrivateOrLocalHostname(redirectTarget.hostname)
+      ) {
+        return res.status(403).json({ error: "Destino não autorizado." });
+      }
+      if (validateProxyTarget(redirectUrl)) {
+        // Mantém no proxy; a nova requisição revalida o destino.
         redirectUrl = `/api/browser-proxy/proxy?url=${encodeURIComponent(redirectUrl)}`;
       }
       return res.redirect(redirectUrl);
@@ -321,11 +397,11 @@ router.all("*", async (req: any, res: any) => {
             "<h1 style='color:#f87171;'>Falha na Conexao</h1>" +
             "<p style='opacity:0.7;'>Nao foi possivel carregar o Browser atraves do tunel SOE.</p>" +
             "<code style='display:block;padding:15px;background:#1e293b;border-radius:8px;margin:20px 0;word-break:break-all;'>" +
-            e.message +
+            escapeHtmlText(e.message) +
             "</code>" +
             "<button onclick='window.location.reload()' style='padding:12px 24px;background:#3b82f6;color:white;border:none;border-radius:8px;cursor:pointer;font-weight:bold;'>Tentar Novamente</button>" +
             "<p style='margin-top:40px;font-size:12px;opacity:0.4;'>URL: " +
-            targetUrl +
+            escapeHtmlText(targetUrl) +
             "</p>" +
             "</body></html>",
         );

@@ -6,6 +6,8 @@ import {
   isBlankSubmission,
   isCountableMockExam,
   mockExamAccuracy,
+  mockExamScore,
+  mockExamScorePct,
   summarizeMockExams,
 } from "../shared/mockExamStats";
 import {
@@ -75,6 +77,24 @@ describe("simulado entregue em branco (item 4)", () => {
     expect(evaluation.netScore).toBe(0);
     expect(evaluation.betterBlankCount).toBe(1);
     expect(evaluation.netIfWrongWereBlank).toBe(1);
+  });
+
+  it("múltipla escolha 40/8/50 vale 80%, ignorando score gravado líquido", () => {
+    const exam = {
+      correct: 40,
+      wrong: 8,
+      blank: 2,
+      totalQuestions: 50,
+      score: 32,
+      mode: "multiple" as const,
+      status: "completed" as const,
+    };
+    expect(mockExamScore(exam)).toBe(40);
+    expect(mockExamScorePct(exam)).toBe(80);
+    expect(summarizeMockExams([exam]).averageNetScore).toBe(40);
+    expect(
+      mockExamScorePct({ ...exam, wrong: 10, blank: 0, mode: "cebraspe" }),
+    ).toBe(60);
   });
 
   it("entrega totalmente vazia é reconhecida como descarte", () => {

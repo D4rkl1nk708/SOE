@@ -23,6 +23,9 @@ import {
 } from "recharts";
 import { Clock, Brain, TrendingDown, TrendingUp, AlertTriangle, BarChart2, Zap } from "lucide-react";
 import { EmotionLogger } from "@/components/EmotionLogger";
+import { QueryError, QueryLoading } from "@/components/QueryState";
+
+const EMPTY_LIST: never[] = [];
 
 function Section({ title, icon, children }: { title: string; icon: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -47,10 +50,20 @@ function Card({ children, className = "" }: { children: React.ReactNode; classNa
 }
 
 export default function CienciaDosEstudos() {
-  const { data: peakHours = [], isLoading: loadingPeak } = trpc.v10.getPeakHours.useQuery();
-  const { data: emotionCorr = [], isLoading: loadingEmotion } = trpc.v10.getEmotionCorrelation.useQuery();
-  const { data: rebalance = [], isLoading: loadingRebalance } = trpc.v10.getDisciplineRebalance.useQuery();
-  const { data: forgetting = [], isLoading: loadingForgetting } = trpc.v10.getForgettingVelocity.useQuery();
+  const peakQuery = trpc.v10.getPeakHours.useQuery();
+  const emotionQuery = trpc.v10.getEmotionCorrelation.useQuery();
+  const rebalanceQuery = trpc.v10.getDisciplineRebalance.useQuery();
+  const forgettingQuery = trpc.v10.getForgettingVelocity.useQuery();
+  const peakHours = peakQuery.data ?? EMPTY_LIST;
+  const emotionCorr = emotionQuery.data ?? EMPTY_LIST;
+  const rebalance = rebalanceQuery.data ?? EMPTY_LIST;
+  const forgetting = forgettingQuery.data ?? EMPTY_LIST;
+  const queries = [peakQuery, emotionQuery, rebalanceQuery, forgettingQuery];
+  const isLoading = queries.some((q) => q.isLoading);
+  const isError = queries.some((q) => q.isError);
+  const refetchAll = () => {
+    for (const q of queries) void q.refetch();
+  };
 
   // F10 peak hours chart data
   const peakData = useMemo(() => {
@@ -61,7 +74,7 @@ export default function CienciaDosEstudos() {
     return all24.filter(d => d.acerto !== null);
   }, [peakHours]);
 
-  const bestHour = peakHours.sort((a, b) => b.avgAccuracy - a.avgAccuracy)[0];
+  const bestHour = [...peakHours].sort((a, b) => b.avgAccuracy - a.avgAccuracy)[0];
 
   // F12/F13 illusion of knowledge: disciplines where self-rating is high but accuracy is low
   const illusionCases = useMemo(() => {
@@ -125,7 +138,18 @@ export default function CienciaDosEstudos() {
         </p>
       </div>
 
-      {noData && (
+      {noData && isLoading && (
+        <QueryLoading label="Carregando seus padrões de estudo..." />
+      )}
+
+      {noData && !isLoading && isError && (
+        <QueryError
+          message="Não foi possível carregar seus padrões de estudo."
+          onRetry={refetchAll}
+        />
+      )}
+
+      {noData && !isLoading && !isError && (
         <Card>
           <div className="text-center py-6 space-y-2">
             <Brain className="h-10 w-10 mx-auto opacity-20" />
@@ -148,7 +172,7 @@ export default function CienciaDosEstudos() {
           {emotionCorr.length > 0 && (
             <div className="mt-4 space-y-2">
               <p className="text-xs font-semibold" style={{ color: "var(--muted-text)" }}>Seu desempenho por estado emocional:</p>
-              {emotionCorr.sort((a, b) => b.mood - a.mood).map(c => (
+              {[...emotionCorr].sort((a, b) => b.mood - a.mood).map(c => (
                 <div key={c.mood} className="flex items-center gap-2">
                   <span className="w-24 text-xs">{moodLabels[c.mood]}</span>
                   <div className="flex-1 h-4 rounded-full overflow-hidden" style={{ background: "var(--card-border)" }}>

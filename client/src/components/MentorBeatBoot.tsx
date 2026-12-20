@@ -3,6 +3,8 @@ import { Capacitor } from "@capacitor/core";
 import { trpc } from "@/lib/trpc";
 import {
   MentorBeat,
+  applyMentorDesktopLedger,
+  importMentorNativeLedgerDeliveries,
   importMentorNativeLedgerFeedback,
   recordMentorDesktopDecision,
   requestMentorNotificationPermission,
@@ -194,7 +196,9 @@ export function MentorBeatBoot() {
       const snapshot = (plan as any)?.snapshot;
       if (!snapshot) return;
       const decision = decideMentorNative({
-        snapshot,
+        // Ledger desktop fundido: sem ele, cada tick de 5 min notificava
+        // o mesmo fato, porque a entrega nunca era gravada.
+        snapshot: applyMentorDesktopLedger(snapshot),
         now: Date.now(),
         mode: "periodic",
       });
@@ -226,6 +230,13 @@ export function MentorBeatBoot() {
     // uma vez por abertura — o efeito roda a cada mudança de plano).
     if (!ledgerImportedRef.current) {
       ledgerImportedRef.current = true;
+      // Entregas do worker entram no ledger JS antes do plano novo: teto e
+      // novidade da abertura enxergam o que saiu com o app fechado.
+      void importMentorNativeLedgerDeliveries()
+        .then((added) => {
+          if (added > 0) void utils.mentor.beatPlan.invalidate();
+        })
+        .catch(() => 0);
       void importMentorNativeLedgerFeedback((event) =>
         proactiveFeedbackRef.current({
           type: event.type,

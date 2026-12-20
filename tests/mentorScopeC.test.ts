@@ -395,7 +395,7 @@ describe("decisão fresca em background (simulação do worker)", () => {
     expect(decision.reason).toBe("motivo_morto");
   });
 
-  it("motivo vivo entrega; sinal mais forte troca", () => {
+  it("motivo vivo entrega; slot agendado não é roubado por sinal mais forte", () => {
     const alive = decideMentorNative({
       snapshot: snapshotFixture(),
       now: NOW + 60_000,
@@ -414,8 +414,8 @@ describe("decisão fresca em background (simulação do worker)", () => {
       mode: "scheduled",
       scheduledIntent: "sequencia_risco",
     });
-    expect(weakScheduled.action).toBe("swap");
-    expect(weakScheduled.intent).toBe("revisao_vencida");
+    expect(weakScheduled.action).toBe("deliver");
+    expect(weakScheduled.intent).toBe("sequencia_risco");
   });
 
   it("pausa, teto, novidade, espaçamento e snapshot velho calam com motivo", () => {

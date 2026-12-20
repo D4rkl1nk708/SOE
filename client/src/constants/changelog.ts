@@ -11,6 +11,41 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.22",
+    date: "20/12/2026",
+    title: "Segurança, caminho real e compreensão de verdade",
+    categories: [
+      {
+        title: "Segurança",
+        type: "fix",
+        items: [
+          "O servidor local não expõe mais sua chave de IA nem suas ações para outros aparelhos da rede: fora do próprio aparelho, só com token válido. Proxy protegido, CORS exato e Notas sanitizadas.",
+        ],
+      },
+      {
+        title: "Mentor proativo no caminho real",
+        type: "fix",
+        items: [
+          "Worker com app fechado e fila agora dividem um orçamento só: teto e cooldown de 72h respeitados dos dois lados, sem entrega fantasma sem permissão e sem repetir o que já foi dito.",
+        ],
+      },
+      {
+        title: "Compreensão",
+        type: "feature",
+        items: [
+          "Negação, cancelamento com alvo, correção e pedidos compostos entendidos de forma geral: \"não me manda X\" não agenda, \"não, era em 5 minutos\" reagenda sem duplicar, \"cancela o farol\" cancela só o farol.",
+        ],
+      },
+      {
+        title: "Contexto honesto",
+        type: "fix",
+        items: [
+          "Nota de simulado múltipla escolha corrigida, concurso do Mentor sem invenção, meta só quando cadastrada e caderno de erros com total real.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.21",
     date: "19/12/2026",
     title: "O Mentor para de repetir — e os concursos aparecem",

@@ -36,6 +36,7 @@ import {
   FileText,
 } from "lucide-react";
 import { format, parseISO } from "date-fns";
+import { escapeHtml } from "@/lib/sanitize";
 import { PageShell } from "@/components/layout/PageShell";
 import { ptBR } from "date-fns/locale";
 
@@ -189,18 +190,24 @@ export default function History() {
           .map(
             ([date, activities]: any) => `
           <div class="date-group">
-            <div class="date-header">${format(parseISO(date), "EEEE, dd 'de' MMMM 'de' yyyy", { locale: ptBR })}</div>
+            <div class="date-header">${escapeHtml(format(parseISO(date), "EEEE, dd 'de' MMMM 'de' yyyy", { locale: ptBR }))}</div>
             ${activities
-              .map(
-                (a: any) => `
-              <div class="activity ${a.type} ${a.completed ? "completed" : ""}">
-                <span class="badge badge-${a.type}">${a.type === "revision" ? "Revisão" : "Teste"} #${a.revisionNumber}</span>
-                <strong>${a.topicName}</strong>
-                <span style="color: ${a.disciplineColor}; margin-left: 8px;">● ${a.disciplineName}</span>
+              .map((a: any) => {
+                const type = a.type === "revision" ? "revision" : "test";
+                const color = /^#[0-9a-fA-F]{3,8}$/.test(
+                  String(a.disciplineColor ?? ""),
+                )
+                  ? a.disciplineColor
+                  : "#666666";
+                return `
+              <div class="activity ${type} ${a.completed ? "completed" : ""}">
+                <span class="badge badge-${type}">${type === "revision" ? "Revisão" : "Teste"} #${Number(a.revisionNumber) || 0}</span>
+                <strong>${escapeHtml(a.topicName)}</strong>
+                <span style="color: ${color}; margin-left: 8px;">● ${escapeHtml(a.disciplineName)}</span>
                 ${a.completed ? " (feito)" : ""}
               </div>
-            `,
-              )
+            `;
+              })
               .join("")}
           </div>
         `,

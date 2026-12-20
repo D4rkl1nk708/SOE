@@ -8,7 +8,8 @@
  */
 import { computeEditalCoverage } from "./editalCoverage";
 import { localDayFrom, localDayISO } from "./localDay";
-import { countableMockExams } from "./mockExamStats";
+import { countableMockExams, mockExamScorePct } from "./mockExamStats";
+import { selectMentorExam } from "./mentorExam";
 import type { MentorPolicyData } from "./mentorPolicy";
 import { deriveStudyStreakFromData } from "./studyStreak";
 
@@ -18,6 +19,8 @@ export interface MentorContextSource {
   count: number;
   detail: string;
   updatedAt: string | null;
+  /** "error" = a leitura falhou; count/detail não afirmam ausência. */
+  status: "ok" | "error";
 }
 
 export interface MentorWeeklyPriority {
@@ -33,11 +36,15 @@ export interface MentorFullContext {
   generatedAt: string;
   sources: MentorContextSource[];
   exam: {
+    id: string | null;
     name: string;
     date: string | null;
     daysRemaining: number | null;
     targetScore: number | null;
+    selection: "active" | "next" | "legacy";
   } | null;
+  /** Linhas de edital legado sem concurso dono: nunca atribuídas ao ativo. */
+  editalLegacyRows: number;
   edital: {
     rows: number;
     rowsCompleted: number;
@@ -116,10 +123,14 @@ export interface MentorFullContext {
     weakestCriterion: string | null;
     criteria: Array<{ name: string; average: number; last: number | null }>;
     recentThemes: string[];
+    subjectiveRecent: string[];
     dominantErrorType: string | null;
   };
   errorNotebook: {
     total: number;
+    /** Quantos erros entraram no detalhe (a leitura pode vir truncada). */
+    shown: number;
+    truncated: boolean;
     last30d: number;
     dominantCause: string | null;
     dominantOrigin: string | null;
@@ -132,6 +143,18 @@ export interface MentorFullContext {
     next7d: number;
     next: Array<{ topic: string; discipline: string | null; date: string }>;
   };
+  flashcards: {
+    total: number;
+    due: number;
+    archived: number;
+    dueFronts: string[];
+  };
+  notes: {
+    total: number;
+    recentTitles: string[];
+  };
+  /** Fontes cuja leitura falhou: ausência de dado não está provada. */
+  unavailableSources: string[];
   plan: {
     dailyGoalMinutes: number | null;
     streak: number | null;
@@ -153,6 +176,10 @@ export interface MentorContextInput {
   subjectiveAnswers?: any[];
   flashcards?: any[];
   notes?: any[];
+  /** Total real do caderno quando `errors` veio paginado/truncado. */
+  errorsTotal?: number;
+  /** Ids de fontes que falharam na leitura (não é o mesmo que vazio). */
+  unavailableSources?: string[];
   now?: number;
 }
 
@@ -202,19 +229,6 @@ function dominant(values: Array<string | null | undefined>): string | null {
   return best?.value ?? null;
 }
 
-function mockScorePct(exam: any): number {
-  const total = Math.max(
-    num(exam?.totalQuestions),
-    num(exam?.correct) + num(exam?.wrong) + num(exam?.blank),
-  );
-  if (total <= 0) return 0;
-  const raw =
-    exam?.mode === "cebraspe" || exam?.score != null
-      ? num(exam?.score ?? num(exam?.correct) - num(exam?.wrong))
-      : num(exam?.correct);
-  return Math.round((raw / total) * 100);
-}
-
 export function buildMentorFullContext(
   input: MentorContextInput = {},
 ): MentorFullContext {
@@ -235,32 +249,33 @@ export function buildMentorFullContext(
     disciplines.find((row) => row.id === id)?.name ?? null;
   const topicById = new Map(topics.map((topic) => [topic.id, topic]));
 
-  const exams: any[] = Array.isArray(settings.exams) ? settings.exams : [];
-  const activeExam =
-    exams.find((exam) => exam?.id === settings.activeExamId) ??
-    [...exams]
-      .filter((exam) => dayOf(exam?.date) && dayOf(exam.date)! >= today)
-      .sort((a, b) => String(a.date).localeCompare(String(b.date)))[0] ??
-    exams[0] ??
-    null;
-  const examDay = dayOf(activeExam?.date ?? settings.examDate);
-  const exam = activeExam || settings.examName || examDay
+  const unavailableSources = [...new Set(input.unavailableSources ?? [])];
+  const selected = selectMentorExam(settings, today);
+  const exam = selected
     ? {
-        name: String(activeExam?.name ?? settings.examName ?? "Prova"),
-        date: examDay,
-        daysRemaining: examDay ? daysBetween(today, examDay) : null,
-        targetScore:
-          activeExam?.targetScore != null
-            ? Math.round(num(activeExam.targetScore))
-            : null,
+        id: selected.id,
+        name: selected.name,
+        date: selected.date,
+        daysRemaining: selected.daysRemaining,
+        targetScore: selected.targetScore,
+        selection: selected.selection,
       }
     : null;
 
-  const editalRows: any[] = Array.isArray(activeExam?.editalRows)
-    ? activeExam.editalRows
-    : Array.isArray(settings.editalRows)
-      ? settings.editalRows
-      : [];
+  const legacyRows: any[] = Array.isArray(settings.editalRows)
+    ? settings.editalRows.filter((row: any) => row && !row.isHeader)
+    : [];
+  // Edital legado só pertence à prova legada (sem concurso cadastrado).
+  // Com concursos cadastrados ele não tem dono conhecido: não é do ativo,
+  // não é da próxima prova, e o contexto diz isso em vez de atribuir.
+  const editalRows: any[] =
+    selected?.selection === "legacy"
+      ? legacyRows
+      : Array.isArray(selected?.exam?.editalRows)
+        ? selected.exam.editalRows
+        : [];
+  const editalLegacyRows =
+    selected?.selection === "legacy" ? 0 : legacyRows.length;
   const contentRows = editalRows.filter((row) => row && !row.isHeader);
   let edital: MentorFullContext["edital"] = null;
   if (contentRows.length > 0) {
@@ -292,8 +307,7 @@ export function buildMentorFullContext(
       })),
       topRows: [...contentRows]
         .sort(
-          (a, b) =>
-            (pct01(b.incidencia) ?? -1) - (pct01(a.incidencia) ?? -1),
+          (a, b) => (pct01(b.incidencia) ?? -1) - (pct01(a.incidencia) ?? -1),
         )
         .slice(0, 8)
         .map((row) => ({
@@ -330,16 +344,22 @@ export function buildMentorFullContext(
     (sum, row) => sum + row.questionsResolved,
     0,
   );
+  const accuracyRows = disciplineRows.filter(
+    (row) => row.accuracy != null && row.questionsResolved > 0,
+  );
+  const accuracyResolved = accuracyRows.reduce(
+    (sum, row) => sum + row.questionsResolved,
+    0,
+  );
   const performance: MentorFullContext["performance"] = {
     totalResolved,
     accuracy:
-      totalResolved > 0
+      accuracyResolved > 0
         ? Math.round(
-            disciplineRows.reduce(
-              (sum, row) =>
-                sum + (row.accuracy ?? 0) * row.questionsResolved,
+            accuracyRows.reduce(
+              (sum, row) => sum + row.accuracy! * row.questionsResolved,
               0,
-            ) / totalResolved,
+            ) / accuracyResolved,
           )
         : null,
     disciplines: disciplineRows,
@@ -350,18 +370,13 @@ export function buildMentorFullContext(
           topic.performance?.accuracy != null &&
           num(topic.performance.accuracy) < 65,
       )
-      .sort(
-        (a, b) =>
-          num(a.performance.accuracy) - num(b.performance.accuracy),
-      )
+      .sort((a, b) => num(a.performance.accuracy) - num(b.performance.accuracy))
       .slice(0, 6)
       .map((topic) => ({
         discipline: disciplineName(topic.disciplineId) ?? "Disciplina",
         topic: String(topic.name ?? "Tópico"),
         accuracy: Math.round(num(topic.performance.accuracy)),
-        questionsResolved: Math.round(
-          num(topic.performance.questionsResolved),
-        ),
+        questionsResolved: Math.round(num(topic.performance.questionsResolved)),
       })),
   };
 
@@ -418,7 +433,7 @@ export function buildMentorFullContext(
       ? {
           name: String(lastMock.name ?? "Simulado"),
           date: dayOf(lastMock.completedAt ?? lastMock.date),
-          scorePct: mockScorePct(lastMock),
+          scorePct: mockExamScorePct(lastMock),
           correct: Math.round(num(lastMock.correct)),
           wrong: Math.round(num(lastMock.wrong)),
           blank: Math.round(num(lastMock.blank)),
@@ -431,7 +446,7 @@ export function buildMentorFullContext(
           cutoffPct: exam?.targetScore ?? null,
           belowCutoff:
             exam?.targetScore != null
-              ? mockScorePct(lastMock) < exam.targetScore
+              ? mockExamScorePct(lastMock) < exam.targetScore
               : null,
           weakestDiscipline: weakestMock?.discipline ?? null,
           weakestAccuracy: weakestMock?.accuracy ?? null,
@@ -440,12 +455,12 @@ export function buildMentorFullContext(
       : null,
     trendDeltaPct:
       lastMock && previousMock
-        ? mockScorePct(lastMock) - mockScorePct(previousMock)
+        ? mockExamScorePct(lastMock) - mockExamScorePct(previousMock)
         : null,
     averageScorePct:
       countable.length > 0
         ? Math.round(
-            countable.reduce((sum, row) => sum + mockScorePct(row), 0) /
+            countable.reduce((sum, row) => sum + mockExamScorePct(row), 0) /
               countable.length,
           )
         : null,
@@ -475,8 +490,7 @@ export function buildMentorFullContext(
       name,
       average:
         Math.round(
-          (values.reduce((sum, value) => sum + value, 0) / values.length) *
-            10,
+          (values.reduce((sum, value) => sum + value, 0) / values.length) * 10,
         ) / 10,
       last: values[values.length - 1] ?? null,
     }))
@@ -517,6 +531,13 @@ export function buildMentorFullContext(
       .slice(-3)
       .map((essay) => String(essay.title ?? "Tema"))
       .reverse(),
+    subjectiveRecent: [...subjective]
+      .sort((a, b) =>
+        String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")),
+      )
+      .slice(-3)
+      .map((row) => String(row.topicName ?? row.title ?? "Questão subjetiva"))
+      .reverse(),
     dominantErrorType: dominant(
       correctedEssays.flatMap((essay) =>
         (essay.correction?.errors ?? []).map(
@@ -530,13 +551,18 @@ export function buildMentorFullContext(
   const topErrorTopics = new Map<string, number>();
   for (const error of errors) {
     const name =
-      topicById.get(error.topicId)?.name ??
-      disciplineName(error.disciplineId);
+      topicById.get(error.topicId)?.name ?? disciplineName(error.disciplineId);
     if (!name) continue;
     topErrorTopics.set(name, (topErrorTopics.get(name) ?? 0) + 1);
   }
+  const errorsTotal = Math.max(
+    errors.length,
+    Math.round(num(input.errorsTotal)),
+  );
   const errorNotebook: MentorFullContext["errorNotebook"] = {
-    total: errors.length,
+    total: errorsTotal,
+    shown: errors.length,
+    truncated: errorsTotal > errors.length,
     last30d: errors.filter(
       (error) => !error.createdAt || String(error.createdAt) >= cutoff30,
     ).length,
@@ -561,7 +587,11 @@ export function buildMentorFullContext(
     ).length,
     next7d: pendingRevisions.filter((revision) => {
       const day = dayOf(revision.scheduledDate);
-      return day != null && daysBetween(today, day) >= 0 && daysBetween(today, day) <= 7;
+      return (
+        day != null &&
+        daysBetween(today, day) >= 0 &&
+        daysBetween(today, day) <= 7
+      );
     }).length,
     next: pendingRevisions
       .slice()
@@ -586,15 +616,19 @@ export function buildMentorFullContext(
     const age = daysBetween(day, today);
     if (age < 0 || age > 7) continue;
     const name = disciplineName(session.disciplineId) ?? "Estudo";
-    minutesMap.set(name, (minutesMap.get(name) ?? 0) + num(session.durationMin));
+    minutesMap.set(
+      name,
+      (minutesMap.get(name) ?? 0) + num(session.durationMin),
+    );
   }
-  const cycleDisciplines = (
-    settings.cycleConfig?.assignments ?? []
-  )
+  const cycleDisciplines = (settings.cycleConfig?.assignments ?? [])
     .map((row: any) => disciplineName(row.disciplineId))
     .filter((name: unknown): name is string => Boolean(name));
 
-  const weeklyPriorities = buildWeeklyPriorities(edital, exam?.daysRemaining ?? null);
+  const weeklyPriorities = buildWeeklyPriorities(
+    edital,
+    exam?.daysRemaining ?? null,
+  );
 
   const plan: MentorFullContext["plan"] = {
     dailyGoalMinutes:
@@ -616,14 +650,50 @@ export function buildMentorFullContext(
     weeklyPriorities,
   };
 
+  const cleanText = (value: unknown): string =>
+    String(value ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120);
+  const dueFlashcards = flashcards.filter(
+    (card) =>
+      !card.archived &&
+      card.nextReviewDate &&
+      String(card.nextReviewDate) <= today,
+  );
+  const flashcardContext: MentorFullContext["flashcards"] = {
+    total: flashcards.length,
+    due: dueFlashcards.length,
+    archived: flashcards.filter((card) => card.archived).length,
+    dueFronts: dueFlashcards
+      .map((card) => cleanText(card.front))
+      .filter(Boolean)
+      .slice(0, 5),
+  };
+  const noteContext: MentorFullContext["notes"] = {
+    total: notes.length,
+    recentTitles: [...notes]
+      .sort((a, b) =>
+        String(a.updatedAt ?? a.createdAt ?? "").localeCompare(
+          String(b.updatedAt ?? b.createdAt ?? ""),
+        ),
+      )
+      .slice(-5)
+      .map((note) => cleanText(note.title))
+      .filter(Boolean)
+      .reverse(),
+  };
+
   const sources: MentorContextSource[] = [
     {
       id: "edital",
-      label: "Edital do concurso ativo",
+      label: "Edital do concurso do Mentor",
       count: edital?.rows ?? 0,
       detail: edital
         ? `${edital.rowsLinked} de ${edital.rows} linhas ligadas a tópicos, cobertura de ${edital.coveragePercent}%`
-        : "nenhum edital importado",
+        : editalLegacyRows > 0
+          ? `${editalLegacyRows} linhas de edital legado sem concurso vinculado, não atribuídas a nenhum concurso`
+          : "nenhum edital importado para o concurso do Mentor",
       updatedAt: null,
     },
     {
@@ -632,7 +702,7 @@ export function buildMentorFullContext(
       count: totalResolved,
       detail:
         totalResolved > 0
-          ? `${totalResolved} questões resolvidas, acerto geral de ${performance.accuracy}%`
+          ? `${totalResolved} questões resolvidas${performance.accuracy != null ? `, acerto geral de ${performance.accuracy}%` : ", sem acerto registrado"}`
           : "nenhuma questão registrada",
       updatedAt: latestDate(
         topics.map((topic) => topic.performance?.lastImportedAt),
@@ -663,7 +733,9 @@ export function buildMentorFullContext(
       id: "caderno_erros",
       label: "Caderno de erros",
       count: errorNotebook.total,
-      detail: `${errorNotebook.last30d} nos últimos 30 dias`,
+      detail: errorNotebook.truncated
+        ? `${errorNotebook.total} no total; detalhe calculado sobre os ${errorNotebook.shown} mais recentes (${errorNotebook.last30d} deles nos últimos 30 dias)`
+        : `${errorNotebook.last30d} nos últimos 30 dias`,
       updatedAt: latestDate(errors.map((error) => error.createdAt)),
     },
     {
@@ -678,36 +750,52 @@ export function buildMentorFullContext(
       label: "Plano e calendário da prova",
       count: weeklyPriorities.length,
       detail: exam
-        ? `${exam.name}${exam.date ? ` em ${exam.date}` : ""}${exam.daysRemaining != null ? `, faltam ${exam.daysRemaining} dias` : ""}`
-        : "nenhuma prova cadastrada",
+        ? `${exam.name}${exam.date ? ` em ${exam.date}` : ""}${exam.daysRemaining != null ? `, ${daysLabelText(exam.daysRemaining)}` : ""}`
+        : "nenhum concurso ativo nem prova futura cadastrada",
       updatedAt: null,
     },
     {
       id: "flashcards",
       label: "Flashcards",
-      count: flashcards.length,
-      detail: `${flashcards.filter((card) => !card.archived && card.nextReviewDate && String(card.nextReviewDate) <= today).length} vencidos para revisar`,
+      count: flashcardContext.total,
+      detail: `${flashcardContext.due} vencidos para revisar`,
       updatedAt: latestDate(flashcards.map((card) => card.updatedAt)),
     },
     {
       id: "anotacoes",
       label: "Anotações",
-      count: notes.length,
-      detail: notes.length > 0 ? `${notes.length} anotações salvas` : "nenhuma anotação",
+      count: noteContext.total,
+      detail:
+        noteContext.total > 0
+          ? `${noteContext.total} anotações salvas`
+          : "nenhuma anotação",
       updatedAt: latestDate(notes.map((note) => note.updatedAt)),
     },
-  ];
+  ].map((source) =>
+    unavailableSources.includes(source.id)
+      ? {
+          ...source,
+          status: "error" as const,
+          detail:
+            "não consegui ler esta fonte agora; isso não quer dizer que esteja vazia",
+        }
+      : { ...source, status: "ok" as const },
+  );
 
   const partial = {
     generatedAt: new Date(now).toISOString(),
     sources,
     exam,
+    editalLegacyRows,
     edital,
     performance,
     mockExams: mockContext,
     essays: essayContext,
     errorNotebook,
     revisions: revisionContext,
+    flashcards: flashcardContext,
+    notes: noteContext,
+    unavailableSources,
     plan,
   };
   return { ...partial, promptBlock: mentorContextPromptBlock(partial) };
@@ -753,8 +841,7 @@ export function buildWeeklyPriorities(
           ? "sem questões registradas"
           : `acerto de ${block.accuracy}% em ${block.questions} questões`,
       );
-      if (daysRemaining != null)
-        parts.push(`faltam ${daysRemaining} dias para a prova`);
+      if (daysRemaining != null) parts.push(daysLabelText(daysRemaining));
       return {
         discipline: block.discipline,
         score,
@@ -764,11 +851,21 @@ export function buildWeeklyPriorities(
         reason: parts.join(", "),
       };
     })
-    .sort((a, b) => b.score - a.score || a.discipline.localeCompare(b.discipline))
+    .sort(
+      (a, b) => b.score - a.score || a.discipline.localeCompare(b.discipline),
+    )
     .slice(0, 5);
 }
 
 type PromptInput = Omit<MentorFullContext, "promptBlock">;
+
+function daysLabelText(days: number): string {
+  if (days === 0) return "a prova é hoje";
+  if (days === 1) return "falta 1 dia para a prova";
+  if (days > 1) return `faltam ${days} dias para a prova`;
+  if (days === -1) return "a prova passou ontem";
+  return `a prova passou há ${Math.abs(days)} dias`;
+}
 
 /** Bloco do prompt: cada fato com a fonte; ausência dita, nunca preenchida. */
 export function mentorContextPromptBlock(context: PromptInput): string {
@@ -776,12 +873,24 @@ export function mentorContextPromptBlock(context: PromptInput): string {
     "CONTEXTO COMPLETO DO ALUNO (dados reais do SOE; cite a fonte entre colchetes ao usar um fato; se algo estiver marcado como sem dado, diga que não há esse dado, nunca invente):",
   ];
   const { exam, edital, performance, mockExams, essays } = context;
+  const unavailable = new Set(context.unavailableSources);
+  const readFailed = (id: string, label: string): string =>
+    `- ${label}: não foi possível ler esta fonte agora; não afirme que ela está vazia nem invente o conteúdo. [fonte: ${id}]`;
+  if (unavailable.size > 0) {
+    lines.push(
+      `- Fontes que falharam na leitura agora: ${[...unavailable].join(", ")}. Falha de leitura não é ausência de dado.`,
+    );
+  }
   lines.push(
-    exam
-      ? `- Prova ativa: ${exam.name}${exam.date ? ` em ${exam.date}` : ""}${exam.daysRemaining != null ? `, faltam ${exam.daysRemaining} dias` : ""}${exam.targetScore != null ? `, meta/corte estimado de ${exam.targetScore}%` : ", sem meta/corte estimado cadastrado"}. [fonte: plano]`
-      : "- Prova ativa: sem dado, nenhuma prova cadastrada. [fonte: plano]",
+    unavailable.has("plano")
+      ? readFailed("plano", "Concurso do Mentor")
+      : exam
+        ? `- Concurso do Mentor (${exam.selection === "active" ? "marcado como ativo" : exam.selection === "next" ? "próxima prova, nenhum marcado como ativo" : "prova legada cadastrada"}): ${exam.name}${exam.date ? ` em ${exam.date}` : ", sem data cadastrada"}${exam.daysRemaining != null ? `, ${daysLabelText(exam.daysRemaining)}` : ""}${exam.targetScore != null ? `, meta/corte estimado de ${exam.targetScore}%` : ", sem meta/corte estimado cadastrado"}. [fonte: plano]`
+        : "- Concurso do Mentor: sem dado, nenhum concurso ativo nem prova futura cadastrada. [fonte: plano]",
   );
-  if (edital) {
+  if (unavailable.has("edital")) {
+    lines.push(readFailed("edital", "Edital"));
+  } else if (edital) {
     lines.push(
       `- Edital: ${edital.rows} linhas, ${edital.rowsCompleted} concluídas, ${edital.rowsLinked} ligadas a tópicos, cobertura de ${edital.coveragePercent}%${edital.accuracy != null ? `, acerto nos tópicos ligados de ${edital.accuracy}%` : ""}${edital.emptyBlocks.length > 0 ? `, blocos sem nenhuma questão: ${edital.emptyBlocks.join(", ")}` : ""}. [fonte: edital]`,
     );
@@ -790,32 +899,45 @@ export function mentorContextPromptBlock(context: PromptInput): string {
         `  - Bloco ${block.discipline}: ${block.rows} linhas (${block.rowsLinked} ligadas), ${block.questions} questões${block.accuracy != null ? `, acerto de ${block.accuracy}%` : ", sem acerto registrado"}${block.incidenciaPct != null ? `, incidência somada de ${block.incidenciaPct}%` : ", sem incidência registrada"}. [fonte: edital]`,
       );
     }
-    for (const row of edital.topRows.filter((row) => row.incidenciaPct != null)) {
+    for (const row of edital.topRows.filter(
+      (row) => row.incidenciaPct != null,
+    )) {
       lines.push(
         `  - Linha de maior incidência: ${row.discipline} > ${row.topic}, incidência de ${row.incidenciaPct}%${row.acertoPct != null ? `, acerto de ${row.acertoPct}%` : ""}, ${row.completed ? "concluída" : "não concluída"}, ${row.linkedTopics.length > 0 ? `ligada a ${row.linkedTopics.join(", ")}` : "sem tópico ligado"}. [fonte: edital]`,
       );
     }
   } else {
-    lines.push("- Edital: sem dado, nenhum edital importado. [fonte: edital]");
+    lines.push(
+      context.editalLegacyRows > 0
+        ? `- Edital: há ${context.editalLegacyRows} linhas de edital legado sem concurso vinculado; elas não pertencem a nenhum concurso conhecido e não devem ser atribuídas ao concurso do Mentor. [fonte: edital]`
+        : "- Edital: sem dado, nenhum edital importado para o concurso do Mentor. [fonte: edital]",
+    );
   }
   lines.push(
-    performance.totalResolved > 0
-      ? `- Questões: ${performance.totalResolved} resolvidas, acerto geral de ${performance.accuracy}%. Por disciplina: ${performance.disciplines
-          .filter((row) => row.questionsResolved > 0)
-          .slice(0, 8)
-          .map((row) => `${row.name} ${row.accuracy}% em ${row.questionsResolved}`)
-          .join("; ")}. [fonte: questoes]`
-      : "- Questões: sem dado, nenhuma questão registrada. [fonte: questoes]",
+    unavailable.has("questoes")
+      ? readFailed("questoes", "Questões")
+      : performance.totalResolved > 0
+        ? `- Questões: ${performance.totalResolved} resolvidas${performance.accuracy != null ? `, acerto geral de ${performance.accuracy}%` : ", sem acerto registrado"}. Por disciplina: ${performance.disciplines
+            .filter((row) => row.questionsResolved > 0)
+            .slice(0, 8)
+            .map(
+              (row) =>
+                `${row.name} ${row.accuracy != null ? `${row.accuracy}%` : "sem acerto registrado"} em ${row.questionsResolved}`,
+            )
+            .join("; ")}. [fonte: questoes]`
+        : "- Questões: sem dado, nenhuma questão registrada. [fonte: questoes]",
   );
   if (performance.weakTopics.length > 0) {
     lines.push(
       `- Tópicos fracos: ${performance.weakTopics.map((row) => `${row.discipline} > ${row.topic} (${row.accuracy}% em ${row.questionsResolved})`).join("; ")}. [fonte: questoes]`,
     );
   }
-  if (mockExams.last) {
+  if (unavailable.has("simulados")) {
+    lines.push(readFailed("simulados", "Simulados"));
+  } else if (mockExams.last) {
     const last = mockExams.last;
     lines.push(
-      `- Simulados: ${mockExams.countable} concluídos com respostas. Último: ${last.name}${last.date ? ` em ${last.date}` : ""}, nota de ${last.scorePct}% (${last.correct} acertos, ${last.wrong} erros, ${last.blank} em branco de ${last.totalQuestions})${last.cutoffPct != null ? `, meta/corte estimado de ${last.cutoffPct}% (${last.belowCutoff ? "abaixo" : "acima"})` : ", sem meta/corte estimado para comparar"}${mockExams.trendDeltaPct != null ? `, variação de ${mockExams.trendDeltaPct} pontos contra o anterior` : ""}${last.weakestDiscipline ? `, bloco mais fraco: ${last.weakestDiscipline} com ${last.weakestAccuracy}%` : ""}${last.nextFocus ? `, foco anotado pelo aluno: ${last.nextFocus}` : ""}. [fonte: simulados]`,
+      `- Simulados: ${mockExams.countable} concluídos com respostas. Último: ${last.name}${last.date ? ` em ${last.date}` : ""}, nota de ${last.scorePct}% (${last.correct} acertos, ${last.wrong} erros, ${last.blank} em branco de ${last.totalQuestions})${last.cutoffPct != null ? `, meta/corte estimado de ${last.cutoffPct}% (${last.belowCutoff ? "abaixo" : "acima"})` : ", sem meta/corte estimado para comparar"}${mockExams.trendDeltaPct != null ? `, variação de ${mockExams.trendDeltaPct} pontos contra o anterior` : ""}${last.weakestDiscipline ? `, bloco mais fraco: ${last.weakestDiscipline}${last.weakestAccuracy != null ? ` com ${last.weakestAccuracy}%` : ""}` : ""}${last.nextFocus ? `, foco anotado pelo aluno: ${last.nextFocus}` : ""}. [fonte: simulados]`,
     );
     if (mockExams.byDiscipline.length > 0) {
       lines.push(
@@ -827,13 +949,15 @@ export function mentorContextPromptBlock(context: PromptInput): string {
       "- Simulados: sem dado, nenhum simulado concluído com respostas. [fonte: simulados]",
     );
   }
-  if (essays.corrected + essays.subjective > 0) {
+  if (unavailable.has("discursivas")) {
+    lines.push(readFailed("discursivas", "Discursivas"));
+  } else if (essays.corrected + essays.subjective > 0) {
     lines.push(
-      `- Discursivas: ${essays.corrected} corrigidas e ${essays.subjective} subjetivas${essays.lastScore != null ? `, última nota ${essays.lastScore}` : ""}${essays.averageScore != null ? `, média ${essays.averageScore}` : ""}${essays.trendDelta != null ? `, variação de ${essays.trendDelta} contra a anterior` : ""}${essays.daysSinceLast != null ? `, último treino há ${essays.daysSinceLast} dias` : ""}${essays.recentThemes.length > 0 ? `, temas recentes: ${essays.recentThemes.join("; ")}` : ""}${essays.dominantErrorType ? `, desvio mais repetido: ${essays.dominantErrorType}` : ""}. [fonte: discursivas]`,
+      `- Discursivas: ${essays.corrected} corrigidas e ${essays.subjective} subjetivas${essays.lastScore != null ? `, última nota ${essays.lastScore}` : ""}${essays.averageScore != null ? `, média ${essays.averageScore}` : ""}${essays.trendDelta != null ? `, variação de ${essays.trendDelta} contra a anterior` : ""}${essays.daysSinceLast != null ? `, último treino há ${essays.daysSinceLast} dias` : ""}${essays.recentThemes.length > 0 ? `, temas recentes: ${essays.recentThemes.join("; ")}` : ""}${essays.subjectiveRecent.length > 0 ? `, subjetivas recentes: ${essays.subjectiveRecent.join("; ")}` : ""}${essays.dominantErrorType ? `, desvio mais repetido: ${essays.dominantErrorType}` : ""}. [fonte: discursivas]`,
     );
     if (essays.criteria.length > 0) {
       lines.push(
-        `  - Critérios (média e última): ${essays.criteria.map((row) => `${row.name} média ${row.average}${row.last != null ? `, última ${row.last}` : ""}`).join("; ")}. Critério mais fraco: ${essays.weakestCriterion}. [fonte: discursivas]`,
+        `  - Critérios (média e última): ${essays.criteria.map((row) => `${row.name} média ${row.average}${row.last != null ? `, última ${row.last}` : ""}`).join("; ")}${essays.weakestCriterion ? `. Critério mais fraco: ${essays.weakestCriterion}` : ""}. [fonte: discursivas]`,
       );
     }
   } else {
@@ -843,11 +967,31 @@ export function mentorContextPromptBlock(context: PromptInput): string {
   }
   const errors = context.errorNotebook;
   lines.push(
-    `- Caderno de erros: ${errors.total} erros (${errors.last30d} nos últimos 30 dias)${errors.dominantCause ? `, causa dominante: ${errors.dominantCause}` : ""}${errors.dominantOrigin ? `, origem dominante: ${errors.dominantOrigin}` : ""}${errors.topTopics.length > 0 ? `, pontos que mais voltam: ${errors.topTopics.map((row) => `${row.topic} (${row.count})`).join("; ")}` : ""}. [fonte: caderno_erros]`,
+    unavailable.has("caderno_erros")
+      ? readFailed("caderno_erros", "Caderno de erros")
+      : `- Caderno de erros: ${errors.total} erros no total${errors.truncated ? `; o detalhe abaixo vem dos ${errors.shown} mais recentes, não do caderno inteiro` : ""} (${errors.last30d} nos últimos 30 dias${errors.truncated ? " dentro desse recorte" : ""})${errors.dominantCause ? `, causa dominante${errors.truncated ? " no recorte" : ""}: ${errors.dominantCause}` : ""}${errors.dominantOrigin ? `, origem dominante${errors.truncated ? " no recorte" : ""}: ${errors.dominantOrigin}` : ""}${errors.topTopics.length > 0 ? `, pontos que mais voltam${errors.truncated ? " no recorte" : ""}: ${errors.topTopics.map((row) => `${row.topic} (${row.count})`).join("; ")}` : ""}. [fonte: caderno_erros]`,
   );
   const revisions = context.revisions;
   lines.push(
-    `- Revisões: ${revisions.pending} pendentes, ${revisions.overdue} vencidas, ${revisions.dueToday} para hoje, ${revisions.next7d} nos próximos 7 dias${revisions.next.length > 0 ? `. Próximas: ${revisions.next.map((row) => `${row.topic} em ${row.date}`).join("; ")}` : ""}. [fonte: revisoes]`,
+    unavailable.has("revisoes")
+      ? readFailed("revisoes", "Revisões")
+      : `- Revisões: ${revisions.pending} pendentes, ${revisions.overdue} vencidas, ${revisions.dueToday} para hoje, ${revisions.next7d} nos próximos 7 dias${revisions.next.length > 0 ? `. Próximas: ${revisions.next.map((row) => `${row.topic} em ${row.date}`).join("; ")}` : ""}. [fonte: revisoes]`,
+  );
+  const flashcards = context.flashcards;
+  lines.push(
+    unavailable.has("flashcards")
+      ? readFailed("flashcards", "Flashcards")
+      : flashcards.total > 0
+        ? `- Flashcards: ${flashcards.total} salvos, ${flashcards.due} vencidos para revisar${flashcards.archived > 0 ? `, ${flashcards.archived} arquivados` : ""}${flashcards.dueFronts.length > 0 ? `. Frentes vencidas: ${flashcards.dueFronts.join("; ")}` : ""}. [fonte: flashcards]`
+        : "- Flashcards: sem dado, nenhum flashcard salvo. [fonte: flashcards]",
+  );
+  const notes = context.notes;
+  lines.push(
+    unavailable.has("anotacoes")
+      ? readFailed("anotacoes", "Anotações")
+      : notes.total > 0
+        ? `- Anotações: ${notes.total} salvas${notes.recentTitles.length > 0 ? `. Títulos recentes: ${notes.recentTitles.join("; ")}` : ""}. [fonte: anotacoes]`
+        : "- Anotações: sem dado, nenhuma anotação salva. [fonte: anotacoes]",
   );
   const plan = context.plan;
   lines.push(

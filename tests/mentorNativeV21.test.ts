@@ -55,8 +55,8 @@ function fullData(): MentorPolicyData {
     daysWithoutStudy: 1,
     daysToExam: 20,
     minutesByDiscipline: [
-      { name: "Português", minutes: 180 },
-      { name: "Matemática", minutes: 60 },
+      { name: "Português", minutes: 60 },
+      { name: "Matemática", minutes: 180 },
     ],
     essays: 3,
     errorRetests: { due: 2, topic: "Crase", topicId: 7, errorId: 9 },
@@ -130,8 +130,21 @@ describe("snapshot v2: os 12 intents", () => {
   });
 
   it("fotografia completa gera sinal para os 12 intents", () => {
+    // Gates unificados com o núcleo v2: dias_parado (>=2 dias) exclui
+    // sequencia_risco (estudou ontem) e redacao exclui discursiva ativa.
+    // Os 12 intents aparecem entre duas fotografias, nunca inventados.
     const signals = buildMentorNativeSignals(snapshotFixture(), NOW);
     const intents = new Set(signals.map((signal) => signal.intent));
+    expect(intents.has("dias_parado")).toBe(false);
+    expect(intents.has("redacao")).toBe(false);
+    const other = buildMentorNativeSignals(
+      snapshotFixture({
+        lastStudyDay: "2026-12-15",
+        essayTraining: null,
+      }),
+      NOW,
+    );
+    for (const signal of other) intents.add(signal.intent);
     for (const intent of MENTOR_NATIVE_INTENTS) {
       expect(intents.has(intent), `faltou ${intent}`).toBe(true);
     }
@@ -149,7 +162,6 @@ describe("snapshot v2: os 12 intents", () => {
       "discursiva",
       "edital_cobertura",
       "tempo_materia",
-      "redacao",
     ]) {
       const decision = decideMentorNative({
         snapshot,
@@ -160,6 +172,14 @@ describe("snapshot v2: os 12 intents", () => {
       expect(decision.reason, intent).not.toBe("motivo_morto");
       expect(["deliver", "swap"]).toContain(decision.action);
     }
+    const redacao = decideMentorNative({
+      snapshot: snapshotFixture({ essayTraining: null }),
+      now: NOW + 60_000,
+      mode: "scheduled",
+      scheduledIntent: "redacao",
+    });
+    expect(redacao.reason).not.toBe("motivo_morto");
+    expect(["deliver", "swap"]).toContain(redacao.action);
   });
 
   it("motivo morto de verdade continua calando (simulado acima da meta)", () => {
@@ -186,7 +206,6 @@ describe("snapshot v2: os 12 intents", () => {
     const b = byIntent(tomorrow);
     for (const intent of [
       "prova_proxima",
-      "dias_parado",
       "discursiva",
       "edital_cobertura",
       "simulado",
@@ -197,14 +216,22 @@ describe("snapshot v2: os 12 intents", () => {
     }
     // revisao_vencida: a fila muda (a de amanhã vence), então o valor muda —
     // mas sem o componente de atraso que girava todo dia.
-    expect(a.get("revisao_vencida")).toBe("revisao_vencida|crase|2");
+    expect(a.get("revisao_vencida")).toBe("revisao_vencida|crase|media");
+    // dias_parado nasce amanhã (2 dias): gate v2, não sinal de 1 dia.
+    expect(a.has("dias_parado")).toBe(false);
+    expect(b.get("dias_parado")).toBe("dias_parado|ritmo|baixa");
   });
 
   it("fato só alega dado presente no snapshot", () => {
     const snapshot = snapshotFixture({
       weakDiscipline: { name: "Matemática" }, // sem accuracy
       examDay: "2027-01-07",
-      tempoMateria: { name: "Português", minutes: 180, totalMinutes: 240 },
+      tempoMateria: {
+        name: "Matemática",
+        minutes: 180,
+        totalMinutes: 240,
+        accuracy: 42,
+      },
     });
     const signals = buildMentorNativeSignals(snapshot, NOW);
     const prova = signals.find((row) => row.intent === "prova_proxima");
@@ -212,7 +239,17 @@ describe("snapshot v2: os 12 intents", () => {
     expect(prova?.fact).not.toContain("%");
     const tempo = signals.find((row) => row.intent === "tempo_materia");
     expect(tempo?.fact).toContain("180 minutos");
-    expect(tempo?.fact).not.toMatch(/acerto/i);
+    expect(tempo?.fact).toContain("42%");
+    // Sem acerto conhecido o gate v2 cala: tempo sozinho não acusa.
+    const semAcerto = buildMentorNativeSignals(
+      snapshotFixture({
+        tempoMateria: { name: "Matemática", minutes: 180, totalMinutes: 240 },
+      }),
+      NOW,
+    );
+    expect(semAcerto.some((row) => row.intent === "tempo_materia")).toBe(
+      false,
+    );
   });
 });
 
@@ -394,7 +431,7 @@ describe("ledger único com merge", () => {
       "opened",
       "dismissed",
     ]);
-    const events = mentorNativeLedgerFeedbackEvents(ledger);
+    const events = mentorNativeLedgerFeedbackEvents(ledger, NOW + HOUR);
     expect(events.map((row) => row.type)).toEqual(["opened", "dismissed"]);
     expect(events[0].hour).toBe(10);
     expect(events[0].intent).toBe("simulado");

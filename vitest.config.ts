@@ -31,6 +31,12 @@ export default defineConfig({
     // Não é teste lento de verdade; é contenção de CPU no mesmo processo.
     testTimeout: 20_000,
     hookTimeout: 20_000,
+    setupFiles: ["tests/setup.ts"],
+    // Metade dos núcleos: com um worker por núcleo, os imports pesados
+    // (router, storage, localDb) saturam a CPU e um teste aleatório estoura
+    // o timeout por contenção, não por lentidão própria (1719/1720 com o
+    // mesmo teste verde isolado). Menos paralelismo, mesma cobertura.
+    maxWorkers: "50%",
     // A suíte histórica assume o motor JSON (arquivos database.json).
     // O motor SQLite tem spec dedicado: `npm run test:sqlite`.
     env: {

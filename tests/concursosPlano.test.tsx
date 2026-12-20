@@ -139,7 +139,10 @@ describe("buildConcursosView", () => {
       "sem-data",
       "passado",
     ]);
-    expect(views[0].isTarget).toBe(true);
+    // A prova do Mentor é a ativa (Receita), não a próxima (TCE): a mesma
+    // definição da sidebar, do painel e do prompt.
+    expect(views[0].isTarget).toBe(false);
+    expect(views[1].isTarget).toBe(true);
     expect(views[0].coveragePct).toBe(50);
     expect(views[1].isActive).toBe(true);
     expect(views[1].coveragePct).toBe(42);
@@ -179,7 +182,7 @@ describe("ConcursosPlano", () => {
     expect(screen.getByRole("heading", { name: "Concursos" })).toBeTruthy();
     expect(screen.getByText("Receita Federal — Analista")).toBeTruthy();
     expect(screen.getByText("Faltam 30 dias")).toBeTruthy();
-    expect(screen.getByText("Prova-alvo")).toBeTruthy();
+    expect(screen.getByText("Prova do Mentor")).toBeTruthy();
     expect(screen.getByText("Ativo")).toBeTruthy();
     expect(screen.getByText(/Edital vinculado: 4 de 10/)).toBeTruthy();
     expect(screen.getByText("40% de cobertura")).toBeTruthy();
@@ -227,6 +230,29 @@ describe("ConcursosPlano", () => {
     );
   });
 
+  test("cadastro sem meta não inventa 70%", async () => {
+    render(<ConcursosPlano />);
+    fireEvent.click(screen.getAllByText("Cadastrar concurso")[0]);
+    fireEvent.change(await screen.findByLabelText("Nome do concurso"), {
+      target: { value: "Sem meta" },
+    });
+    fireEvent.change(screen.getByLabelText("Data da prova"), {
+      target: { value: "2027-06-01" },
+    });
+    const botoes = screen.getAllByRole("button", {
+      name: "Cadastrar concurso",
+    });
+    fireEvent.click(botoes[botoes.length - 1]);
+    await waitFor(() =>
+      expect(state.upsert).toHaveBeenCalledWith({
+        id: undefined,
+        name: "Sem meta",
+        date: "2027-06-01",
+        targetScore: null,
+      }),
+    );
+  });
+
   test("tornar ativo usa setActiveExam existente", async () => {
     state.exams = [
       { id: "a", name: "Um", date: localDateOffset(10) },
@@ -252,10 +278,12 @@ describe("painel O que o Mentor vê — concursos", () => {
       <MentorContextSources
         sources={[]}
         exam={{
+          id: "receita",
           name: "Receita Federal — Analista",
           date: "2027-03-21",
           daysRemaining: 92,
           targetScore: 70,
+          selection: "active",
         }}
         totalConcursos={3}
         onOpenConcursos={onOpen}

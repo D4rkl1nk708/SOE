@@ -2044,6 +2044,8 @@ export async function exportDatabaseForUser(userId: number): Promise<string> {
     flashcards: db.flashcards?.filter((f) => f.userId === userId) || [],
     questionErrors: db.questionErrors?.filter((q) => q.userId === userId) || [],
     essays: db.essays?.filter((e) => e.userId === userId) || [],
+    subjectiveAnswers:
+      db.subjectiveAnswers?.filter((a: any) => a.userId === userId) || [],
     browserSnapshots: db.browserSnapshots?.filter((t) => t.userId === userId) || [],
     mentorSessions: db.mentorSessions || [],
     questionAttempts: (db.questionAttempts || []).filter(
@@ -3433,6 +3435,17 @@ export async function getEssaysByUser(
   return items.sort((a, b) =>
     (b.createdAt || "").localeCompare(a.createdAt || ""),
   );
+}
+
+export async function getSubjectiveAnswersByUser(
+  userId: number,
+): Promise<any[]> {
+  const db = readDatabase();
+  return (db.subjectiveAnswers ?? [])
+    .filter((answer: any) => answer.userId === userId)
+    .sort((a: any, b: any) =>
+      String(b.createdAt || "").localeCompare(String(a.createdAt || "")),
+    );
 }
 
 export async function getEssayById(

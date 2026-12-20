@@ -27,6 +27,7 @@ import { format, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
+import { escapeHtml, sanitizeRichTextHtml } from "@/lib/sanitize";
 
 // ── Rich Text Editor Component ────────────────────────────────────────────────
 function RichEditor({
@@ -42,7 +43,7 @@ function RichEditor({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
-  const lastHtml = useRef(value);
+  const lastHtml = useRef<string | null>(null);
   const [showAiMenu, setShowAiMenu] = useState(false);
 
   const handleAiAction = async (action: any) => {
@@ -63,9 +64,13 @@ function RichEditor({
   };
 
   useEffect(() => {
-    if (ref.current && ref.current.innerHTML !== value) {
-      ref.current.innerHTML = value;
-      lastHtml.current = value;
+    // Eco da própria digitação: o DOM já é a fonte, resetar perderia o cursor.
+    if (value === lastHtml.current) return;
+    // Nota pode vir de sync/importação: nunca entra crua no DOM.
+    const clean = sanitizeRichTextHtml(value);
+    if (ref.current && ref.current.innerHTML !== clean) {
+      ref.current.innerHTML = clean;
+      lastHtml.current = clean;
     }
   }, [value]);
 
@@ -81,6 +86,14 @@ function RichEditor({
       lastHtml.current = html;
       onChange(html);
     }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const html = e.clipboardData.getData("text/html");
+    if (!html) return;
+    e.preventDefault();
+    document.execCommand("insertHTML", false, sanitizeRichTextHtml(html));
+    handleInput();
   };
 
   const insertImage = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -244,6 +257,7 @@ function RichEditor({
           suppressContentEditableWarning
           onInput={handleInput}
           onKeyDown={handleInput}
+          onPaste={handlePaste}
           className="w-full h-full min-h-[400px] text-base outline-none leading-loose selection:bg-[var(--primary-bg-subtle)]"
           style={{ color: "var(--app-fg)" }}
           data-placeholder={placeholder}
@@ -350,7 +364,8 @@ export default function Notes() {
       provider,
     });
     const newContent =
-      editorContent + `\n\n<blockquote>${res.result}</blockquote>\n\n`;
+      editorContent +
+      `\n\n<blockquote>${escapeHtml(res.result)}</blockquote>\n\n`;
     handleEditorChange(newContent);
   };
 

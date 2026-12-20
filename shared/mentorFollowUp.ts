@@ -7,6 +7,7 @@
  * existe no plano não agenda. Texto é calculado no disparo, nunca no pedido.
  */
 import { mentorFollowUpLabel, mentorTimeZone } from "./mentorClock";
+import { parseMentorAddressRequest } from "./mentorMemory";
 
 export const MENTOR_FOLLOWUP_DAILY_LIMIT = 3;
 export const MENTOR_FOLLOWUP_MAX_DAYS = 7;
@@ -30,7 +31,11 @@ export type MentorFollowUpReason =
   | "topico_inexistente"
   | "limite_diario"
   | "sem_antecedente"
-  | "antecedente_ambiguo";
+  | "antecedente_ambiguo"
+  | "negado"
+  | "sem_pendente"
+  | "alvo_ambiguo"
+  | "alvo_nao_encontrado";
 
 /** Mensagem visível da conversa, em ordem cronológica, para a anáfora. */
 export interface MentorFollowUpPreviousMessage {
@@ -41,7 +46,7 @@ export interface MentorFollowUpPreviousMessage {
 
 export type MentorFollowUpParse =
   | { kind: "none" }
-  | { kind: "cancel" }
+  | { kind: "cancel"; targetIds?: number[] }
   | { kind: "invalid"; reason: MentorFollowUpReason }
   /** "Repete isso" sem hora: repete já, sem agendar nada. */
   | { kind: "repeat_now"; literalText: string }
@@ -54,11 +59,43 @@ export type MentorFollowUpParse =
       reminderText?: string;
     };
 
+const SLANG_WORDS: Record<string, string> = {
+  vc: "voce",
+  vcs: "voces",
+  tbm: "tambem",
+  hj: "hoje",
+  dps: "depois",
+  agr: "agora",
+  pq: "porque",
+  q: "que",
+  cansela: "cancela",
+  canselar: "cancelar",
+  canselaa: "cancela",
+};
+
+/**
+ * Cópia de casamento: sem acento, gíria funcional expandida ("vc", "dps",
+ * "hj"), typo comum de verbo de comando ("cansela") e letra esticada
+ * colapsada ("mandaaa" -> "manda"). Não é corretor: conteúdo ditado nunca
+ * passa por aqui, só a análise de intenção/tempo.
+ */
 function normalize(text: string): string {
   return String(text ?? "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/([a-z])\1{2,}/g, "$1")
+    .replace(/\b[a-z]+\b/g, (word) => SLANG_WORDS[word] ?? word);
+}
+
+/** "manda-me farol" -> "me manda farol": clítico vira a forma com "me". */
+function normalizeClitics(text: string): string {
+  return String(text ?? "")
+    .replace(/\bdps(?=\s+(?:de|\d))/gi, "depois")
+    .replace(
+      /\b(manda|envia|diz|fala|escreve|lembra|avisa|chama|responde|repete|pergunta)-me\b/gi,
+      "me $1",
+    );
 }
 
 function tzOffsetMs(now: number, timeZone: string): number {
@@ -152,7 +189,7 @@ const SPEECH_VERB_RE = new RegExp(`\\b(?:${SPEECH_VERBS})\\b`);
  */
 const ANAPHORIC_NOUN = "(?:frase|mensagem|msg|texto|palavra|coisa)";
 const ANAPHORIC_OBJECT =
-  `(?:isso|isto|ela|ele` +
+  `(?:isso|isto|aquilo|ela|ele|isso\\s+ai|esse\\s+ai|essa\\s+ai|o\\s+mesmo|a\\s+mesma|[ao]\\s+anterior` +
   `|o\\s+que\\s+voce\\s+(?:falou|disse|mandou|enviou|escreveu)` +
   `|(?:essa|esse|esta|este|aquela|aquele)(?:\\s+mesm[ao])?\\s+${ANAPHORIC_NOUN}` +
   `|[ao]\\s+mesm[ao]\\s+${ANAPHORIC_NOUN}` +
@@ -164,20 +201,22 @@ const ANAPHORIC_ONLY_RE = new RegExp(
   `^${ANAPHORIC_OBJECT}(?:\\s+${AGAIN_MARKER})?$`,
 );
 
-const AMOUNT_WORDS =
-  "um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|" +
-  "treze|quatorze|catorze|quinze|vinte|trinta|quarenta|cinquenta|sessenta|" +
-  "meio|meia";
+const AMOUNT_ONES = "um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove";
+const AMOUNT_TENS =
+  "vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa";
+const AMOUNT_TEENS =
+  "dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezasseis|dezessete|dezassete|dezoito|dezenove";
+const AMOUNT_WORDS = `${AMOUNT_ONES}|${AMOUNT_TEENS}|${AMOUNT_TENS}|cem|cento|meio|meia`;
 const AMOUNT_NC =
   `(?:\\d{1,3}(?:[.,]\\d+)?` +
-  `|(?:vinte|trinta|quarenta|cinquenta|sessenta)\\s+e\\s+` +
-  `(?:um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove)` +
+  `|cento\\s+e\\s+(?:(?:${AMOUNT_TENS})\\s+e\\s+(?:${AMOUNT_ONES})|${AMOUNT_TENS}|${AMOUNT_TEENS}|${AMOUNT_ONES})` +
+  `|(?:${AMOUNT_TENS})\\s+e\\s+(?:${AMOUNT_ONES})` +
   `|${AMOUNT_WORDS})`;
 const RELATIVE_UNIT_NC =
-  "(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|dias?|semanas?|s|m|h|d)";
+  "(?:segundos?|segundinhos?|segudos?|segs?|minutos?|minutinhos?|mins?|horas?|horinhas?|hrs?|dias?|semanas?|s|m|h|d)";
 
 const FOLLOW_UP_CUE = new RegExp(
-  "\\b(me\\s+(?:responde|responda|manda|mande|envia|envie|diz|diga|fala|fale|escreve|escreva|lembra|lembre|avisa|avise|chama|chame|pergunta|pergunte|repete|repita|reenvia|reenvie)" +
+  "\\b(me\\s+(?:responde|responda|responder|manda|mande|mandar|envia|envie|enviar|diz|diga|dizer|fala|fale|falar|escreve|escreva|escrever|lembra|lembre|lembrar|avisa|avise|avisar|chama|chame|chamar|pergunta|pergunte|perguntar|repete|repita|repetir|reenvia|reenvie|reenviar)" +
     "|(?:responde|manda|envia|diz|fala|escreve|lembra|avisa|chama)\\s+(?:depois|mais\\s+tarde)" +
     "|depois\\s+(?:me\\s+)?(?:responde|manda|envia|diz|fala|escreve|lembra|avisa|chama)" +
     "|quero\\s+(?:receber|ouvir|ver)" +
@@ -198,6 +237,7 @@ const RELATIVE_TIME_RE = new RegExp(
     `(?<amount>${AMOUNT_NC})\\s*(?<unit>${RELATIVE_UNIT_NC})(?![a-z])` +
     `(?:\\s+e\\s+(?<half>meio|meia)\\b` +
     `|\\s*(?:e\\s+)?(?<extraAmount>${AMOUNT_NC})\\s*(?<extraUnit>${RELATIVE_UNIT_NC})(?![a-z])` +
+    `|\\s+e\\s+(?<bareExtra>${AMOUNT_NC})(?!\\s*(?:${RELATIVE_UNIT_NC})(?![a-z]))\\b` +
     `|(?<clockMinutes>\\d{1,2})(?:\\s*(?:minutos?|mins?|m)\\b)?)?` +
     `|(?<amountAfter>${AMOUNT_NC})\\s*(?<unitAfter>${RELATIVE_UNIT_NC})(?![a-z])` +
     `\\s+depois\\b(?!\\s+(?:de|do|da|dos|das)\\b)` +
@@ -237,11 +277,22 @@ const NUMBER_WORDS: Record<string, number> = {
   quatorze: 14,
   catorze: 14,
   quinze: 15,
+  dezesseis: 16,
+  dezasseis: 16,
+  dezessete: 17,
+  dezassete: 17,
+  dezoito: 18,
+  dezenove: 19,
   vinte: 20,
   trinta: 30,
   quarenta: 40,
   cinquenta: 50,
   sessenta: 60,
+  setenta: 70,
+  oitenta: 80,
+  noventa: 90,
+  cem: 100,
+  cento: 100,
   meio: 0.5,
   meia: 0.5,
 };
@@ -249,13 +300,15 @@ const NUMBER_WORDS: Record<string, number> = {
 function understandNumber(token: string | undefined): number | null {
   if (!token) return null;
   if (/^\d+(?:[.,]\d+)?$/.test(token)) return Number(token.replace(",", "."));
-  // Quantidade composta por extenso: "vinte e cinco".
-  const compound = token.match(/^([a-z]+)\s+e\s+([a-z]+)$/);
-  if (compound) {
-    const tens = NUMBER_WORDS[compound[1]];
-    const ones = NUMBER_WORDS[compound[2]];
-    if (tens != null && ones != null) return tens + ones;
-    return null;
+  // Quantidade composta por extenso: "vinte e cinco", "cento e vinte".
+  if (token.includes(" e ")) {
+    let total = 0;
+    for (const part of token.split(/\s+e\s+/)) {
+      const value = NUMBER_WORDS[part];
+      if (value == null) return null;
+      total += value;
+    }
+    return total;
   }
   return NUMBER_WORDS[token] ?? null;
 }
@@ -271,30 +324,91 @@ function relativeUnitMs(unit: string): number {
 function parseRelative(
   msg: string,
   now: number,
-): { at: number } | { invalid: "alvo_no_passado" } | null {
+): { at: number } | { invalid: "alvo_no_passado" | "sem_hora" } | null {
   const m = msg.match(RELATIVE_TIME_RE);
-  if (!m?.groups) return null;
+  if (!m?.groups || m.index == null) return null;
   const g = m.groups;
   const amount = understandNumber(g.amount ?? g.amountAfter);
   const unit = g.unit ?? g.unitAfter;
   if (amount == null || !unit) return null;
   const unitMs = relativeUnitMs(unit);
   let deltaMs = amount * unitMs;
-  // Rabicho composto: "1 minuto e meio", "2 min e 30s", "1h30".
+  // Rabicho composto: "1 minuto e meio", "2 min e 30s", "1h30", e o
+  // rabicho pelado na unidade imediatamente menor: "1h e 20" (minutos),
+  // "uma hora e vinte", "2 minutos e 30" (segundos), "1 dia e 2" (horas).
   if (g.half) {
     deltaMs += unitMs / 2;
   } else if (g.extraAmount && g.extraUnit) {
     const extra = understandNumber(g.extraAmount);
     if (extra != null) deltaMs += extra * relativeUnitMs(g.extraUnit);
+  } else if (g.bareExtra) {
+    const bare = understandNumber(g.bareExtra);
+    const smallerMs =
+      unitMs === 3_600_000
+        ? 60_000
+        : unitMs === 60_000
+          ? 1_000
+          : unitMs === 86_400_000
+            ? 3_600_000
+            : unitMs === 7 * 86_400_000
+              ? 86_400_000
+              : null;
+    if (bare == null || smallerMs == null || bare * smallerMs >= unitMs)
+      return { invalid: "sem_hora" };
+    deltaMs += bare * smallerMs;
   } else if (g.clockMinutes && unitMs === 3_600_000) {
     deltaMs += Number(g.clockMinutes) * 60_000;
   }
+  // Sem truncamento silencioso: sobra de quantidade colada na expressão
+  // ("em 1h e 20 e 30", "em 1h e") pergunta em vez de agendar cortado.
+  const rest = msg.slice(m.index + m[0].length);
+  if (
+    new RegExp(`^\\s+e\\s+(?:${AMOUNT_NC})\\b`).test(rest) ||
+    /^\s+e\s*$/.test(rest)
+  )
+    return { invalid: "sem_hora" };
   const at = now + Math.round(deltaMs);
   if (at <= now) return { invalid: "alvo_no_passado" };
   return { at };
 }
 
 function parseHourToken(msg: string): { hour: number; minute: number } | null {
+  if (/\bmeio[\s-]dia\b/.test(msg)) return { hour: 12, minute: 0 };
+  if (/\bmeia[\s-]noite\b/.test(msg)) return { hour: 0, minute: 0 };
+  const wordHour = msg.match(
+    new RegExp(
+      `\\b(?:as|a)\\s+(${AMOUNT_NC})(?:\\s+e\\s+(meia|${AMOUNT_NC}))?\\b(?!\\s*(?:${RELATIVE_UNIT_NC})(?![a-z]))`,
+    ),
+  );
+  if (wordHour && !/^\d/.test(wordHour[1])) {
+    const hour = understandNumber(wordHour[1]);
+    const minute =
+      wordHour[2] === "meia"
+        ? 30
+        : wordHour[2]
+          ? understandNumber(wordHour[2])
+          : 0;
+    if (
+      hour != null &&
+      minute != null &&
+      hour <= 23 &&
+      minute <= 59 &&
+      // "daqui a oito" sem unidade pergunta; hora pelada por extenso só
+      // vale com dia/período no entorno ou "as" explícito.
+      (/\bas\s/.test(wordHour[0]) ||
+        /\b(hoje|amanha|manha|tarde|noite|madrugada)\b/.test(msg))
+    )
+      return { hour, minute };
+  }
+  const periodHour = msg.match(
+    new RegExp(
+      `\\b(${AMOUNT_NC})\\s+(?:da|de)\\s+(manha|tarde|noite|madrugada)\\b`,
+    ),
+  );
+  if (periodHour && !/^\d/.test(periodHour[1])) {
+    const hour = understandNumber(periodHour[1]);
+    if (hour != null && hour <= 23) return { hour, minute: 0 };
+  }
   let m = msg.match(/\b(\d{1,2})h(\d{2})?\b/);
   if (!m) m = msg.match(/\b(\d{1,2}):(\d{2})\b/);
   if (!m) {
@@ -467,12 +581,13 @@ const QUOTED_TRECHO =
 // "fala eu estou em casa em 1 minuto" cortaria no primeiro "em".
 const AMOUNT_WORDS_ACCENT =
   "um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|" +
-  "treze|quatorze|catorze|quinze|vinte|trinta|quarenta|cinquenta|sessenta|meio|meia";
+  "treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|" +
+  "vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|meio|meia";
 const TIME_BOUNDARY =
   "(?=\\s+(?:daqui(?:\\s+(?:a|ha|há))?\\s+(?:\\d|[a-zà-ÿ]+)" +
-  `|(?:em|dentro\\s+de|depois\\s+de|ap[oó]s)\\s+(?:\\d+|${AMOUNT_WORDS_ACCENT})\\s*(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|dias?|semanas?|s|m|h|d)(?![a-zà-ÿ])` +
-  "|\\d+\\s*(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|s|min|h)\\s+depois\\b" +
-  "|hoje\\b|amanh[aã](?![a-zà-ÿ])|[aà]s\\s+\\d|\\d{1,2}h\\d{0,2}\\b|\\d{1,2}:\\d{2}\\b)|[.!?\\n]|$)";
+  `|(?:em|dentro\\s+de|depois\\s+de|ap[oó]s)\\s+(?:\\d+(?:[.,]\\d+)?|${AMOUNT_WORDS_ACCENT})(?:\\s+e\\s+(?:\\d+|${AMOUNT_WORDS_ACCENT}))?\\s*(?:segundos?|segundinhos?|segs?|minutos?|minutinhos?|mins?|horas?|horinhas?|hrs?|dias?|semanas?|s|m|h|d)(?![a-zà-ÿ])` +
+  "|\\d+\\s*(?:segundos?|segundinhos?|segs?|minutos?|minutinhos?|mins?|horas?|horinhas?|hrs?|s|min|h)\\s+depois\\b" +
+  "|hoje\\b|hj\\b|amanh[aã](?![a-zà-ÿ])|[aà]s\\s+\\d|\\d{1,2}h\\d{0,2}\\b|\\d{1,2}:\\d{2}\\b)|[.!?\\n]|$)";
 
 // Sem aspas, forma explícita: "responde só aloha", "me manda exatamente
 // boa noite daqui a 1 minuto".
@@ -530,7 +645,7 @@ function cleanUnquotedPayload(
   // Rabicho de cortesia não faz parte da fala ditada.
   text = text
     .replace(/^(?:a[ií]|ent[aã]o|n[eé])[,:\s]+/i, "")
-    .replace(/\s+(?:por\s+favor|a[ií])$/i, "")
+    .replace(/\s+(?:por\s+favor|a[ií]|pra|para)$/i, "")
     .replace(/[,;:]+$/, "")
     .trim();
   // "diz aloha de novo": o marcador de repetição é ordem, não conteúdo.
@@ -580,7 +695,7 @@ function cleanUnquotedPayload(
 function extractLiteralPayloadInternal(
   message: string,
 ): { text: string; quoted: boolean } | null {
-  const original = String(message ?? "");
+  const original = normalizeClitics(String(message ?? ""));
   if (!original.trim()) return null;
   const normalized = normalize(original);
   // Pergunta de significado não é ordem de conteúdo, mesmo com verbo de
@@ -656,17 +771,17 @@ export function extractLiteralPayload(message: string): string | null {
 // Crase": o assunto é do aluno, então o disparo é "Lembrete: revisar Crase",
 // nunca template de estatística.
 const REMINDER_SUBJECT_FIRST =
-  /\bme\s+lembr(?:a|e)\s+(?:de\s+)?(.+?)(?=\s+(?:daqui|em|dentro\s+de|depois\s+de|ap[oó]s|hoje|amanh[aã]|[aà]s)(?![\wÀ-ÿ])|\s+\d+\s*(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|s|min|h)\s+depois\b|[.!?\n]|$)/i;
+  /\bme\s+lembr(?:a|e)\s+(?:de\s+)?(.+?)(?=\s+(?:daqui|em|dentro\s+de|depois\s+de|ap[oó]s|hoje|amanh[aã]|[aà]s)(?![\wÀ-ÿ])|\s+\d+\s*(?:segundos?|segundinhos?|segs?|minutos?|minutinhos?|mins?|horas?|horinhas?|hrs?|s|min|h)\s+depois\b|[.!?\n]|$)/i;
 const REMINDER_TIME_FIRST = new RegExp(
   "\\bme\\s+lembr(?:a|e)\\s+(?:daqui(?:\\s+(?:a|ha|há))?|em(?:\\s+at[eé])?|dentro\\s+de|depois\\s+de|ap[oó]s)" +
-    `\\s+(?:\\d+(?:[.,]\\d+)?|(?:vinte|trinta|quarenta|cinquenta|sessenta)\\s+e\\s+(?:um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove)|${AMOUNT_WORDS_ACCENT})\\s*(?:segundos?|segs?|minutos?|mins?|horas?|hrs?|dias?|semanas?|s|m|h|d)(?![a-zà-ÿ])` +
+    `\\s+(?:\\d+(?:[.,]\\d+)?|(?:vinte|trinta|quarenta|cinquenta|sessenta)\\s+e\\s+(?:um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove)|${AMOUNT_WORDS_ACCENT})\\s*(?:segundos?|segundinhos?|segs?|minutos?|minutinhos?|mins?|horas?|horinhas?|hrs?|dias?|semanas?|s|m|h|d)(?![a-zà-ÿ])` +
     "(?:\\s+e\\s+(?:meio|meia)\\b|\\s*(?:e\\s+)?\\d+\\s*(?:segundos?|segs?|minutos?|mins?|s|min|h)(?![a-zà-ÿ]))?" +
     "\\s+(?:de\\s+)?(.+?)(?=[.!?\\n]|$)",
   "i",
 );
 
 export function extractReminderSubject(message: string): string | null {
-  const original = String(message ?? "");
+  const original = normalizeClitics(String(message ?? ""));
   const match =
     original.match(REMINDER_TIME_FIRST) ??
     original.match(REMINDER_SUBJECT_FIRST);
@@ -758,7 +873,7 @@ const ANAPHORIC_PATTERNS = [
  * o verbo e o "de novo" ("manda as questões de novo") também não.
  */
 export function isAnaphoricRepeatRequest(message: string): boolean {
-  const msg = normalize(message);
+  const msg = normalize(normalizeClitics(message));
   if (!msg.trim()) return false;
   if (/\bme\s+lembr(?:a|e)\b/.test(msg)) return false;
   if (
@@ -812,10 +927,960 @@ export function resolveMentorFollowUpAntecedent(
       return null;
     }
     const text = cleanPayload(content, LITERAL_MAX_CHARS);
-    if (!text) return { ambiguous: true };
+    if (!text || text.length > 280) return { ambiguous: true };
     return { text };
   }
   return null;
+}
+
+/**
+ * Item pendente de follow-up já agendado (linha da agenda), para
+ * cancelamento/correção mirarem o alvo certo em vez de todos.
+ */
+export interface MentorFollowUpPendingItem {
+  id: number;
+  at: string | number;
+  kind?: string;
+  literalText?: string | null;
+  reminderText?: string | null;
+  question?: string | null;
+  body?: string | null;
+  createdAt?: string | number | null;
+}
+
+export interface MentorFollowUpScheduleItem {
+  at: number;
+  literalText?: string;
+  reminderText?: string;
+}
+
+interface FollowUpContext {
+  now: number;
+  timeZone?: string;
+  topicNames?: string[];
+  disciplineNames?: string[];
+  previousMessages?: MentorFollowUpPreviousMessage[];
+  /** undefined = chamador antigo sem lista; [] = nenhum pendente. */
+  pendingItems?: MentorFollowUpPendingItem[];
+}
+
+type ClauseOutcome =
+  | {
+      type: "schedule";
+      item: MentorFollowUpScheduleItem;
+      correctionOf?: number;
+    }
+  | { type: "cancel"; ids: number[] | undefined; labels: string[] }
+  | { type: "negated"; content?: string }
+  | { type: "repeat_now"; text: string }
+  | { type: "invalid"; reason: MentorFollowUpReason; reply?: string }
+  | { type: "question"; text: string }
+  | { type: "ignore" };
+
+const REQUEST_VERBS =
+  "manda|mande|mandar|envia|envie|enviar|fala|fale|falar|diz|diga|dizer|" +
+  "escreve|escreva|escrever|lembra|lembre|lembrar|avisa|avise|avisar|" +
+  "responde|responda|responder|repete|repita|repetir|chama|chame|chamar|" +
+  "pergunta|pergunte|perguntar|reenvia|reenvie|reenviar|digita|digite|digitar";
+const CANCEL_VERB_RE =
+  /\b(cancela|cancelar|desmarca|desmarcar|anula|anular|esquece|esquecer|apaga|apagar|remove|remover|tira|tirar)\b/;
+// "não esquece de me mandar" é pedido positivo: a negação é do esquecer.
+const POSITIVE_NEGATED_IDIOM =
+  /\bnao\s+(esquece|esqueca|deixa\s+de|vai\s+esquecer|pode\s+esquecer|deixe\s+de)\b/;
+// Escopo da negação: não/nunca/nem antes do verbo de pedido, "não precisa",
+// "não quero que você me mande", "quero que você não me mande", "sem mandar".
+const NEGATED_REQUEST_RE = new RegExp(
+  "\\b(?:nao|nunca|jamais|nem)\\s+" +
+    "(?:precisa|preciso|queria|quero|e\\s+pra|eh\\s+pra|vai|pode)?\\s*" +
+    "(?:que\\s+(?:voce\\s+)?)?" +
+    `(?:me\\s+)?(?:${REQUEST_VERBS})\\b` +
+    `|\\b(?:quero|prefiro|preciso)\\s+que\\s+(?:voce\\s+)?nao\\s+(?:me\\s+)?(?:${REQUEST_VERBS})\\b` +
+    `|^\\s*sem\\s+(?:me\\s+)?(?:${REQUEST_VERBS})\\b` +
+    `|\\bpara\\s+de\\s+(?:me\\s+)?(?:${REQUEST_VERBS})\\b`,
+);
+const DISMISS_RE =
+  /\b(deixa\s+(?:isso\s+)?pra\s+la|deixa\s+quieto|deixa\s+isso|esquece\s+isso|deixa\s+pra\s+depois)\b/;
+const CORRECTION_VERB_RE =
+  /\b(muda|mude|mudar|troca|troque|trocar|altera|altere|alterar|remarca|remarque|remarcar|adia|adiar|adianta|adiantar|antecipa|antecipar|passa|passar|joga|jogar|empurra|empurrar|transfere|transferir|corrige|corrigir)\b/;
+
+const CLAUSE_STOP = new Set(
+  (
+    "manda mande mandar envia envie enviar fala fale falar diz diga dizer escreve escreva escrever lembra lembre lembrar avisa avise avisar responde responda responder repete repita repetir chama chame chamar pergunta pergunte perguntar reenvia reenvie digita digite " +
+    "cancela cancelar desmarca desmarcar anula anular esquece esquecer apaga apagar remove remover tira tirar muda mude mudar troca troque trocar altera altere alterar remarca remarque remarcar adia adiar adianta adiantar antecipa antecipar passa passar joga jogar empurra empurrar transfere transferir corrige corrigir " +
+    "nao nunca jamais nem precisa preciso quero queria prefiro pode voce vai mais menos era foi seria verdade favor obrigado obrigada valeu beleza certo entao ai aqui la isso isto aquilo esse essa este esta aquele aquela mesmo mesma anterior outro outra outros outras " +
+    "lembrete lembretes mensagem mensagens msg pedido pedidos pedi pediu pedir agenda agendamento agendamentos resposta respostas aviso avisos coisa coisas tudo todos todas nada algum alguma qualquer deles delas um uma o a os as de do da dos das em no na nos nas para pra por com sem que e ou ao aos me te se mim eu ele ela meu minha seu sua " +
+    "daqui depois antes hoje amanha ontem manha tarde noite madrugada cedo logo agora ja ainda so apenas tambem quando onde como porque qual quais " +
+    "segundo segundos segundinho segundinhos seg min minuto minutos minutinho minutinhos hora horas horinha horinhas dia dias semana semanas mes meses ano anos meio meia"
+  ).split(/\s+/),
+);
+
+/** Palavras de conteúdo da oração: o que pode apontar para um pendente. */
+function contentWords(text: string): string[] {
+  return normalize(maskQuoted(text))
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(
+      (word) =>
+        word.length >= 2 &&
+        !CLAUSE_STOP.has(word) &&
+        !SUBJECT_STOP.has(word) &&
+        !/\d/.test(word) &&
+        NUMBER_WORDS[word] == null,
+    );
+}
+
+/** Trechos entre aspas fora da análise: literal negado não é negação. */
+function maskQuoted(text: string): string {
+  return String(text ?? "").replace(
+    /'[^'\n]*'|"[^"\n]*"|‘[^’\n]*’|“[^”\n]*”|«[^»\n]*»/g,
+    " ",
+  );
+}
+
+function pendingLabel(item: MentorFollowUpPendingItem): string {
+  const literal = cleanPayload(item.literalText ?? undefined, 80);
+  if (literal) return literal;
+  const reminder = cleanPayload(item.reminderText ?? undefined, 80);
+  if (reminder) return `lembrete de ${reminder.replace(/^revisar\s+/i, "")}`;
+  const body = cleanPayload(item.body ?? undefined, 80);
+  if (body) return body.replace(/^Lembrete:\s*/i, "lembrete de ");
+  return "resposta agendada";
+}
+
+function pendingWords(item: MentorFollowUpPendingItem): string[] {
+  // Conteúdo próprio manda: a pergunta original de um composto cita os
+  // outros itens e contaminaria o alvo ("muda o farol" casando o sino).
+  if (item.literalText) return contentWords(item.literalText);
+  if (item.reminderText) return contentWords(item.reminderText);
+  return contentWords([item.body, item.question].filter(Boolean).join(" "));
+}
+
+function pendingAtMs(item: MentorFollowUpPendingItem): number {
+  return typeof item.at === "number" ? item.at : Date.parse(String(item.at));
+}
+
+function mostRecentPending(
+  items: MentorFollowUpPendingItem[],
+): MentorFollowUpPendingItem {
+  return [...items].sort((a, b) => {
+    const createdA =
+      typeof a.createdAt === "number"
+        ? a.createdAt
+        : Date.parse(String(a.createdAt ?? "")) || 0;
+    const createdB =
+      typeof b.createdAt === "number"
+        ? b.createdAt
+        : Date.parse(String(b.createdAt ?? "")) || 0;
+    return createdB - createdA || b.id - a.id;
+  })[0];
+}
+
+type TargetResolution =
+  | { ids: number[] }
+  | { ambiguous: true }
+  | { notFound: true }
+  | { none: true }
+  | { legacy: true };
+
+/**
+ * Alvo de cancelamento/correção a partir da oração: conteúdo citado manda
+ * ("o farol", "o lembrete de crase", "o farol e o sino"); "tudo/nada" é
+ * todos; demonstrativo ou pedido genérico ("aquilo", "o que te pedi") é o
+ * pendente mais recente; substantivo genérico com vários candidatos
+ * ("o lembrete" com dois lembretes) e indefinido ("um deles") são
+ * ambíguos e perguntam; conteúdo citado que não existe não cancela outro.
+ */
+function resolvePendingTarget(
+  clauseNorm: string,
+  ctx: FollowUpContext,
+): TargetResolution {
+  const items = ctx.pendingItems;
+  if (items === undefined) return { legacy: true };
+  if (items.length === 0) return { none: true };
+  if (
+    /\b(tudo|todos|todas)\b/.test(clauseNorm) ||
+    /\bnao\s+(?:me\s+)?(?:manda|mande|envia|fala|diz|lembra|avisa|responde)\s+mais\s+nada\b/.test(
+      clauseNorm,
+    ) ||
+    /\bpara\s+de\s+(?:me\s+)?(?:mandar|enviar|lembrar|avisar)\s+(?:tudo|nada)\b/.test(
+      clauseNorm,
+    )
+  )
+    return { ids: items.map((item) => item.id) };
+  if (
+    /\b(um\s+deles|uma\s+delas|algum|alguma|qualquer\s+um)\b/.test(clauseNorm)
+  )
+    return { ambiguous: true };
+
+  const words = contentWords(clauseNorm);
+  if (words.length > 0) {
+    const matched = new Set<number>();
+    let unmatched = false;
+    for (const word of words) {
+      const hits = items.filter((item) =>
+        pendingWords(item).some(
+          (pendingWord) =>
+            pendingWord === word ||
+            (word.length >= 3 && pendingWord.startsWith(word)) ||
+            (pendingWord.length >= 3 && word.startsWith(pendingWord)),
+        ),
+      );
+      if (hits.length === 0) unmatched = true;
+      else if (hits.length > 1 && words.length === 1)
+        return { ambiguous: true };
+      else for (const hit of hits) matched.add(hit.id);
+    }
+    if (unmatched) return { notFound: true };
+    if (matched.size > 0) return { ids: [...matched] };
+  }
+
+  // Referência por dia/hora: "o de amanhã", "o das 8h".
+  const dayRef = clauseNorm.match(
+    /\b(?:o|a|os|as)\s+(?:de|da|do)\s+(depois\s+de\s+amanha|amanha|hoje)\b/,
+  );
+  const hourRef = clauseNorm.match(
+    /\b(?:o|a|os|as)\s+(?:das|dos)\s+(\d{1,2})(?:h(\d{2})?)?\b/,
+  );
+  if (dayRef || hourRef) {
+    const tz = mentorTimeZone(ctx.timeZone);
+    const today = localDateParts(ctx.now, tz);
+    const wantedDay = dayRef
+      ? dayRef[1].startsWith("depois")
+        ? 2
+        : dayRef[1] === "amanha"
+          ? 1
+          : 0
+      : null;
+    const hits = items.filter((item) => {
+      const at = pendingAtMs(item);
+      if (!Number.isFinite(at)) return false;
+      const parts = localDateParts(at, tz);
+      const dayDiff = Math.round(
+        (Date.UTC(parts.year, parts.month - 1, parts.day) -
+          Date.UTC(today.year, today.month - 1, today.day)) /
+          86_400_000,
+      );
+      if (wantedDay != null && dayDiff !== wantedDay) return false;
+      if (hourRef) {
+        const hour = Number(
+          new Intl.DateTimeFormat("en-US", {
+            timeZone: tz,
+            hour: "2-digit",
+            hourCycle: "h23",
+          }).format(new Date(at)),
+        );
+        if (hour % 24 !== Number(hourRef[1])) return false;
+      }
+      return true;
+    });
+    if (hits.length === 1) return { ids: [hits[0].id] };
+    if (hits.length > 1) return { ambiguous: true };
+    return { notFound: true };
+  }
+
+  // Substantivo genérico de tipo: "o lembrete" / "os lembretes".
+  const kindMatch = clauseNorm.match(
+    /\b(lembretes|mensagens|respostas|avisos|lembrete|mensagem|resposta|aviso)\b/,
+  );
+  if (kindMatch) {
+    const wantsReminder = kindMatch[1].startsWith("lembrete");
+    const plural = kindMatch[1].endsWith("s");
+    const ofKind = items.filter((item) =>
+      wantsReminder
+        ? Boolean(item.reminderText) ||
+          /^lembrete:/i.test(String(item.body ?? ""))
+        : !item.reminderText,
+    );
+    if (ofKind.length === 0) return { notFound: true };
+    if (plural) return { ids: ofKind.map((item) => item.id) };
+    if (ofKind.length === 1) return { ids: [ofKind[0].id] };
+    return { ambiguous: true };
+  }
+
+  return { ids: [mostRecentPending(items).id] };
+}
+
+function pendingListReply(
+  ctx: FollowUpContext,
+  verb: "cancelar" | "mudar",
+): string {
+  const items = ctx.pendingItems ?? [];
+  const list = items
+    .map(
+      (item) =>
+        `${pendingLabel(item)} (${mentorFollowUpLabel(pendingAtMs(item), ctx.now, ctx.timeZone)})`,
+    )
+    .join(", ");
+  return `Tenho mais de um agendamento pendente: ${list}. Qual deles você quer ${verb}? Não mexi em nenhum.`;
+}
+
+function targetFailureOutcome(
+  resolution: TargetResolution,
+  ctx: FollowUpContext,
+  verb: "cancelar" | "mudar",
+): ClauseOutcome | null {
+  if ("ambiguous" in resolution)
+    return {
+      type: "invalid",
+      reason: "alvo_ambiguo",
+      reply: pendingListReply(ctx, verb),
+    };
+  if ("notFound" in resolution) {
+    const items = ctx.pendingItems ?? [];
+    const list = items.map((item) => pendingLabel(item)).join(", ");
+    return {
+      type: "invalid",
+      reason: "alvo_nao_encontrado",
+      reply: list
+        ? `Não achei esse agendamento entre os pendentes (${list}), então não mexi em nenhum. Qual deles é?`
+        : "Não achei esse agendamento, então não mexi em nada.",
+    };
+  }
+  if ("none" in resolution)
+    return {
+      type: "invalid",
+      reason: "sem_pendente",
+      reply:
+        verb === "cancelar"
+          ? "Não tenho nada agendado para cancelar agora."
+          : "Não tenho nada agendado para mudar agora. Me pede com a hora que eu agendo.",
+    };
+  return null;
+}
+
+/** Hora da oração: relativa, absoluta, só o dia (correção preserva o relógio). */
+function clauseTime(
+  clauseNorm: string,
+  ctx: FollowUpContext,
+):
+  | { at: number }
+  | { invalid: MentorFollowUpReason }
+  | { dayOnlyOffset: number }
+  | null {
+  const relative = parseRelative(clauseNorm, ctx.now);
+  if (relative) {
+    if ("invalid" in relative) return { invalid: relative.invalid };
+    return { at: relative.at };
+  }
+  const bare = clauseNorm.match(
+    new RegExp(
+      `\\b(?:pra|para)\\s+(${AMOUNT_NC})\\s*(${RELATIVE_UNIT_NC})(?![a-z])`,
+    ),
+  );
+  if (bare) {
+    const amount = understandNumber(bare[1]);
+    if (amount != null)
+      return { at: ctx.now + Math.round(amount * relativeUnitMs(bare[2])) };
+  }
+  const absolute = parseAbsolute(
+    clauseNorm,
+    ctx.now,
+    mentorTimeZone(ctx.timeZone),
+  );
+  if (absolute) {
+    if ("invalid" in absolute) return { invalid: absolute.invalid };
+    if ("needsHour" in absolute) {
+      const day = clauseNorm.match(/\b(depois\s+de\s+amanha|amanha|hoje)\b/);
+      const period = /\b(manha|tarde|noite|madrugada)\b/.test(clauseNorm);
+      if (day && !period)
+        return {
+          dayOnlyOffset: day[1].startsWith("depois")
+            ? 2
+            : day[1] === "amanha"
+              ? 1
+              : 0,
+        };
+      return { invalid: "sem_hora" };
+    }
+    return { at: absolute.at };
+  }
+  return null;
+}
+
+function preserveClockTime(
+  item: MentorFollowUpPendingItem,
+  dayOffset: number,
+  ctx: FollowUpContext,
+): number {
+  const tz = mentorTimeZone(ctx.timeZone);
+  const at = pendingAtMs(item);
+  const today = localDateParts(ctx.now, tz);
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const map: Record<string, string> = {};
+  for (const part of fmt.formatToParts(new Date(at)))
+    map[part.type] = part.value;
+  const base = new Date(
+    Date.UTC(today.year, today.month - 1, today.day + dayOffset),
+  );
+  return localDateTimeToEpoch(
+    base.getUTCFullYear(),
+    base.getUTCMonth() + 1,
+    base.getUTCDate(),
+    Number(map.hour) % 24,
+    Number(map.minute),
+    tz,
+  );
+}
+
+/**
+ * Uma oração de agendamento isolada: a regra determinística de sempre
+ * (cue, literal ditado, lembrete, anáfora, tópico do plano).
+ */
+function parseScheduleClause(
+  message: string,
+  ctx: FollowUpContext,
+): MentorFollowUpParse {
+  const original = normalizeClitics(message);
+  const msg = normalize(original);
+  if (!msg.trim()) return { kind: "none" };
+  const literal = extractLiteralPayloadInternal(original);
+  const anaphoric = isAnaphoricRepeatRequest(original);
+  const anaphoraApplies = anaphoric && !literal?.quoted;
+  const relative = parseRelative(msg, ctx.now);
+  const absoluteLook = !relative
+    ? parseAbsolute(msg, ctx.now, mentorTimeZone(ctx.timeZone))
+    : null;
+  const hasCue =
+    FOLLOW_UP_CUE.test(msg) ||
+    anaphoraApplies ||
+    (literal !== null &&
+      (relative !== null || absoluteLook !== null) &&
+      (literal.quoted || SPEECH_VERB_RE.test(msg)));
+  if (!hasCue) return { kind: "none" };
+  // "me chama de volta quando terminar" sem hora não é compromisso: a cue
+  // fraca "me chama" só agenda com hora reconhecível.
+  if (
+    !relative &&
+    !absoluteLook &&
+    !anaphoraApplies &&
+    /\bme\s+cham(?:a|e|ar)\s+de\b/.test(msg)
+  )
+    return { kind: "none" };
+  if (relative && "invalid" in relative)
+    return { kind: "invalid", reason: relative.invalid };
+  if (absoluteLook && "invalid" in absoluteLook)
+    return { kind: "invalid", reason: absoluteLook.invalid };
+  if (absoluteLook && "needsHour" in absoluteLook)
+    return { kind: "invalid", reason: "sem_hora" };
+  const found = relative ?? absoluteLook;
+
+  if (anaphoraApplies) {
+    const antecedent = resolveMentorFollowUpAntecedent(ctx.previousMessages);
+    if (!antecedent) return { kind: "invalid", reason: "sem_antecedente" };
+    if ("ambiguous" in antecedent)
+      return { kind: "invalid", reason: "antecedente_ambiguo" };
+    if (!found || !("at" in found)) {
+      if (
+        /\b(depois|mais\s+tarde|daqui\s+a\s+pouco|logo\s+mais|hoje|amanha)\b/.test(
+          msg,
+        )
+      )
+        return { kind: "invalid", reason: "sem_hora" };
+      return { kind: "repeat_now", literalText: antecedent.text };
+    }
+    if (found.at <= ctx.now)
+      return { kind: "invalid", reason: "alvo_no_passado" };
+    if (found.at > ctx.now + MENTOR_FOLLOWUP_MAX_MS)
+      return { kind: "invalid", reason: "alvo_longe" };
+    return { kind: "schedule", at: found.at, literalText: antecedent.text };
+  }
+
+  const literalText = literal?.text;
+  if (!found || !("at" in found))
+    return { kind: "invalid", reason: "sem_hora" };
+  const reminderText = literalText
+    ? undefined
+    : (extractReminderSubject(original) ?? undefined);
+  if (
+    !literalText &&
+    !topicReferenceExists(
+      msg,
+      ctx.topicNames ?? [],
+      ctx.disciplineNames ?? [],
+    ) &&
+    ((ctx.topicNames?.length ?? 0) > 0 ||
+      (ctx.disciplineNames?.length ?? 0) > 0)
+  )
+    return { kind: "invalid", reason: "topico_inexistente" };
+  if (found.at <= ctx.now)
+    return { kind: "invalid", reason: "alvo_no_passado" };
+  if (found.at > ctx.now + MENTOR_FOLLOWUP_MAX_MS)
+    return { kind: "invalid", reason: "alvo_longe" };
+  return {
+    kind: "schedule",
+    at: found.at,
+    ...(literalText ? { literalText } : {}),
+    ...(reminderText ? { reminderText } : {}),
+  };
+}
+
+/**
+ * Divide a mensagem em orações sem cortar dentro de aspas nem conteúdo
+ * ditado: fronteira é pontuação, ou "e"/vírgula antes de novo verbo de
+ * pedido/pergunta/negação, ou conteúdo+hora herdando o verbo anterior
+ * (só quando a oração anterior já tem hora, senão "farol e sino em 1
+ * minuto" é um literal só).
+ */
+function splitClauses(message: string): string[] {
+  const quoted: string[] = [];
+  const masked = String(message ?? "").replace(
+    /'[^'\n]*'|"[^"\n]*"|‘[^’\n]*’|“[^”\n]*”|«[^»\n]*»/g,
+    (trecho) => {
+      quoted.push(trecho);
+      return `\u0001${quoted.length - 1}\u0001`;
+    },
+  );
+  const marker = String.fromCharCode(1);
+  const restore = (text: string) =>
+    text.replace(
+      new RegExp(`${marker}(\\d+)${marker}`, "g"),
+      (_, index) => quoted[Number(index)],
+    );
+  const clauseStart =
+    "(?:n[aã]o|nunca|me\\s+\\w+|manda|mande|envia|envie|diz|diga|fala|fale|escreve|escreva|lembra|lembre|avisa|avise|responde|responda|repete|repita|chama|chame|cancela|esquece|desmarca|explica|resume|mostra|conta|ajuda|pergunta|era|muda|troca|remarca|adia|adianta|na\\s+verdade|corrige|deixa)";
+  const boundary = new RegExp(
+    `(?<!\\d)[.!?;\\n]+(?!\\d)` +
+      `|,\\s+(?=(?:e\\s+)?${clauseStart}\\b)` +
+      `|\\s+e\\s+(?=${clauseStart}\\b)` +
+      `|(?<inherit>,\\s+|\\s+e\\s+)(?=[\\w\\u0001]+(?:\\s+[\\w\\u0001]+){0,2}\\s+(?:em|daqui|depois\\s+de)\\s+(?:\\d+|${AMOUNT_WORDS_ACCENT})\\b)` +
+      `|(?<inheritEnd>\\s+e\\s+)(?!(?:meia|meio)\\b|\\d|(?:${AMOUNT_WORDS})\\b)(?=[\\w\\u0001]+(?:\\s+[\\w\\u0001]+){0,2}\\s*$)`,
+    "gi",
+  );
+  const clauses: string[] = [];
+  let start = 0;
+  let match: RegExpExecArray | null;
+  while ((match = boundary.exec(masked)) !== null) {
+    const inherit = Boolean(match.groups?.inherit || match.groups?.inheritEnd);
+    const current = masked.slice(start, match.index);
+    if (
+      /^(?:nao|opa|pera(?:\s+ai)?|espera|na\s+verdade)$/.test(
+        normalize(restore(current)).trim(),
+      )
+    )
+      continue;
+    if (inherit && !hasTemporalCue(normalize(restore(current)))) continue;
+    if (match[0].startsWith(",")) {
+      const currentNorm = normalize(restore(current));
+      const following = normalize(
+        restore(
+          masked.slice(
+            match.index + match[0].length,
+            match.index + match[0].length + 40,
+          ),
+        ),
+      );
+      if (
+        hasTemporalCue(currentNorm) &&
+        !SPEECH_VERB_RE.test(currentNorm) &&
+        !CANCEL_VERB_RE.test(currentNorm) &&
+        new RegExp(`^(?:me\\s+)?(?:${REQUEST_VERBS})\\b`).test(following)
+      )
+        continue;
+    }
+    if (current.trim()) clauses.push(restore(current).trim());
+    start = match.index + match[0].length;
+  }
+  const tail = masked.slice(start);
+  if (tail.trim()) clauses.push(restore(tail).trim());
+  return clauses.length > 0 ? clauses : [String(message ?? "").trim()];
+}
+
+const FILLER_ONLY =
+  /^(?:por\s+favor|obrigad[oa]|valeu|beleza|certo|ok|ta|entao|ai|e|mas|mentor|oi|ola)[\s,.!]*$/i;
+
+function classifyClause(
+  clause: string,
+  ctx: FollowUpContext,
+  previous: ClauseOutcome[],
+): ClauseOutcome {
+  const original = normalizeClitics(clause).trim();
+  const norm = normalize(maskQuoted(original));
+  if (!norm.trim() || FILLER_ONLY.test(normalize(original)))
+    return { type: "ignore" };
+
+  // Tratamento é registrado pelo chamador a partir da mensagem inteira;
+  // aqui a oração só não pode sequestrar o resto do pedido.
+  const address = parseMentorAddressRequest(original);
+  if (address?.standalone) return { type: "ignore" };
+
+  const pending = ctx.pendingItems;
+  const hasPending = (pending?.length ?? 0) > 0;
+
+  if (
+    /^(?:nao|nunca)\s+(?:cancela|cancelar|desmarca|desmarcar|esquece|esquecer|apaga|apagar|remove|remover|tira|tirar|muda|mudar|troca|trocar|remarca|remarcar|adia|adiar|adianta|adiantar)\b/.test(
+      norm,
+    ) &&
+    !POSITIVE_NEGATED_IDIOM.test(norm)
+  )
+    return { type: "negated" };
+
+  // Correção explícita mirando o pendente: "muda o farol pra amanhã",
+  // "não, era em 5 minutos", "na verdade manda em 2 minutos" (com pendente).
+  const correctionMarker =
+    CORRECTION_VERB_RE.test(norm) ||
+    /^(?:nao|opa|pera(?:\s+ai)?|espera)[,.]?\s+(?:era|e|foi|seria)\b/.test(
+      norm,
+    ) ||
+    /^(?:era|foi)\s+(?:em|daqui|amanha|hoje|as)\b/.test(norm) ||
+    (/^(?:nao|opa|pera(?:\s+ai)?|espera)[,.]\s+/.test(norm) &&
+      /\b(?:era|foi)\b/.test(norm) &&
+      clauseTime(norm, ctx) !== null) ||
+    /^(?:nao|opa|pera(?:\s+ai)?|espera)[,.]?\s+(?:em|daqui|amanha|hoje|as)\b/.test(
+      norm,
+    ) ||
+    (/\bna\s+verdade\b/.test(norm) && hasPending) ||
+    (/^(?:nao|opa|pera(?:\s+ai)?|espera)[,.]\s+/.test(norm) &&
+      hasPending &&
+      new RegExp(`\\b(?:${REQUEST_VERBS})\\b`).test(norm) &&
+      clauseTime(norm, ctx) !== null);
+  if (correctionMarker && !POSITIVE_NEGATED_IDIOM.test(norm)) {
+    const time = clauseTime(norm, ctx);
+    const referenceWords = contentWords(norm);
+    const looksLikeCorrection =
+      CORRECTION_VERB_RE.test(norm) ||
+      /^(?:nao|opa|pera|espera|na\s+verdade)\b/.test(norm);
+    if (looksLikeCorrection && (time !== null || referenceWords.length > 0)) {
+      if (pending === undefined && !hasPending) {
+        // Sem lista de pendentes não dá para mirar: pergunta em vez de duplicar.
+        return {
+          type: "invalid",
+          reason: "alvo_ambiguo",
+          reply:
+            "Qual agendamento você quer mudar? Me diz o conteúdo e a nova hora que eu ajusto sem duplicar.",
+        };
+      }
+      if (
+        referenceWords.length === 0 &&
+        !/\b(isso|isto|aquilo|esse|essa|este|esta|lembrete|mensagem|resposta)\b/.test(
+          norm,
+        ) &&
+        (pending?.length ?? 0) > 1
+      )
+        return {
+          type: "invalid",
+          reason: "alvo_ambiguo",
+          reply: pendingListReply(ctx, "mudar"),
+        };
+      const resolution = resolvePendingTarget(norm, ctx);
+      const failure = targetFailureOutcome(resolution, ctx, "mudar");
+      if (failure) return failure;
+      if ("ids" in resolution) {
+        if (resolution.ids.length !== 1)
+          return {
+            type: "invalid",
+            reason: "alvo_ambiguo",
+            reply: pendingListReply(ctx, "mudar"),
+          };
+        const target = (pending ?? []).find(
+          (item) => item.id === resolution.ids[0],
+        )!;
+        let at: number;
+        if (time && "at" in time) at = time.at;
+        else if (time && "dayOnlyOffset" in time)
+          at = preserveClockTime(target, time.dayOnlyOffset, ctx);
+        else if (time && "invalid" in time)
+          return { type: "invalid", reason: time.invalid };
+        else at = pendingAtMs(target);
+        if (at <= ctx.now)
+          return { type: "invalid", reason: "alvo_no_passado" };
+        if (at > ctx.now + MENTOR_FOLLOWUP_MAX_MS)
+          return { type: "invalid", reason: "alvo_longe" };
+        const literal = extractLiteralPayloadInternal(original)?.text;
+        const newContentWords = referenceWords.filter(
+          (word) => !pendingWords(target).includes(word),
+        );
+        const literalText =
+          literal ??
+          (target.literalText && newContentWords.length > 0
+            ? newContentWords.join(" ")
+            : (target.literalText ?? undefined));
+        return {
+          type: "schedule",
+          correctionOf: target.id,
+          item: {
+            at,
+            ...(literalText ? { literalText } : {}),
+            ...(!literalText && target.reminderText
+              ? { reminderText: target.reminderText }
+              : {}),
+          },
+        };
+      }
+    }
+  }
+
+  // Dispensa do pedido: "deixa pra lá", "esquece isso".
+  if (DISMISS_RE.test(norm) && !POSITIVE_NEGATED_IDIOM.test(norm)) {
+    if (pending === undefined) return { type: "negated" };
+    if (hasPending) {
+      const target = mostRecentPending(pending!);
+      return {
+        type: "cancel",
+        ids: [target.id],
+        labels: [pendingLabel(target)],
+      };
+    }
+    return {
+      type: "negated",
+      ...(contentWords(norm).length > 0
+        ? { content: contentWords(norm).join(" ") }
+        : {}),
+    };
+  }
+
+  // Cancelamento com verbo próprio, quando há alvo plausível.
+  if (CANCEL_VERB_RE.test(norm) && !POSITIVE_NEGATED_IDIOM.test(norm)) {
+    const genericTarget =
+      /\b(isso|isto|aquilo|lembrete|lembretes|mensagem|mensagens|pedido|agendamento|resposta|aviso|tudo|todos|todas|o\s+que\s+(?:eu\s+)?te\s+pedi)\b/.test(
+        norm,
+      );
+    const resolution = resolvePendingTarget(norm, ctx);
+    const contentMatched = "ids" in resolution && contentWords(norm).length > 0;
+    if (pending === undefined) {
+      if (genericTarget || contentWords(norm).length > 0)
+        return { type: "cancel", ids: undefined, labels: [] };
+    } else if (hasPending || genericTarget || contentMatched) {
+      const failure = targetFailureOutcome(resolution, ctx, "cancelar");
+      if (failure) return failure;
+      if ("ids" in resolution) {
+        const labels = resolution.ids.map((id) =>
+          pendingLabel((pending ?? []).find((item) => item.id === id)!),
+        );
+        return { type: "cancel", ids: resolution.ids, labels };
+      }
+    }
+    // Verbo de cancelar sem alvo de agenda ("apaga a luz") segue o fluxo comum.
+  }
+
+  // Negação do pedido: nunca agenda o negado. Com pendente correspondente
+  // e sem hora nova, a negação cancela aquele alvo.
+  if (
+    (NEGATED_REQUEST_RE.test(norm) ||
+      /\bnao\s+quero\b[^.!?]*\b(lembrete|lembretes|mensagem|mensagens|aviso|avisos|resposta|respostas)\b/.test(
+        norm,
+      )) &&
+    !POSITIVE_NEGATED_IDIOM.test(norm) &&
+    !/\bme\s+cham(?:a|e|ar)\s+de\b/.test(norm)
+  ) {
+    const time = clauseTime(norm, ctx);
+    const words = contentWords(norm);
+    if (
+      hasPending &&
+      (words.length > 0 ||
+        /\b(nada|tudo|todos|todas|lembrete|lembretes|mensagem|mensagens|aviso|avisos|resposta|respostas)\b/.test(
+          norm,
+        ))
+    ) {
+      const resolution = resolvePendingTarget(norm, ctx);
+      if ("ids" in resolution && resolution.ids.length >= 1) {
+        const sameTime =
+          !time ||
+          ("at" in time &&
+            resolution.ids.every(
+              (id) =>
+                Math.abs(
+                  pendingAtMs((pending ?? []).find((item) => item.id === id)!) -
+                    time.at,
+                ) <=
+                2 * 60_000,
+            ));
+        if (sameTime) {
+          const labels = resolution.ids.map((id) =>
+            pendingLabel((pending ?? []).find((item) => item.id === id)!),
+          );
+          return { type: "cancel", ids: resolution.ids, labels };
+        }
+      }
+    }
+    if (!hasPending && /\bmais\b/.test(norm) && words.length === 0)
+      return {
+        type: "negated",
+        ...(contentWords(norm).length > 0
+          ? { content: contentWords(norm).join(" ") }
+          : {}),
+      };
+    if (hasPending && words.length === 0 && /\bmais\b/.test(norm)) {
+      const target = mostRecentPending(pending!);
+      return {
+        type: "cancel",
+        ids: [target.id],
+        labels: [pendingLabel(target)],
+      };
+    }
+    return {
+      type: "negated",
+      ...(contentWords(norm).length > 0
+        ? { content: contentWords(norm).join(" ") }
+        : {}),
+    };
+  }
+  // Fragmento negado depois de um agendamento: "…, não sino".
+  if (
+    /^nao\s+\w+/.test(norm) &&
+    previous.some((outcome) => outcome.type === "schedule")
+  )
+    return {
+      type: "negated",
+      ...(contentWords(norm).length > 0
+        ? { content: contentWords(norm).join(" ") }
+        : {}),
+    };
+
+  // Agendamento comum da oração.
+  const parsed = parseScheduleClause(original, ctx);
+  if (
+    parsed.kind === "schedule" &&
+    /\bou\b/.test(norm) &&
+    !/\bou\s+seja\b/.test(norm)
+  )
+    return {
+      type: "invalid",
+      reason: "alvo_ambiguo",
+      reply:
+        "Você quer um ou outro? Me diz qual dos dois que eu agendo só esse.",
+    };
+  if (parsed.kind === "schedule")
+    return {
+      type: "schedule",
+      item: {
+        at: parsed.at,
+        ...(parsed.literalText ? { literalText: parsed.literalText } : {}),
+        ...(parsed.reminderText ? { reminderText: parsed.reminderText } : {}),
+      },
+    };
+  if (parsed.kind === "repeat_now")
+    return { type: "repeat_now", text: parsed.literalText };
+  if (parsed.kind === "invalid")
+    return { type: "invalid", reason: parsed.reason };
+
+  // Conteúdo+hora herdando o verbo da oração anterior: "… e sino em 2 min".
+  const previousSchedule = [...previous]
+    .reverse()
+    .find((outcome) => outcome.type === "schedule") as
+    | Extract<ClauseOutcome, { type: "schedule" }>
+    | undefined;
+  if (previousSchedule) {
+    const inherited = parseScheduleClause(`me manda ${original}`, ctx);
+    if (inherited.kind === "schedule")
+      return {
+        type: "schedule",
+        item: {
+          at: inherited.at,
+          ...(inherited.literalText
+            ? { literalText: inherited.literalText }
+            : {}),
+          ...(inherited.reminderText
+            ? { reminderText: inherited.reminderText }
+            : {}),
+        },
+      };
+    if (inherited.kind === "invalid" && clauseTime(norm, ctx) !== null)
+      return { type: "invalid", reason: inherited.reason };
+    // Conteúdo curto sem hora depois de agendamento: mesmo horário.
+    const words = contentWords(norm);
+    if (
+      words.length >= 1 &&
+      words.length <= 3 &&
+      !/\b(explica|resume|mostra|conta|ajuda|o\s+que|como|qual|quando|onde|porque)\b/.test(
+        norm,
+      )
+    )
+      return {
+        type: "schedule",
+        item: { at: previousSchedule.item.at, literalText: original.trim() },
+      };
+  }
+
+  const inheritedTime = clauseTime(norm, ctx);
+  if (inheritedTime && "at" in inheritedTime) {
+    const source = [...previous]
+      .reverse()
+      .find(
+        (outcome) =>
+          (outcome.type === "negated" && outcome.content) ||
+          (outcome.type === "schedule" && outcome.item.literalText),
+      ) as
+      | Extract<ClauseOutcome, { type: "negated" }>
+      | Extract<ClauseOutcome, { type: "schedule" }>
+      | undefined;
+    const content =
+      source?.type === "negated"
+        ? source.content
+        : source?.type === "schedule"
+          ? source.item.literalText
+          : undefined;
+    if (
+      content &&
+      (SPEECH_VERB_RE.test(norm) || /^(?:em|daqui|amanha|hoje|as)\b/.test(norm))
+    )
+      return {
+        type: "schedule",
+        item: { at: inheritedTime.at, literalText: content },
+      };
+  }
+
+  // Fala ditada sem hora em composto: repete já, não sequestra.
+  const literal = extractLiteralPayloadInternal(original);
+  if (
+    literal &&
+    SPEECH_VERB_RE.test(norm) &&
+    previous.some((outcome) => outcome.type !== "ignore")
+  )
+    return { type: "repeat_now", text: literal.text };
+
+  if (
+    /\b(explica|explicar|resume|resumir|mostra|mostrar|conta|contar|ajuda|ajudar|ensina|corrige|traduz|lista|compara|revisa|estuda|o\s+que|como|qual|quais|quando|onde|porque|por\s+que|significa|quer\s+dizer)\b/.test(
+      norm,
+    )
+  )
+    return { type: "question", text: original };
+  return { type: "ignore" };
+}
+
+function analyzeMessage(
+  message: string,
+  ctx: FollowUpContext,
+): ClauseOutcome[] {
+  const clauses = splitClauses(message);
+  const merged: string[] = [];
+  for (let i = 0; i < clauses.length; i++) {
+    const current = normalize(clauses[i]);
+    const next = clauses[i + 1] ? normalize(clauses[i + 1]) : "";
+    if (
+      /^nao\s+(?:era|foi|e)\b/.test(current) &&
+      /^(?:era|foi|e)\b/.test(next)
+    ) {
+      merged.push(`não, ${clauses[i + 1]}`);
+      i += 1;
+    } else if (
+      /^nao\s+(?:em|daqui|amanha|hoje|as)\b/.test(current) &&
+      /^(?:em|daqui|amanha|hoje|as)\b/.test(next)
+    ) {
+      merged.push(`não, ${clauses[i + 1]}`);
+      i += 1;
+    } else merged.push(clauses[i]);
+  }
+  const outcomes: ClauseOutcome[] = [];
+  for (const clause of merged) {
+    if (
+      /^(?:nao|pera(?:\s+ai)?|espera)[,.]?\s+(?:deixa|mantem|fica|esquece\s+o\s+que\s+eu\s+falei)\b/.test(
+        normalize(clause),
+      ) &&
+      outcomes.some((outcome) => outcome.type === "cancel")
+    ) {
+      for (let i = outcomes.length - 1; i >= 0; i--)
+        if (outcomes[i].type === "cancel") outcomes.splice(i, 1);
+      outcomes.push({ type: "negated" });
+      continue;
+    }
+    outcomes.push(classifyClause(clause, ctx, outcomes));
+  }
+  return outcomes;
 }
 
 export function parseFollowUpRequest(
@@ -826,105 +1891,56 @@ export function parseFollowUpRequest(
     topicNames?: string[];
     disciplineNames?: string[];
     previousMessages?: MentorFollowUpPreviousMessage[];
+    pendingItems?: MentorFollowUpPendingItem[];
   },
 ): MentorFollowUpParse {
-  const msg = normalize(message);
-  if (!msg) return { kind: "none" };
-  if (CANCEL_VERB.test(msg) && CANCEL_NOUN.test(msg)) return { kind: "cancel" };
-
-  const literal = extractLiteralPayloadInternal(message);
-  const anaphoric = isAnaphoricRepeatRequest(message);
-  // Literal entre aspas é ditado explícito e vence a anáfora ("me manda
-  // \"essa frase novamente\" em 1 minuto" entrega essa string mesmo).
-  const anaphoraApplies = anaphoric && !literal?.quoted;
-  const relative = parseRelative(msg, now);
-  const absoluteLook = !relative
-    ? parseAbsolute(msg, now, mentorTimeZone(opts?.timeZone))
-    : null;
-  // Cue clássica ("me manda…", "daqui a 5…"), anáfora, ou ordem de conteúdo
-  // com hora: verbo de fala sem "me" só agenda quando há literal ditado,
-  // senão "escreve uma redação em 10 minutos" viraria compromisso em vez de
-  // pedido para o modelo responder agora.
-  const hasCue =
-    FOLLOW_UP_CUE.test(msg) ||
-    anaphoraApplies ||
-    (literal !== null &&
-      (relative !== null || absoluteLook !== null) &&
-      (literal.quoted || SPEECH_VERB_RE.test(msg)));
-  if (!hasCue) {
-    // "em 10 minutos" sem verbo de pedido não vira compromisso.
-    return { kind: "none" };
-  }
-  if (relative && "invalid" in relative)
-    return { kind: "invalid", reason: relative.invalid };
-  if (absoluteLook && "invalid" in absoluteLook)
-    return { kind: "invalid", reason: absoluteLook.invalid };
-  if (absoluteLook && "needsHour" in absoluteLook)
-    return { kind: "invalid", reason: "sem_hora" };
-  const found = relative ?? absoluteLook;
-
-  if (anaphoraApplies) {
-    const antecedent = resolveMentorFollowUpAntecedent(opts?.previousMessages);
-    if (!antecedent) return { kind: "invalid", reason: "sem_antecedente" };
-    if ("ambiguous" in antecedent)
-      return { kind: "invalid", reason: "antecedente_ambiguo" };
-    if (!found || !("at" in found)) {
-      // Sem hora, "repete isso" é agora. Com futuro vago ("depois", "mais
-      // tarde", "daqui a pouco", "amanhã") pergunta a hora em vez de
-      // repetir já ou agendar chute.
-      if (
-        /\b(depois|mais\s+tarde|daqui\s+a\s+pouco|logo\s+mais|hoje|amanha)\b/.test(
-          msg,
-        )
-      ) {
-        return { kind: "invalid", reason: "sem_hora" };
-      }
-      return { kind: "repeat_now", literalText: antecedent.text };
-    }
-    if (found.at <= now) return { kind: "invalid", reason: "alvo_no_passado" };
-    if (found.at > now + MENTOR_FOLLOWUP_MAX_MS)
-      return { kind: "invalid", reason: "alvo_longe" };
-    return { kind: "schedule", at: found.at, literalText: antecedent.text };
-  }
-
-  const literalText = literal?.text;
-  if (!found || !("at" in found))
-    return { kind: "invalid", reason: "sem_hora" };
-
-  const reminderText = literalText
-    ? undefined
-    : (extractReminderSubject(message) ?? undefined);
-  // Texto ditado não cita tópico do plano: é ordem de conteúdo, não assunto.
-  if (
-    !literalText &&
-    !topicReferenceExists(
-      msg,
-      opts?.topicNames ?? [],
-      opts?.disciplineNames ?? [],
-    ) &&
-    ((opts?.topicNames?.length ?? 0) > 0 ||
-      (opts?.disciplineNames?.length ?? 0) > 0)
-  ) {
-    return { kind: "invalid", reason: "topico_inexistente" };
-  }
-  if (found.at <= now) return { kind: "invalid", reason: "alvo_no_passado" };
-  if (found.at > now + MENTOR_FOLLOWUP_MAX_MS)
-    return { kind: "invalid", reason: "alvo_longe" };
-  return {
-    kind: "schedule",
-    at: found.at,
-    ...(literalText ? { literalText } : {}),
-    ...(reminderText ? { reminderText } : {}),
-  };
+  const ctx: FollowUpContext = { now, ...opts };
+  const outcomes = analyzeMessage(message, ctx);
+  const schedule = outcomes.find((outcome) => outcome.type === "schedule") as
+    | Extract<ClauseOutcome, { type: "schedule" }>
+    | undefined;
+  if (schedule)
+    return {
+      kind: "schedule",
+      at: schedule.item.at,
+      ...(schedule.item.literalText
+        ? { literalText: schedule.item.literalText }
+        : {}),
+      ...(schedule.item.reminderText
+        ? { reminderText: schedule.item.reminderText }
+        : {}),
+    };
+  const cancel = outcomes.find((outcome) => outcome.type === "cancel") as
+    | Extract<ClauseOutcome, { type: "cancel" }>
+    | undefined;
+  if (cancel) return { kind: "cancel", targetIds: cancel.ids };
+  const repeat = outcomes.find((outcome) => outcome.type === "repeat_now") as
+    | Extract<ClauseOutcome, { type: "repeat_now" }>
+    | undefined;
+  if (repeat) return { kind: "repeat_now", literalText: repeat.text };
+  const invalid = outcomes.find((outcome) => outcome.type === "invalid") as
+    | Extract<ClauseOutcome, { type: "invalid" }>
+    | undefined;
+  if (invalid) return { kind: "invalid", reason: invalid.reason };
+  if (outcomes.some((outcome) => outcome.type === "negated"))
+    return { kind: "invalid", reason: "negado" };
+  return { kind: "none" };
 }
 
 export type MentorFollowUpDecision =
   | { action: "none" }
-  | { action: "cancel"; reply: string }
+  | {
+      action: "cancel";
+      reply: string;
+      targetIds?: number[];
+      cancelTargetIds?: number[];
+      pendingQuestion?: string;
+    }
   | {
       action: "reply";
       reason: MentorFollowUpReason | "repeticao_imediata";
       reply: string;
+      pendingQuestion?: string;
     }
   | {
       action: "schedule";
@@ -933,6 +1949,9 @@ export type MentorFollowUpDecision =
       reply: string;
       literalText?: string;
       reminderText?: string;
+      schedules: MentorFollowUpScheduleItem[];
+      cancelTargetIds: number[];
+      pendingQuestion?: string;
     };
 
 /** Frases determinísticas: o modelo não decide hora nem promete o que não cabe. */
@@ -951,10 +1970,32 @@ export const MENTOR_FOLLOWUP_REPLIES: Record<MentorFollowUpReason, string> = {
     "Qual frase você quer que eu repita? Não achei uma mensagem minha anterior aqui para repetir, então não agendei nada. Me manda o texto exato que eu mando na hora combinada.",
   antecedente_ambiguo:
     "Minha última mensagem foi longa e não sei qual frase dela você quer repetir, então não agendei nada. Copia aqui a frase exata que eu mando na hora combinada.",
+  negado: "Entendido, não agendo isso.",
+  sem_pendente: "Não tenho nada agendado para cancelar agora.",
+  alvo_ambiguo:
+    "Tenho mais de um agendamento pendente e não sei qual você quer mexer. Me diz o conteúdo dele que eu acerto o alvo.",
+  alvo_nao_encontrado:
+    "Não achei esse agendamento entre os pendentes, então não mexi em nenhum.",
 };
 
 export const MENTOR_FOLLOWUP_CANCEL_REPLY =
   "Cancelei o que você me pediu. Não vou te lembrar disso depois.";
+
+function scheduleAck(
+  item: MentorFollowUpScheduleItem,
+  ctx: FollowUpContext,
+  correction: boolean,
+): string {
+  const label = mentorFollowUpLabel(item.at, ctx.now, ctx.timeZone);
+  const verb = correction ? "Mudei" : "Combinado";
+  if (item.literalText)
+    return `${verb}: ${label} eu te mando exatamente: ${item.literalText}${/[.!?…]$/.test(item.literalText) ? "" : "."}`;
+  if (item.reminderText)
+    return `${verb}: ${label} eu te lembro: ${item.reminderText}.`;
+  return correction
+    ? `Mudei: eu te respondo ${label}.`
+    : `Combinado: eu te respondo ${label}.`;
+}
 
 export function decideMentorFollowUpChat(input: {
   message: string;
@@ -964,50 +2005,161 @@ export function decideMentorFollowUpChat(input: {
   topicNames?: string[];
   disciplineNames?: string[];
   previousMessages?: MentorFollowUpPreviousMessage[];
+  pendingItems?: MentorFollowUpPendingItem[];
 }): MentorFollowUpDecision {
-  const parsed = parseFollowUpRequest(input.message, input.now, {
+  const ctx: FollowUpContext = {
+    now: input.now,
     timeZone: input.timeZone,
     topicNames: input.topicNames,
     disciplineNames: input.disciplineNames,
     previousMessages: input.previousMessages,
-  });
-  if (parsed.kind === "none") return { action: "none" };
-  if (parsed.kind === "cancel")
-    return { action: "cancel", reply: MENTOR_FOLLOWUP_CANCEL_REPLY };
-  if (parsed.kind === "repeat_now")
+    pendingItems: input.pendingItems,
+  };
+  const outcomes = analyzeMessage(input.message, ctx);
+  const schedules = outcomes.filter(
+    (outcome): outcome is Extract<ClauseOutcome, { type: "schedule" }> =>
+      outcome.type === "schedule",
+  );
+  const cancels = outcomes.filter(
+    (outcome): outcome is Extract<ClauseOutcome, { type: "cancel" }> =>
+      outcome.type === "cancel",
+  );
+  const invalids = outcomes.filter(
+    (outcome): outcome is Extract<ClauseOutcome, { type: "invalid" }> =>
+      outcome.type === "invalid",
+  );
+  const questions = outcomes
+    .filter(
+      (outcome): outcome is Extract<ClauseOutcome, { type: "question" }> =>
+        outcome.type === "question",
+    )
+    .map((outcome) => outcome.text)
+    .filter((text) => !FILLER_ONLY.test(normalize(text)));
+  const pendingQuestion =
+    questions.length > 0 ? questions.join(". ") : undefined;
+  const negated = outcomes.some((outcome) => outcome.type === "negated");
+  const repeats = outcomes.filter(
+    (outcome): outcome is Extract<ClauseOutcome, { type: "repeat_now" }> =>
+      outcome.type === "repeat_now",
+  );
+
+  const cancelTargetIds = [
+    ...new Set([
+      ...cancels.flatMap((outcome) => outcome.ids ?? []),
+      ...schedules.flatMap((outcome) =>
+        outcome.correctionOf != null ? [outcome.correctionOf] : [],
+      ),
+    ]),
+  ];
+  const legacyCancel = cancels.some((outcome) => outcome.ids === undefined);
+
+  // Composto com parte inválida pergunta e não executa metade em silêncio.
+  if (invalids.length > 0 && (schedules.length > 0 || cancels.length > 0)) {
+    const first = invalids[0];
+    return {
+      action: "reply",
+      reason: first.reason,
+      reply:
+        first.reply ??
+        `${MENTOR_FOLLOWUP_REPLIES[first.reason]} Não executei nenhuma parte do pedido.`,
+    };
+  }
+  if (invalids.length > 0) {
+    const first = invalids[0];
+    return {
+      action: "reply",
+      reason: first.reason,
+      reply: first.reply ?? MENTOR_FOLLOWUP_REPLIES[first.reason],
+      ...(pendingQuestion ? { pendingQuestion } : {}),
+    };
+  }
+
+  if (schedules.length > 0) {
+    const tz = mentorTimeZone(ctx.timeZone);
+    const today = localDateParts(ctx.now, tz);
+    const sameDay = (at: number) => {
+      const parts = localDateParts(at, tz);
+      return (
+        parts.year === today.year &&
+        parts.month === today.month &&
+        parts.day === today.day
+      );
+    };
+    const cancelledToday = (ctx.pendingItems ?? []).filter(
+      (item) => cancelTargetIds.includes(item.id) && sameDay(pendingAtMs(item)),
+    ).length;
+    const newToday = schedules.filter((outcome) =>
+      sameDay(outcome.item.at),
+    ).length;
+    const baseToday =
+      ctx.pendingItems !== undefined
+        ? ctx.pendingItems.filter((item) => sameDay(pendingAtMs(item))).length
+        : input.pendingToday;
+    if (baseToday - cancelledToday + newToday > MENTOR_FOLLOWUP_DAILY_LIMIT)
+      return {
+        action: "reply",
+        reason: "limite_diario",
+        reply: MENTOR_FOLLOWUP_REPLIES.limite_diario,
+      };
+    const parts: string[] = [];
+    if (negated) parts.push("Entendido, a parte que você negou eu não agendo.");
+    const explicitCancels = cancels.filter(
+      (outcome) => (outcome.ids?.length ?? 0) > 0,
+    );
+    if (explicitCancels.length > 0)
+      parts.push(
+        `Cancelei: ${explicitCancels.flatMap((outcome) => outcome.labels).join(", ")}.`,
+      );
+    for (const outcome of repeats) parts.push(outcome.text);
+    for (const outcome of schedules)
+      parts.push(scheduleAck(outcome.item, ctx, outcome.correctionOf != null));
+    const first = schedules[0].item;
+    return {
+      action: "schedule",
+      at: first.at,
+      label: mentorFollowUpLabel(first.at, ctx.now, ctx.timeZone),
+      reply: parts.join(" "),
+      ...(first.literalText ? { literalText: first.literalText } : {}),
+      ...(first.reminderText ? { reminderText: first.reminderText } : {}),
+      schedules: schedules.map((outcome) => outcome.item),
+      cancelTargetIds,
+      ...(pendingQuestion ? { pendingQuestion } : {}),
+    };
+  }
+
+  if (cancels.length > 0) {
+    const labels = cancels.flatMap((outcome) => outcome.labels);
+    const reply =
+      legacyCancel || labels.length === 0
+        ? MENTOR_FOLLOWUP_CANCEL_REPLY
+        : labels.length === 1
+          ? `Cancelei o agendamento de ${labels[0]}. Não vou te mandar isso depois.`
+          : `Cancelei os agendamentos de ${labels.join(", ")}. Não vou te mandar isso depois.`;
+    return {
+      action: "cancel",
+      reply: negated ? `Entendido. ${reply}` : reply,
+      ...(legacyCancel ? {} : { targetIds: cancelTargetIds, cancelTargetIds }),
+      ...(pendingQuestion ? { pendingQuestion } : {}),
+    };
+  }
+
+  if (repeats.length > 0)
     return {
       action: "reply",
       reason: "repeticao_imediata",
-      reply: parsed.literalText,
+      reply: repeats.map((outcome) => outcome.text).join("\n"),
+      ...(pendingQuestion ? { pendingQuestion } : {}),
     };
-  if (parsed.kind === "invalid")
+
+  if (negated)
     return {
       action: "reply",
-      reason: parsed.reason,
-      reply: MENTOR_FOLLOWUP_REPLIES[parsed.reason],
+      reason: "negado",
+      reply: MENTOR_FOLLOWUP_REPLIES.negado,
+      ...(pendingQuestion ? { pendingQuestion } : {}),
     };
-  if (input.pendingToday >= MENTOR_FOLLOWUP_DAILY_LIMIT)
-    return {
-      action: "reply",
-      reason: "limite_diario",
-      reply: MENTOR_FOLLOWUP_REPLIES.limite_diario,
-    };
-  const label = mentorFollowUpLabel(parsed.at, input.now, input.timeZone);
-  // O ack confirma o CONTEÚDO, não só a hora: é a prova de que a ordem foi
-  // entendida ("aloha", não estatística).
-  const reply = parsed.literalText
-    ? `Combinado: ${label} eu te mando exatamente: ${parsed.literalText}${/[.!?…]$/.test(parsed.literalText) ? "" : "."}`
-    : parsed.reminderText
-      ? `Combinado: ${label} eu te lembro: ${parsed.reminderText}.`
-      : `Combinado: eu te respondo ${label}.`;
-  return {
-    action: "schedule",
-    at: parsed.at,
-    label,
-    reply,
-    ...(parsed.literalText ? { literalText: parsed.literalText } : {}),
-    ...(parsed.reminderText ? { reminderText: parsed.reminderText } : {}),
-  };
+
+  return { action: "none" };
 }
 
 export interface MentorFollowUpSnapshot {

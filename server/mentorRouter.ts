@@ -431,41 +431,72 @@ export function extractJSON(text: string): unknown {
  * Servidor e plano da semana usam a MESMA derivação: sem isso o `beatPlan`
  * contaria sinais diferentes dos que o turno proativo usa para escrever.
  */
+/** Leitura que falhou vira fonte indisponível, nunca lista vazia fingida. */
+async function readContextSource<T>(
+  unavailable: string[],
+  id: string,
+  read: () => Promise<T>,
+  fallback: T,
+): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    unavailable.push(id);
+    return fallback;
+  }
+}
+
 /** Contexto completo do Mentor a partir do storage do servidor. */
 async function mentorFullContextFor(
   userId: number,
 ): Promise<MentorFullContext> {
+  const unavailableSources: string[] = [];
+  const read = <T,>(id: string, fn: () => Promise<T>, fallback: T) =>
+    readContextSource(unavailableSources, id, fn, fallback);
   const [
     settings,
     disciplines,
     topics,
     revisions,
-    errors,
+    errorPage,
     mockExams,
     essays,
+    subjectiveAnswers,
     flashcards,
     notes,
   ] = await Promise.all([
     storage.getUserSettings(userId),
-    storage.getDisciplinesByUser(userId),
-    storage.getTopicsByUser(userId),
-    storage.getRevisionsByUser(userId),
-    storage.getQuestionErrorsByUser(userId, {}).then((rows) => rows.items),
-    storage.getMockExamsByUser(userId).catch(() => [] as any[]),
-    storage.getEssaysByUser(userId).catch(() => [] as any[]),
-    storage.getFlashcardsByUser(userId).catch(() => [] as any[]),
-    storage.getNotesByUser(userId).catch(() => [] as any[]),
+    read("questoes", () => storage.getDisciplinesByUser(userId), [] as any[]),
+    read("questoes", () => storage.getTopicsByUser(userId), [] as any[]),
+    read("revisoes", () => storage.getRevisionsByUser(userId), [] as any[]),
+    read(
+      "caderno_erros",
+      () => storage.getQuestionErrorsByUser(userId, {}),
+      { items: [] as any[], total: 0 } as any,
+    ),
+    read("simulados", () => storage.getMockExamsByUser(userId), [] as any[]),
+    read("discursivas", () => storage.getEssaysByUser(userId), [] as any[]),
+    read(
+      "discursivas",
+      () => storage.getSubjectiveAnswersByUser(userId),
+      [] as any[],
+    ),
+    read("flashcards", () => storage.getFlashcardsByUser(userId), [] as any[]),
+    read("anotacoes", () => storage.getNotesByUser(userId), [] as any[]),
   ]);
   return buildMentorFullContext({
     settings,
     disciplines,
     topics,
     revisions,
-    errors,
+    errors: errorPage.items,
+    errorsTotal: errorPage.total,
     mockExams,
     essays,
+    subjectiveAnswers,
     flashcards,
     notes,
+    unavailableSources,
   });
 }
 
@@ -479,11 +510,12 @@ async function mentorPolicyDataFor(userId: number): Promise<{
   quietWindow: MentorNativeQuietWindow | null | undefined;
   address: string | null;
 }> {
+  const unavailableSources: string[] = [];
   const [
     stats,
     revisions,
     rebalance,
-    errors,
+    errorPage,
     topics,
     disciplines,
     facts,
@@ -495,17 +527,26 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     storage.getDashboardStats(userId),
     storage.getRevisionsByUser(userId),
     storage.getDisciplineRebalanceReport(userId),
-    storage
-      .getQuestionErrorsByUser(userId, { limit: 200 })
-      .then((rows) => rows.items),
+    storage.getQuestionErrorsByUser(userId, { limit: 200 }),
     storage.getTopicsByUser(userId),
     storage.getDisciplinesByUser(userId),
     storage.listMentorFacts(userId),
     storage.listMentorAgenda(userId, { state: "pending" }),
-    storage.getEssaysByUser(userId).catch(() => [] as any[]),
-    storage.getMockExamsByUser(userId).catch(() => [] as any[]),
+    readContextSource(
+      unavailableSources,
+      "discursivas",
+      () => storage.getEssaysByUser(userId),
+      [] as any[],
+    ),
+    readContextSource(
+      unavailableSources,
+      "simulados",
+      () => storage.getMockExamsByUser(userId),
+      [] as any[],
+    ),
     storage.getUserSettings(userId),
   ]);
+  const errors = errorPage.items;
 
   const today = localDayISO();
   const pending = revisions.filter(
@@ -611,14 +652,23 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     .sort((a, b) => b.minutes - a.minutes)
     .slice(0, 5);
 
+  const subjectiveAnswers = await readContextSource(
+    unavailableSources,
+    "discursivas",
+    () => storage.getSubjectiveAnswersByUser(userId),
+    [] as any[],
+  );
   const fullContext = buildMentorFullContext({
     settings: contextSettings,
     disciplines,
     topics,
     revisions,
     errors,
+    errorsTotal: errorPage.total,
     mockExams,
     essays,
+    subjectiveAnswers,
+    unavailableSources,
   });
   const policyData: MentorPolicyData = {
     pendingRevisions: pending.length,
@@ -2038,33 +2088,18 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
       // Leva A: relógio do aparelho no prompt (data, hora e fuso).
       const chatNow = Date.now();
       const chatTz = mentorTimeZone();
-      if (!String(input.apiKey ?? "").trim()) {
-        const honest =
-          "Cadastre sua chave de IA no Perfil para eu conseguir responder. Sua mensagem ficou guardada aqui.";
-        const savedReply = await storage.appendMentorMessage(ctx.user.id, {
-          threadId: thread.id,
-          role: "assistant",
-          content: honest,
-          kind: "briefing",
-        });
-        return {
-          reply: honest,
-          proposals: [],
-          sources: [],
-          threadId: thread.id,
-          messageId: savedReply.id,
-          userMessageId: savedUserMessage.id,
-          mentorReaction: null as string | null,
-        };
-      }
-      // Leva A, item 3: follow-up decidido por REGRA determinística.
+      // Follow-up decidido por REGRA determinística, ANTES do gate de chave:
+      // agendar/cancelar/corrigir não depende de IA. Os pendentes entram na
+      // decisão para cancelamento e correção mirarem o alvo certo.
       const pendingAgendaForChat =
         (await Promise.resolve(
           storage.listMentorAgenda(ctx.user.id, { state: "pending" }),
         ).catch(() => [] as any[])) ?? [];
-      const followUpToday = pendingAgendaForChat.filter(
+      const followUpItems = pendingAgendaForChat.filter(
+        (item: any) => item.kind === "follow_up",
+      );
+      const followUpToday = followUpItems.filter(
         (item: any) =>
-          item.kind === "follow_up" &&
           localDayFrom(item.at) === mentorLocalDay(chatNow, chatTz),
       ).length;
       // Anáfora ("essa frase novamente") resolve da conversa visível, o
@@ -2084,48 +2119,89 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
           String(d?.name ?? ""),
         ),
         previousMessages,
+        pendingItems: followUpItems,
       });
+      // Tratamento registrado junto com outro pedido é confirmado na mesma
+      // resposta, sem sequestrar o pedido.
+      let deterministicPrefix =
+        addressRequest && !addressRequest.standalone
+          ? mentorAddressAck(addressRequest)
+          : "";
+      const hasApiKey = Boolean(String(input.apiKey ?? "").trim());
       if (followUpDecision.action !== "none") {
-        if (followUpDecision.action === "cancel") {
-          for (const item of pendingAgendaForChat) {
-            if (item.kind === "follow_up") {
-              await storage.updateMentorAgendaState(
-                ctx.user.id,
-                item.id,
-                "cancelled",
-                { reason: "cancelado_pelo_aluno" },
-              );
-            }
-          }
+        const cancelIds =
+          followUpDecision.action === "cancel"
+            ? (followUpDecision.cancelTargetIds ??
+              followUpItems.map((item: any) => item.id))
+            : followUpDecision.action === "schedule"
+              ? followUpDecision.cancelTargetIds
+              : [];
+        for (const id of cancelIds) {
+          await storage.updateMentorAgendaState(
+            ctx.user.id,
+            id,
+            "cancelled",
+            { reason: "cancelado_pelo_aluno" },
+          );
         }
         if (followUpDecision.action === "schedule") {
-          await storage.scheduleMentorAgenda(ctx.user.id, [
-            {
-              at: new Date(followUpDecision.at).toISOString(),
-              kind: "follow_up",
+          await storage.scheduleMentorAgenda(
+            ctx.user.id,
+            followUpDecision.schedules.map((item) => ({
+              at: new Date(item.at).toISOString(),
+              kind: "follow_up" as const,
               question: input.message,
-              ...(followUpDecision.literalText
-                ? { literalText: followUpDecision.literalText }
+              ...(item.literalText ? { literalText: item.literalText } : {}),
+              ...(item.reminderText
+                ? { reminderText: item.reminderText }
                 : {}),
-              ...(followUpDecision.reminderText
-                ? { reminderText: followUpDecision.reminderText }
-                : {}),
-              ...(mentorFollowUpUserText(followUpDecision)
-                ? { body: mentorFollowUpUserText(followUpDecision)! }
+              ...(mentorFollowUpUserText(item)
+                ? { body: mentorFollowUpUserText(item)! }
                 : {}),
               threadId: thread.id,
               title: "Mentor SOE",
-            },
-          ]);
+            })),
+          );
         }
+        const deterministicReply = deterministicPrefix
+          ? `${deterministicPrefix} ${followUpDecision.reply}`
+          : followUpDecision.reply;
+        // Pedido composto com pergunta: a parte determinística já foi
+        // executada e confirmada; a pergunta segue para a IA com o ack
+        // como prefixo, em vez de ser sequestrada pelo agendamento.
+        if (!followUpDecision.pendingQuestion || !hasApiKey) {
+          const reply = followUpDecision.pendingQuestion
+            ? `${deterministicReply} Para responder o restante do pedido, cadastre sua chave de IA no Perfil.`
+            : deterministicReply;
+          const savedReply = await storage.appendMentorMessage(ctx.user.id, {
+            threadId: thread.id,
+            role: "assistant",
+            content: reply,
+            kind: MENTOR_FOLLOWUP_ACK_KIND,
+          });
+          return {
+            reply,
+            proposals: [],
+            sources: [],
+            threadId: thread.id,
+            messageId: savedReply.id,
+            userMessageId: savedUserMessage.id,
+            mentorReaction: null as string | null,
+          };
+        }
+        deterministicPrefix = deterministicReply;
+      } else if (!hasApiKey) {
+        const honest = deterministicPrefix
+          ? `${deterministicPrefix} Cadastre sua chave de IA no Perfil para eu conseguir responder o restante. Sua mensagem ficou guardada aqui.`
+          : "Cadastre sua chave de IA no Perfil para eu conseguir responder. Sua mensagem ficou guardada aqui.";
         const savedReply = await storage.appendMentorMessage(ctx.user.id, {
           threadId: thread.id,
           role: "assistant",
-          content: followUpDecision.reply,
-          kind: MENTOR_FOLLOWUP_ACK_KIND,
+          content: honest,
+          kind: "briefing",
         });
         return {
-          reply: followUpDecision.reply,
+          reply: honest,
           proposals: [],
           sources: [],
           threadId: thread.id,
@@ -2350,7 +2426,7 @@ REGRA DE TEMPO E COMPROMISSO (obrigatória):
 HISTÓRICO DA CONVERSA:
 ${transcript}
 
-Aluno: ${input.message}
+${deterministicPrefix ? "A parte de agendamento/cancelamento/tratamento da mensagem já foi executada pelo app e confirmada ao aluno; responda só o restante do pedido, sem prometer agendar de novo.\n" : ""}Aluno: ${input.message}
 Mentor:`;
 
       await storage.recordTutorTurn(ctx.user.id, {
@@ -2452,6 +2528,8 @@ Mentor:`;
           .replace(/\[CONFUSION\]([\s\S]*?)\[\/CONFUSION\]/g, "")
           .trim();
 
+        if (deterministicPrefix)
+          finalReply = `${deterministicPrefix}\n\n${finalReply}`;
         const savedReply = await storage.appendMentorMessage(ctx.user.id, {
           threadId: thread.id,
           role: "assistant",
@@ -3784,8 +3862,11 @@ Retorne um JSON:
       Date.now(),
     );
     if (pausedUntil != null) {
-      const pausedLearned = learnMentorPreferences(
-        await mentorFeedbackEvents(ctx.user.id),
+      const pausedFeedback = await mentorFeedbackEvents(ctx.user.id);
+      const pausedLearned = learnMentorPreferences(pausedFeedback);
+      const pausedCooldowns = mentorIntentCooldowns(
+        pausedFeedback,
+        Date.now(),
       );
       return {
         today,
@@ -3813,6 +3894,10 @@ Retorne um JSON:
           preferredHour: pausedLearned.preferredHour,
           tone: pausedLearned.tone,
           address,
+          intentCooldownUntil: Object.fromEntries(
+            [...pausedCooldowns.values()].map((row) => [row.intent, row.until]),
+          ),
+          intentCooldownMs: { ...(pausedLearned.intentCooldownMs ?? {}) },
           scheduled: agenda
             .filter((item) => item.kind !== "follow_up" && item.intent)
             .map((item) => ({
@@ -4016,6 +4101,10 @@ Retorne um JSON:
         preferredHour: learned.preferredHour,
         tone: learned.tone,
         address,
+        intentCooldownUntil: Object.fromEntries(
+          [...cooldowns.values()].map((row) => [row.intent, row.until]),
+        ),
+        intentCooldownMs: { ...(learned.intentCooldownMs ?? {}) },
         history: deliveredAgenda
           .filter((item) => item.fingerprint)
           .map((item) => ({
