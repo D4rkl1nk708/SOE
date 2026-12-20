@@ -129,7 +129,7 @@ describe("fingerprint estável, sem relógio", () => {
   });
 });
 
-describe("cooldown de 72h por intent+assunto", () => {
+describe("sem cooldown por intent+assunto", () => {
   const data: MentorProactiveV2Data = {
     pendingRevisions: 3,
     revisionQueue: [
@@ -143,21 +143,23 @@ describe("cooldown de 72h por intent+assunto", () => {
   };
   const signal = signalOf(data, "revisao_vencida")!;
 
-  it("mesmo fato a 49h ainda cala; a 73h volta", () => {
+  it("mesmo fato volta a 1h, 49h e 73h, sem esperar", () => {
     expect(
       mentorFactIsNovel(
         signal.fingerprint,
         [{ fingerprint: signal.fingerprint, at: now - 49 * HOUR }],
         now,
       ),
-    ).toBe(false);
+    ).toBe(true);
+    // Sem cooldown de 72h (ordem do dono): nem a 71h nem a 1h cala.
     expect(
       mentorSignalCooldown({
         signal,
         history: [{ fingerprint: signal.fingerprint, at: now - 71 * HOUR }],
         now,
       }),
-    ).toMatchObject({ novel: false, reason: "cooldown" });
+    ).toMatchObject({ novel: true, reason: "cooldown_expirado" });
+    expect(MENTOR_FACT_COOLDOWN_MS).toBe(0);
     expect(
       mentorSignalCooldown({
         signal,
@@ -172,17 +174,17 @@ describe("cooldown de 72h por intent+assunto", () => {
     ).toMatchObject({ novel: true, reason: "cooldown_expirado" });
   });
 
-  it("histórico no formato antigo também segura o cooldown", () => {
+  it("histórico no formato antigo também não segura nada", () => {
     expect(
       mentorFactIsNovel(
         signal.fingerprint,
         [{ fingerprint: "revisao_vencida|crase|3|4", at: now - 10 * HOUR }],
         now,
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
-  it("piora de faixa fura o cooldown; melhora não fura", () => {
+  it("piora de faixa é mudança material; melhora também pode voltar", () => {
     const worse = signalOf(
       { ...data, pendingRevisions: 6 },
       "revisao_vencida",
@@ -200,16 +202,17 @@ describe("cooldown de 72h por intent+assunto", () => {
       { pendingRevisions: 1, revisionQueue: data.revisionQueue },
       "revisao_vencida",
     )!;
+    // Sem cooldown, nem melhora de faixa precisa "furar" nada.
     expect(
       mentorSignalCooldown({
         signal: better,
         history: [{ fingerprint: worse.fingerprint, at: now - 2 * HOUR }],
         now,
       }).novel,
-    ).toBe(false);
+    ).toBe(true);
   });
 
-  it("assunto novo é fato novo e não herda o cooldown", () => {
+  it("assunto novo é fato novo, sem histórico", () => {
     const other = signalOf(
       {
         pendingRevisions: 3,
@@ -433,7 +436,7 @@ describe("swap contido e rotação com aging", () => {
       expect(decision.signal.intent).toBe("tempo_materia");
   });
 
-  it("aging e cota fazem intent faminto passar na frente do repetido", () => {
+  it("aging é bônus de ordenação; repetido não é penalizado nem calado", () => {
     const signals = buildMentorSignalsV2({
       pendingRevisions: 4,
       revisionQueue: [
@@ -452,8 +455,15 @@ describe("swap contido e rotação com aging", () => {
       [{ fingerprint: revisao.fingerprint, at: now - HOUR }],
       now,
     );
-    expect(ranked[0].signal.intent).toBe("tempo_materia");
-    expect(ranked[0].daysSinceIntent).toBeNull();
+    // Sem cota/cooldown: o repetido há 1h continua no ranking pelo
+    // conteúdo; o faminto ganha bônus, mas não cala ninguém.
+    expect(ranked.map((row) => row.signal.intent)).toContain("tempo_materia");
+    expect(ranked.map((row) => row.signal.intent)).toContain(
+      "revisao_vencida",
+    );
+    const tempo = ranked.find((row) => row.signal.intent === "tempo_materia")!;
+    expect(tempo.daysSinceIntent).toBeNull();
+    expect(tempo.score).toBeGreaterThan(tempo.signal.strength);
 
     const aged = rankMentorSignalsWithAging(
       signals,
@@ -467,24 +477,22 @@ describe("swap contido e rotação com aging", () => {
   });
 });
 
-describe("ignore aprende por intent", () => {
+describe("ignore é medição por intent, sem cooldown", () => {
   const ev = (type: string, intent: string, hoursAgo: number) => ({
     type: type as never,
     intent,
     at: new Date(now - hoursAgo * HOUR).toISOString(),
   });
 
-  it("cooldown cresce com ignores líquidos e tem teto de 14 dias", () => {
-    expect(mentorIgnoreCooldownMs(0)).toBe(MENTOR_FACT_COOLDOWN_MS);
-    expect(mentorIgnoreCooldownMs(1)).toBe(MENTOR_FACT_COOLDOWN_MS);
-    expect(mentorIgnoreCooldownMs(2)).toBeGreaterThan(MENTOR_FACT_COOLDOWN_MS);
-    expect(mentorIgnoreCooldownMs(3)).toBeGreaterThan(
-      mentorIgnoreCooldownMs(2),
-    );
-    expect(mentorIgnoreCooldownMs(30)).toBe(14 * 24 * HOUR);
+  it("cooldown de ignore é sempre zero, quantos ignores houver", () => {
+    // Ignore não vira prazo (ordem do dono): nem 2, nem 30 ignores.
+    for (const net of [0, 1, 2, 3, 30]) {
+      expect(mentorIgnoreCooldownMs(net)).toBe(0);
+    }
+    expect(MENTOR_FACT_COOLDOWN_MS).toBe(0);
   });
 
-  it("ignore repetido alonga só o cooldown daquele intent", () => {
+  it("ignore repetido conta só naquele intent, sem alongar prazo", () => {
     const learned = learnMentorPreferences(
       [
         ev("ignored", "revisao_vencida", 1),
@@ -495,11 +503,8 @@ describe("ignore aprende por intent", () => {
       now,
     );
     expect(learned.intentIgnoreCounts.revisao_vencida).toBe(3);
-    expect(learned.intentCooldownMs.revisao_vencida).toBeGreaterThan(
-      MENTOR_FACT_COOLDOWN_MS,
-    );
-    expect(learned.intentCooldownMs.tempo_materia).toBeUndefined();
-    expect(learned.explanations.join(" ")).toContain("revisão vencida");
+    expect(learned.intentCooldownMs).toEqual({});
+    expect(learned.capDelta).toBe(0);
   });
 
   it("boa recepção do mesmo intent abate a conta", () => {
@@ -515,7 +520,7 @@ describe("ignore aprende por intent", () => {
     expect(learned.intentCooldownMs.dias_parado).toBeUndefined();
   });
 
-  it("cooldown aprendido segura a entrega além das 72h", () => {
+  it("cooldown aprendido antigo não segura a entrega", () => {
     const data: MentorProactiveV2Data = {
       pendingRevisions: 3,
       revisionQueue: [
@@ -533,14 +538,15 @@ describe("ignore aprende por intent", () => {
       revalidateMentorRecado({ intent: "revisao_vencida", data, history, now })
         .action,
     ).toBe("deliver");
+    // Nem cooldownMsByIntent gravado por versão antiga cala (ordem do dono).
     expect(
       revalidateMentorRecado({
         intent: "revisao_vencida",
         data,
         history,
         now,
-        cooldownMsByIntent: { revisao_vencida: mentorIgnoreCooldownMs(3) },
-      }),
-    ).toEqual({ action: "skip", reason: "sem_novidade_fato" });
+        cooldownMsByIntent: { revisao_vencida: 14 * 24 * HOUR },
+      }).action,
+    ).toBe("deliver");
   });
 });

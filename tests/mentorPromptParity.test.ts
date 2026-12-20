@@ -20,9 +20,7 @@ describe("mentorPromptParity: servidor e celular falam a mesma língua", () => {
     "mentorHistoryBlock",
     "mentorIntentFallback",
     "mentorNotificationBody",
-    "mentorConversaAllowed",
     "mentorFormatInstruction",
-    "mentorQuestionsOnDay",
   ]) {
     it(`${marker} aparece nos dois caminhos`, () => {
       expect(serverSource).toContain(marker);
@@ -50,14 +48,13 @@ describe("mentorPromptParity: servidor e celular falam a mesma língua", () => {
     expect(clientSource).toMatch(/\n\s*historico,\n/);
   });
 
-  it("os dois rebaixam a cadência antes do guard", () => {
-    expect(serverSource).toContain("mentorConversaAllowed({");
-    expect(clientSource).toContain("mentorConversaAllowed({");
-    expect(serverSource).toContain('requestedFormato === "conversa"');
-    expect(clientSource).toContain('requestedFormato === "conversa"');
-    // O dia que conta é o do slot agendado, não o de criação da mensagem.
-    expect(serverSource).toContain("now: targetAt");
-    expect(clientSource).toContain("now: targetAt");
+  it("os dois não têm cadência de conversa: formato pedido sai", () => {
+    // Sem cadência/teto de perguntas (ordem do dono) nos dois caminhos.
+    for (const source of [serverSource, clientSource]) {
+      expect(source).not.toContain("mentorConversaAllowed(");
+      expect(source).not.toContain("mentorQuestionsOnDay(");
+      expect(source).toContain("const formato: MentorRecadoFormato = requestedFormato;");
+    }
   });
 
   it("os dois tentam o fallback do assunto antes do template", () => {

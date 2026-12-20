@@ -1,10 +1,8 @@
 /** @vitest-environment node */
 /**
- * 6.10.2: o número do disjuntor nunca é escrito à mão no texto que o aluno lê.
- *
- * O prompt do mentor no celular dizia "trava de 8" quando o disjuntor virou 24,
- * então o aluno lia número errado do próprio app. O valor tem que vir da
- * constante única (`MENTOR_DAILY_CAP_HARD`), no servidor e no celular.
+ * Sem teto/disjuntor (ordem do dono): nenhum texto que o aluno lê promete
+ * trava de quantidade, e a constante legada vale infinito. O prompt nasce
+ * do registro de capacidades, no servidor e no celular.
  */
 import { describe, expect, it } from "vitest";
 import * as fs from "fs";
@@ -18,9 +16,9 @@ const FILES = [
   "client/src/pages/Profile.tsx", // texto que o aluno lê no perfil
 ];
 
-describe("número do disjuntor não é escrito à mão", () => {
-  it("a constante única é 24 e é a fonte do texto", () => {
-    expect(MENTOR_DAILY_CAP_HARD).toBe(24);
+describe("sem disjuntor nem teto no texto do aluno", () => {
+  it("a constante legada é infinita: não há disjuntor", () => {
+    expect(MENTOR_DAILY_CAP_HARD).toBe(Number.POSITIVE_INFINITY);
   });
 
   it("nenhum texto fixa o disjuntor em número (trava/disjuntor de N)", () => {
@@ -63,13 +61,14 @@ describe("número do disjuntor não é escrito à mão", () => {
     }
   });
 
-  it("o log do disjuntor fala em dia local", () => {
+  it("não há log de disjuntor: quantidade não cala", () => {
     for (const relative of [
       "client/src/lib/localDb.ts",
       "server/mentorRouter.ts",
     ]) {
       const source = fs.readFileSync(path.join(root, relative), "utf8");
-      expect(source).toContain("recados no dia local atingido");
+      expect(source).not.toContain("MENTOR_DAILY_CAP_HARD");
+      expect(source).not.toContain("recados no dia local atingido");
       expect(source).not.toContain("recados em 24h atingido");
     }
   });

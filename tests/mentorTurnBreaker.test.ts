@@ -1,7 +1,9 @@
 /** @vitest-environment node */
 /**
- * O disjuntor tem campo próprio no turno: ele não divide o `skipReason` com a
- * razão de produto "ausencia_declarada". Dia local fixo ao meio-dia.
+ * Sem disjuntor de quantidade (ordem do dono): o campo legado do turno
+ * fica falso e muitos recados no dia não viram "disjuntor" — quem cala
+ * aqui é a declaração de ausência, com a razão própria dela.
+ * Dia local fixo ao meio-dia.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "fs";
@@ -100,8 +102,8 @@ afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("disjuntor no turno", () => {
-  it("declaração viva sem disjuntor grava a razão própria e campo falso", async () => {
+describe("sem disjuntor no turno", () => {
+  it("declaração viva grava a razão própria e campo legado falso", async () => {
     const now = atNoon();
     await declareAbsence(now);
     const result = await runMentorProactiveCycle(userId, {
@@ -114,10 +116,13 @@ describe("disjuntor no turno", () => {
     expect(turn.skipReason).toBe("ausencia_declarada");
   });
 
-  it("disjuntor batido com declaração viva grava campo verdadeiro e não esconde o alarme", async () => {
+  it("30 entregas no dia não batem disjuntor nenhum", async () => {
+    // Antes 24 entregas batiam o disjuntor; sem teto (ordem do dono) a
+    // constante legada é infinita e a razão continua sendo a ausência.
+    expect(MENTOR_DAILY_CAP_HARD).toBe(Number.POSITIVE_INFINITY);
     const now = atNoon();
     await declareAbsence(now);
-    for (let index = 0; index < MENTOR_DAILY_CAP_HARD; index += 1) {
+    for (let index = 0; index < 30; index += 1) {
       await storage.recordMentorTurn(userId, {
         kind: "proactive",
         contextHash: `hash-${index}`,
@@ -132,7 +137,7 @@ describe("disjuntor no turno", () => {
     });
     expect(result.prepared).toBeGreaterThan(0);
     const turn = await lastTurn();
-    expect(turn.breakerTripped).toBe(true);
-    expect(turn.skipReason).toBe("disjuntor");
+    expect(turn.breakerTripped).toBe(false);
+    expect(turn.skipReason).toBe("ausencia_declarada");
   });
 });

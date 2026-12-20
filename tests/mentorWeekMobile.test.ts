@@ -66,7 +66,7 @@ describe("plano da semana no celular", () => {
     });
   });
 
-  it("planeja os próximos 7 dias e devolve o teto efetivo", async () => {
+  it("planeja os próximos 7 dias, sem limite diário padrão", async () => {
     const localDb = await import("../client/src/lib/localDb");
     await seed(localDb);
 
@@ -75,8 +75,9 @@ describe("plano da semana no celular", () => {
     // Janela ancorada do plano persistente v2.1 (igual ao servidor):
     // abrir amanhã não refaz a semana nem troca a janela.
     expect(plan.window).toBe(`v21:${plan.today}:7`);
-    expect(plan.dailyCap).toBeGreaterThanOrEqual(1);
-    expect(plan.dailyCap).toBeLessThanOrEqual(8);
+    // Sem teto padrão (ordem do dono): dailyCap/remaining null = sem limite.
+    expect(plan.dailyCap).toBeNull();
+    expect(plan.remaining).toBeNull();
     const days = Array.from(
       new Set(plan.slots.map((slot: any) => slot.dayOffset)),
     ).sort((a, b) => Number(a) - Number(b));
@@ -86,7 +87,7 @@ describe("plano da semana no celular", () => {
     }
   });
 
-  it("recado de dia futuro não conta no teto de hoje, no celular também", async () => {
+  it("recado de dia futuro não conta como entregue hoje, no celular também", async () => {
     const localDb = await import("../client/src/lib/localDb");
     await seed(localDb);
 

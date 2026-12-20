@@ -30,7 +30,7 @@ import {
 } from "../shared/mentorPolicy";
 import { mentorFixtureCtx, mentorFixtureData } from "./mentorFixture";
 
-/** 6.10.2: plano de 7 dias, rotação de assunto e teto automático com trava 8. */
+/** Plano de 7 dias e rotação de assunto, sem teto padrão nem silêncio. */
 
 const now = new Date(2026, 11, 8, 9, 0, 0).getTime(); // 08/12/2026 09:00 local
 const allIntents = [
@@ -79,14 +79,16 @@ describe("plano da semana do mentor", () => {
     }
   });
 
-  test("com um único assunto disponível, usa dia sim dia não", () => {
+  test("com um único assunto, ele volta todo dia (sem cooldown)", () => {
     const slots = planMentorWeek({
       now,
       dailyCapChoice: 0,
       intents: ["revisao_vencida"],
     });
 
-    expect(slots.map((slot) => slot.dayOffset)).toEqual([0, 2, 4, 6]);
+    // Sem cooldown (ordem do dono): o mesmo assunto não espera dia sim
+    // dia não; quem tem assunto fala todo dia.
+    expect(slots.map((slot) => slot.dayOffset)).toEqual([0, 1, 2, 3, 4, 5, 6]);
     expect(new Set(slots.map((slot) => slot.intent))).toEqual(
       new Set(["revisao_vencida"]),
     );
@@ -97,22 +99,30 @@ describe("plano da semana do mentor", () => {
     expect(mentorIntentsWithData({})).toEqual([]);
   });
 
-  test("respeita o que já saiu hoje e o teto automático", () => {
+  test("sem teto automático; teto explícito desconta o que já saiu", () => {
     const intents: MentorIntent[] = ["revisao_vencida", "erro_recorrente"];
-    // Teto automático com dois sinais = 2; um já entregue hoje = 1 vaga.
+    // Sem teto padrão (ordem do dono): já ter entregue hoje não tira vaga.
     const slots = planMentorWeek({
       now,
       dailyCapChoice: 0,
+      deliveredToday: 5,
+      pendingToday: 0,
+      intents,
+    });
+    expect(slots.filter((slot) => slot.dayOffset === 0)).toHaveLength(2);
+
+    // Teto que o aluno configurou continua valendo: 2 - 1 entregue = 1.
+    const explicit = planMentorWeek({
+      now,
+      dailyCapChoice: 2,
       deliveredToday: 1,
       pendingToday: 0,
       intents,
     });
-    expect(slots.filter((slot) => slot.dayOffset === 0)).toHaveLength(1);
-
-    // Teto já usado não agenda nada hoje, mas os dias futuros continuam.
+    expect(explicit.filter((slot) => slot.dayOffset === 0)).toHaveLength(1);
     const full = planMentorWeek({
       now,
-      dailyCapChoice: 0,
+      dailyCapChoice: 2,
       deliveredToday: 2,
       pendingToday: 0,
       intents,
@@ -121,28 +131,29 @@ describe("plano da semana do mentor", () => {
     expect(full.filter((slot) => slot.dayOffset > 0).length).toBeGreaterThan(0);
   });
 
-  test("teto automático 1..3, escolha até 12, disjuntor em 24", () => {
-    expect(autoMentorDailyCap(0)).toBe(1);
-    expect(autoMentorDailyCap(2)).toBe(2);
-    expect(autoMentorDailyCap(9)).toBe(3);
+  test("automático é sem limite; escolha explícita até 12, sem disjuntor", () => {
+    // Sem teto padrão (ordem do dono): automático é infinito quantos
+    // sinais houver; só número explícito do perfil limita.
+    expect(autoMentorDailyCap(0)).toBe(Number.POSITIVE_INFINITY);
+    expect(autoMentorDailyCap(2)).toBe(Number.POSITIVE_INFINITY);
+    expect(autoMentorDailyCap(9)).toBe(Number.POSITIVE_INFINITY);
 
-    expect(clampMentorDailyCap(undefined)).toBe(0); // automático
+    expect(clampMentorDailyCap(undefined)).toBe(0); // automático/sem limite
     expect(clampMentorDailyCap(12)).toBe(12);
     expect(clampMentorDailyCap(99)).toBe(12);
 
-    // A escolha do perfil manda (até 12); o disjuntor de 24 é rede de
-    // segurança, não limite de produto.
     expect(mentorDailyCapForDay(12, 6)).toBe(12);
-    expect(MENTOR_DAILY_CAP_HARD).toBe(24);
-    expect(mentorDailyCapForDay(0, 4)).toBe(3);
+    expect(MENTOR_DAILY_CAP_HARD).toBe(Number.POSITIVE_INFINITY);
+    expect(mentorDailyCapForDay(0, 4)).toBe(Number.POSITIVE_INFINITY);
     expect(mentorDailyCapForDay(2, 6)).toBe(2);
   });
 
-  test("espaçamento mínimo de 30 min (decisão do CTO)", () => {
-    expect(MENTOR_WEEK_MIN_GAP_MS).toBe(30 * 60 * 1000);
+  test("sem espaçamento mínimo entre recados", () => {
+    // Sem gap (ordem do dono): recado pode encostar no anterior.
+    expect(MENTOR_WEEK_MIN_GAP_MS).toBe(0);
   });
 
-  test("espalha dentro do dia, com o espaçamento mínimo entre recados", () => {
+  test("espalha dentro do dia, sem espaçamento mínimo imposto", () => {
     const slots = planMentorWeek({
       now,
       dailyCapChoice: 8,
@@ -188,9 +199,9 @@ describe("fim do dia: o plano nunca devolve horário vencido", () => {
     }
   });
 
-  test("às 23:56 o silêncio noturno já vale: nada hoje, amanhã normal", () => {
-    // Diagnóstico v2.1: abrir o app de madrugada agendava recado para a
-    // madrugada. Com a janela 22h–7h, hoje não ganha slot nenhum.
+  test("às 23:56 agenda igual: sem silêncio noturno", () => {
+    // Sem silêncio noturno (ordem do dono): abrir o app de madrugada
+    // agenda para a madrugada mesmo; só não devolve horário vencido.
     const base = lateNow(56);
     const slots = planMentorWeek({
       now: base,
@@ -198,10 +209,9 @@ describe("fim do dia: o plano nunca devolve horário vencido", () => {
       intents: [...allIntents] as MentorIntent[],
     });
     const todaySlots = slots.filter((slot) => slot.dayOffset === 0);
-    expect(todaySlots).toHaveLength(0);
+    expect(todaySlots.length).toBeGreaterThan(0);
     for (const slot of slots) {
-      const hour = new Date(slot.at).getHours();
-      expect(hour >= 22 || hour < 7).toBe(false);
+      expect(slot.at).toBeGreaterThanOrEqual(base + MENTOR_WEEK_LEAD_MS);
     }
 
     // E o dia seguinte continua normal, de manhã e à noite.
