@@ -314,6 +314,26 @@ export function buildMentorExtraSignals(
   return signals.sort((a, b) => b.strength - a.strength);
 }
 
+/**
+ * Revalidação fresca de um extra agendado, com a fotografia de agora.
+ * Extra NÃO passa por revalidateMentorRecado (que só conhece os 12+1
+ * intents v2 e devolvia motivo_morto para todo extra — check-in,
+ * progresso, meta, retorno, véspera e pós-simulado morriam no despacho
+ * e a mensagem era apagada). Aqui: sinal vivo entrega o fato atual;
+ * sinal ausente é motivo morto de verdade.
+ */
+export function revalidateMentorExtraRecado(input: {
+  intent: string;
+  data: MentorPolicyData;
+  progress?: MentorProgressData;
+}): { action: "deliver"; signal: MentorExtraSignal } | { action: "skip"; reason: "motivo_morto" } {
+  const signal = buildMentorExtraSignals(input.data ?? {}, input.progress ?? {}).find(
+    (row) => row.intent === input.intent,
+  );
+  if (!signal) return { action: "skip", reason: "motivo_morto" };
+  return { action: "deliver", signal };
+}
+
 // ─── Ignore por intent (registro, sem cooldown) ─────────────────────────────
 
 export interface MentorIntentCooldown {

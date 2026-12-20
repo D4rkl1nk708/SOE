@@ -6,6 +6,8 @@ import {
   applyMentorDesktopLedger,
   importMentorNativeLedgerDeliveries,
   importMentorNativeLedgerFeedback,
+  materializeMentorWorkerDeliveries,
+  readMentorDesktopLedger,
   recordMentorDesktopDecision,
   requestMentorNotificationPermission,
   syncMentorNativeGuard,
@@ -55,6 +57,9 @@ export function MentorBeatBoot() {
   });
   const proactive = trpc.mentor.proactiveTurn.useMutation();
   const proactiveFeedback = trpc.mentor.proactiveFeedback.useMutation();
+  const messageAppend = trpc.mentor.messageAppend.useMutation();
+  const messageAppendRef = useRef(messageAppend.mutateAsync);
+  messageAppendRef.current = messageAppend.mutateAsync;
   const proactiveFeedbackRef = useRef(proactiveFeedback.mutateAsync);
   proactiveFeedbackRef.current = proactiveFeedback.mutateAsync;
   const ledgerImportedRef = useRef(false);
@@ -192,6 +197,16 @@ export function MentorBeatBoot() {
   // nada decide nem notifica (sem servidor/push).
   useEffect(() => {
     if (native) return;
+    // Entregas do timer desktop também viram mensagem na conversa.
+    void materializeMentorWorkerDeliveries(
+      (input) => messageAppendRef.current(input as any),
+      readMentorDesktopLedger(),
+    )
+      .then((materialized) => {
+        if (materialized > 0)
+          window.dispatchEvent(new CustomEvent(MENTOR_RECADO_EVENT_LOCAL));
+      })
+      .catch(() => 0);
     const decide = () => {
       const snapshot = (plan as any)?.snapshot;
       if (!snapshot) return;
@@ -233,8 +248,16 @@ export function MentorBeatBoot() {
       // Entregas do worker entram no ledger JS antes do plano novo: a
       // abertura enxerga o que saiu com o app fechado.
       void importMentorNativeLedgerDeliveries()
-        .then((added) => {
+        .then(async (added) => {
           if (added > 0) void utils.mentor.beatPlan.invalidate();
+          // Worker vira chat: texto do ledger entra na conversa uma vez.
+          const materialized = await materializeMentorWorkerDeliveries(
+            (input) => messageAppendRef.current(input as any),
+          ).catch(() => 0);
+          if (materialized > 0) {
+            window.dispatchEvent(new CustomEvent(MENTOR_RECADO_EVENT_LOCAL));
+            void utils.mentor.threadList.invalidate();
+          }
         })
         .catch(() => 0);
       void importMentorNativeLedgerFeedback((event) =>

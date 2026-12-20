@@ -322,6 +322,14 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "mentor.testKey": (i) => loadDb().then((db) => db.localTestAiKey(i as any)),
   "mentor.reviewSimulado": (i) =>
     loadDb().then((db) => db.localReviewSimulado(i as any)),
+  "study.coalesceReviewDebtPreview": (i) =>
+    loadDb().then((db) => db.localCoalesceReviewDebtPreview(i as any)),
+  "study.coalesceReviewDebt": (i) =>
+    loadDb().then((db) => db.localCoalesceReviewDebt(i as any)),
+  "study.undoCoalesceReviewDebt": (i) =>
+    loadDb().then((db) =>
+      db.localUndoCoalesceReviewDebt(i as { batchId: string }),
+    ),
   "study.overview": (i) =>
     loadDb().then((db) => db.localStudyOverview(i as any)),
   "study.startPretest": (i) =>

@@ -274,6 +274,7 @@ const INTENT_LABELS: Record<string, string> = {
   pos_simulado: "Pós-simulado",
   meta_semanal: "Meta semanal",
   checkin_semanal: "Check-in semanal",
+  sem_prova_edital: "Prova e edital não cadastrados",
 };
 
 export function mentorBeatIntentLabel(intent: string | null | undefined) {

@@ -862,7 +862,7 @@ export function HomeV2() {
                   ? new Date(`${exam.date}T00:00:00`).toLocaleDateString(
                       "pt-BR",
                     )
-                  : "nenhuma prova cadastrada"}
+                  : "nenhuma prova futura cadastrada"}
               </span>
               <button
                 onClick={() =>

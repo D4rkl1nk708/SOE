@@ -113,6 +113,14 @@ export interface MentorFullContext {
     } | null;
     trendDeltaPct: number | null;
     averageScorePct: number | null;
+    /** Último simulado em branco/abandonado (fato, fora de qualquer média). */
+    abandoned: {
+      name: string;
+      date: string | null;
+      blank: number;
+      totalQuestions: number;
+      abandoned: boolean;
+    } | null;
     byDiscipline: Array<{
       discipline: string;
       answered: number;
@@ -446,9 +454,30 @@ export function buildMentorFullContext(
     }))
     .sort((a, b) => a.accuracy - b.accuracy || b.wrong - a.wrong);
   const weakestMock = mockByDiscipline.find((row) => row.answered >= 3);
+  const abandonedMocks = mockExams
+    .filter((exam: any) => {
+      const answered = num(exam?.correct) + num(exam?.wrong);
+      return answered === 0 && (exam?.status === "in_progress" || exam?.status === "completed" || !exam?.status);
+    })
+    .slice()
+    .sort((a: any, b: any) =>
+      String(a.completedAt ?? a.date ?? a.createdAt ?? "").localeCompare(
+        String(b.completedAt ?? b.date ?? b.createdAt ?? ""),
+      ),
+    );
+  const lastAbandoned: any = abandonedMocks[abandonedMocks.length - 1] ?? null;
   const mockContext: MentorFullContext["mockExams"] = {
     total: mockExams.length,
     countable: countable.length,
+    abandoned: lastAbandoned
+      ? {
+          name: String(lastAbandoned.name ?? "Simulado"),
+          date: dayOf(lastAbandoned.completedAt ?? lastAbandoned.date ?? lastAbandoned.createdAt),
+          blank: Math.round(num(lastAbandoned.blank)),
+          totalQuestions: Math.round(num(lastAbandoned.totalQuestions)),
+          abandoned: lastAbandoned.status === "in_progress",
+        }
+      : null,
     last: lastMock
       ? {
           name: String(lastMock.name ?? "Simulado"),
@@ -1042,9 +1071,43 @@ export function mentorContextPromptBlock(context: PromptInput): string {
 /** Fragmento que os sinais proativos leem (mesma fotografia, sem recalcular). */
 export function mentorContextPolicyFragment(
   context: MentorFullContext,
-): Pick<MentorPolicyData, "mockExam" | "essayTraining" | "editalCoverage"> {
+  today: string = localDayISO(),
+): Pick<
+  MentorPolicyData,
+  | "mockExam"
+  | "essayTraining"
+  | "editalCoverage"
+  | "mockAbandoned"
+  | "examRegistered"
+  | "editalRegistered"
+> & { redacaoTraining: { count: number; daysSinceLast?: number; weakestCriterion?: string } } {
   const last = context.mockExams.last;
+  const abandoned = context.mockExams.abandoned;
   return {
+    // Ausência conhecida vira fato; fonte indisponível não prova ausência.
+    examRegistered: context.unavailableSources.length
+      ? undefined
+      : context.exam != null,
+    editalRegistered: context.unavailableSources.length
+      ? undefined
+      : context.edital != null,
+    mockAbandoned: abandoned
+      ? {
+          name: abandoned.name,
+          date: abandoned.date ?? undefined,
+          blank: abandoned.blank,
+          totalQuestions: abandoned.totalQuestions,
+          daysSince: abandoned.date
+            ? Math.max(0, daysBetween(abandoned.date, today))
+            : undefined,
+          abandoned: abandoned.abandoned,
+        }
+      : undefined,
+    redacaoTraining: {
+      count: context.essays.corrected,
+      daysSinceLast: context.essays.daysSinceLast ?? undefined,
+      weakestCriterion: context.essays.weakestCriterion ?? undefined,
+    },
     mockExam: last
       ? {
           name: last.name,

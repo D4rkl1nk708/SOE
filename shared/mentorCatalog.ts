@@ -25,6 +25,7 @@ import {
 } from "./mentorMeasurement";
 import { addLocalDays, localDayISO } from "./localDay";
 import { suppressesAbsenceCandidate } from "./mentorDeclaredAbsence";
+import { buildMentorRevisionBatch } from "./mentorProactiveV2";
 import type { MentorDeclaredAbsence } from "./types";
 
 export type MentorPattern =
@@ -196,7 +197,7 @@ export const MENTOR_SIGNAL_CATALOG: MentorSignalSpec[] = [
     group: "student",
     action: "revisao",
     template:
-      "Sua fila tem {n} {plural:revisão|revisões} {plural:vencida|vencidas}. A mais antiga é {topico}.",
+      "Lote de hoje: {n} {plural:revisão|revisões} de {m} {plural2:tópico vencido|tópicos vencidos}. Comece por {topico}.",
     validForMinutes: 24 * 60,
     enabled: true,
   },
@@ -595,14 +596,33 @@ function candidateFor(
   if (!materialityMet(spec, primary.value, primary.samples)) return null;
 
   const today = localDayISO(new Date(raw.now));
+  // Lote viável de hoje (prioritizeReviews): o catálogo fala o lote e o
+  // tópico prioritário, nunca o total bruto nem o tópico mais antigo.
+  const queueBatch =
+    spec.id === "prazo.overdue_queue.student.day"
+      ? buildMentorRevisionBatch({
+          revisions: raw.revisions,
+          topics: (raw.topics ?? []).map((topic) => ({
+            id: topic.id,
+            name: topic.name,
+            disciplineId: topic.disciplineId,
+            performance: (topic as any).performance,
+          })),
+          disciplines: [],
+          today,
+        })
+      : undefined;
   const queueRevision =
     spec.id === "prazo.overdue_queue.student.day"
-      ? raw.revisions
+      ? raw.revisions.find(
+          (revision) => revision.topicId === queueBatch?.topTopicId,
+        ) ??
+        raw.revisions
           .filter(
             (revision) =>
               !revision.completed &&
               !revision.ignored &&
-              revision.scheduledDate < today,
+              revision.scheduledDate <= today,
           )
           .sort(
             (a, b) =>
@@ -614,15 +634,7 @@ function candidateFor(
   if (spec.id === "prazo.overdue_queue.student.day" && !queueRevision) {
     return null;
   }
-  const queueCount =
-    spec.id === "prazo.overdue_queue.student.day"
-      ? raw.revisions.filter(
-          (revision) =>
-            !revision.completed &&
-            !revision.ignored &&
-            revision.scheduledDate < today,
-        ).length
-      : 0;
+  const queueCount = queueBatch?.batchToday ?? 0;
   const queueTopic = queueRevision
     ? model.topics.find((item) => item.topicId === queueRevision.topicId)
     : undefined;
@@ -714,6 +726,7 @@ function candidateFor(
   }
   if (spec.id === "prazo.overdue_queue.student.day") {
     numberValue = queueCount;
+    secondNumberValue = queueBatch?.dueTopics ?? queueCount;
   }
   if (!Number.isFinite(numberValue)) return null;
 
@@ -848,7 +861,21 @@ function candidateFor(
     evidence: citations,
     template: spec.template,
     action: spec.action,
-    prepared,
+    prepared:
+      spec.id === "prazo.overdue_queue.student.day" && queueBatch
+        ? {
+            ...prepared,
+            count: queueBatch.batchToday,
+            ...("revisionIds" in prepared
+              ? {
+                  revisionIds: prepared.revisionIds.slice(
+                    0,
+                    queueBatch.batchToday,
+                  ),
+                }
+              : {}),
+          }
+        : prepared,
     urgency,
     validUntil: Math.min(
       endOfLocalDay(raw.now),
@@ -1204,11 +1231,17 @@ export function buildCatalogCandidates(input: {
 export function renderCatalogTemplate(
   candidate: MentorCatalogCandidate,
 ): string {
-  const template = candidate.template.replace(
-    /\{plural:([^|}]+)\|([^}]+)\}/g,
-    (_match, one: string, many: string) =>
-      candidate.numberValue === 1 ? one : many,
-  );
+  const template = candidate.template
+    .replace(
+      /\{plural2:([^|}]+)\|([^}]+)\}/g,
+      (_match, one: string, many: string) =>
+        candidate.secondNumberValue === 1 ? one : many,
+    )
+    .replace(
+      /\{plural:([^|}]+)\|([^}]+)\}/g,
+      (_match, one: string, many: string) =>
+        candidate.numberValue === 1 ? one : many,
+    );
   return template
     .replaceAll("{n}", candidate.numberText ?? String(candidate.numberValue))
     .replaceAll("{m}", String(candidate.secondNumberValue ?? 0))
@@ -1227,7 +1260,7 @@ export function catalogTemplateIssue(template: string): string | null {
     .replaceAll("{n}", "")
     .replaceAll("{m}", "")
     .replaceAll("{exemplos}", "")
-    .replace(/\{plural:[^}]+\}/g, "");
+    .replace(/\{plural2?:[^}]+\}/g, "");
   return /\d/.test(stripped) ? "dígito fora de {n}/{m}" : null;
 }
 

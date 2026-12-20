@@ -22,6 +22,7 @@ import path from "path";
 import { callAiProvider } from "./aiProviders";
 import {
   decideMentorDelivery,
+  extractNumbers,
   buildTemplate,
   computeContextHash,
   factsToPolicyFacts,
@@ -69,6 +70,7 @@ import {
   MENTOR_IGNORE_AFTER_MS,
   MENTOR_RECADO_VALIDITY_MS,
   buildMentorErrorPattern,
+  buildMentorRevisionBatch,
   buildMentorRevisionQueue,
   buildMentorSignalsV2,
   learnMentorPreferences,
@@ -737,8 +739,25 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     subjectiveAnswers,
     unavailableSources,
   });
+  const revisionDailyCap = Number(
+    (contextSettings as any)?.dailyReviewCap,
+  );
   const policyData: MentorPolicyData = {
     pendingRevisions: pending.length,
+    revisionDailyCap:
+      Number.isFinite(revisionDailyCap) && revisionDailyCap > 0
+        ? Math.round(revisionDailyCap)
+        : undefined,
+    revisionBatch: buildMentorRevisionBatch({
+      revisions,
+      topics,
+      disciplines,
+      today,
+      cap:
+        Number.isFinite(revisionDailyCap) && revisionDailyCap > 0
+          ? Math.round(revisionDailyCap)
+          : undefined,
+    }),
     // Total real do amanhã: a fila é cortada por cota e subcontaria.
     revisionDueTomorrow: revisions.filter(
       (revision: any) =>
@@ -4433,6 +4452,7 @@ Retorne um JSON:
             "pos_simulado",
             "meta_semanal",
             "checkin_semanal",
+            "sem_prova_edital",
           ])
           .optional(),
         /** 6.10.2: 0 = hoje, 1 = amanhã, ... 6 = daqui a seis dias */
@@ -4656,7 +4676,13 @@ Retorne um JSON:
         formato: MentorRecadoFormato;
       }> = [];
       if (extraSignal) {
-        fallbacks.push({ text: extraSignal.fact, formato: "relatorio" });
+        fallbacks.push({
+          text: extraSignal.fact,
+          formato:
+            extraSignal.intent === "checkin_semanal"
+              ? "conversa"
+              : "relatorio",
+        });
       } else if (intent) {
         const requestedFallback = mentorIntentFallback(
           intent as any,
@@ -4684,6 +4710,10 @@ Retorne um JSON:
         targetDelivered,
         targetTimes.filter((time) => time !== at.getTime()).length,
       );
+      // Fallback final é o fato do próprio sinal, nunca template genérico.
+      if (!extraSignal && signal && "fact" in signal && signal.fact) {
+        fallbacks.push({ text: signal.fact, formato: "relatorio" });
+      }
       const policyContext = {
         now: Date.now(),
         data: policyData,
@@ -4698,6 +4728,12 @@ Retorne um JSON:
         dailyCap: sharedCap,
         deliveredToday: targetDelivered,
         allowedNumbers: extraSignal?.numbers ?? [],
+        intent: intent ?? undefined,
+        factNumbers:
+          extraSignal?.numbers ??
+          (signal && "fact" in signal && signal.fact
+            ? extractNumbers(signal.fact)
+            : []),
         lastDeliveredContextHash: futureDay
           ? null
           : ((previousDelivered as any)?.contextHash ?? null),

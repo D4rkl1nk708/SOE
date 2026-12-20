@@ -97,6 +97,26 @@ final class MentorScheduler {
     static final String ACTION_PAUSE_INTENT = "com.soe.estudos.MENTOR_PAUSE_INTENT";
     static final String EXTRA_FINGERPRINT = "fingerprint";
     static final int DECISION_NOTIFICATION_ID = 1900000001;
+
+    /**
+     * ID de notificacao do worker por intent: assuntos distintos nao se
+     * sobrescrevem na gaveta (antes um ID fixo para todos). Ordem estavel
+     * dos 13 intents + extras conhecidos.
+     */
+    static int decisionNotificationIdFor(String intent) {
+        String[] intents = {
+                "revisao_vencida", "edital_cobertura", "simulado",
+                "prova_proxima", "sequencia_risco", "erro_reteste",
+                "erro_recorrente", "revisao_vencendo", "dias_parado",
+                "tempo_materia", "discursiva", "redacao", "sem_prova_edital",
+                "progresso", "retorno_pausa", "vespera_prova", "dia_prova",
+                "pos_simulado", "meta_semanal", "checkin_semanal"
+        };
+        for (int i = 0; i < intents.length; i++) {
+            if (intents[i].equals(intent)) return DECISION_NOTIFICATION_ID + i;
+        }
+        return DECISION_NOTIFICATION_ID + intents.length;
+    }
     private static final int DECISION_REQUEST_CODE = 1900000002;
     static final String KEY_TEST_ITEMS = "testItems";
 
@@ -628,6 +648,20 @@ final class MentorScheduler {
                                     String intent, String source, long now,
                                     String subject, String severityBand,
                                     Double value) {
+        markNativeDelivered(context, fingerprint, intent, source, now,
+                subject, severityBand, value, null, null, null, 0);
+    }
+
+    /**
+     * Com texto: a entrega do worker/agendado vira mensagem no chat na
+     * abertura (JS materializa do ledger, com dedupe). Sem texto gravado
+     * a notificacao nunca existia na conversa.
+     */
+    static void markNativeDelivered(Context context, String fingerprint,
+                                    String intent, String source, long now,
+                                    String subject, String severityBand,
+                                    Double value, String text, String route,
+                                    String label, int notificationId) {
         try {
             JSONObject delivery = new JSONObject();
             delivery.put("fingerprint",
@@ -646,6 +680,15 @@ final class MentorScheduler {
                             ? JSONObject.NULL : severityBand);
             delivery.put("value",
                     value == null ? JSONObject.NULL : value.doubleValue());
+            delivery.put("text",
+                    text == null || text.trim().isEmpty()
+                            ? JSONObject.NULL : text);
+            delivery.put("route",
+                    route == null || route.isEmpty() ? JSONObject.NULL : route);
+            delivery.put("label",
+                    label == null || label.isEmpty() ? JSONObject.NULL : label);
+            delivery.put("notificationId",
+                    notificationId > 0 ? notificationId : JSONObject.NULL);
             JSONObject addition = emptyLedger();
             addition.put("deliveries", new JSONArray().put(delivery));
             addition.put("feedback", new JSONArray().put(

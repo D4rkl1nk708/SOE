@@ -113,7 +113,9 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
                     ? decision.optDouble("value", 0) : null;
             MentorScheduler.markNativeDelivered(
                     context, deliveredFingerprint, mentorIntent, "scheduled", now,
-                    subject, severityBand, value);
+                    subject, severityBand, value, body, route,
+                    decision == null ? null : decision.optString("label", ""),
+                    notificationId);
         }
         if (decision != null
                 && !"skip".equals(decision.optString("action", "skip"))) {

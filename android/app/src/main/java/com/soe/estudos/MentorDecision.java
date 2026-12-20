@@ -61,6 +61,7 @@ final class MentorDecision {
         KNOWN_INTENTS.add("tempo_materia");
         KNOWN_INTENTS.add("discursiva");
         KNOWN_INTENTS.add("redacao");
+        KNOWN_INTENTS.add("sem_prova_edital");
     }
 
     private MentorDecision() {}
@@ -231,6 +232,39 @@ final class MentorDecision {
         return -1;
     }
 
+    // Forca dessaturada (espelho das curvas do TS): divida cronica satura
+    // cedo e fica abaixo de urgencia real; 100 vs 9376 vencidas sao quase
+    // o mesmo sinal. Coeficientes identicos aos de mentorProactiveV2.ts.
+    private static double saturating(double base, double gain,
+                                     double value, double scale) {
+        double safe = Math.max(0, Double.isNaN(value) ? 0 : value);
+        return base + gain * (1 - Math.exp(-safe / scale));
+    }
+
+    private static double revisaoVencidaStrength(int pending, int overdueDays) {
+        return Math.min(0.8,
+                saturating(0.52, 0.18, pending, 25)
+                        + 0.1 * (1 - Math.exp(-Math.max(0, overdueDays) / 21.0)));
+    }
+
+    private static double erroRetesteStrength(int due, int overdueDays) {
+        return Math.min(0.76,
+                saturating(0.52, 0.16, due, 6)
+                        + 0.08 * (1 - Math.exp(-Math.max(0, overdueDays) / 21.0)));
+    }
+
+    private static double diasParadoStrength(int days) {
+        return Math.min(0.7, saturating(0.42, 0.28, days, 10));
+    }
+
+    private static double erroRecorrenteStrength(int count) {
+        return Math.min(0.8, saturating(0.45, 0.35, count, 5));
+    }
+
+    private static double sequenciaRiscoStrength(int current) {
+        return Math.min(0.8, saturating(0.5, 0.3, current, 20));
+    }
+
     // ─── Tom/tratamento (espelho de applyMentorNativeTone) ───
 
     private static final String[] DECAPITALIZE_STARTERS = {
@@ -289,26 +323,72 @@ final class MentorDecision {
             }
         }
         if (pending > 0 && oldestRevision != null) {
-            String topic = clean(oldestRevision, "topic");
-            String discipline = clean(oldestRevision, "discipline");
-            int topicId = oldestRevision.optInt("topicId", 0);
             int overdueDays = Math.max(0, dayDiff(clean(oldestRevision, "day"), today));
-            String fact = !topic.isEmpty()
-                    ? plural(pending, "revisão vencida", "revisões vencidas")
-                            + ", a mais antiga é " + topic
-                            + (overdueDays > 0
-                                    ? ", há " + plural(overdueDays, "dia", "dias")
-                                    : "")
-                            + "."
-                    : plural(pending, "revisão vencida", "revisões vencidas") + " na fila.";
+            // Lote viavel + topicos prioritarios (snapshot); sem lote
+            // gravado, deriva das linhas. Total bruto fora da manchete.
+            JSONObject batch = snapshot.optJSONObject("revisionBatch");
+            int batchToday = batch == null ? Math.min(pending, 25)
+                    : batch.optInt("batchToday", Math.min(pending, 25));
+            batchToday = Math.max(1, Math.min(pending, batchToday));
+            List<String> topTopics = new ArrayList<>();
+            JSONArray batchTopics = batch == null ? null : batch.optJSONArray("topTopics");
+            if (batchTopics != null) {
+                for (int i = 0; i < batchTopics.length() && topTopics.size() < 3; i++) {
+                    String name = batchTopics.optString(i, "");
+                    if (!name.isEmpty() && !topTopics.contains(name)) topTopics.add(name);
+                }
+            }
+            if (topTopics.isEmpty() && revisionDays != null) {
+                for (int i = 0; i < revisionDays.length() && topTopics.size() < 3; i++) {
+                    JSONObject row = revisionDays.optJSONObject(i);
+                    if (row == null) continue;
+                    String day = clean(row, "day");
+                    if (day.isEmpty() || day.compareTo(today) > 0) continue;
+                    String name = clean(row, "topic");
+                    if (name.isEmpty()) name = clean(row, "discipline");
+                    if (!name.isEmpty() && !topTopics.contains(name)) topTopics.add(name);
+                }
+            }
+            int dueTopics = batch == null ? Math.max(1, topTopics.size())
+                    : Math.max(1, batch.optInt("dueTopics", Math.max(1, topTopics.size())));
+            String topTopic = topTopics.isEmpty() ? clean(oldestRevision, "topic")
+                    : topTopics.get(0);
+            String discipline = clean(oldestRevision, "discipline");
+            int topicId = batch == null ? oldestRevision.optInt("topicId", 0)
+                    : batch.optInt("topTopicId", oldestRevision.optInt("topicId", 0));
+            StringBuilder fact = new StringBuilder();
+            if (dueTopics > batchToday) {
+                fact.append("Lote de hoje: ")
+                        .append(plural(batchToday, "revisão", "revisões"))
+                        .append(" de ")
+                        .append(plural(dueTopics, "tópico vencido", "tópicos vencidos"))
+                        .append(".");
+            } else {
+                fact.append("Lote de hoje: ")
+                        .append(plural(batchToday, "revisão vencida", "revisões vencidas"))
+                        .append(".");
+            }
+            if (!topTopic.isEmpty()) {
+                fact.append(" Comece por ").append(topTopic);
+                List<String> rest = new ArrayList<>();
+                for (String name : topTopics) {
+                    if (!name.equals(topTopic) && rest.size() < 2) rest.add(name);
+                }
+                if (!rest.isEmpty()) {
+                    fact.append("; depois ").append(String.join(" e ", rest));
+                }
+                fact.append(".");
+            } else {
+                fact.append(" Comece pela primeira da fila.");
+            }
             signals.add(signal(
                     "revisao_vencida",
-                    !topic.isEmpty() ? topic
+                    !topTopic.isEmpty() ? topTopic
                             : !discipline.isEmpty() ? discipline : "fila",
                     revisaoVencidaBand(pending, overdueDays),
                     pending,
-                    Math.min(1.0, 0.55 + pending / 40.0 + overdueDays / 30.0),
-                    fact,
+                    revisaoVencidaStrength(pending, overdueDays),
+                    fact.toString(),
                     topicId > 0 ? "/revisions?topicId=" + topicId : "/revisions",
                     "Abrir revisões"));
         }
@@ -385,7 +465,7 @@ final class MentorDecision {
                     place.isEmpty() ? "caderno" : place,
                     erroRetesteBand(retestDue, overdueDays),
                     retestDue,
-                    Math.min(0.9, 0.55 + retestDue / 20.0 + overdueDays / 60.0),
+                    erroRetesteStrength(retestDue, overdueDays),
                     fact,
                     errorId > 0 ? "/question-errors?errorId=" + errorId : "/question-errors",
                     "Refazer o erro"));
@@ -405,7 +485,7 @@ final class MentorDecision {
                         patternPlace,
                         erroRecorrenteBand(count),
                         count,
-                        Math.min(0.9, 0.45 + count / 12.0),
+                        erroRecorrenteStrength(count),
                         patternPlace + " de novo: "
                                 + plural(count, "erro", "erros")
                                 + " recentes no mesmo ponto.",
@@ -428,7 +508,7 @@ final class MentorDecision {
                     "sequencia",
                     sequenciaRiscoBand(streakCurrent),
                     streakCurrent,
-                    Math.min(0.85, 0.5 + streakCurrent / 40.0),
+                    sequenciaRiscoStrength(streakCurrent),
                     "Sua sequência está em " + plural(streakCurrent, "dia", "dias")
                             + " e hoje ainda não entrou estudo. Uma revisão curta mantém ela viva.",
                     "/revisions",
@@ -448,11 +528,48 @@ final class MentorDecision {
                         where.isEmpty() ? "ritmo" : where,
                         diasParadoBand(daysWithout),
                         daysWithout,
-                        Math.min(0.9, 0.4 + daysWithout / 14.0),
+                        diasParadoStrength(daysWithout),
                         fact,
                         "/revisions",
                         "Voltar com uma revisão"));
             }
+        }
+
+        // Simulado em branco/abandonado e fato proprio (fora de media).
+        JSONObject mockAbandoned = snapshot.optJSONObject("mockAbandoned");
+        JSONObject mockPeek = snapshot.optJSONObject("mockExam");
+        boolean mockWeakOrBelow = mockPeek != null && hasNumber(mockPeek, "scorePct")
+                && ((hasNumber(mockPeek, "cutoffPct")
+                        && mockPeek.optDouble("scorePct", 0) < mockPeek.optDouble("cutoffPct", 0))
+                    || (!clean(mockPeek, "weakestDiscipline").isEmpty()
+                        && hasNumber(mockPeek, "weakestAccuracy")
+                        && mockPeek.optDouble("weakestAccuracy", 100) <= 50));
+        if (!mockWeakOrBelow && mockAbandoned != null) {
+            String name = clean(mockAbandoned, "name").trim();
+            String lastDay = clean(mockAbandoned, "lastDay");
+            Integer days = lastDay.isEmpty() ? null
+                    : Math.max(0, dayDiff(lastDay, today));
+            boolean abandoned = mockAbandoned.optBoolean("abandoned", false);
+            String fact = abandoned
+                    ? "O simulado" + (name.isEmpty() ? "" : " " + name)
+                            + " ficou aberto sem conclusão"
+                            + (days != null && days > 0
+                                    ? " há " + plural(days, "dia", "dias") : "")
+                            + ". Retome ele ou feche com o que já respondeu."
+                    : "O último simulado" + (name.isEmpty() ? "" : " (" + name + ")")
+                            + " foi entregue em branco"
+                            + (days != null && days > 0
+                                    ? " há " + plural(days, "dia", "dias") : "")
+                            + ". Um simulado curto respondido vale mais que esse registro vazio.";
+            signals.add(signal(
+                    "simulado",
+                    name.isEmpty() ? "simulado" : name,
+                    "alta",
+                    days == null ? 0 : days,
+                    0.66,
+                    fact,
+                    "/mock-exams",
+                    "Abrir simulados"));
         }
 
         // Simulado abaixo da meta/corte, ou bloco fraco dentro dele.
@@ -504,8 +621,10 @@ final class MentorDecision {
             boolean falling = hasTrend && trendDelta <= -0.5;
             boolean relevant = essay.optBoolean("editalHasDiscursiva", false)
                     || (daysToExam != null && daysToExam >= 0 && daysToExam <= 90);
-            boolean stale = relevant
-                    && (count == 0 || (daysSinceLast != null && daysSinceLast >= 14));
+            // Historico parado fala sem prova/edital; nunca treinou exige relevancia.
+            boolean stale = count > 0
+                    ? (daysSinceLast != null && daysSinceLast >= 14)
+                    : relevant;
             discursivaApplies = falling || stale;
             if (discursivaApplies) {
                 String criterion = clean(essay, "weakestCriterion");
@@ -540,7 +659,7 @@ final class MentorDecision {
         // Cobertura do edital baixa com a prova perto.
         JSONObject edital = snapshot.optJSONObject("editalCoverage");
         if (edital != null && hasNumber(edital, "coveragePercent")
-                && daysToExam != null && daysToExam >= 0 && daysToExam <= 60
+                && (daysToExam == null || daysToExam >= 0)
                 && edital.optDouble("coveragePercent", 100) < 60) {
             double coverage = edital.optDouble("coveragePercent", 0);
             String where = clean(edital, "emptyBlock");
@@ -550,12 +669,40 @@ final class MentorDecision {
                     where.isEmpty() ? "edital" : where,
                     editalCoberturaBand(coverage),
                     coverage,
-                    daysToExam <= 14 ? 0.9 : daysToExam <= 30 ? 0.78 : 0.62,
-                    "Cobertura do edital em " + formatNumber(coverage) + "% a "
-                            + plural(daysToExam, "dia", "dias") + " da prova."
+                    daysToExam != null && daysToExam <= 14 ? 0.9
+                            : daysToExam != null && daysToExam <= 30 ? 0.78 : 0.62,
+                    "Cobertura do edital em " + formatNumber(coverage) + "%"
+                            + (daysToExam != null && daysToExam >= 0
+                                    ? " a " + plural(daysToExam, "dia", "dias") + " da prova"
+                                    : "")
+                            + "."
                             + (!where.isEmpty() ? " Comece por " + where + "." : ""),
                     "/edital",
                     "Abrir o edital"));
+        }
+
+        // Ausencia de prova/edital cadastrados: recado proprio acionavel.
+        boolean missingExam = snapshot.has("examRegistered")
+                && !snapshot.optBoolean("examRegistered", true);
+        boolean missingEdital = snapshot.has("editalRegistered")
+                && !snapshot.optBoolean("editalRegistered", true);
+        if (snapshot.optBoolean("hasStudyData", false)
+                && (missingExam || missingEdital)) {
+            String fact = missingExam && missingEdital
+                    ? "Você já tem estudo registrado, mas nenhuma prova futura nem edital cadastrados. Sem isso eu não consigo medir cobertura nem proximidade: cadastre o concurso e o edital."
+                    : missingExam
+                            ? "Você já tem estudo registrado, mas nenhuma prova futura cadastrada. Sem a data eu não consigo medir proximidade: cadastre o concurso."
+                            : "Você já tem estudo registrado, mas nenhum edital cadastrado. Sem ele eu não consigo medir cobertura: cadastre o edital do concurso.";
+            signals.add(signal(
+                    "sem_prova_edital",
+                    missingExam && missingEdital ? "prova-edital"
+                            : missingExam ? "prova" : "edital",
+                    "media",
+                    (missingExam ? 1 : 0) + (missingEdital ? 1 : 0),
+                    0.54,
+                    fact,
+                    "/profile",
+                    "Cadastrar prova e edital"));
         }
 
         // Tempo por materia: mesmo gate do nucleo v2 (muito tempo e
@@ -584,20 +731,33 @@ final class MentorDecision {
             }
         }
 
-        // Redacao: mesmo gate do nucleo v2 (sem discursiva ativa, prova
-        // dentro de 60 dias); nao duplica a discursiva.
+        // Redacao: historico parado fala sem prova; prova perto so
+        // aumenta a forca. Nao e excluida pela discursiva.
         int essays = Math.max(0, snapshot.optInt("essays", 0));
-        if (!discursivaApplies && essays > 0
-                && daysToExam != null && daysToExam >= 0 && daysToExam <= 60) {
-            String fact = plural(essays, "redação entregue", "redações entregues")
-                    + " e faltam " + plural(daysToExam, "dia", "dias")
-                    + " para a prova. A reescrita da última ensina mais que uma nova.";
+        String redacaoLastDay = clean(snapshot, "redacaoLastDay");
+        Integer redacaoStaleDays = redacaoLastDay.isEmpty() ? null
+                : Math.max(0, dayDiff(redacaoLastDay, today));
+        if (essays > 0
+                && ((daysToExam != null && daysToExam >= 0 && daysToExam <= 60)
+                    || (redacaoStaleDays != null && redacaoStaleDays >= 14))) {
+            String fact = redacaoStaleDays != null && redacaoStaleDays >= 14
+                    ? "Faz " + plural(redacaoStaleDays, "dia", "dias") + " sem redação"
+                            + (daysToExam != null && daysToExam >= 0
+                                    ? " e faltam " + plural(daysToExam, "dia", "dias") + " para a prova"
+                                    : "")
+                            + ". Reescrever a última ensina mais que uma nova."
+                    : plural(essays, "redação entregue", "redações entregues")
+                            + (daysToExam != null && daysToExam >= 0
+                                    ? " e faltam " + plural(daysToExam, "dia", "dias") + " para a prova"
+                                    : "")
+                            + ". A reescrita da última ensina mais que uma nova.";
             signals.add(signal(
                     "redacao",
                     "redacao",
-                    redacaoBand(daysToExam),
+                    redacaoBand(daysToExam == null ? 90 : daysToExam),
                     essays,
-                    daysToExam <= 14 ? 0.66 : daysToExam <= 30 ? 0.56 : 0.46,
+                    daysToExam != null && daysToExam <= 14 ? 0.66
+                            : daysToExam != null && daysToExam <= 30 ? 0.56 : 0.52,
                     fact,
                     "/question-session",
                     "Reescrever a última"));
@@ -696,6 +856,7 @@ final class MentorDecision {
             case "discursiva": return "treino de discursiva registrado";
             case "edital_cobertura": return "cobertura do edital ativo";
             case "prova_proxima": return "data da prova e acerto por matéria";
+            case "sem_prova_edital": return "cadastro de prova e edital";
             case "checkin_semanal":
                 return "estudo registrado na semana e plano que você definiu";
             default: return "dados de estudo registrados";
@@ -765,6 +926,103 @@ final class MentorDecision {
         return result;
     }
 
+    /** Entregas do ledger unico + espelho history (worker+agendado+JS). */
+    private static List<JSONObject> ledgerDeliveries(JSONObject snapshot) {
+        List<JSONObject> rows = new ArrayList<>();
+        if (snapshot == null) return rows;
+        JSONObject ledger = snapshot.optJSONObject("ledger");
+        JSONArray deliveries = ledger == null ? null : ledger.optJSONArray("deliveries");
+        if (deliveries != null) {
+            for (int i = 0; i < deliveries.length(); i++) {
+                JSONObject row = deliveries.optJSONObject(i);
+                if (row != null) rows.add(row);
+            }
+        }
+        JSONArray history = snapshot.optJSONArray("history");
+        if (history != null) {
+            for (int i = 0; i < history.length(); i++) {
+                JSONObject row = history.optJSONObject(i);
+                if (row != null) rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    private static String deliveryIntent(JSONObject row) {
+        String intent = clean(row, "intent");
+        if (!intent.isEmpty()) return intent;
+        String fingerprint = clean(row, "fingerprint");
+        return fingerprint.isEmpty() ? "" : parseFingerprint(fingerprint).intent;
+    }
+
+    /**
+     * Rodizio com memoria: entre os vivos, fala quem esta ha mais tempo
+     * sem falar no ledger; nunca entregue primeiro, forca desempata.
+     * Com N vivos cada um fala antes de repetir; com 1, repete sempre.
+     */
+    private static Signal pickByRecency(List<Signal> available,
+                                        JSONObject snapshot) {
+        java.util.Map<String, Long> lastByIntent = new java.util.HashMap<>();
+        for (JSONObject row : ledgerDeliveries(snapshot)) {
+            long at = row.optLong("at", 0L);
+            if (at <= 0) continue;
+            String intent = deliveryIntent(row);
+            if (intent.isEmpty()) continue;
+            Long known = lastByIntent.get(intent);
+            if (known == null || at > known) lastByIntent.put(intent, at);
+        }
+        Signal best = null;
+        for (Signal candidate : available) {
+            if (best == null) { best = candidate; continue; }
+            Long lastCandidate = lastByIntent.get(candidate.intent);
+            Long lastBest = lastByIntent.get(best.intent);
+            if (lastCandidate == null && lastBest != null) { best = candidate; continue; }
+            if (lastCandidate != null && lastBest == null) continue;
+            if (lastCandidate != null && lastBest != null
+                    && !lastCandidate.equals(lastBest)) {
+                if (lastCandidate < lastBest) best = candidate;
+                continue;
+            }
+            if (candidate.strength > best.strength
+                    || (candidate.strength == best.strength
+                        && candidate.intent.compareTo(best.intent) < 0)) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    /** Piora material do candidato contra a ultima entrega dele. */
+    private static boolean materialWorseningFor(JSONObject snapshot,
+                                                    Signal candidate) {
+        JSONObject previous = null;
+        long previousAt = 0L;
+        for (JSONObject row : ledgerDeliveries(snapshot)) {
+            if (!candidate.intent.equals(deliveryIntent(row))) continue;
+            long at = row.optLong("at", 0L);
+            if (at > previousAt) { previousAt = at; previous = row; }
+        }
+        if (previous == null) return false;
+        String previousBand = clean(previous, "severityBand");
+        if (previousBand.isEmpty()) {
+            String fingerprint = clean(previous, "fingerprint");
+            if (!fingerprint.isEmpty()) {
+                previousBand = parseFingerprint(fingerprint).severityBand;
+            }
+        }
+        if (previousBand != null && !previousBand.isEmpty()
+                && bandRank(candidate.severityBand) > bandRank(previousBand)) {
+            return true;
+        }
+        if (hasNumber(previous, "value")) {
+            double before = previous.optDouble("value", 0);
+            double diff = Math.abs(candidate.value - before);
+            return candidate.value > before && diff >= 2
+                    && diff >= 0.5 * Math.max(1, Math.abs(before));
+        }
+        return false;
+    }
+
     /**
      * mode "periodic": worker de 30 em 30 min; havendo sinal nao pausado,
      * notifica o mais forte, a qualquer hora e sem limite de quantidade
@@ -826,9 +1084,24 @@ final class MentorDecision {
                 break;
             }
             if (strongest != null) {
+                // Slot planejado entrega o proprio intent: swap so com
+                // piora material comprovada no ledger ou fato critico
+                // nunca entregue. Forca estatica nao rouba.
+                boolean everDelivered = false;
+                for (JSONObject row : ledgerDeliveries(snapshot)) {
+                    if (strongest.intent.equals(deliveryIntent(row))) {
+                        everDelivered = true;
+                        break;
+                    }
+                }
+                boolean revisaoBlocked =
+                        !materialWorseningFor(snapshot, strongest)
+                                && (everDelivered
+                                    || !"critica".equals(strongest.severityBand));
                 double margin = "revisao_vencida".equals(strongest.intent)
                         ? 0.4 : 0.25;
-                if (strongest.strength >= current.strength + margin) {
+                if (!revisaoBlocked
+                        && strongest.strength >= current.strength + margin) {
                     return decision(now, "swap", "sinal_mais_forte", strongest, snapshot);
                 }
             }
@@ -848,10 +1121,14 @@ final class MentorDecision {
         }
 
         List<Signal> signals = buildSignals(snapshot, now);
+        List<Signal> available = new ArrayList<>();
         for (Signal signal : signals) {
-            if (!intentPaused(snapshot, signal.intent)) {
-                return decision(now, "notify", "fato_novo", signal, snapshot);
-            }
+            if (!intentPaused(snapshot, signal.intent)) available.add(signal);
+        }
+        if (!available.isEmpty()) {
+            Signal chosen = pickByRecency(available, snapshot);
+            return decision(now, "notify", "fato_novo",
+                    chosen == null ? available.get(0) : chosen, snapshot);
         }
         return decision(now, "skip",
                 signals.isEmpty() ? "sem_sinal" : "intencao_pausada",

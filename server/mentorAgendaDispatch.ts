@@ -36,8 +36,8 @@ import {
 } from "../shared/mentorWeek";
 import { localDayFrom, localDayISO } from "../shared/localDay";
 import {
-  buildMentorExtraSignals,
   isMentorExtraIntent,
+  revalidateMentorExtraRecado,
   type MentorProgressData,
 } from "./mentorBeatV21";
 
@@ -86,10 +86,6 @@ export async function dispatchMentorAgendaServer(
   const agenda = await storage.listMentorAgenda(userId, { state: "pending" });
   const pauseReason = mentorPauseSkipReason(input.settings ?? {}, now);
   const today = localDayISO(new Date(now));
-  const extraSignals = buildMentorExtraSignals(input.policyData ?? {}, {
-    ...(input.progress ?? {}),
-    today,
-  });
   const cancel = async (
     item: { id: number },
     reason: string,
@@ -282,24 +278,32 @@ export async function dispatchMentorAgendaServer(
     let swapText: string | null = null;
     let swapProactive: any = null;
     let swapNumbers: number[] = [];
+    let factText: string | null = null;
     if (item.intent && isMentorExtraIntent(item.intent)) {
-      const signal = extraSignals.find((row) => row.intent === item.intent);
-      if (!signal) {
+      // Extra revalida com os sinais extras (buildMentorExtraSignals),
+      // nunca pelo núcleo v2 — era assim que check-in/progresso/meta/
+      // retorno/véspera/pós-simulado morriam no despacho.
+      const freshExtra = revalidateMentorExtraRecado({
+        intent: item.intent,
+        data: input.policyData ?? {},
+        progress: { ...(input.progress ?? {}), today },
+      });
+      if (freshExtra.action === "skip") {
         if (item.messageId)
           await storage.deleteMentorMessages(userId, [item.messageId]);
         await cancel(item, "motivo_morto");
         continue;
       }
-      if (item.fingerprint !== signal.fingerprint) {
-        swapText = signal.fact;
-        swapNumbers = signal.numbers;
-        swapProactive = {
-          intent: signal.intent,
-          fingerprint: signal.fingerprint,
-          actionRoute: signal.action.route,
-          actionLabel: signal.action.label,
-        };
-      }
+      const signal = freshExtra.signal;
+      factText = signal.fact;
+      swapNumbers = signal.numbers;
+      swapProactive = {
+        intent: signal.intent,
+        fingerprint: signal.fingerprint,
+        actionRoute: signal.action.route,
+        actionLabel: signal.action.label,
+      };
+      if (item.fingerprint !== signal.fingerprint) swapText = signal.fact;
     } else if (item.intent) {
       const delivered = await storage.listMentorAgenda(userId, {
         state: "delivered",
@@ -337,6 +341,8 @@ export async function dispatchMentorAgendaServer(
           continue;
         }
       } else if (fresh.action === "deliver") {
+        factText = fresh.signal.fact;
+        swapNumbers = extractNumbers(fresh.signal.fact);
         // Fato mudou desde o planejamento: entrega o fato atual, não o
         // texto velho que só passava porque o fingerprint era diferente.
         if (item.fingerprint && item.fingerprint !== fresh.signal.fingerprint) {
@@ -350,6 +356,8 @@ export async function dispatchMentorAgendaServer(
         }
       }
       if (fresh.action === "swap") {
+        factText = fresh.signal.fact;
+        swapNumbers = extractNumbers(fresh.signal.fact);
         swapText = fresh.signal.fact;
         swapProactive = {
           intent: fresh.signal.intent,
@@ -378,12 +386,21 @@ export async function dispatchMentorAgendaServer(
       allowedNumbers: [...policyNumbers(input.policyData), ...swapNumbers],
       contextSalt: `recado:${item.id}`,
       formato: "relatorio",
+      intent: item.intent ?? undefined,
+      factNumbers: swapNumbers,
     };
-    const specificity = assertRecado(
-      swapText ?? stored.content,
-      ctx,
-      "relatorio",
-    );
+    // Texto guardado primeiro; se o guard barrar, o fallback é o fato
+    // do próprio sinal — nunca template genérico sob slot alheio, e
+    // nunca apagar a mensagem de um extra vivo por formato.
+    let deliveredText = swapText ?? stored.content;
+    let specificity = assertRecado(deliveredText, ctx, "relatorio");
+    if (!specificity.ok && factText && factText !== deliveredText) {
+      const retry = assertRecado(factText, ctx, "relatorio");
+      if (retry.ok) {
+        deliveredText = factText;
+        specificity = retry;
+      }
+    }
     if (!specificity.ok) {
       await storage.deleteMentorMessages(userId, [stored.id]);
       await cancel(item, specificity.reason ?? "sem_dado_verificavel");
@@ -392,7 +409,7 @@ export async function dispatchMentorAgendaServer(
     const fresh = await storage.appendMentorMessage(userId, {
       threadId: stored.threadId,
       role: "assistant",
-      content: swapText ?? stored.content,
+      content: deliveredText,
       kind: stored.kind,
       citations: specificity.citations ?? stored.citations,
       opportunityId: stored.opportunityId,
