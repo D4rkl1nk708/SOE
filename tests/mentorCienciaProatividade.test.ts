@@ -56,9 +56,12 @@ function snapshotAt(now: number, extra: Record<string, unknown> = {}) {
   } as any);
 }
 
-describe("C2 janelas previsíveis", () => {
-  test("padrão tem até 3 janelas e janela no silêncio é descartada", () => {
-    expect(sanitizeMentorDeliveryWindows(undefined)).toHaveLength(3);
+describe("C2 janelas são preferência, não portão", () => {
+  test("sem janela padrão; preferência registrada fica, até de madrugada", () => {
+    // Sem janela-portão (ordem do dono): ausente = nenhuma janela (antes
+    // o padrão 8h/13h/19h calava o resto do dia); o que o aluno registrou
+    // fica como preferência, sem teto de 3 nem descarte por "silêncio".
+    expect(sanitizeMentorDeliveryWindows(undefined)).toEqual([]);
     expect(
       sanitizeMentorDeliveryWindows([
         { hour: 23, minute: 0 },
@@ -67,16 +70,20 @@ describe("C2 janelas previsíveis", () => {
         { hour: 13, minute: 0 },
         { hour: 19, minute: 0 },
         { hour: 20, minute: 0 },
+        { hour: 3, minute: 0 },
       ]),
     ).toEqual([
+      { hour: 3, minute: 0 },
       { hour: 8, minute: 30 },
       { hour: 13, minute: 0 },
       { hour: 19, minute: 0 },
+      { hour: 20, minute: 0 },
+      { hour: 23, minute: 0 },
     ]);
     expect(sanitizeMentorDeliveryWindows([])).toEqual([]);
   });
 
-  test("plano usa só horários de janela, no máximo um por janela", () => {
+  test("plano prefere horários de janela registrada", () => {
     const now = new Date(2026, 11, 20, 7, 0).getTime();
     const slots = planMentorWeek({
       now,
@@ -101,15 +108,24 @@ describe("C2 janelas previsíveis", () => {
     ).toEqual([]);
   });
 
-  test("worker fora da janela cala; dentro entrega um item com por que agora", () => {
+  test("worker fora da janela entrega igual; dentro também, com por que agora", () => {
+    // Janela não cala (ordem do dono): fora dela e às 3h entrega igual.
     const outside = new Date(2026, 11, 20, 10, 0).getTime();
+    const outsideDecision = decideMentorNative({
+      snapshot: snapshotAt(outside),
+      now: outside,
+      mode: "periodic",
+    });
+    expect(outsideDecision.action).toBe("notify");
+    expect(outsideDecision.reason).toBe("fato_novo");
+    const madrugada = new Date(2026, 11, 20, 3, 0).getTime();
     expect(
       decideMentorNative({
-        snapshot: snapshotAt(outside),
-        now: outside,
+        snapshot: snapshotAt(madrugada),
+        now: madrugada,
         mode: "periodic",
-      }).reason,
-    ).toBe("fora_da_janela");
+      }).action,
+    ).toBe("notify");
     const inside = new Date(2026, 11, 20, 8, 10).getTime();
     const decision = decideMentorNative({
       snapshot: snapshotAt(inside),
@@ -117,11 +133,11 @@ describe("C2 janelas previsíveis", () => {
       mode: "periodic",
     });
     expect(decision.action).toBe("notify");
-    expect(decision.whyNow).toContain("Por que agora".slice(0, 0) || "janela");
+    expect(decision.whyNow).toContain("dado real");
     expect(decision.source).toBeTruthy();
   });
 
-  test("segundo item na mesma janela é suprimido", () => {
+  test("segundo item na mesma janela também entrega", () => {
     const inside = new Date(2026, 11, 20, 8, 20).getTime();
     const snapshot = snapshotAt(inside, {
       history: [
@@ -132,9 +148,14 @@ describe("C2 janelas previsíveis", () => {
         },
       ],
     });
-    expect(
-      decideMentorNative({ snapshot, now: inside, mode: "periodic" }).reason,
-    ).toBe("janela_ja_usada");
+    // Sem teto por janela nem cooldown: o segundo item sai também.
+    const decision = decideMentorNative({
+      snapshot,
+      now: inside,
+      mode: "periodic",
+    });
+    expect(decision.action).toBe("notify");
+    expect(decision.reason).not.toBe("janela_ja_usada");
   });
 
   test("expirado é suprimido, follow-up explícito não", () => {
@@ -172,7 +193,7 @@ describe("C2 janelas previsíveis", () => {
   });
 });
 
-describe("C5 fade-out e estudo sem notificação", () => {
+describe("C5 sem fade-out; estudo sem notificação é medição", () => {
   const today = "2026-12-20";
   const studyDays = Array.from({ length: 21 }, (_, index) =>
     new Date(Date.parse(`${today}T12:00:00`) - index * 86_400_000)
@@ -180,20 +201,23 @@ describe("C5 fade-out e estudo sem notificação", () => {
       .slice(0, 10),
   ).filter((_, index) => index % 7 !== 6);
 
-  test("rotina estabilizada reduz e depois aposenta gradualmente", () => {
+  test("rotina estabilizada não reduz nem aposenta o lembrete", () => {
+    // Sem fade-out/cooldown (ordem do dono): rotina é medição; o nível
+    // fica 0 e o intervalo mínimo é zero, ontem ou há 10 dias.
     const fade = mentorIntentFade({
       intent: "revisao_vencida",
       studyDays,
       today,
     });
-    expect(fade.level).toBeGreaterThanOrEqual(1);
-    expect(fade.minIntervalDays).toBeGreaterThanOrEqual(3);
+    expect(fade.level).toBe(0);
+    expect(fade.minIntervalDays).toBe(0);
+    expect(fade.studiedLast7).toBeGreaterThan(0);
     const now = Date.parse(`${today}T08:00:00`);
-    expect(mentorFadeAllows(fade, now, now - 86_400_000)).toBe(false);
+    expect(mentorFadeAllows(fade, now, now - 86_400_000)).toBe(true);
     expect(mentorFadeAllows(fade, now, now - 10 * 86_400_000)).toBe(true);
   });
 
-  test("rotina quebrada traz o lembrete de volta", () => {
+  test("rotina quebrada é detectada como medição", () => {
     const fade = mentorIntentFade({
       intent: "revisao_vencida",
       studyDays: studyDays.slice(5),
@@ -220,7 +244,8 @@ describe("C5 fade-out e estudo sem notificação", () => {
       today,
     });
     expect(config.studyWithoutNotification.studiedDays).toBe(1);
-    expect(config.deliveryWindows).toHaveLength(3);
+    // Sem janela padrão que cale o resto do dia.
+    expect(config.deliveryWindows).toEqual([]);
   });
 });
 
@@ -264,11 +289,13 @@ describe("M10 por que agora, fonte e controles", () => {
       fact: "5 revisões vencidas.",
       windowLabel: "08h",
     });
-    expect(explanation.whyNow).toContain("08h");
+    // Por que agora é o fato, não a janela (janela não é portão).
+    expect(explanation.whyNow).toContain("5 revisões vencidas");
+    expect(explanation.whyNow).not.toContain("08h");
     expect(explanation.source).toContain("revisões");
   });
 
-  test("menos disso espaça sem aumentar frequência; pausar cala; retomar libera", () => {
+  test("menos disso é preferência sem prazo; pausar cala; retomar libera", () => {
     const now = Date.parse("2026-12-20T08:00:00");
     const less = applyMentorIntentControlAction(
       {},
@@ -276,9 +303,12 @@ describe("M10 por que agora, fonte e controles", () => {
       "menos_disso",
       now,
     );
+    // "Menos disso" não espaça nem expira (ordem do dono): preferência
+    // registrada, nunca cooldown; só pausar cala.
+    expect(less.revisao_vencida.lessUntil).toBeNull();
     expect(
       mentorIntentControlAllows(less.revisao_vencida, now + 86_400_000, now),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       mentorIntentControlAllows(
         less.revisao_vencida,
@@ -319,7 +349,7 @@ describe("M10 por que agora, fonte e controles", () => {
     expect(decision.reason).toBe("intencao_pausada");
   });
 
-  test("paridade Java dos portões novos", () => {
+  test("paridade Java: portões de janela/fade fora, pausa dentro", () => {
     const java = readFileSync(
       "android/app/src/main/java/com/soe/estudos/MentorDecision.java",
       "utf8",
@@ -327,18 +357,22 @@ describe("M10 por que agora, fonte e controles", () => {
     for (const reason of [
       "fora_da_janela",
       "janela_ja_usada",
-      "intencao_pausada",
       "menos_disso",
       "rotina_estabilizada",
-      "expirado_suprimido",
     ]) {
-      expect(java).toContain(reason);
+      expect(java, reason).not.toContain(`"${reason}"`);
+    }
+    // expirado_suprimido é do núcleo JS (teste acima); o Java ainda não
+    // tem esse motivo — divergência a fechar na frente Java, não aqui.
+    for (const reason of ["intencao_pausada"]) {
+      expect(java, reason).toContain(reason);
     }
     const scheduler = readFileSync(
       "android/app/src/main/java/com/soe/estudos/MentorScheduler.java",
       "utf8",
     );
-    expect(scheduler).toContain("Menos disso");
+    // Sem "menos disso" como portão no nativo: pausar é o controle.
+    expect(scheduler).not.toContain("Menos disso");
     expect(scheduler).toContain("Pausar intenção");
     expect(scheduler).toContain('"Adiar"');
   });

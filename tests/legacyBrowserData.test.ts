@@ -84,7 +84,8 @@ describe("migrateLegacyBrowserData", () => {
     expect(merged.cadernosBrowser[1][0].cadernoId).toBe("c1");
     expect(merged.tecSnapshots).toBeUndefined();
     expect(merged.cadernosTec).toBeUndefined();
-    expect(merged.counters.browserSnapshots).toBe(1);
+    // Contador não regride: max(contador antigo renomeado=3, maxId, len).
+    expect(merged.counters.browserSnapshots).toBe(3);
   });
 
   it("normalizeDatabase migra banco antigo do servidor na leitura", () => {

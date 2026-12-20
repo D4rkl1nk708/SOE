@@ -24,21 +24,23 @@ describe("mentorProactiveParity: servidor e celular", () => {
     }
   });
 
-  it("os dois calculam o mesmo ritmo, silêncio e janela de 15 min", () => {
+  it("os dois: sem teto/cooldown/gap; só pausa e limite explícito calam", () => {
     for (const source of [server, local]) {
       expect(source).toContain("cycleDelivered");
-      expect(source).toContain("15 * 60_000");
-      // Fase 0: a pausa do dono vale nos dois, e o horário não vale em nenhum.
+      // Pausa do dono vale nos dois; horário não vale em nenhum.
       expect(source).toContain("mentorPauseSkipReason(");
       expect(source).not.toContain("mentorQuietHoursEnabled");
       expect(source).not.toMatch(/quietHours|quiet_hours/);
-      // Teto/gap/cooldown valem nos dois caminhos (diagnóstico v2.1: o card
-      // furava o teto aprendido e o espaçamento que o plano respeitava).
-      expect(source).toContain("mentorDailyCapForDay(");
-      expect(source).toContain("mentorEffectiveDailyCap(");
-      expect(source).toContain("MENTOR_BEAT_MIN_GAP_MS");
-      expect(source).toContain("mentorIntentCooldowns(");
-      expect(source).toContain("capOrGapReason");
+      // Sem teto aprendido, gap ou cooldown nos dois caminhos (ordem do
+      // dono); o único limite é o número que o aluno configurou.
+      expect(source).toContain("explicitCap");
+      expect(source).toContain("dailyCap: explicitCap ?? 0");
+      expect(source).not.toContain("mentorDailyCapForDay(");
+      expect(source).not.toContain("mentorEffectiveDailyCap(");
+      expect(source).not.toContain("MENTOR_BEAT_MIN_GAP_MS");
+      expect(source).not.toContain("mentorIntentCooldowns(");
+      expect(source).not.toContain("capOrGapReason");
+      expect(source).not.toContain("15 * 60_000");
       expect(source).not.toContain("pushDecision: push");
     }
   });

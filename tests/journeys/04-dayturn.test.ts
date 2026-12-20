@@ -57,7 +57,7 @@ describe("Jornada 4 — 23:59 → 00:01 no dia local", () => {
     const revisions = await ctx.caller.revision.list();
     const pendingByDay = (day: string) =>
       revisions.filter(
-        (item) => !item.completed && !item.ignored && item.scheduledDate < day,
+        (item) => !item.completed && !item.ignored && item.scheduledDate <= day // pendente = vencida ou de hoje (definição única pendingCounts),
       ).length;
 
     const stats = await ctx.caller.dashboard.getStats();
@@ -120,7 +120,13 @@ describe("Jornada 4 — 23:59 → 00:01 no dia local", () => {
     expect(planAfter.plan.date).toBe(TOMORROW);
     expect(planBefore.plan.date).toBe(TODAY);
     expect(after).toHaveLength(before.length);
-    expect(statsAfter.pendingRevisions).toBe(statsBefore.pendingRevisions + 2);
+    // Pendente = vencida ou de hoje: ao virar o dia entram as de amanhã.
+    const tomorrowPending = before.filter(
+      (item) => !item.completed && !item.ignored && item.scheduledDate === TOMORROW,
+    ).length;
+    expect(statsAfter.pendingRevisions).toBe(
+      statsBefore.pendingRevisions + tomorrowPending,
+    );
     // Nenhum tópico aparece duas vezes em blocos de revisão do mesmo dia.
     const revisionTopics = planAfter.plan.blocks
       .filter((block) => block.kind === "revisao")

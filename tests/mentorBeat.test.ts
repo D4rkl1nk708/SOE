@@ -12,15 +12,18 @@ const nineAM = new Date("2026-12-08T12:00:00.000Z").getTime(); // 09h BRT
 const dayEnd = new Date("2026-12-09T01:00:00.000Z").getTime(); // 22h BRT
 
 describe("plano do recado proativo", () => {
-  test("teto efetivo já resolvido (disjuntor 24), sem automático aqui", () => {
-    // 0 (automático) não chega nesta função: quem resolve é o plano do dia.
+  test("sem teto padrão nem disjuntor; teto explícito vale como veio", () => {
+    // Sem cooldown/teto (ordem do dono): 0/ausente = sem limite, devolve a
+    // próxima marca imediata e o ciclo seguinte planeja de novo.
     expect(
       planMentorBeatTimes({ now: nineAM, dayEnd, dailyCap: 0 }),
     ).toHaveLength(1);
-    // Com 24 livres e o dia inteiro, o espaçamento de 30 min manda no número.
+    expect(planMentorBeatTimes({ now: nineAM, dayEnd })).toHaveLength(1);
+    // Teto explícito não é mais preso a disjuntor de 24 nem a gap mínimo.
     expect(
-      planMentorBeatTimes({ now: nineAM, dayEnd, dailyCap: 99 }).length,
-    ).toBeLessThanOrEqual(24);
+      planMentorBeatTimes({ now: nineAM, dayEnd, dailyCap: 99 }),
+    ).toHaveLength(99);
+    expect(MENTOR_BEAT_MIN_GAP_MS).toBe(0);
   });
 
   test("conta entregues + agendados e nunca fica negativo", () => {
@@ -85,8 +88,10 @@ describe("plano do recado proativo", () => {
       pendingToday: 0,
     });
 
-    // Ainda sai recado: silêncio é por conteúdo, não por hora.
-    expect(times).toHaveLength(1);
+    // Sem gap/teto de janela (ordem do dono): os 4 do teto explícito
+    // encostam em agora+lead, mesmo sobrando só 10 min de dia.
+    expect(times).toHaveLength(4);
+    expect(times.every((t) => t === almostOver + MENTOR_BEAT_LEAD_MS)).toBe(true);
     expect(times[0]).toBe(almostOver + MENTOR_BEAT_LEAD_MS);
     expect(nextMentorBeatTime({ now: almostOver, dailyCap: 4 })).toBe(
       almostOver + MENTOR_BEAT_LEAD_MS,

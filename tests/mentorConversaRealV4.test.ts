@@ -1,17 +1,17 @@
 /** @vitest-environment node */
 /**
  * Conversa real v4 (aceitação do diagnóstico v2.1): recado rico entregue,
- * repetição calada no dia seguinte, concursos visíveis no contexto/painel,
+ * mesmo fato volta no dia seguinte (sem cooldown), concursos visíveis,
  * sem apelido inventado.
  *
  * REAL: tRPC, storage, agenda, despacho, contexto, guard/template, plano
  * persistente e snapshot. MOCK: IA (recado sem chave cai no template
  * determinístico; chat com chave mockada) e relógio do despacho injetado.
  *
- * Antes (diagnóstico): intents ricos com 0 entregas e o mesmo fato
- * repetindo dia após dia. Aqui simulado/discursiva/edital têm dado, entram
- * no plano, o recado sai com número real — e o mesmo fato amanhã cala pelo
- * cooldown de 72h.
+ * Antes (diagnóstico): intents ricos com 0 entregas. Aqui
+ * simulado/discursiva/edital têm dado, entram no plano, o recado sai com
+ * número real — e, sem cooldown/silêncio (ordem do dono), o mesmo fato
+ * volta amanhã e o snapshot não carrega janela de silêncio.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
@@ -80,7 +80,7 @@ beforeEach(async () => {
   });
   await storage.updateUserSettings(userId, {
     theme: "dark",
-    mentorDailyCap: 3,
+    // Sem mentorDailyCap: sem teto padrão (ordem do dono).
     dailyGoalMinutes: 60,
     activeExamId: "exam-1",
     exams: [
@@ -188,8 +188,8 @@ afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("conversa real v4 — recado rico, sem repetição, concursos visíveis", () => {
-  it("simulado e discursiva entregam; mesmo fato amanhã cala; sem apelido", async () => {
+describe("conversa real v4 — recado rico, repetição livre, concursos visíveis", () => {
+  it("simulado e discursiva entregam; mesmo fato amanhã volta; sem apelido", async () => {
     const caller = appRouter.createCaller({ user: { id: userId } } as any);
     say("=== TRANSCRIÇÃO v4 — conversa real com o Mentor SOE ===");
     say(`(horários ${TZ}; IA mockada/sem chave no recado; despacho injetado)`);
@@ -208,7 +208,7 @@ describe("conversa real v4 — recado rico, sem repetição, concursos visíveis
     );
     expect(overview.edital).toBeTruthy();
 
-    // 2. Plano com intents ricos e snapshot com silêncio noturno padrão.
+    // 2. Plano com intents ricos e snapshot sem silêncio noturno.
     const plan = await caller.mentor.beatPlan();
     say(
       `  [beatPlan] intents=${JSON.stringify(plan.intents)} cap=${plan.dailyCap} ` +
@@ -218,16 +218,13 @@ describe("conversa real v4 — recado rico, sem repetição, concursos visíveis
     expect(plan.intents).toContain("simulado");
     expect(plan.intents).toContain("discursiva");
     expect(plan.intents).toContain("edital_cobertura");
-    expect(plan.snapshot.quietWindow).toEqual({ startHour: 22, endHour: 7 });
+    expect(plan.snapshot.quietWindow).toBeNull();
     expect(plan.snapshot.address).toBeNull();
-    for (const slot of plan.slots) {
-      const hour = new Date(slot.at).getHours();
-      expect(hour >= 22 || hour < 7).toBe(false);
-    }
+    expect(plan.slots.length).toBeGreaterThan(0);
 
     // 3. Recado rico de simulado, entregue por iniciativa, com número real.
-    // Horário de entrega fora do silêncio noturno (próxima 10h local),
-    // como o plano agenda — a transcrição não depende da hora do CI.
+    // Horário fixo (próxima 10h local) só para a transcrição não
+    // depender da hora do CI; madrugada também entregaria.
     const slotBase = new Date();
     slotBase.setHours(10, 0, 0, 0);
     if (slotBase.getTime() <= Date.now())
@@ -253,7 +250,7 @@ describe("conversa real v4 — recado rico, sem repetição, concursos visíveis
       `[${fmt(recado1.createdAt)}] Mentor (proativo, simulado): ${recado1.content}`,
     );
 
-    // 4. Recado rico de discursiva depois do espaçamento mínimo.
+    // 4. Recado rico de discursiva depois do primeiro.
     const turn2 = await caller.mentor.proactiveTurn({
       intent: "discursiva",
       planDay: slotPlanDay,
@@ -272,20 +269,18 @@ describe("conversa real v4 — recado rico, sem repetição, concursos visíveis
       `[${fmt(recado2.createdAt)}] Mentor (proativo, discursiva): ${recado2.content}`,
     );
 
-    // 5. Mesmo fato no dia seguinte: cooldown de 72h cala, sem recado novo.
+    // 5. Mesmo fato no dia seguinte: sem cooldown, entrega de novo.
     const before = (await storage.listMentorMessagesForUser(userId, 50)).length;
     const repeat = await caller.mentor.proactiveTurn({
       intent: "simulado",
       planDay: slotPlanDay + 1,
       at: Date.parse(turn1.at!) + 24 * 60 * 60 * 1000,
     });
-    expect(repeat.delivered).toBe(false);
-    expect(repeat.skipReason).toBe("sem_novidade_fato");
+    expect(repeat.delivered).toBe(true);
+    expect(repeat.skipReason ?? null).toBeNull();
     const after = (await storage.listMentorMessagesForUser(userId, 50)).length;
-    expect(after).toBe(before);
-    say(
-      `  [dia seguinte, mesmo simulado] skip=${repeat.skipReason} (não repetiu)`,
-    );
+    expect(after).toBe(before + 1);
+    say(`  [dia seguinte, mesmo simulado] delivered=true (repetiu sem 72h)`);
 
     // 6. Chat enxerga os concursos e responde sem apelido.
     aiState.reply =

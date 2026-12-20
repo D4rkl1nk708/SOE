@@ -1,7 +1,8 @@
 /** @vitest-environment node */
 /**
- * Snapshot nativo v2.1: 12 intents, ledger único com merge, silêncio
- * noturno, passthrough de intent desconhecido, motivos traduzíveis e
+ * Snapshot nativo v2.1: 12 intents, ledger único com merge, sem
+ * silêncio noturno nem cooldown, passthrough de intent desconhecido,
+ * motivos traduzíveis e
  * tom/tratamento no caminho nativo.
  *
  * Este arquivo é também a especificação de paridade do Java
@@ -383,7 +384,9 @@ describe("ledger único com merge", () => {
     expect(mentorNativeLedgerDeliveredOn(merged, "2026-12-18")).toBe(1);
   });
 
-  it("novidade usa o ledger: fato entregue pelo worker não repete", () => {
+  it("ledger registra, mas o mesmo fato volta sem esperar 72h", () => {
+    // Sem cooldown (ordem do dono): fingerprint é registro/medição; o
+    // fato entregue pelo worker pode ser notificado de novo 5h depois.
     const snapshot = snapshotFixture();
     const strongest = buildMentorNativeSignals(snapshot, NOW)[0];
     const withLedger = snapshotFixture({
@@ -402,9 +405,8 @@ describe("ledger único com merge", () => {
       now: NOW + 5 * HOUR,
       mode: "periodic",
     });
-    if (decision.action === "notify") {
-      expect(decision.fingerprint).not.toBe(strongest.fingerprint);
-    }
+    expect(decision.action).toBe("notify");
+    expect(decision.fingerprint).toBe(strongest.fingerprint);
   });
 
   it("feedback do worker fica no ledger e exporta para o aprendizado", () => {
@@ -438,40 +440,40 @@ describe("ledger único com merge", () => {
   });
 });
 
-describe("silêncio noturno", () => {
+describe("sem silêncio noturno", () => {
   const at = (hour: number, minute = 0) =>
     new Date(2026, 11, 18, hour, minute).getTime();
 
-  it("padrão 22h–7h: worker não notifica de madrugada", () => {
+  it("worker notifica de madrugada igual: 22h, 0h, 3h, 6h", () => {
+    // Sem silêncio noturno (ordem do dono): nenhuma hora cala o worker.
     const snapshot = snapshotFixture();
-    for (const hour of [22, 23, 0, 3, 4, 6]) {
+    for (const hour of [22, 23, 0, 3, 4, 6, 7, 10, 21]) {
       const decision = decideMentorNative({
         snapshot: { ...snapshot, updatedAt: at(hour) - HOUR },
         now: at(hour),
         mode: "periodic",
       });
-      expect(decision.action, `${hour}h`).toBe("skip");
-      expect(decision.reason, `${hour}h`).toBe("silencio_noturno");
-    }
-    for (const hour of [7, 10, 21]) {
+      expect(decision.action, `${hour}h`).toBe("notify");
+      expect(decision.reason, `${hour}h`).not.toBe("silencio_noturno");
       expect(mentorNativeInQuietWindow(at(hour), snapshot.quietWindow)).toBe(
         false,
       );
     }
   });
 
-  it("recado proativo agendado também respeita o silêncio", () => {
+  it("recado proativo agendado às 3h entrega", () => {
     const decision = decideMentorNative({
       snapshot: snapshotFixture(),
       now: at(3),
       mode: "scheduled",
       scheduledIntent: "simulado",
     });
-    expect(decision.action).toBe("skip");
-    expect(decision.reason).toBe("silencio_noturno");
+    expect(["deliver", "swap"]).toContain(decision.action);
+    expect(decision.reason).not.toBe("silencio_noturno");
   });
 
-  it("janela configurável e desligável", () => {
+  it("janela gravada em settings antigo é neutralizada na gravação", () => {
+    // Nem padrão nem janela antiga cala: snapshot grava quietWindow null.
     const custom = snapshotFixture(
       {},
       {
@@ -482,8 +484,11 @@ describe("silêncio noturno", () => {
         quietWindow: { startHour: 23, endHour: 6 },
       },
     );
-    expect(mentorNativeInQuietWindow(at(22), custom.quietWindow)).toBe(false);
-    expect(mentorNativeInQuietWindow(at(5), custom.quietWindow)).toBe(true);
+    expect(custom.quietWindow).toBeNull();
+    expect(mentorNativeInQuietWindow(at(5), custom.quietWindow)).toBe(false);
+    expect(
+      mentorNativeInQuietWindow(at(5), { startHour: 23, endHour: 6 }),
+    ).toBe(false);
 
     const off = snapshotFixture(
       {},
@@ -499,10 +504,10 @@ describe("silêncio noturno", () => {
     expect(mentorNativeInQuietWindow(at(3), off.quietWindow)).toBe(false);
   });
 
-  it("preferredHour dentro do silêncio é empurrado para fora", () => {
-    expect(mentorNativeHourOutsideQuiet(3, undefined)).toBe(7);
-    expect(mentorNativeHourOutsideQuiet(23, undefined)).toBe(21);
-    expect(mentorNativeHourOutsideQuiet(0, undefined)).toBe(21);
+  it("preferredHour de madrugada fica como veio (3h continua 3h)", () => {
+    expect(mentorNativeHourOutsideQuiet(3, undefined)).toBe(3);
+    expect(mentorNativeHourOutsideQuiet(23, undefined)).toBe(23);
+    expect(mentorNativeHourOutsideQuiet(0, undefined)).toBe(0);
     expect(mentorNativeHourOutsideQuiet(10, undefined)).toBe(10);
     expect(mentorNativeHourOutsideQuiet(null, undefined)).toBeNull();
     const snapshot = snapshotFixture(
@@ -515,15 +520,37 @@ describe("silêncio noturno", () => {
         preferredHour: 3,
       },
     );
-    expect(snapshot.preferredHour).toBe(7);
+    expect(snapshot.preferredHour).toBe(3);
   });
 
-  it("fim da janela é calculável para reagendar o worker", () => {
-    expect(mentorNativeQuietEndsAt(at(3), undefined)).toBe(at(7));
-    expect(mentorNativeQuietEndsAt(at(23), undefined)).toBe(
-      new Date(2026, 11, 19, 7).getTime(),
-    );
+  it("não há fim de janela para esperar: quietEndsAt é sempre null", () => {
+    expect(mentorNativeQuietEndsAt(at(3), undefined)).toBeNull();
+    expect(mentorNativeQuietEndsAt(at(23), undefined)).toBeNull();
     expect(mentorNativeQuietEndsAt(at(10), undefined)).toBeNull();
+  });
+
+  it("vários recados no mesmo dia sem teto; pausa explícita cala", () => {
+    // Sem teto padrão: deliveredToday alto não segura o worker...
+    const semTeto = snapshotFixture(
+      { deliveredToday: 30 },
+      { pausedUntil: null, dailyCap: 0, deliveredToday: 30, now: NOW },
+    );
+    expect(
+      decideMentorNative({ snapshot: semTeto, now: at(3), mode: "periodic" })
+        .action,
+    ).toBe("notify");
+    // ...mas a pausa que o aluno pediu continua calando, mesmo às 3h.
+    const pausado = snapshotFixture(
+      {},
+      { pausedUntil: NOW + DAY, dailyCap: 0, deliveredToday: 0, now: NOW },
+    );
+    const decision = decideMentorNative({
+      snapshot: pausado,
+      now: at(3),
+      mode: "periodic",
+    });
+    expect(decision.action).toBe("skip");
+    expect(decision.reason).toBe("pausado");
   });
 });
 
@@ -588,7 +615,7 @@ describe("tom e tratamento no caminho nativo", () => {
 });
 
 describe("guard (fallback sem snapshot)", () => {
-  it("silêncio noturno e intents novos; desconhecido passa", () => {
+  it("3h não bloqueia no guard; desconhecido passa", () => {
     const guard = buildMentorNativeGuard(fullData(), null, NOW);
     expect(guard.simuladoAtivo).toBe(true);
     expect(
@@ -599,7 +626,7 @@ describe("guard (fallback sem snapshot)", () => {
         intent: "simulado",
         now: new Date(2026, 11, 18, 3).getTime(),
       }),
-    ).toBe("silencio_noturno");
+    ).toBeNull(); // sem silêncio noturno: 3h não é bloqueio
     expect(
       mentorGuardBlockReason(guard, { intent: "intent_do_futuro", now: NOW }),
     ).toBeNull();

@@ -129,10 +129,11 @@ describe("export/import da memória no celular", () => {
     expect(parsed.mentorFact).toHaveLength(1);
     expect(parsed.mentorAgenda).toHaveLength(1);
     expect(parsed.mentorTurn).toHaveLength(1);
-    expect(parsed.mentorSessions).toBeUndefined();
-    // 6.10.2: estatística de chave (só fingerprint) fica FORA do backup, porque
-    // fingerprint não significa nada em outro aparelho.
-    expect(parsed.aiKeyStat).toBeUndefined();
+    expect(parsed.mentorSessions).toEqual([]);
+    // Estatística de chave (só fingerprint, nunca a chave) viaja no backup
+    // como qualquer coleção de Database: restaurar não perde o rodízio.
+    expect(parsed.aiKeyStat).toHaveLength(1);
+    expect(parsed.aiKeyStat[0].fingerprint).toBe("deadbeef");
     expect(parsed.mentorMessage[0].citations).toHaveLength(1);
     expect(parsed.mentorAgenda[0].messageId).toBe(parsed.mentorMessage[0].id);
   });

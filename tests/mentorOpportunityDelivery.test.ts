@@ -206,7 +206,7 @@ describe("card na conversa (P0)", () => {
     expect(rows[0].decision?.action).toBe("send");
   });
 
-  it("o recado pendente do dia cai só depois de a mensagem existir", async () => {
+  it("card não cancela o recado pendente do dia: os dois convivem", async () => {
     const draft = await storage.appendMentorMessage(userId, {
       role: "assistant",
       content: "Recado planejado do dia.",
@@ -234,16 +234,17 @@ describe("card na conversa (P0)", () => {
 
     await caller().mentor.proactiveCycle({ now: atNoon() });
     expect(order[0]).toBe("message");
-    expect(order).toContain("cancel");
-    expect(order.indexOf("message")).toBeLessThan(order.indexOf("cancel"));
+    // Sem teto (ordem do dono): o card não cancela a agenda do dia;
+    // recado planejado e card convivem.
+    expect(order).not.toContain("cancel");
     expect(await cards()).toHaveLength(1);
     const after = await storage.listMentorAgenda(userId, {
-      state: "cancelled",
+      state: "pending",
     });
     expect(after.some((item) => item.id === agenda.id)).toBe(true);
     const thread = await storage.getOrCreateMentorThread(userId);
     const messages = await storage.listMentorMessages(userId, thread.id, 200);
-    expect(messages.some((message) => message.id === draft.id)).toBe(false);
+    expect(messages.some((message) => message.id === draft.id)).toBe(true);
   });
 
   it("reagir grava o estado no item e na mensagem; aceito não repete", async () => {
@@ -310,7 +311,7 @@ describe("card na conversa (P0)", () => {
     ).toBe(true);
   });
 
-  it("25 entregas no dia acionam o disjuntor sem nova mensagem", async () => {
+  it("25 entregas no dia não acionam disjuntor: a próxima sai igual", async () => {
     for (let index = 0; index < 25; index += 1) {
       await storage.recordMentorTurn(userId, {
         kind: "proactive",
@@ -321,14 +322,17 @@ describe("card na conversa (P0)", () => {
         ).toISOString(),
       });
     }
+    // Sem disjuntor/teto padrão (ordem do dono): quantidade não cala.
     const result = await caller().mentor.proactiveCycle({ now: atNoon() });
-    expect(result.delivered).toBe(0);
-    expect(result.skipped.some((row) => row.reason === "disjuntor")).toBe(true);
-    expect(await cards()).toHaveLength(0);
+    expect(result.delivered).toBe(1);
+    expect(result.skipped.some((row) => row.reason === "disjuntor")).toBe(
+      false,
+    );
+    expect(await cards()).toHaveLength(1);
     const turns = await storage.getMentorTurnsForLocalDay(
       userId,
       localDayISO(new Date(atNoon())),
     );
-    expect(turns.some((turn) => turn.skipReason === "disjuntor")).toBe(true);
+    expect(turns.some((turn) => turn.skipReason === "disjuntor")).toBe(false);
   });
 });

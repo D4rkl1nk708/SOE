@@ -100,10 +100,14 @@ describe("mentorDecision: gates, score e motivo", () => {
     expect(result.reason).toBe("stale");
   });
 
-  it("23h não bloqueia nada: não existe janela de horário", () => {
+  it("23h e 3h não bloqueiam nada: sem silêncio noturno", () => {
     const at23 = new Date(2026, 11, 8, 23, 0, 0).getTime();
     expect(decide("push", at23).action).toBe("send");
     expect(decide("card", at23).action).toBe("send");
+    // Recado às 3h entrega igual (ordem do dono: sem silêncio noturno).
+    const at3 = new Date(2026, 11, 8, 3, 0, 0).getTime();
+    expect(decide("push", at3).action).toBe("send");
+    expect(decide("card", at3).action).toBe("send");
     expect(MENTOR_DECISION_REASONS).not.toContain("quiet_hours");
   });
 
@@ -120,18 +124,21 @@ describe("mentorDecision: gates, score e motivo", () => {
     expect(result.reason).toBe("not_useful_now");
   });
 
-  it("ritmo de push zerado vira ritmo", () => {
+  it("ritmo de push zerado não cala (sem teto de quantidade)", () => {
+    // Sem teto/cooldown (ordem do dono): pushesLeft é medição, não portão.
     const result = decide("push", mentorProactiveNow, {
       rhythm: { pushesLeft: 0, questionToday: false, lastPushAt: null },
     });
-    expect(result.reason).toBe("ritmo");
+    expect(result.action).toBe("send");
+    expect(result.reason).not.toBe("ritmo");
   });
 
-  it("pergunta já feita hoje consome o orçamento de push", () => {
+  it("pergunta já feita hoje não consome orçamento nenhum", () => {
     const result = decide("push", mentorProactiveNow, {
       rhythm: { pushesLeft: 3, questionToday: true, lastPushAt: null },
     });
-    expect(result.reason).toBe("ritmo");
+    expect(result.action).toBe("send");
+    expect(result.reason).not.toBe("ritmo");
   });
 
   it("mesma key aceita nos últimos 7 dias não volta", () => {
@@ -148,7 +155,7 @@ describe("mentorDecision: gates, score e motivo", () => {
     expect(result.reason).toBe("already_handled");
   });
 
-  it("duas dispensas do tipo em 30 dias bloqueiam por 14 dias", () => {
+  it("duas dispensas do tipo são medição, não bloqueio de 14 dias", () => {
     const history = [
       record({
         id: 1,
@@ -166,9 +173,11 @@ describe("mentorDecision: gates, score e motivo", () => {
     expect(
       mentorRepeatIgnored(opportunity.kind, history, mentorProactiveNow),
     ).toBe(true);
-    expect(decide("card", mentorProactiveNow, { history }).reason).toBe(
-      "repeat_ignored",
-    );
+    // Dispensa repetida não cala item novo (sem cooldown): a medição
+    // acima continua verdadeira, a decisão é enviar.
+    const result = decide("card", mentorProactiveNow, { history });
+    expect(result.action).toBe("send");
+    expect(result.reason).not.toBe("repeat_ignored");
   });
 
   it("evidência fraca não interrompe", () => {

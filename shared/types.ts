@@ -1278,8 +1278,8 @@ export interface Database {
   mentorFinding?: MentorFindingRecord[];
   /**
    * Estatística do rodízio de chaves de IA (6.10.2). SÓ fingerprint (hash),
-   * nunca a chave nem pedaço dela. Fica fora do export/import porque hash de
-   * chave não significa nada em outro aparelho.
+   * nunca a chave nem pedaço dela. Viaja no export/import como qualquer
+   * coleção: restaurar backup no mesmo aparelho não perde o rodízio.
    */
   aiKeyStat?: AiKeyStatRecord[];
   cadernosBrowser: Record<string | number, any>;
