@@ -9,8 +9,8 @@
  *    escrita relevante e a cada abertura/retorno, com dado cru para os 12
  *    intents do Mentor (revisões/re-testes por dia de vencimento, sequência,
  *    prova, padrão de erro, simulado, discursiva, cobertura do edital, tempo
- *    por matéria, redações), pausa, teto, janela de silêncio noturno,
- *    tom/forma de tratamento e o ledger único de entregas/feedback.
+ *    por matéria, redações), pausa, tom/forma de tratamento e o ledger
+ *    único de entregas/feedback.
  * 2. Um alarme nativo periódico (30 min, reagendado por ele mesmo e no boot)
  *    acorda com o app fechado/morto — respeitando force-stop, que é do
  *    sistema — e decide na hora com as regras daqui, portadas fielmente
@@ -22,28 +22,26 @@
  *    moram no mesmo ledger dentro do snapshot. Gravar snapshot novo faz
  *    MERGE do ledger (aqui via `previousSnapshot`/`ledger`, no Android em
  *    `MentorScheduler.storeSnapshot`), então abrir o app não apaga entrega
- *    do worker nem reseta teto/espaçamento/novidade. Feedback do worker
- *    (entregue/aberto/dispensado) também entra no ledger para o JS importar
- *    ao abrir (`MentorBeat.getLedger` / retorno de `setSnapshot`).
- * 4. Silêncio noturno: janela configurável (padrão 22h–7h) respeitada pelo
- *    worker periódico e pelo recado proativo agendado; `preferredHour`
- *    dentro da janela é empurrado para a borda mais próxima. Follow-up
- *    pedido no chat nunca passa por aqui.
+ *    do worker. Feedback do worker (entregue/aberto/dispensado) também
+ *    entra no ledger para o JS importar ao abrir (`MentorBeat.getLedger` /
+ *    retorno de `setSnapshot`). Ledger é registro/medição, não orçamento.
+ * 4. Sem silêncio noturno, sem cooldown, sem teto padrão, sem janela e
+ *    sem espaçamento: o Mentor fala a hora que quiser e quanto quiser.
+ *    Só calam a pausa explícita do aluno (tudo ou a intenção), motivo
+ *    morto e um teto diário que ele mesmo configurou. Follow-up pedido
+ *    no chat nunca passa por aqui.
  * 5. Toda decisão grava log persistido com código de motivo estável
  *    (`MENTOR_NATIVE_REASON_LABELS` traduz para o status).
  *
  * Fingerprint único JS=nativo: `intent|assunto|faixa`, o mesmo de
- * buildMentorSignalsV2 (mentorProactiveV2), com os mesmos gates e faixas.
- * Cooldown do mesmo fato: 72h nos dois lados, salvo piora material
- * (dias_parado não fura pelo relógio). O texto pode citar o relógio, o
+ * buildMentorSignalsV2 (mentorProactiveV2), para registro e dedupe do
+ * mesmo ciclo — não é portão temporal. O texto pode citar o relógio, o
  * fingerprint não.
  *
- * Orçamento único: worker periódico, fila agendada e JS contam do mesmo
- * ledger. O worker reserva o teto dos slots agendados de hoje (slot
- * planejado não morre porque o worker gastou antes), o agendado confere
- * teto/gap na entrega, e a hora preferida aprendida segura o worker
- * (fato crítico passa). Ignore repetido vira cooldown por intent no
- * snapshot e cala também o worker.
+ * Campos legados de portão (`quietWindow`, `intentCooldownUntil/Ms`,
+ * `intentFade`, `dailyCap` automático) são gravados neutralizados
+ * (null/vazio/0 = sem limite) para o worker não calar por regra antiga
+ * nem antes da atualização do lado nativo.
  *
  * Limites honestos: o nativo não lê o Dexie nem chama IA, então o texto é o
  * fato determinístico do snapshot, nunca frase nova, e só alega dado que
@@ -75,21 +73,19 @@ import {
   mentorRevisaoVencendoBand,
   mentorRevisaoVencidaBand,
   mentorSequenciaRiscoBand,
-  mentorSignalCooldown,
   mentorSimuladoBand,
   mentorStableFingerprint,
   mentorSwapAllowed,
   mentorTempoMateriaBand,
-  parseMentorFingerprint,
   type MentorDeliveredFact,
   type MentorSeverityBand,
 } from "./mentorProactiveV2";
 import { dueQuestionErrorRetests } from "./errorNotebook";
 
-/** Constantes do orçamento compartilhado: fonte única em mentorProactiveV2. */
+/** Constantes compartilhadas do caminho fechado: fonte única em mentorProactiveV2. */
 export const MENTOR_NATIVE_DECISION_PERIOD_MS = MENTOR_WORKER_PERIOD_MS;
 export const MENTOR_NATIVE_SNAPSHOT_MAX_AGE_MS = MENTOR_SNAPSHOT_MAX_AGE_MS;
-/** Espaçamento mínimo entre notificações periódicas nativas. */
+/** Legado: era o espaçamento mínimo nativo. Sem espaçamento — zero. */
 export const MENTOR_NATIVE_MIN_GAP_MS = MENTOR_WORKER_MIN_GAP_MS;
 export { MENTOR_FACT_COOLDOWN_MS, MENTOR_SCHEDULED_MIN_GAP_MS };
 
@@ -133,11 +129,7 @@ export {
   type MentorNativeQuietWindow,
 } from "./mentorQuiet";
 import {
-  mentorCurrentDeliveryWindow,
-  mentorDeliveryWindowUsed,
-  mentorIntentControlAllows,
   mentorNativeHourOutsideQuiet,
-  mentorNativeInQuietWindow,
   sanitizeMentorDeliveryWindows,
   sanitizeMentorIntentControls,
   sanitizeMentorNativeQuietWindow,
@@ -147,7 +139,6 @@ import {
 } from "./mentorQuiet";
 import type { MentorIntentFade } from "./mentorProactiveV2";
 import {
-  mentorFadeAllows,
   mentorIntentFade,
   mentorStudyWithoutNotification,
   mentorWhyNow,
@@ -198,9 +189,9 @@ export interface MentorNativeLedgerFeedback {
 }
 
 /**
- * Ledger único e durável de entregas/feedback. É a fonte compartilhada de
- * teto do dia, espaçamento e novidade entre JS e worker: snapshot novo faz
- * merge, nunca sobrescreve.
+ * Ledger único e durável de entregas/feedback: registro e medição
+ * compartilhados entre JS e worker. Snapshot novo faz merge, nunca
+ * sobrescreve. Não é orçamento: nada aqui cala por quantidade ou tempo.
  */
 export interface MentorNativeLedger {
   version: 1;
@@ -346,7 +337,7 @@ export function recordMentorNativeFeedback(
   });
 }
 
-/** Entregas do ledger num dia local (conta do teto compartilhada). */
+/** Entregas do ledger num dia local (contagem de registro/medição). */
 export function mentorNativeLedgerDeliveredOn(
   ledger: Partial<MentorNativeLedger> | null | undefined,
   day: string,
@@ -386,10 +377,9 @@ export function mentorNativeLedgerFeedbackEvents(
       intent: row.intent,
       hour: row.hour,
     }));
-  // Ignore total ensina: entrega do worker/agendado sem abertura nem
-  // dispensa por 24h vira "ignored" determinístico (instante fixo, dedupe
-  // estável na importação). Sem isto, ignorar tudo com o app fechado nunca
-  // alongava cooldown nem baixava o teto.
+  // Entrega do worker/agendado sem abertura nem dispensa por 24h vira
+  // "ignored" determinístico (instante fixo, dedupe estável na
+  // importação): registro/medição e tom — nunca cooldown nem teto.
   for (const delivery of clean.deliveries) {
     const ignoreAt = delivery.at + MENTOR_IGNORE_AFTER_MS;
     if (ignoreAt > now) continue;
@@ -429,8 +419,8 @@ export function parseMentorNativeLedger(
 
 /**
  * Histórico de entregas do ledger no formato do núcleo v2: é assim que a
- * entrega do worker entra na conta de novidade/teto do JS ao abrir, com
- * merge e dedupe, nunca sobrescrevendo o que o JS já tinha.
+ * entrega do worker entra no registro do JS ao abrir, com merge e
+ * dedupe, nunca sobrescrevendo o que o JS já tinha.
  */
 export function mentorNativeLedgerHistory(
   ledger: Partial<MentorNativeLedger> | null | undefined,
@@ -448,15 +438,19 @@ export function mentorNativeLedgerHistory(
 }
 
 export interface MentorNativeSnapshot {
-  /** v2: 12 intents + ledger + silêncio/tom. v1 gravado é aceito na leitura. */
+  /** v2: 12 intents + ledger + tom. v1 gravado é aceito na leitura. */
   version: 1 | 2;
   updatedAt: number;
   pausedUntil: number | null;
+  /**
+   * Teto diário explícito do aluno; 0 = sem limite (padrão). Infinito não
+   * sobrevive a JSON, por isso o snapshot grava 0 para automático.
+   */
   dailyCap: number;
-  /** Espelho do ledger (compatibilidade): entregas de hoje segundo o ledger/JS. */
+  /** Espelho do ledger (registro): entregas de hoje segundo o ledger/JS. */
   deliveredToday: number;
   deliveredDay: string;
-  /** Espelho do ledger: última notificação (espaçamento). */
+  /** Espelho do ledger: última notificação (registro, não espaça nada). */
   lastNotifyAt: number | null;
   /** Revisões pendentes por dia de vencimento (passado e próximos 14 dias). */
   revisionDueDays: MentorNativeDueDay[];
@@ -505,9 +499,9 @@ export interface MentorNativeSnapshot {
   diasParadoSubject: string | null;
   /** Redações entregues (intent redacao). */
   essays: number;
-  /** Janela de silêncio noturno; null = desligada pelo dono. */
+  /** Legado: sempre null — não há silêncio noturno. */
   quietWindow: MentorNativeQuietWindow | null;
-  /** Hora preferida aprendida, já empurrada para fora do silêncio. */
+  /** Hora preferida aprendida (preferência de plano; não segura entrega). */
   preferredHour: number | null;
   /** Tom aprendido do feedback; o texto nativo respeita. */
   tone: MentorNativeTone;
@@ -516,16 +510,15 @@ export interface MentorNativeSnapshot {
    * Null = sem vocativo: o nativo nunca inventa apelido/título.
    */
   address: string | null;
-  /** Ledger único de entregas/feedback (teto/gap/novidade compartilhados). */
+  /** Ledger único de entregas/feedback (registro/medição compartilhado). */
   ledger: MentorNativeLedger;
   /**
-   * Cooldown aprendido por intent (ignore repetido): instante absoluto até
-   * quando o intent cala, e duração aprendida para a novidade por fato.
-   * É o que faz ignore total ensinar também o worker com o app fechado.
+   * Legado: cooldown aprendido por intent. Sempre vazio — ignore não
+   * cala intent nenhum, nem no worker com o app fechado.
    */
   intentCooldownUntil: Record<string, number>;
   intentCooldownMs: Record<string, number>;
-  /** Espelho do ledger: fatos entregues (cooldown de 72h). */
+  /** Espelho do ledger: fatos entregues (registro, não cooldown). */
   history: Array<{
     fingerprint: string;
     at: number;
@@ -608,15 +601,16 @@ export const MENTOR_NATIVE_REASON_LABELS: Record<
   motivo_vivo: "motivo continua vivo, entregou",
   sinal_mais_forte: "trocou pelo fato mais forte",
   motivo_morto: "motivo morreu (já estudou/resolveu), calou",
-  sem_novidade_fato: "mesmo fato já entregue na janela, calou",
+  sem_novidade_fato: "mesmo fato já entregue (legado: não cala mais)",
   sem_sinal: "nenhum sinal com dado, calou",
   sem_snapshot: "sem snapshot gravado, calou",
   snapshot_velho: "snapshot velho demais para fato novo, calou",
   pausado: "pausa ativa, calou",
-  teto_atingido: "teto do dia atingido, calou",
-  espacamento: "espaçamento mínimo entre recados, calou",
-  recado_agendado_iminente: "recado agendado iminente, não duplicou",
-  silencio_noturno: "janela de silêncio noturno, calou",
+  teto_atingido: "teto do dia que você configurou atingido, calou",
+  espacamento: "espaçamento mínimo entre recados (legado: não cala mais)",
+  recado_agendado_iminente:
+    "recado agendado iminente (legado: não segura mais)",
+  silencio_noturno: "silêncio noturno (legado: não cala mais)",
   intent_desconhecido_passthrough:
     "tipo de recado que o nativo não conhece: entregou o original",
   sem_snapshot_passthrough: "sem snapshot para revalidar: entregou o original",
@@ -626,18 +620,20 @@ export const MENTOR_NATIVE_REASON_LABELS: Record<
     "snapshot antigo não prova motivo morto: entregou o original",
   snapshot_v1: "snapshot antigo demais para fato novo, calou",
   reserva_agendado:
-    "teto do dia reservado para o recado agendado, não gastou antes",
+    "teto reservado para o recado agendado (legado: não segura mais)",
   aguardando_hora_preferida:
-    "antes da hora preferida aprendida, esperou para chamar",
-  cooldown_intent: "esse tipo de recado foi ignorado demais, esfriando",
+    "antes da hora preferida aprendida (legado: não espera mais)",
+  cooldown_intent:
+    "esse tipo de recado foi ignorado demais (legado: não esfria mais)",
   sem_permissao_notificacao:
     "sem permissão de notificação: não entregou nem consumiu o fato",
-  fora_da_janela: "fora das janelas que você escolheu, calou",
-  janela_ja_usada: "esta janela já teve o item principal, calou",
+  fora_da_janela: "fora das janelas registradas (legado: não cala mais)",
+  janela_ja_usada: "esta janela já teve recado (legado: não cala mais)",
   intencao_pausada: "esse tipo de recado está pausado por você, calou",
-  menos_disso: "você pediu menos desse tipo de recado, calou",
+  menos_disso:
+    "você pediu menos desse tipo de recado (preferência registrada, não cala)",
   rotina_estabilizada:
-    "rotina estabilizada: lembrete espaçado para não criar dependência",
+    "rotina estabilizada (legado: não espaça mais o lembrete)",
   expirado_suprimido: "recado expirado foi suprimido, sem despejar a fila",
 };
 
@@ -806,8 +802,7 @@ export function buildMentorNativeSnapshotBase(input: {
         )?.accuracy,
     }))
     .filter(
-      (row) =>
-        row.minutes >= 90 && row.accuracy != null && row.accuracy <= 60,
+      (row) => row.minutes >= 90 && row.accuracy != null && row.accuracy <= 60,
     )
     .sort((a, b) => b.minutes - a.minutes)[0];
 
@@ -880,43 +875,40 @@ export function buildMentorNativeSnapshotBase(input: {
         }
       : null,
     diasParadoSubject:
-      data.todayRevisions?.[0]?.topic ??
-      data.recentErrors?.[0]?.topic ??
-      null,
+      data.todayRevisions?.[0]?.topic ?? data.recentErrors?.[0]?.topic ?? null,
     essays: Math.max(0, Math.round(data.essays ?? 0)),
   };
 }
 
-/** Cooldown por intent vindo de settings/aprendizado: só número futuro/positivo. */
+/**
+ * Legado neutralizado: cooldown por intent vindo de settings/aprendizado
+ * ou de snapshot antigo é descartado na gravação. Ignore não cala intent
+ * nenhum — nem aqui, nem no worker que lê o snapshot.
+ */
 function sanitizeIntentCooldownRecord(
-  value: Record<string, number> | null | undefined,
-  floor: number,
+  _value: Record<string, number> | null | undefined,
+  _floor: number,
 ): Record<string, number> {
-  const result: Record<string, number> = {};
-  for (const [intent, amount] of Object.entries(value ?? {})) {
-    if (intent && Number.isFinite(amount) && amount > floor) {
-      result[intent] = Math.round(amount);
-    }
-  }
-  return result;
+  return {};
 }
 
 export function finalizeMentorNativeSnapshot(
   base: ReturnType<typeof buildMentorNativeSnapshotBase>,
   input: {
     pausedUntil: number | null;
+    /** Teto explícito do aluno; 0/infinito/ausente de limite = sem limite. */
     dailyCap: number;
     deliveredToday: number;
     history?: MentorNativeSnapshot["history"];
-    /** Cooldown por intent aprendido do ignore (absoluto e duração). */
+    /** Legado: cooldown por intent é ignorado e gravado vazio. */
     intentCooldownUntil?: Record<string, number>;
     intentCooldownMs?: Record<string, number>;
     scheduled?: MentorNativeSnapshot["scheduled"];
     lastNotifyAt?: number | null;
     now?: number;
-    /** Janela de silêncio das settings; ausente = padrão 22h–7h, null = desligada. */
+    /** Legado: janela de silêncio gravada é ignorada (sempre null). */
     quietWindow?: MentorNativeQuietWindow | null;
-    /** Hora preferida aprendida; dentro do silêncio é empurrada para fora. */
+    /** Hora preferida aprendida, como veio (não segura entrega). */
     preferredHour?: number | null;
     /** Tom aprendido do feedback (learnMentorPreferences). */
     tone?: MentorNativeTone;
@@ -977,8 +969,8 @@ export function finalizeMentorNativeSnapshot(
     lastNotifyAt: input.lastNotifyAt ?? null,
   });
 
-  // Teto compartilhado: nunca abaixo do que o ledger já registrou hoje
-  // (entrega do worker não reseta ao abrir), nunca abaixo da conta do JS.
+  // Contagem do dia (registro): nunca abaixo do que o ledger já registrou
+  // hoje (entrega do worker não reseta ao abrir), nem da conta do JS.
   const deliveredToday = Math.max(
     Math.max(0, Math.round(input.deliveredToday)),
     mentorNativeLedgerDeliveredOn(ledger, today),
@@ -992,7 +984,12 @@ export function finalizeMentorNativeSnapshot(
     version: 2,
     updatedAt: now,
     pausedUntil: input.pausedUntil,
-    dailyCap: Math.max(0, Math.round(input.dailyCap)),
+    // 0 = sem limite (automático/infinito não sobrevive a JSON); número
+    // finito positivo é o teto que o aluno configurou explicitamente.
+    dailyCap:
+      Number.isFinite(input.dailyCap) && input.dailyCap > 0
+        ? Math.round(input.dailyCap)
+        : 0,
     deliveredToday,
     deliveredDay: today,
     lastNotifyAt: ledger.lastNotifyAt,
@@ -1008,8 +1005,7 @@ export function finalizeMentorNativeSnapshot(
     address: input.address?.trim() ? input.address.trim() : null,
     ledger,
     intentCooldownUntil: sanitizeIntentCooldownRecord(
-      input.intentCooldownUntil ??
-        input.previousSnapshot?.intentCooldownUntil,
+      input.intentCooldownUntil ?? input.previousSnapshot?.intentCooldownUntil,
       now,
     ),
     intentCooldownMs: sanitizeIntentCooldownRecord(
@@ -1055,7 +1051,9 @@ export function finalizeMentorNativeSnapshot(
       }
       return merged;
     })(),
-    intentFade: input.intentFade ?? input.previousSnapshot?.intentFade ?? {},
+    // Fade legado neutralizado: rotina estabilizada não espaça recado,
+    // nem pelo snapshot gravado para o worker.
+    intentFade: {},
     weeklyPlan: input.weeklyPlan ?? input.previousSnapshot?.weeklyPlan ?? null,
     studyWithoutNotification:
       input.studyWithoutNotification ??
@@ -1108,9 +1106,10 @@ function decapitalizeKnownStart(text: string): string {
 
 /**
  * Sinais recalculados na hora da decisão, com o relógio de agora sobre as
- * datas do snapshot — os 12 intents, com os MESMOS gates, assuntos, faixas
- * e forças de buildMentorSignalsV2 (mentorProactiveV2). Fingerprint único
- * `intent|assunto|faixa`: fato entregue pelo JS esfria o worker e vice-versa.
+ * datas do snapshot — os 12 intents, com os MESMOS limiares de conteúdo,
+ * assuntos, faixas e forças de buildMentorSignalsV2 (mentorProactiveV2).
+ * Fingerprint único `intent|assunto|faixa` para registro/dedupe do ciclo;
+ * fato entregue pelo JS não esfria o worker nem vice-versa.
  * Espelho fiel em MentorDecision.java (Java revisado à mão, sem JDK local;
  * constantes e limiares travados em tests/mentorCaminhoFechado.test.ts).
  */
@@ -1444,7 +1443,7 @@ function effectiveHistory(
   return rows;
 }
 
-/** Conta compartilhada do dia: ledger + espelhos legados como piso. */
+/** Contagem do dia (registro): ledger + espelhos legados como piso. */
 function sharedBudget(snapshot: MentorNativeSnapshot, now: number) {
   const today = localDayISO(new Date(now));
   const deliveredToday = Math.max(
@@ -1460,45 +1459,11 @@ function sharedBudget(snapshot: MentorNativeSnapshot, now: number) {
   return { today, deliveredToday, lastNotifyAt };
 }
 
-/** Ignore aprendido calando este intent agora? */
-function intentInCooldown(
-  snapshot: MentorNativeSnapshot,
-  intent: string,
-  history: MentorDeliveredFact[],
-  now: number,
-): boolean {
-  const until = snapshot.intentCooldownUntil?.[intent];
-  if (until != null && until > now) return true;
-  const cooldownMs = snapshot.intentCooldownMs?.[intent];
-  if (cooldownMs != null && cooldownMs > MENTOR_FACT_COOLDOWN_MS) {
-    const last = history
-      .filter(
-        (row) =>
-          (row.intent ?? parseMentorFingerprint(row.fingerprint).intent) ===
-          intent,
-      )
-      .sort((a, b) => b.at - a.at)[0];
-    if (last && now - last.at < cooldownMs) return true;
-  }
-  return false;
-}
-
-/** Fato novo sob o cooldown de 72h (ou o aprendido maior) do intent. */
-function signalIsNovel(
-  snapshot: MentorNativeSnapshot,
-  signal: MentorNativeSignal,
-  history: MentorDeliveredFact[],
-  now: number,
-): boolean {
-  return mentorSignalCooldown({
-    signal,
-    history,
-    now,
-    cooldownMs: Math.max(
-      MENTOR_FACT_COOLDOWN_MS,
-      snapshot.intentCooldownMs?.[signal.intent] ?? 0,
-    ),
-  }).novel;
+/** Teto que cala: só número finito e positivo (escolha explícita). */
+function explicitDailyCap(snapshot: MentorNativeSnapshot): number | null {
+  return Number.isFinite(snapshot.dailyCap) && snapshot.dailyCap > 0
+    ? Math.round(snapshot.dailyCap)
+    : null;
 }
 
 function skip(
@@ -1529,17 +1494,9 @@ function fromSignal(
   signal: MentorNativeSignal,
   snapshot: MentorNativeSnapshot,
 ): MentorNativeDecision {
-  const current =
-    snapshot.deliveryWindows === undefined
-      ? null
-      : mentorCurrentDeliveryWindow(now, snapshot.deliveryWindows);
-  const windowLabel = current
-    ? `${String(current.window.hour).padStart(2, "0")}h${current.window.minute ? String(current.window.minute).padStart(2, "0") : ""}`
-    : null;
   const explanation = mentorWhyNow({
     intent: signal.intent,
     fact: signal.fact,
-    windowLabel,
     severityBand: signal.severityBand,
   });
   return {
@@ -1559,56 +1516,30 @@ function fromSignal(
   };
 }
 
-function intentControlBlock(
-  snapshot: MentorNativeSnapshot,
-  intent: string,
-  history: MentorDeliveredFact[],
-  now: number,
-): MentorNativeReasonCode | null {
-  const control = snapshot.intentControls?.[intent];
-  const last = history
-    .filter(
-      (row) =>
-        (row.intent ?? parseMentorFingerprint(row.fingerprint).intent) ===
-        intent,
-    )
-    .sort((a, b) => b.at - a.at)[0];
-  if (control?.mode === "pausado") return "intencao_pausada";
-  if (!mentorIntentControlAllows(control, now, last?.at ?? null)) {
-    return "menos_disso";
-  }
-  const fade = snapshot.intentFade?.[intent];
-  if (!mentorFadeAllows(fade, now, last?.at ?? null)) {
-    return "rotina_estabilizada";
-  }
-  return null;
-}
-
-function windowBlock(
-  snapshot: MentorNativeSnapshot,
-  now: number,
-): MentorNativeReasonCode | null {
-  if (snapshot.deliveryWindows === undefined) return null;
-  const current = mentorCurrentDeliveryWindow(now, snapshot.deliveryWindows);
-  if (!current) return "fora_da_janela";
-  const deliveredAts = effectiveHistory(snapshot).map((row) => row.at);
-  const ledgerAts = (snapshot.ledger?.deliveries ?? []).map((row) => row.at);
-  if (mentorDeliveryWindowUsed([...deliveredAts, ...ledgerAts], current)) {
-    return "janela_ja_usada";
-  }
-  return null;
+/**
+ * Controle explícito do aluno: só intenção pausada cala. "Menos disso" é
+ * preferência registrada e fade/rotina não espaça — nenhum dos dois é
+ * portão, mesmo gravado por versão antiga no snapshot.
+ */
+function intentPaused(snapshot: MentorNativeSnapshot, intent: string): boolean {
+  return snapshot.intentControls?.[intent]?.mode === "pausado";
 }
 
 /**
- * A decisão do worker/alarm nativo, sob um orçamento só.
- * - `periodic`: notifica o sinal novo mais forte respeitando pausa,
- *   silêncio, teto do dia menos a reserva dos slots agendados de hoje,
- *   espaçamento, hora preferida, cooldown de ignore e novidade de 72h.
+ * A decisão do worker/alarm nativo. Sem silêncio noturno, sem cooldown,
+ * sem teto padrão, sem janela, sem espaçamento e sem hora preferida
+ * segurando: fala a hora que quiser e quanto quiser.
+ * - `periodic`: notifica o sinal com dado mais forte que não esteja
+ *   pausado pelo aluno. Só calam pausa (tudo/intenção), teto diário que
+ *   o aluno configurou, snapshot ausente/velho/v1 (dado não confiável
+ *   para fato novo) e nenhum sinal com dado.
  * - `scheduled`: revalida o recado que ia disparar; motivo morto cala,
- *   sinal bem mais forte e novo troca texto/rota, senão entrega o original.
- *   Intent desconhecido, snapshot v1/ausente/velho fazem passthrough
- *   (entrega o original, fact=null): desconhecimento nunca é motivo morto.
- *   Pausa, silêncio, teto, gap e novidade valem também no passthrough.
+ *   sinal bem mais forte troca texto/rota, senão entrega o original —
+ *   mesmo fato já entregue antes entrega igual. Intent desconhecido,
+ *   snapshot v1/ausente/velho fazem passthrough (entrega o original,
+ *   fact=null): desconhecimento nunca é motivo morto. Pausa e teto
+ *   explícito valem também no passthrough; recado agendado vencido há
+ *   mais de 45 min é suprimido por validade, não por quantidade.
  */
 export function decideMentorNative(input: {
   snapshot: MentorNativeSnapshot | null | undefined;
@@ -1620,13 +1551,19 @@ export function decideMentorNative(input: {
 }): MentorNativeDecision {
   const now = input.now;
   const snapshot = input.snapshot;
-  const quiet = sanitizeMentorNativeQuietWindow(snapshot?.quietWindow);
+
+  // Teto só o explícito; 0/ausente/infinito = sem limite.
+  const capBlock = (): MentorNativeDecision | null => {
+    if (!snapshot) return null;
+    const cap = explicitDailyCap(snapshot);
+    if (cap == null) return null;
+    const { deliveredToday } = sharedBudget(snapshot, now);
+    return deliveredToday >= cap ? skip(now, "teto_atingido") : null;
+  };
 
   if (input.mode === "scheduled") {
     if (snapshot?.pausedUntil != null && snapshot.pausedUntil > now)
       return skip(now, "pausado");
-    if (mentorNativeInQuietWindow(now, quiet))
-      return skip(now, "silencio_noturno");
     if (
       input.scheduledAt != null &&
       Number.isFinite(input.scheduledAt) &&
@@ -1634,16 +1571,12 @@ export function decideMentorNative(input: {
     ) {
       return skip(now, "expirado_suprimido");
     }
-    if (snapshot && input.scheduledIntent) {
-      const controlBlock = intentControlBlock(
-        snapshot,
-        input.scheduledIntent,
-        effectiveHistory(snapshot),
-        now,
-      );
-      if (controlBlock) return skip(now, controlBlock);
-      const blockedByWindow = windowBlock(snapshot, now);
-      if (blockedByWindow) return skip(now, blockedByWindow);
+    if (
+      snapshot &&
+      input.scheduledIntent &&
+      intentPaused(snapshot, input.scheduledIntent)
+    ) {
+      return skip(now, "intencao_pausada");
     }
     const passthrough = (
       reason: MentorNativeReasonCode,
@@ -1657,74 +1590,28 @@ export function decideMentorNative(input: {
       route: null,
       label: null,
     });
-    // Passthrough também mora no orçamento: teto/gap/novidade do ledger
-    // valem quando o snapshot os conhece; sem snapshot, nada a conferir.
-    const budgetBlock = (checkNovelty = true): MentorNativeDecision | null => {
-      if (!snapshot) return null;
-      const { deliveredToday, lastNotifyAt } = sharedBudget(snapshot, now);
-      if (snapshot.dailyCap > 0 && deliveredToday >= snapshot.dailyCap)
-        return skip(now, "teto_atingido");
-      if (
-        lastNotifyAt > 0 &&
-        now - lastNotifyAt < MENTOR_SCHEDULED_MIN_GAP_MS
-      )
-        return skip(now, "espacamento");
-      if (checkNovelty && input.scheduledFingerprint) {
-        const parsed = parseMentorFingerprint(input.scheduledFingerprint);
-        const novel = mentorSignalCooldown({
-          signal: {
-            intent: parsed.intent,
-            subject: parsed.subject,
-            severityBand: parsed.severityBand,
-            fingerprint: input.scheduledFingerprint,
-          },
-          history: effectiveHistory(snapshot),
-          now,
-          cooldownMs: Math.max(
-            MENTOR_FACT_COOLDOWN_MS,
-            snapshot.intentCooldownMs?.[parsed.intent] ?? 0,
-          ),
-        }).novel;
-        if (!novel) return skip(now, "sem_novidade_fato");
-      }
-      return null;
-    };
     if (!snapshot) return passthrough("sem_snapshot_passthrough");
     if (snapshot.version === 1)
-      return budgetBlock() ?? passthrough("snapshot_v1_passthrough");
+      return capBlock() ?? passthrough("snapshot_v1_passthrough");
     if (
       !(snapshot.updatedAt > 0) ||
       now - snapshot.updatedAt > MENTOR_NATIVE_SNAPSHOT_MAX_AGE_MS
     )
-      return budgetBlock() ?? passthrough("snapshot_velho_passthrough");
+      return capBlock() ?? passthrough("snapshot_velho_passthrough");
     if (!isMentorNativeIntent(input.scheduledIntent))
-      return budgetBlock() ?? passthrough("intent_desconhecido_passthrough");
+      return capBlock() ?? passthrough("intent_desconhecido_passthrough");
 
     const signals = buildMentorNativeSignals(snapshot, now);
-    const history = effectiveHistory(snapshot);
     const current = signals.find(
       (signal) => signal.intent === input.scheduledIntent,
     );
     if (!current) return skip(now, "motivo_morto");
-    if (intentInCooldown(snapshot, current.intent, history, now))
-      return skip(now, "cooldown_intent", current);
-    const scheduledParsed = input.scheduledFingerprint
-      ? parseMentorFingerprint(input.scheduledFingerprint)
-      : null;
-    const sameSubject =
-      !scheduledParsed ||
-      (scheduledParsed.intent === current.intent &&
-        scheduledParsed.subject === current.subject);
-    if (sameSubject && !signalIsNovel(snapshot, current, history, now))
-      return skip(now, "sem_novidade_fato", current);
-    const block = budgetBlock(false);
+    const block = capBlock();
     if (block) return { ...block, intent: current.intent };
     const strongest = signals.find(
       (signal) =>
         signal.intent !== current.intent &&
-        !intentInCooldown(snapshot, signal.intent, history, now) &&
-        !intentControlBlock(snapshot, signal.intent, history, now) &&
-        signalIsNovel(snapshot, signal, history, now),
+        !intentPaused(snapshot, signal.intent),
     );
     if (strongest && mentorSwapAllowed(current, strongest)) {
       return fromSignal(now, "swap", "sinal_mais_forte", strongest, snapshot);
@@ -1742,77 +1629,21 @@ export function decideMentorNative(input: {
     now - snapshot.updatedAt > MENTOR_NATIVE_SNAPSHOT_MAX_AGE_MS
   )
     return skip(now, "snapshot_velho");
-  if (mentorNativeInQuietWindow(now, quiet))
-    return skip(now, "silencio_noturno");
-  const blockedByWindow = windowBlock(snapshot, now);
-  if (blockedByWindow) return skip(now, blockedByWindow);
+  const block = capBlock();
+  if (block) return block;
 
   const signals = buildMentorNativeSignals(snapshot, now);
-  const history = effectiveHistory(snapshot);
-  const { today, deliveredToday, lastNotifyAt } = sharedBudget(snapshot, now);
-
-  const imminent = (snapshot.scheduled ?? []).some(
-    (row) => row.at > now && row.at - now <= MENTOR_NATIVE_DECISION_PERIOD_MS,
+  const available = signals.filter(
+    (signal) => !intentPaused(snapshot, signal.intent),
   );
-  if (imminent) return skip(now, "recado_agendado_iminente");
-  if (snapshot.dailyCap <= 0 || deliveredToday >= snapshot.dailyCap)
-    return skip(now, "teto_atingido");
-  // Reserva: slot agendado de hoje ainda por disparar já tem o teto dele.
-  // Worker que gasta antes mata o slot planejado (ou fura o teto com ele).
-  const reservedToday = (snapshot.scheduled ?? []).filter(
-    (row) => row.at > now && localDayISO(new Date(row.at)) === today,
-  ).length;
-  if (deliveredToday + reservedToday >= snapshot.dailyCap)
-    return skip(now, "reserva_agendado");
-  if (lastNotifyAt > 0 && now - lastNotifyAt < MENTOR_NATIVE_MIN_GAP_MS) {
-    return skip(now, "espacamento");
-  }
-  // Fato já agendado para hoje é do slot planejado: o worker não entrega
-  // antes o mesmo fato e mata o slot por novidade.
-  const reservedFacts = new Set(
-    (snapshot.scheduled ?? [])
-      .filter(
-        (row) => row.at > now && localDayISO(new Date(row.at)) === today,
-      )
-      .map((row) => row.fingerprint ?? row.intent),
-  );
-  const novel = signals.filter(
-    (signal) =>
-      !reservedFacts.has(signal.fingerprint) &&
-      !reservedFacts.has(signal.intent) &&
-      !intentInCooldown(snapshot, signal.intent, history, now) &&
-      !intentControlBlock(snapshot, signal.intent, history, now) &&
-      signalIsNovel(snapshot, signal, history, now),
-  );
-  if (novel.length === 0) {
-    const controlBlock = signals
-      .map((signal) =>
-        intentControlBlock(snapshot, signal.intent, history, now),
-      )
-      .find((reason) => reason != null);
-    const cooled = signals.some((signal) =>
-      intentInCooldown(snapshot, signal.intent, history, now),
-    );
+  if (available.length === 0) {
     return skip(
       now,
-      controlBlock ??
-        (cooled
-          ? "cooldown_intent"
-          : signals.length > 0
-            ? "sem_novidade_fato"
-            : "sem_sinal"),
+      signals.length > 0 ? "intencao_pausada" : "sem_sinal",
+      signals[0] ?? null,
     );
   }
-  // Hora preferida aprendida segura o worker; fato crítico não espera.
-  const preferredHour = snapshot.preferredHour;
-  if (preferredHour != null && new Date(now).getHours() < preferredHour) {
-    const critical = novel.find(
-      (signal) => signal.severityBand === "critica",
-    );
-    if (!critical) return skip(now, "aguardando_hora_preferida", novel[0]);
-    return fromSignal(now, "notify", "fato_novo", critical, snapshot);
-  }
-  return fromSignal(now, "notify", "fato_novo", novel[0], snapshot);
+  return fromSignal(now, "notify", "fato_novo", available[0], snapshot);
 }
 
 export interface MentorProactiveConfig {
@@ -1831,6 +1662,7 @@ export function buildMentorProactiveConfig(input: {
   studyDays: string[];
   notificationDays: string[];
   today: string;
+  /** Legado: silêncio gravado é ignorado. */
   quietWindow?: MentorNativeQuietWindow | null;
 }): MentorProactiveConfig {
   const settings = input.settings ?? {};

@@ -10,6 +10,8 @@
  * cartão não existe.
  */
 
+import { isFlashcardDue } from "./pendingCounts";
+
 export const LEI_SECA_DECK = "lei-seca";
 
 /** Meta diária padrão de cartões de lei seca. */
@@ -373,15 +375,19 @@ export function selectLeiSecaToday<
 >(cards: T[] | null | undefined, today: string, cap: unknown): T[] {
   const limit = resolveDailyCap(cap);
   if (limit === 0) return [];
-  return (cards || [])
-    .filter((card) => card && card.deck === LEI_SECA_DECK && !card.archived)
-    .filter((card) => String(card.nextReviewDate || "") <= today)
-    .sort((a, b) =>
-      String(a.nextReviewDate || "").localeCompare(
-        String(b.nextReviewDate || ""),
-      ),
-    )
-    .slice(0, limit);
+  return (
+    (cards || [])
+      .filter((card) => card && card.deck === LEI_SECA_DECK)
+      // Vencido = definição única (shared/pendingCounts), igual ao contexto
+      // do Mentor e à tela de flashcards.
+      .filter((card) => isFlashcardDue(card, today))
+      .sort((a, b) =>
+        String(a.nextReviewDate || "").localeCompare(
+          String(b.nextReviewDate || ""),
+        ),
+      )
+      .slice(0, limit)
+  );
 }
 
 /** Estatística do deck para a aba: total, vencidos hoje e feitos hoje. */
@@ -401,7 +407,7 @@ export function summarizeLeiSecaDeck(
   const deck = (cards || []).filter(
     (card) => card && card.deck === LEI_SECA_DECK && !card.archived,
   );
-  const due = deck.filter((card) => String(card.nextReviewDate || "") <= today);
+  const due = deck.filter((card) => isFlashcardDue(card, today));
   const todayBatch = selectLeiSecaToday(deck, today, cap);
   return {
     total: deck.length,

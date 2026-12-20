@@ -1,5 +1,10 @@
 import { normalizeString } from "../../shared/merge";
 import { migrateLegacyBrowserData } from "../../shared/legacyBrowserData";
+import { recoverAttemptsFromStudyEvents } from "../../shared/attemptRecovery";
+import {
+  DATABASE_ARRAY_COLLECTIONS,
+  counterFloor,
+} from "../../shared/databaseCollections";
 import type {
   Database,
   Discipline,
@@ -53,18 +58,23 @@ export function isValidDatabaseShape(value: unknown): value is Database {
 }
 
 export function getEmptyCounters() {
-  return {
-    users: 0,
-    disciplines: 0,
-    topics: 0,
-    revisions: 0,
-    mockExams: 0,
-    notes: 0,
-    flashcards: 0,
-    questionErrors: 0,
-    essays: 0,
-    browserSnapshots: 0,
-    questionAttempts: 0,
+  const counters: Record<string, number> = {};
+  for (const collection of DATABASE_ARRAY_COLLECTIONS) {
+    counters[collection] = 0;
+  }
+  return counters as {
+    users: number;
+    disciplines: number;
+    topics: number;
+    revisions: number;
+    mockExams: number;
+    notes: number;
+    flashcards: number;
+    questionErrors: number;
+    essays: number;
+    browserSnapshots: number;
+    questionAttempts: number;
+    [key: string]: number;
   };
 }
 
@@ -75,6 +85,14 @@ export type StorageMigration = "questionAttempts" | "editalPerExam";
  * Item 2 (v6.9.4): `settings.questionAttempts` vira a coleção `questionAttempts`.
  * A tentativa ganha `userId` (a coleção é global) e o array antigo é esvaziado
  * para não existir duas fontes para o mesmo dado.
+ *
+ * Recuperação (banco real): se a coleção se perdeu num merge/import mas os
+ * eventos `answer` de `settings.studyEvents` ficaram, as tentativas que
+ * faltam são reconstruídas deles (shared/attemptRecovery) — sem isso a
+ * calibração ficava morta mesmo com o histórico presente nos eventos.
+ * Idempotente: id já presente não duplica e a segunda leitura não muda
+ * nada; desfazer uma tentativa remove o evento dela, então nada
+ * ressuscita.
  */
 function migrateQuestionAttemptsCollection(db: Database): boolean {
   if (
@@ -96,21 +114,36 @@ function migrateQuestionAttemptsCollection(db: Database): boolean {
         delete (user.settings as unknown as Record<string, unknown>)
           .questionAttempts;
       }
-      continue;
-    }
-    for (const attempt of legacy) {
-      if (!attempt || typeof attempt !== "object") continue;
-      const id =
-        attempt.id ||
-        `att-legacy-${user.id}-${attempt.createdAt || Date.now()}-${collection.length}`;
-      if (seen.has(String(id))) continue;
-      seen.add(String(id));
-      collection.push({ ...attempt, id: String(id), userId: user.id });
+    } else {
+      legacy.forEach((attempt, index) => {
+        if (!attempt || typeof attempt !== "object") return;
+        // Id determinístico: mesma entrada, mesmo id (idempotência mesmo
+        // se a migração rodar de novo sobre o mesmo legado).
+        const id =
+          attempt.id ||
+          `att-legacy-${user.id}-${attempt.createdAt || "sem-data"}-${index}`;
+        if (seen.has(String(id))) return;
+        seen.add(String(id));
+        collection.push({ ...attempt, id: String(id), userId: user.id });
+        moved = true;
+      });
+      delete (user.settings as unknown as Record<string, unknown>)
+        .questionAttempts;
       moved = true;
     }
-    delete (user.settings as unknown as Record<string, unknown>)
-      .questionAttempts;
-    moved = true;
+    // Tentativas que só existem como evento `answer` voltam para a
+    // coleção (calibração/analytics leem a coleção, não os eventos).
+    const recovered = recoverAttemptsFromStudyEvents({
+      events: (user.settings as unknown as Record<string, unknown> | undefined)
+        ?.studyEvents,
+      existingIds: seen,
+      userId: user.id,
+    });
+    for (const attempt of recovered) {
+      seen.add(attempt.id);
+      collection.push(attempt as unknown as QuestionAttempt);
+      moved = true;
+    }
   }
   if (moved) {
     collection.sort((a, b) =>
@@ -223,51 +256,14 @@ export function normalizeDatabase(raw: unknown): {
     db.counters = getEmptyCounters();
   }
 
-  // Migration for new fields if they don't exist
-  if (!db.mockExams) db.mockExams = [];
-  if (!db.notes) db.notes = [];
-  if (!db.flashcards) db.flashcards = [];
-  if (!db.questionErrors) db.questionErrors = [];
-  if (!db.essays) db.essays = [];
-  if (!Array.isArray(db.subjectiveAnswers)) db.subjectiveAnswers = [];
-  if (!db.browserSnapshots) db.browserSnapshots = [];
-  if (!db.cadernosBrowser) db.cadernosBrowser = {};
-  if (!db.questionAttempts) db.questionAttempts = [];
-  if (!db.counters.mockExams) db.counters.mockExams = 0;
-  if (!db.counters.notes) db.counters.notes = 0;
-  if (!db.counters.flashcards) db.counters.flashcards = 0;
-  if (!db.counters.questionErrors) db.counters.questionErrors = 0;
-  if (!db.counters.essays) db.counters.essays = 0;
-  if (!db.counters.browserSnapshots) db.counters.browserSnapshots = 0;
-  if (!db.counters.questionAttempts)
-    db.counters.questionAttempts = db.questionAttempts.length || 0;
-
-  // Memória durável do Mentor (6.10.0): coleções novas, vazias em banco antigo.
-  if (!Array.isArray(db.mentorThread)) db.mentorThread = [];
-  if (!Array.isArray(db.mentorMessage)) db.mentorMessage = [];
-  if (!Array.isArray(db.mentorFact)) db.mentorFact = [];
-  if (!Array.isArray(db.mentorAgenda)) db.mentorAgenda = [];
-  if (!Array.isArray(db.mentorTurn)) db.mentorTurn = [];
-  // Motor de proatividade (F1): auditoria silenciosa, vazia em banco antigo.
-  if (!Array.isArray(db.mentorOpportunity)) db.mentorOpportunity = [];
-  // P0: tabela de fatos observados. Cache derivado, vazia em banco antigo.
-  if (!Array.isArray(db.studentFact)) db.studentFact = [];
-  // P4: funil da descoberta. No P0 nasce vazia e ninguém grava nela.
-  if (!Array.isArray(db.mentorFinding)) db.mentorFinding = [];
-  // 6.10.2: estatística do rodízio de chaves (só fingerprint).
-  if (!Array.isArray(db.aiKeyStat)) db.aiKeyStat = [];
-  for (const key of [
-    "mentorThread",
-    "mentorMessage",
-    "mentorFact",
-    "mentorAgenda",
-    "mentorTurn",
-    "mentorOpportunity",
-    "studentFact",
-    "mentorFinding",
-  ]) {
-    if (!db.counters[key]) db.counters[key] = 0;
+  // Toda coleção de Database existe como array (banco antigo não tem as
+  // novas): conceptConfusions/mentorSessions/extraCollections faltavam
+  // aqui e no motor SQLite, e as linhas sumiam no restart.
+  const rawDb = db as unknown as Record<string, unknown>;
+  for (const collection of DATABASE_ARRAY_COLLECTIONS) {
+    if (!Array.isArray(rawDb[collection])) rawDb[collection] = [];
   }
+  if (!db.cadernosBrowser) db.cadernosBrowser = {};
 
   type RawRecord = Record<string, unknown>;
   db.disciplines = (db.disciplines as unknown as RawRecord[])
@@ -375,8 +371,20 @@ export function normalizeDatabase(raw: unknown): {
     migrations.push("questionAttempts");
   if (migrateEditalPerExam(db)) migrations.push("editalPerExam");
 
+  // Contador nunca abaixo de max(contador, maior id, quantidade) em
+  // nenhuma coleção: contador menor faz o próximo insert colidir.
+  for (const collection of DATABASE_ARRAY_COLLECTIONS) {
+    db.counters[collection] = counterFloor(
+      (db as unknown as Record<string, unknown>)[collection],
+      db.counters[collection],
+    );
+  }
+
   const changed =
-    dedupeChanged || legacyRenamed || !wasEncodingFixed || migrations.length > 0;
+    dedupeChanged ||
+    legacyRenamed ||
+    !wasEncodingFixed ||
+    migrations.length > 0;
   db._encodingFixed = true;
 
   return { db, changed, migrations };

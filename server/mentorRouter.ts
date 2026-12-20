@@ -28,9 +28,6 @@ import {
   stableHash,
   type MentorPolicyContext,
   type MentorRecadoFormato,
-  MENTOR_DAILY_CAP_HARD,
-  clampMentorDailyCap,
-  mentorDailyCapForDay,
   mentorPauseSkipReason,
   mentorPausedUntil,
   type MentorPolicyData,
@@ -53,16 +50,13 @@ import {
   daysSinceLocalDay,
   nextExamInDays,
 } from "../shared/mentorSignals";
-import { nextMentorBeatTime } from "../shared/mentorBeat";
 import {
   MENTOR_WEEK_DAYS,
-  mentorConversaAllowed,
   mentorFormatInstruction,
   mentorHistoryBlock,
   mentorIntentFallback,
   mentorIntentPrompt,
   mentorIntentsWithData,
-  mentorQuestionsOnDay,
   planMentorWeek,
 } from "../shared/mentorWeek";
 import { mentorNotificationBody } from "../shared/mentorRecado";
@@ -78,7 +72,6 @@ import {
   buildMentorRevisionQueue,
   buildMentorSignalsV2,
   learnMentorPreferences,
-  mentorEffectiveDailyCap,
   mentorFactIsNovel,
   sanitizeMentorFeedbackEvents,
   type MentorFeedbackEvent,
@@ -96,7 +89,6 @@ import {
   buildMentorExtraSignals,
   buildPersistentMentorPlan,
   isMentorExtraIntent,
-  mentorIntentCooldowns,
   mentorSlotFits,
   sanitizeMentorPersistedPlan,
   type MentorBeatIntent,
@@ -127,6 +119,8 @@ import { buildMentorEfficacyPanel } from "../shared/mentorEfficacy";
 import { buildMentorNativeGuard } from "../shared/mentorNativeGuard";
 import {
   mentorIntentControlAllows,
+  sanitizeMentorDeliveryWindows,
+  type MentorDeliveryWindow,
   type MentorNativeQuietWindow,
 } from "../shared/mentorQuiet";
 import {
@@ -134,16 +128,74 @@ import {
   buildMentorProactiveConfig,
   finalizeMentorNativeSnapshot,
 } from "../shared/mentorNativeSnapshot";
-import {
-  mentorFadeAllows,
-  mentorWhyNow,
-} from "../shared/mentorProactiveV2";
+import { mentorWhyNow } from "../shared/mentorProactiveV2";
 import {
   mentorReactionInvalidMessage,
   mentorReactionsPromptBlock,
   normalizeMentorReactionEmoji,
   parseMentorReactBlocks,
 } from "../shared/mentorReactions";
+
+/**
+ * Sem cooldown, sem silêncio noturno e sem teto por padrão: o Mentor fala
+ * quando e quanto quiser. Limite só vale se o aluno definiu explicitamente
+ * em settings (mentorDailyCap > 0, mentorQuietWindow objeto,
+ * mentorDeliveryWindows não-vazio). Pausa explícita e controle por tipo
+ * (menos/pausar) continuam valendo.
+ *
+ * Nas APIs do núcleo compartilhado, 0 = sem limite (snapshot, plano e
+ * veredito); número positivo é o limite explícito do aluno.
+ */
+
+function explicitMentorDailyCap(choice: unknown): number | null {
+  const parsed = typeof choice === "number" ? choice : Number(choice);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.max(1, Math.round(parsed));
+}
+
+function mentorCapForShared(explicitCap: number | null): number {
+  return explicitCap ?? 0;
+}
+
+function explicitMentorQuietWindow(
+  value: unknown,
+): MentorNativeQuietWindow | null {
+  if (!value || typeof value !== "object") return null;
+  const { startHour, endHour } = value as {
+    startHour?: unknown;
+    endHour?: unknown;
+  };
+  if (!Number.isFinite(startHour) || !Number.isFinite(endHour)) return null;
+  const start = Math.round(startHour as number) % 24;
+  const end = Math.round(endHour as number) % 24;
+  if (start === end) return null;
+  return { startHour: start, endHour: end };
+}
+
+/** Janelas só se o aluno salvou alguma; ausente/vazio = qualquer hora. */
+function explicitMentorDeliveryWindows(
+  settings: any,
+): MentorDeliveryWindow[] | undefined {
+  const raw = settings?.mentorDeliveryWindows;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const clean = sanitizeMentorDeliveryWindows(raw, null);
+  return clean.length > 0 ? clean : undefined;
+}
+
+/** Feedback sem os ajustes de quantidade/horário que não valem mais. */
+function neutralMentorFeedback(learned: any) {
+  return {
+    ...learned,
+    capDelta: 0,
+    preferredHour: null,
+    intentCooldownMs: {},
+    intentCooldowns: {},
+    explanations: (learned.explanations ?? []).filter(
+      (line: string) =>
+        !/teto|cooldown|horário|hora|empurrad|espaç|quantidade/i.test(line),
+    ),
+  };
+}
 
 async function callAI(
   provider: "claude" | "gemini" | "openai",
@@ -519,7 +571,7 @@ async function mentorPolicyDataFor(userId: number): Promise<{
   capChoice: unknown;
   snapshotBase: ReturnType<typeof buildMentorNativeSnapshotBase>;
   progress: MentorProgressData;
-  quietWindow: MentorNativeQuietWindow | null | undefined;
+  quietWindow: MentorNativeQuietWindow | null;
   address: string | null;
   proactiveConfig: ReturnType<typeof buildMentorProactiveConfig>;
 }> {
@@ -687,6 +739,14 @@ async function mentorPolicyDataFor(userId: number): Promise<{
   });
   const policyData: MentorPolicyData = {
     pendingRevisions: pending.length,
+    // Total real do amanhã: a fila é cortada por cota e subcontaria.
+    revisionDueTomorrow: revisions.filter(
+      (revision: any) =>
+        !revision.completed &&
+        !revision.ignored &&
+        String(revision.scheduledDate ?? "").slice(0, 10) === // sweep-ok: scheduledDate já é dia local YYYY-MM-DD gravado
+          addLocalDays(today, 1),
+    ).length,
     todayRevisions,
     weakDisciplines,
     recentErrors,
@@ -723,16 +783,28 @@ async function mentorPolicyDataFor(userId: number): Promise<{
         )
       : null;
 
+  const explicitQuietWindow = explicitMentorQuietWindow(
+    (contextSettings as any)?.mentorQuietWindow,
+  );
+  const explicitWindows = explicitMentorDeliveryWindows(contextSettings);
   const proactiveConfig = buildMentorProactiveConfig({
-    settings: contextSettings as any,
+    settings: {
+      ...((contextSettings as any) ?? {}),
+      // Sem janela salva não existe janela padrão: qualquer hora vale.
+      mentorDeliveryWindows: explicitWindows ?? [],
+    },
     studyDays,
     notificationDays: (deliveredAgenda as any[])
       .filter((item) => item.kind !== "follow_up" && item.deliveredAt)
       .map((item) => localDayFrom(item.deliveredAt))
       .filter((value): value is string => Boolean(value)),
     today,
-    quietWindow: (contextSettings as any)?.mentorQuietWindow,
+    quietWindow: explicitQuietWindow,
   });
+  // O config compartilhado ainda materializa padrões (janelas/fade); aqui
+  // eles viram "sem limite" antes de qualquer consumidor enxergar.
+  (proactiveConfig as any).deliveryWindows = explicitWindows;
+  (proactiveConfig as any).intentFade = {};
   return {
     proactiveConfig,
     progress: {
@@ -750,9 +822,10 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     facts,
     agenda: agenda as any[],
     capChoice: (stats as any)?.settings?.mentorDailyCap,
-    // Silêncio das settings (ausente = padrão 22h–7h no finalize/plano) e
-    // forma de tratamento pedida — sem apelido inventado quando não há pedido.
-    quietWindow: (contextSettings as any)?.mentorQuietWindow,
+    // Silêncio só se o aluno salvou um explicitamente; ausente = sem
+    // silêncio noturno. Forma de tratamento pedida vai junto, sem apelido
+    // inventado quando não há pedido.
+    quietWindow: explicitQuietWindow,
     address: mentorAddressFromFacts(activeFacts(facts)),
     snapshotBase: buildMentorNativeSnapshotBase({
       data: policyData,
@@ -3892,10 +3965,10 @@ Retorne um JSON:
   /**
    * Plano do recado proativo (6.10.2): a semana, não só o dia.
    *
-   * Devolve o teto que vale hoje, o que já saiu, o que está agendado, a fila de
-   * hoje e os horários dos próximos 7 dias, cada um com o assunto sorteado pela
-   * rotação. NÃO chama IA e não grava nada: é a conta que o app precisa para
-   * ligar a ignição sem gastar token.
+   * Devolve o que já saiu, o que está agendado, a fila de hoje e os horários
+   * dos próximos 7 dias, cada um com o assunto sorteado pela rotação. Sem
+   * teto/cooldown/silêncio por padrão: dailyCap só vem preenchido se o aluno
+   * definiu um limite explícito (null = sem limite). NÃO chama IA.
    */
   beatPlan: protectedProcedure.query(async ({ ctx }) => {
     const {
@@ -3917,14 +3990,12 @@ Retorne um JSON:
     if (pausedUntil != null) {
       const pausedFeedback = await mentorFeedbackEvents(ctx.user.id);
       const pausedLearned = learnMentorPreferences(pausedFeedback);
-      const pausedCooldowns = mentorIntentCooldowns(
-        pausedFeedback,
-        Date.now(),
-      );
       return {
         today,
         window: `${today}:${MENTOR_WEEK_DAYS}`,
-        dailyCap: 0,
+        // Pausado: quem cala é a pausa, não um teto. dailyCap mostra só o
+        // limite explícito do aluno (null = sem limite).
+        dailyCap: explicitMentorDailyCap(capChoice),
         deliveredToday: 0,
         pendingToday: 0,
         remaining: 0,
@@ -3944,13 +4015,11 @@ Retorne um JSON:
           dailyCap: 0,
           deliveredToday: 0,
           quietWindow,
-          preferredHour: pausedLearned.preferredHour,
+          preferredHour: null,
           tone: pausedLearned.tone,
           address,
-          intentCooldownUntil: Object.fromEntries(
-            [...pausedCooldowns.values()].map((row) => [row.intent, row.until]),
-          ),
-          intentCooldownMs: { ...(pausedLearned.intentCooldownMs ?? {}) },
+          intentCooldownUntil: {},
+          intentCooldownMs: {},
           scheduled: agenda
             .filter((item) => item.kind !== "follow_up" && item.intent)
             .map((item) => ({
@@ -3960,21 +4029,19 @@ Retorne um JSON:
             })),
           deliveryWindows: proactiveConfig.deliveryWindows,
           intentControls: proactiveConfig.intentControls,
-          intentFade: proactiveConfig.intentFade,
+          intentFade: {},
           weeklyPlan: proactiveConfig.weeklyPlan,
           studyWithoutNotification: proactiveConfig.studyWithoutNotification,
         }),
         proactiveConfig,
-        feedback: pausedLearned,
+        feedback: neutralMentorFeedback(pausedLearned),
       };
     }
     await detectIgnoredRecados(ctx.user.id);
     const feedbackEvents = await mentorFeedbackEvents(ctx.user.id);
     const learned = learnMentorPreferences(feedbackEvents);
-    const cooldowns = mentorIntentCooldowns(feedbackEvents, Date.now());
     const turns = await storage.getMentorTurnsForLocalDay(ctx.user.id, today);
-    // Follow-up pedido no chat não ocupa slot nem teto proativo.
-    // Entrega planejada grava turno agenda:<id> entregue: conta no teto.
+    // Follow-up pedido no chat não entra na conta proativa do dia.
     // Só follow-up explícito fica fora.
     const deliveredToday = turns.filter(
       (turn) =>
@@ -4007,41 +4074,31 @@ Retorne um JSON:
         Math.max(lastDeliveredByIntent.get(intent) ?? 0, row.at),
       );
     }
+    // Só o controle explícito por tipo (menos/pausar) filtra intent.
+    // Cooldown de ignore e fade aprendido não calam mais nada.
     const intentAllowed = (intent: string) =>
       mentorIntentControlAllows(
         proactiveConfig.intentControls[intent],
         Date.now(),
         lastDeliveredByIntent.get(intent) ?? null,
-      ) &&
-      mentorFadeAllows(
-        proactiveConfig.intentFade[intent],
-        Date.now(),
-        lastDeliveredByIntent.get(intent) ?? null,
       );
-    const intents = allIntents.filter(
-      (intent) => !cooldowns.has(intent) && intentAllowed(intent),
+    const intents = allIntents.filter((intent) => intentAllowed(intent));
+    const liveExtras = extraSignals.filter((signal) =>
+      intentAllowed(signal.intent),
     );
-    const liveExtras = extraSignals.filter(
-      (signal) => !cooldowns.has(signal.intent) && intentAllowed(signal.intent),
-    );
-    const dailyCap = Math.min(
-      proactiveConfig.deliveryWindows.length,
-      mentorEffectiveDailyCap(
-        mentorDailyCapForDay(capChoice, intents.length + liveExtras.length),
-        learned,
-      ),
-    );
+    // Sem limite explícito do aluno, sem teto: dailyCap null na resposta,
+    // 0 nas APIs do núcleo compartilhado (0 = sem limite).
+    const dailyCap = explicitMentorDailyCap(capChoice);
+    const sharedCap = mentorCapForShared(dailyCap);
     const now = Date.now();
-    // Teto aprendido entra no plano, não só no retorno: o gerador semanal
-    // recebe o teto efetivo como escolha.
     const candidates = planMentorWeek({
       now,
       days: MENTOR_WEEK_DAYS,
-      dailyCapChoice: dailyCap,
+      dailyCapChoice: sharedCap,
       deliveredToday,
       pendingToday: pendingToday.length,
       intents,
-      preferredHour: learned.preferredHour,
+      preferredHour: null,
       quietWindow,
       deliveryWindows: proactiveConfig.deliveryWindows,
       occupiedAts: agenda
@@ -4054,18 +4111,42 @@ Retorne um JSON:
     const persistedPlan = sanitizeMentorPersistedPlan(
       settingsNow?.mentorBeatPlanV21,
     );
+    // Dedupe de transição: a agenda pendente pré-existente e o que já
+    // saiu hoje alimentam intents/times por dia, para o plano novo (sem
+    // teto) completar só os intents que faltam em vez de duplicar os que
+    // já estão agendados/entregues no mesmo ciclo. Não é cooldown: no
+    // dia seguinte o intent volta.
     const existingByDay = new Map<string, MentorDayLoad>();
     for (const item of agenda) {
       if (item.kind === "follow_up") continue;
       const at = Date.parse(item.at);
       const day = localDayFrom(item.at);
-      if (!day || !Number.isFinite(at) || at <= now) continue;
-      const load = existingByDay.get(day) ?? { delivered: 0, times: [] };
+      if (!day || !Number.isFinite(at) || day < today) continue;
+      const load = existingByDay.get(day) ?? {
+        delivered: 0,
+        times: [],
+        intents: [],
+      };
       load.times.push(at);
+      if (item.intent) load.intents!.push(item.intent);
       existingByDay.set(day, load);
     }
-    const todayLoad = existingByDay.get(today) ?? { delivered: 0, times: [] };
+    const todayLoad = existingByDay.get(today) ?? {
+      delivered: 0,
+      times: [],
+      intents: [],
+    };
     todayLoad.delivered = deliveredToday;
+    todayLoad.intents ??= [];
+    for (const item of deliveredForAging) {
+      if (item.kind === "follow_up") continue;
+      const deliveredAt = item.deliveredAt ?? item.at;
+      if (localDayFrom(deliveredAt) !== today) continue;
+      if (item.intent) todayLoad.intents.push(item.intent);
+      const at = Date.parse(deliveredAt);
+      if (Number.isFinite(at) && !todayLoad.times.includes(at))
+        todayLoad.times.push(at);
+    }
     existingByDay.set(today, todayLoad);
     const liveIntentsAll = new Set<string>([
       ...allIntents,
@@ -4075,7 +4156,7 @@ Retorne um JSON:
       now,
       today,
       days: MENTOR_WEEK_DAYS,
-      cap: dailyCap,
+      cap: sharedCap,
       intents,
       candidates: candidates.map((slot) => ({
         day: slot.day,
@@ -4122,17 +4203,13 @@ Retorne um JSON:
         atMs + 45 * 60 * 1000 <= now ||
         (item.validUntil != null && Date.parse(item.validUntil) <= now);
       if (!expired && atMs <= now) continue;
-      const inCooldown = cooldowns.has(item.intent);
       const blocked = !intentAllowed(item.intent);
-      if (!expired && !inCooldown && !blocked && liveIntents.has(item.intent))
-        continue;
+      if (!expired && !blocked && liveIntents.has(item.intent)) continue;
       const cancelReason = expired
         ? "expirado_suprimido"
         : blocked
           ? "intencao_pausada"
-          : inCooldown
-            ? "cooldown_intent"
-            : "motivo_morto";
+          : "motivo_morto";
       await storage.updateMentorAgendaState(ctx.user.id, item.id, "cancelled", {
         reason: cancelReason,
       });
@@ -4164,7 +4241,10 @@ Retorne um JSON:
       dailyCap,
       deliveredToday,
       pendingToday: pendingToday.length,
-      remaining: Math.max(0, dailyCap - deliveredToday - pendingToday.length),
+      remaining:
+        dailyCap == null
+          ? null
+          : Math.max(0, dailyCap - deliveredToday - pendingToday.length),
       at: slots[0] ? new Date(slots[0].at).toISOString() : null,
       intents: [...intents, ...liveExtras.map((signal) => signal.intent)],
       slots: slots.map((slot) => ({
@@ -4192,16 +4272,14 @@ Retorne um JSON:
       guard: buildMentorNativeGuard(policyData, null, Date.now(), quietWindow),
       snapshot: finalizeMentorNativeSnapshot(snapshotBase, {
         pausedUntil: null,
-        dailyCap,
+        dailyCap: sharedCap,
         deliveredToday,
         quietWindow,
-        preferredHour: learned.preferredHour,
+        preferredHour: null,
         tone: learned.tone,
         address,
-        intentCooldownUntil: Object.fromEntries(
-          [...cooldowns.values()].map((row) => [row.intent, row.until]),
-        ),
-        intentCooldownMs: { ...(learned.intentCooldownMs ?? {}) },
+        intentCooldownUntil: {},
+        intentCooldownMs: {},
         history: deliveredAgenda
           .filter((item) => item.fingerprint)
           .map((item) => ({
@@ -4217,24 +4295,12 @@ Retorne um JSON:
           })),
         deliveryWindows: proactiveConfig.deliveryWindows,
         intentControls: proactiveConfig.intentControls,
-        intentFade: proactiveConfig.intentFade,
+        intentFade: {},
         weeklyPlan: proactiveConfig.weeklyPlan,
         studyWithoutNotification: proactiveConfig.studyWithoutNotification,
       }),
       proactiveConfig,
-      feedback: {
-        ...learned,
-        intentCooldowns: Object.fromEntries(
-          [...cooldowns.values()].map((row) => [
-            row.intent,
-            {
-              until: row.until,
-              count: row.count,
-              cooldownDays: row.cooldownDays,
-            },
-          ]),
-        ),
-      },
+      feedback: neutralMentorFeedback(learned),
     };
   }),
 
@@ -4340,7 +4406,10 @@ Retorne um JSON:
         provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
         /** epoch ms do disparo desejado (padrão: agora + 60s) */
         at: z.number().int().optional(),
-        /** escolha do perfil (0 = automático); o disjuntor técnico vale sempre */
+        /**
+         * Legado: ignorado. Sem teto/cooldown/gap por padrão; limite só o
+         * explícito das settings do aluno (mentorDailyCap > 0).
+         */
         dailyCap: z.number().int().optional(),
         /** 6.10.2: assunto do recado planejado (rotação da semana) */
         intent: z
@@ -4466,16 +4535,12 @@ Retorne um JSON:
       const learned = learnMentorPreferences(
         await mentorFeedbackEvents(ctx.user.id),
       );
-      const feedbackEvents = await mentorFeedbackEvents(ctx.user.id);
-      const cooldowns = mentorIntentCooldowns(feedbackEvents, Date.now());
       const extraSignals = buildMentorExtraSignals(policyData, progress);
       const extraSignal = isMentorExtraIntent(intent)
         ? extraSignals.find((row) => row.intent === intent)
         : undefined;
-      const dailyCap = mentorEffectiveDailyCap(
-        mentorDailyCapForDay(capChoice, intents.length + extraSignals.length),
-        learned,
-      );
+      const dailyCap = explicitMentorDailyCap(capChoice);
+      const sharedCap = mentorCapForShared(dailyCap);
       const skipTurn = async (skipReason: string) => {
         await storage.recordMentorTurn(ctx.user.id, {
           kind: "proactive",
@@ -4492,14 +4557,12 @@ Retorne um JSON:
           planDay,
         };
       };
-      if (intent && cooldowns.has(intent)) return skipTurn("cooldown_intent");
       if (isMentorExtraIntent(intent)) {
         if (!extraSignal || extraSignal.targetDayOffset !== planDay)
           return skipTurn("motivo_morto");
       }
-      // Teto/gap do dia-alvo, contando entregue + pendente daquele dia.
-      // Dia futuro não é terra sem teto: era assim que 4-6 recados caíam
-      // num dia de teto 3 quando o plano era refeito.
+      // Carga do dia-alvo (entregue + pendente): só importa se o aluno
+      // definiu um limite diário explícito.
       const targetDay = localDayFrom(at) ?? today;
       const deliveredAgendaAll = await storage.listMentorAgenda(ctx.user.id, {
         state: "delivered",
@@ -4531,8 +4594,7 @@ Retorne um JSON:
         }
       }
       const activeFactsList = activeFacts(facts);
-      // Sinal v2 do assunto (fato, fingerprint, ação) e novidade por fato:
-      // mesmo fato já entregue na janela não repete; mudou o número, libera.
+      // Sinal v2 do assunto (fato, fingerprint, ação).
       const signalsV2 = buildMentorSignalsV2(policyData);
       const signal = extraSignal
         ? {
@@ -4544,10 +4606,8 @@ Retorne um JSON:
           ? signalsV2.find((row) => row.intent === intent)
           : undefined;
       if (signal) {
-        // Novidade vale também para slot futuro, avaliada no horário do
-        // slot: gerar hoje o recado de amanhã com o mesmo fato entregue
-        // hoje só criava agenda morta (o despacho calava depois). Slot a
-        // mais de 72h da entrega libera normalmente.
+        // Sem cooldown de fato: janela 0 desliga o padrão de 72h do
+        // núcleo. O mesmo fato pode voltar quando o Mentor quiser.
         const deliveredAgenda = await storage.listMentorAgenda(ctx.user.id, {
           state: "delivered",
         });
@@ -4562,7 +4622,7 @@ Retorne um JSON:
             signal.fingerprint,
             history,
             Math.max(Date.now(), at.getTime()),
-            (learned as any).intentCooldownMs?.[signal.intent],
+            0,
           )
         ) {
           await storage.recordMentorTurn(ctx.user.id, {
@@ -4582,47 +4642,11 @@ Retorne um JSON:
         }
       }
 
-      // Cadência da conversa: o plano reserva, a cadência real confere. Negar
-      // aqui REBAIXA para relatório; silêncio só se nem o relatório passar.
-      // O dia que conta é o do slot agendado, não o de criação da mensagem:
-      // o plano da semana gera 7 dias de uma vez, todos "agora".
-      const scheduledAtByMessage = new Map<number, number>();
-      for (const item of agenda) {
-        const parsed = Date.parse(item.at);
-        if (item.messageId == null || !Number.isFinite(parsed)) continue;
-        scheduledAtByMessage.set(Number(item.messageId), parsed);
-      }
-      const recados = threadMessages
-        .filter((message) => message.role === "assistant")
-        .map((message) => ({
-          at:
-            scheduledAtByMessage.get(Number(message.id)) ??
-            Date.parse(message.createdAt),
-          formato:
-            (message as any).kind === "conversa"
-              ? ("conversa" as const)
-              : undefined,
-          pergunta:
-            (message as any).kind === "conversa" ||
-            message.content.includes("?"),
-        }))
-        .filter((row) => Number.isFinite(row.at));
+      // Sem cadência de conversa nem teto de perguntas: o formato pedido
+      // pelo plano é o formato que sai.
       const requestedFormato: MentorRecadoFormato =
         input.formato ?? "relatorio";
-      const targetAt = at.getTime();
-      const relevantRecados = recados.filter((row) => row.at <= targetAt);
-      const cadence = mentorConversaAllowed({
-        now: targetAt,
-        recados: relevantRecados,
-      });
-      const questionsOnDay = mentorQuestionsOnDay({
-        now: targetAt,
-        recados: relevantRecados,
-      });
-      const formato: MentorRecadoFormato =
-        requestedFormato === "conversa" && (!cadence.ok || questionsOnDay > 0)
-          ? "relatorio"
-          : requestedFormato;
+      const formato: MentorRecadoFormato = requestedFormato;
 
       // Plano B determinístico do assunto, tentado ANTES do template genérico:
       // primeiro o formato pedido, depois o outro. Sem isso, uma conversa
@@ -4641,9 +4665,7 @@ Retorne um JSON:
         );
         if (requestedFallback)
           fallbacks.push({ text: requestedFallback, formato });
-        // Só desce para o relatório quando o plano pediu conversa e ela
-        // passou na cadência. Um slot de relatório nunca vira conversa por
-        // fallback, senão fura o dia 0 e o teto de 1 pergunta por dia.
+        // Slot de relatório nunca vira conversa por fallback.
         if (requestedFormato === "conversa" && formato === "conversa") {
           const relatorioFallback = mentorIntentFallback(
             intent as any,
@@ -4673,8 +4695,7 @@ Retorne um JSON:
             confidence: fact.confidence,
           })),
         ),
-        // O teto que conta é o do dia-alvo, com pendentes incluídos.
-        dailyCap,
+        dailyCap: sharedCap,
         deliveredToday: targetDelivered,
         allowedNumbers: extraSignal?.numbers ?? [],
         lastDeliveredContextHash: futureDay
@@ -4723,26 +4744,16 @@ Retorne um JSON:
         !futureDay &&
         (previousDelivered as any)?.contextHash ===
           computeContextHash({ ...policyContext, deliveredToday: 0 } as any);
-      if (!sameContext) {
+      if (!sameContext && dailyCap != null) {
+        // Só o limite explícito do aluno segura; gap não existe (gapMs 0).
         const slotFits = mentorSlotFits({
           at: at.getTime(),
           cap: dailyCap,
           load: { delivered: targetDelivered, times: targetTimes },
           replaceAt: input.replaceAt ? at.getTime() : null,
+          gapMs: 0,
         });
-        if (!slotFits.ok) {
-          if (
-            slotFits.reason === "teto_atingido" &&
-            deliveredToday >= MENTOR_DAILY_CAP_HARD
-          ) {
-            console.warn(
-              `[mentor] disjuntor de ${MENTOR_DAILY_CAP_HARD} recados no dia local atingido ` +
-                `(dia local: ${today}, entregues: ${deliveredToday}). ` +
-                `Motivo do silêncio: teto_atingido.`,
-            );
-          }
-          return skipTurn(slotFits.reason);
-        }
+        if (!slotFits.ok) return skipTurn(slotFits.reason);
       } else {
         // Mesma fotografia: quem cala é a novidade, no veredito abaixo.
       }
@@ -4797,21 +4808,12 @@ DADOS:
       );
 
       if (verdict.action === "silence") {
-        // Disjuntor (24 em 24 h): nunca é meta, então quando dispara fica
-        // registrado com o motivo, para a gente saber que foi bug/laço.
-        if (verdict.skipReason === "teto_atingido") {
-          console.warn(
-            `[mentor] disjuntor de ${MENTOR_DAILY_CAP_HARD} recados no dia local atingido ` +
-              `(dia local: ${today}, entregues: ${deliveredToday}). ` +
-              `Motivo do silêncio: ${verdict.skipReason}.`,
-          );
-        }
         await storage.recordMentorTurn(ctx.user.id, {
           kind: "proactive",
           contextHash: verdict.contextHash,
           skipReason: verdict.skipReason ?? "sem_dado_verificavel",
           delivered: false,
-          // Turno de dia futuro não cai no dia de hoje (teto intacto).
+          // Turno de dia futuro não cai no dia de hoje.
           at: futureDay ? at.toISOString() : undefined,
         });
         return {
@@ -4877,9 +4879,8 @@ DADOS:
           ).toISOString(),
         },
       ]);
-      // 3) auditoria do turno: recado de hoje já ocupa o dia; slot de dia
-      // futuro só vira entrega no despacho, senão o teto daquele dia
-      // contava geração e entrega como dois recados.
+      // 3) auditoria do turno: slot de dia futuro só vira entrega no
+      // despacho, senão geração e entrega contavam como dois recados.
       await storage.recordMentorTurn(ctx.user.id, {
         kind: "proactive",
         contextHash: verdict.contextHash,
@@ -4923,29 +4924,15 @@ DADOS:
           storage.getUserSettings(ctx.user.id),
         ]);
       const daysToExam = nextExamInDays((settings as any)?.exams, now);
-      const feedbackEvents = await mentorFeedbackEvents(ctx.user.id);
-      const learned = learnMentorPreferences(feedbackEvents, now);
-      const cooldowns = mentorIntentCooldowns(feedbackEvents, now);
-      const dailyCap = mentorEffectiveDailyCap(
-        mentorDailyCapForDay(
-          capChoice,
-          mentorIntentsWithData(policyData).length +
-            buildMentorExtraSignals(policyData, progress).length,
-        ),
-        learned,
-      );
       return dispatchMentorAgendaServer(ctx.user.id, {
         now,
         settings: settings ?? {},
         daysToExam,
         policyData,
         facts,
-        dailyCap,
+        // Só o limite explícito do aluno; null = sem limite no despacho.
+        dailyCap: explicitMentorDailyCap(capChoice),
         progress,
-        intentCooldownUntil: Object.fromEntries(
-          [...cooldowns.values()].map((row) => [row.intent, row.until]),
-        ),
-        cooldownMsByIntent: (learned as any).intentCooldownMs ?? {},
       });
     }),
 
@@ -5169,21 +5156,6 @@ DADOS:
         hour: input.hour,
       });
       const learned = learnMentorPreferences(events);
-      const cooldowns = mentorIntentCooldowns(events, Date.now());
-      return {
-        feedback: {
-          ...learned,
-          intentCooldowns: Object.fromEntries(
-            [...cooldowns.values()].map((row) => [
-              row.intent,
-              {
-                until: row.until,
-                count: row.count,
-                cooldownDays: row.cooldownDays,
-              },
-            ]),
-          ),
-        },
-      };
+      return { feedback: neutralMentorFeedback(learned) };
     }),
 });

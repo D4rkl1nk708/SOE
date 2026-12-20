@@ -1,9 +1,12 @@
 /**
- * Janela de silêncio noturno do Mentor (módulo folha, sem dependências).
+ * Controles de horário/intenção do Mentor (módulo folha, sem dependências).
  *
- * Mora fora do snapshot para quem planeja a semana (mentorWeek) usar a mesma
- * regra sem ciclo de import: snapshot, plano semanal e worker nativo leem a
- * mesma janela. Padrão 22h–7h; `null` explícito desliga por escolha do dono.
+ * Sem silêncio noturno e sem janela padrão: o Mentor fala a hora que
+ * quiser e quanto quiser (ordem do dono). Os tipos/funções de janela
+ * continuam exportados por compatibilidade (snapshot, plano semanal,
+ * worker nativo e settings antigos), mas nenhuma janela — padrão, antiga
+ * ou gravada — cala recado. Quem cala é só o aluno, pausando a intenção
+ * ou tudo; "menos disso" é preferência registrada, nunca prazo/cooldown.
  */
 
 /** Janela de silêncio noturno em horas locais [startHour, endHour). */
@@ -12,10 +15,13 @@ export interface MentorNativeQuietWindow {
   endHour: number;
 }
 
-/** Padrão sensato: nada de recado proativo entre 22h e 7h. */
+/**
+ * Legado: era o silêncio padrão 22h–7h. Não existe mais padrão de
+ * silêncio; a constante fica (janela vazia) só para quem importava.
+ */
 export const MENTOR_NATIVE_DEFAULT_QUIET: MentorNativeQuietWindow = {
-  startHour: 22,
-  endHour: 7,
+  startHour: 0,
+  endHour: 0,
 };
 
 export function mentorValidHour(value: unknown): value is number {
@@ -28,76 +34,46 @@ export function mentorValidHour(value: unknown): value is number {
 }
 
 /**
- * Sanitiza a janela vinda de settings/snapshot antigo.
- * - `undefined` (ausente, ex.: snapshot v1) → padrão 22h–7h;
- * - `null` explícito → silêncio desligado por escolha do dono;
- * - horas inválidas → padrão; startHour === endHour → desligado (janela vazia).
+ * Sanitiza a janela vinda de settings/snapshot antigo: sempre `null`.
+ * Sem silêncio noturno — nem padrão, nem o que ficou gravado em settings
+ * de versões anteriores cala recado. Gravar `null` no snapshot também
+ * desliga o portão no worker nativo que ainda lê o campo.
  */
 export function sanitizeMentorNativeQuietWindow(
-  value: MentorNativeQuietWindow | null | undefined,
+  _value: MentorNativeQuietWindow | null | undefined,
 ): MentorNativeQuietWindow | null {
-  if (value === null) return null;
-  if (value === undefined) return { ...MENTOR_NATIVE_DEFAULT_QUIET };
-  if (!mentorValidHour(value.startHour) || !mentorValidHour(value.endHour)) {
-    return { ...MENTOR_NATIVE_DEFAULT_QUIET };
-  }
-  const startHour = Math.round(value.startHour) % 24;
-  const endHour = Math.round(value.endHour) % 24;
-  if (startHour === endHour) return null;
-  return { startHour, endHour };
-}
-
-/** Agora (hora local) está dentro da janela de silêncio? */
-export function mentorNativeInQuietWindow(
-  now: number,
-  quiet: MentorNativeQuietWindow | null | undefined,
-): boolean {
-  const window = sanitizeMentorNativeQuietWindow(quiet);
-  if (!window) return false;
-  const hour = new Date(now).getHours();
-  return window.startHour < window.endHour
-    ? hour >= window.startHour && hour < window.endHour
-    : hour >= window.startHour || hour < window.endHour;
+  return null;
 }
 
 /**
- * Hora preferida aprendida dentro do silêncio é empurrada para fora, para a
- * borda mais próxima (23h → 21h; 3h → 7h, com a janela padrão). Fora da
- * janela, devolve a hora como veio. Ponto de integração: quem planeja a
- * semana (mentorWeek) e quem grava o snapshot usam esta função.
+ * Agora está em silêncio? Nunca: não há janela de silêncio. A função fica
+ * para os chamadores antigos compilarem sem virar portão de entrega.
+ */
+export function mentorNativeInQuietWindow(
+  _now: number,
+  _quiet: MentorNativeQuietWindow | null | undefined,
+): boolean {
+  return false;
+}
+
+/**
+ * Hora preferida aprendida, como veio: sem silêncio, nenhuma hora é
+ * empurrada para fora de janela nenhuma (3h continua 3h).
  */
 export function mentorNativeHourOutsideQuiet(
   hour: number | null | undefined,
-  quiet: MentorNativeQuietWindow | null | undefined,
+  _quiet: MentorNativeQuietWindow | null | undefined,
 ): number | null {
   if (!mentorValidHour(hour)) return null;
-  const rounded = Math.round(hour) % 24;
-  const window = sanitizeMentorNativeQuietWindow(quiet);
-  if (!window) return rounded;
-  const inside =
-    window.startHour < window.endHour
-      ? rounded >= window.startHour && rounded < window.endHour
-      : rounded >= window.startHour || rounded < window.endHour;
-  if (!inside) return rounded;
-  const before = (window.startHour + 23) % 24;
-  const after = window.endHour % 24;
-  const distBack = (rounded - before + 24) % 24;
-  const distForward = (after - rounded + 24) % 24;
-  return distForward <= distBack ? after : before;
+  return Math.round(hour) % 24;
 }
 
-/** Quando a janela de silêncio atual termina (epoch ms), ou null fora dela. */
+/** Sem silêncio, não há fim de janela para esperar: sempre null. */
 export function mentorNativeQuietEndsAt(
-  now: number,
-  quiet: MentorNativeQuietWindow | null | undefined,
+  _now: number,
+  _quiet: MentorNativeQuietWindow | null | undefined,
 ): number | null {
-  const window = sanitizeMentorNativeQuietWindow(quiet);
-  if (!window || !mentorNativeInQuietWindow(now, window)) return null;
-  const end = new Date(now);
-  end.setMinutes(0, 0, 0);
-  end.setHours(window.endHour);
-  if (end.getTime() <= now) end.setDate(end.getDate() + 1);
-  return end.getTime();
+  return null;
 }
 
 export interface MentorDeliveryWindow {
@@ -105,21 +81,22 @@ export interface MentorDeliveryWindow {
   minute: number;
 }
 
-export const MENTOR_DELIVERY_WINDOW_MAX = 3;
+/**
+ * Janelas de entrega são só preferência registrada (horário que o aluno
+ * marcou, rótulo do "por que agora"): não calam fora delas nem limitam
+ * quantos recados cabem nelas. Sem padrão: quem nunca configurou não tem
+ * janela nenhuma — antes o padrão 8h/13h/19h calava o resto do dia.
+ */
+export const MENTOR_DELIVERY_WINDOW_MAX = Number.POSITIVE_INFINITY;
 export const MENTOR_DELIVERY_WINDOW_GRACE_MS = 45 * 60 * 1000;
-export const MENTOR_DEFAULT_DELIVERY_WINDOWS: MentorDeliveryWindow[] = [
-  { hour: 8, minute: 0 },
-  { hour: 13, minute: 0 },
-  { hour: 19, minute: 0 },
-];
+export const MENTOR_DEFAULT_DELIVERY_WINDOWS: MentorDeliveryWindow[] = [];
 
 export function sanitizeMentorDeliveryWindows(
   value: MentorDeliveryWindow[] | null | undefined,
-  quiet?: MentorNativeQuietWindow | null,
+  _quiet?: MentorNativeQuietWindow | null,
 ): MentorDeliveryWindow[] {
-  if (value === undefined) {
-    return MENTOR_DEFAULT_DELIVERY_WINDOWS.map((window) => ({ ...window }));
-  }
+  // Ausente = nenhuma janela (sem padrão que cale o resto do dia).
+  if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const windows: MentorDeliveryWindow[] = [];
@@ -137,14 +114,9 @@ export function sanitizeMentorDeliveryWindows(
     windows.push({ hour, minute });
   }
   windows.sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute));
-  const quietWindow = sanitizeMentorNativeQuietWindow(quiet);
-  const outsideQuiet = quietWindow
-    ? windows.filter((window) => {
-        const probe = new Date(2026, 0, 5, window.hour, window.minute);
-        return !mentorNativeInQuietWindow(probe.getTime(), quietWindow);
-      })
-    : windows;
-  return outsideQuiet.slice(0, MENTOR_DELIVERY_WINDOW_MAX);
+  // Sem silêncio e sem teto de janelas: a preferência registrada fica como
+  // veio (deduplicada e ordenada), inclusive de madrugada.
+  return windows;
 }
 
 export function mentorDeliveryWindowStart(
@@ -208,8 +180,15 @@ export interface MentorIntentControl {
   lessUntil?: number | null;
 }
 
-export const MENTOR_LESS_OF_THIS_MS = 14 * 86_400_000;
-export const MENTOR_LESS_MIN_INTERVAL_MS = 7 * 86_400_000;
+/**
+ * Legado: "menos disso" já foi prazo de 14 dias com intervalo mínimo de
+ * 7 dias entre recados do intent. Não é mais: é preferência registrada,
+ * sem prazo e sem intervalo. As constantes ficam zeradas para quem
+ * importava; `lessUntil` gravado por versão antiga é descartado na
+ * sanitização para não virar cooldown temporal.
+ */
+export const MENTOR_LESS_OF_THIS_MS = 0;
+export const MENTOR_LESS_MIN_INTERVAL_MS = 0;
 
 export function sanitizeMentorIntentControls(
   value: Record<string, MentorIntentControl> | null | undefined,
@@ -227,27 +206,24 @@ export function sanitizeMentorIntentControls(
       updatedAt: Number.isFinite(control.updatedAt)
         ? Math.round(control.updatedAt)
         : 0,
-      lessUntil:
-        mode === "menos" && Number.isFinite(control.lessUntil)
-          ? Math.round(control.lessUntil as number)
-          : null,
+      // Prazo antigo descartado: "menos disso" não expira nem espaça.
+      lessUntil: null,
     };
   }
   return result;
 }
 
+/**
+ * Controle explícito do aluno: só "pausado" cala. "menos" é preferência
+ * registrada (quem ordena pode olhar), nunca portão temporal — sem
+ * prazo, sem intervalo mínimo desde a última entrega.
+ */
 export function mentorIntentControlAllows(
   control: MentorIntentControl | null | undefined,
-  now: number,
-  lastDeliveredAt?: number | null,
+  _now: number,
+  _lastDeliveredAt?: number | null,
 ): boolean {
-  if (!control || control.mode === "normal") return true;
-  if (control.mode === "pausado") return false;
-  if (control.lessUntil != null && control.lessUntil <= now) return true;
-  if (lastDeliveredAt != null && lastDeliveredAt > 0) {
-    return now - lastDeliveredAt >= MENTOR_LESS_MIN_INTERVAL_MS;
-  }
-  return control.updatedAt <= 0 || now >= control.updatedAt;
+  return control?.mode !== "pausado";
 }
 
 export function applyMentorIntentControlAction(
@@ -265,11 +241,7 @@ export function applyMentorIntentControlAction(
   next[intent] =
     action === "pausar_intencao"
       ? { mode: "pausado", updatedAt: now, lessUntil: null }
-      : {
-          mode: "menos",
-          updatedAt: now,
-          lessUntil: now + MENTOR_LESS_OF_THIS_MS,
-        };
+      : { mode: "menos", updatedAt: now, lessUntil: null };
   return next;
 }
 

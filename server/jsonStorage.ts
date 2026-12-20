@@ -59,6 +59,7 @@ import { persistBase64Media } from "./mediaStorage";
 import { backupJsonPayload } from "./storage/backup";
 import { preserveRowLinks } from "../shared/editalCoverage";
 import { smartMergeDatabases, normalizeString } from "../shared/merge";
+import { counterFloor } from "../shared/databaseCollections";
 import { upsertFact } from "../shared/mentorMemory";
 import {
   applyMentorReaction,
@@ -2034,34 +2035,106 @@ export async function exportDatabaseForUser(userId: number): Promise<string> {
   const user = db.users.find((u) => u.id === userId);
   if (!user) throw new Error("Usuário não encontrado");
 
-  // Filter all tables for this user
-  const userDb = {
-    ...db,
+  // Allowlist explícita, sem `...db`: o spread vazava toda coleção não
+  // listada (mentorOpportunity, studentFact, mentorFinding, aiKeyStat,
+  // conceptConfusions, extraCollections, contadores globais e qualquer
+  // coleção futura) com linhas de TODOS os usuários, e mentorSessions
+  // saía sem filtro nenhum. Agora cada coleção de Database sai filtrada
+  // por userId; linha sem dono não sai (não dá para provar de quem é).
+  const own = <T extends { userId?: unknown }>(rows: T[] | undefined): T[] =>
+    (Array.isArray(rows) ? rows : []).filter((row) => row?.userId === userId);
+
+  // Confusões: coleção própria (celular) + settings.conceptConfusions
+  // (servidor), unidas pelo par de conceitos.
+  const confusionByPair = new Map<string, any>();
+  const collectConfusions = (list: unknown, stampUser: boolean) => {
+    if (!Array.isArray(list)) return;
+    for (const row of list) {
+      if (!row || typeof row !== "object") continue;
+      const key =
+        row.conceptA && row.conceptB
+          ? [normalizeString(row.conceptA), normalizeString(row.conceptB)]
+              .sort()
+              .join("::")
+          : `raw:${JSON.stringify(row)}`;
+      if (!confusionByPair.has(key)) {
+        confusionByPair.set(
+          key,
+          stampUser ? { ...row, userId } : row,
+        );
+      }
+    }
+  };
+  collectConfusions(own(db.conceptConfusions as any[]), false);
+  collectConfusions((user.settings as any)?.conceptConfusions, true);
+
+  // Extras só saem se der para provar o dono: linha com userId do
+  // usuário, record chaveado por userId, ou array de linhas do usuário.
+  // cadernosBrowser/mentorSessions têm campo próprio abaixo.
+  const extraCollections: Array<{ key: string; data: unknown }> = [];
+  for (const extra of Array.isArray(db.extraCollections)
+    ? db.extraCollections
+    : []) {
+    if (!extra || typeof extra !== "object" || typeof extra.key !== "string") {
+      continue;
+    }
+    if (extra.key === "cadernosBrowser" || extra.key === "mentorSessions") {
+      continue;
+    }
+    if ((extra as any).userId === userId) {
+      extraCollections.push(extra);
+    } else if (Array.isArray(extra.data)) {
+      const rows = own(extra.data as any[]);
+      if (rows.length > 0) extraCollections.push({ key: extra.key, data: rows });
+    } else if (
+      extra.data &&
+      typeof extra.data === "object" &&
+      userId in (extra.data as Record<string, unknown>)
+    ) {
+      extraCollections.push({
+        key: extra.key,
+        data: { [userId]: (extra.data as Record<string, unknown>)[userId] },
+      });
+    }
+  }
+
+  const userDb: Record<string, any> = {
     users: [withoutSecrets(user)],
-    disciplines: db.disciplines.filter((d) => d.userId === userId),
-    topics: db.topics.filter((t) => t.userId === userId),
-    revisions: db.revisions.filter((r) => r.userId === userId),
-    mockExams: db.mockExams?.filter((m) => m.userId === userId) || [],
-    notes: db.notes?.filter((n) => n.userId === userId) || [],
-    flashcards: db.flashcards?.filter((f) => f.userId === userId) || [],
-    questionErrors: db.questionErrors?.filter((q) => q.userId === userId) || [],
-    essays: db.essays?.filter((e) => e.userId === userId) || [],
-    subjectiveAnswers:
-      db.subjectiveAnswers?.filter((a: any) => a.userId === userId) || [],
-    browserSnapshots: db.browserSnapshots?.filter((t) => t.userId === userId) || [],
-    mentorSessions: db.mentorSessions || [],
-    questionAttempts: (db.questionAttempts || []).filter(
-      (attempt) => !attempt.userId || attempt.userId === userId,
-    ),
-    mentorThread: (db.mentorThread || []).filter((t) => t.userId === userId),
-    mentorMessage: (db.mentorMessage || []).filter((m) => m.userId === userId),
-    mentorFact: (db.mentorFact || []).filter((f) => f.userId === userId),
-    mentorAgenda: (db.mentorAgenda || []).filter((a) => a.userId === userId),
-    mentorTurn: (db.mentorTurn || []).filter((t) => t.userId === userId),
+    disciplines: own(db.disciplines),
+    topics: own(db.topics),
+    revisions: own(db.revisions),
+    mockExams: own(db.mockExams),
+    notes: own(db.notes),
+    flashcards: own(db.flashcards),
+    questionErrors: own(db.questionErrors),
+    essays: own(db.essays),
+    browserSnapshots: own(db.browserSnapshots),
+    questionAttempts: own(db.questionAttempts as any[]),
+    mentorThread: own(db.mentorThread as any[]),
+    mentorMessage: own(db.mentorMessage as any[]),
+    mentorFact: own(db.mentorFact as any[]),
+    mentorAgenda: own(db.mentorAgenda as any[]),
+    mentorTurn: own(db.mentorTurn as any[]),
+    mentorOpportunity: own(db.mentorOpportunity as any[]),
+    studentFact: own(db.studentFact as any[]),
+    mentorFinding: own(db.mentorFinding as any[]),
+    aiKeyStat: own(db.aiKeyStat as any[]),
+    mentorSessions: own(db.mentorSessions as any[]),
+    subjectiveAnswers: own(db.subjectiveAnswers as any[]),
+    conceptConfusions: Array.from(confusionByPair.values()),
+    extraCollections,
     cadernosBrowser: db.cadernosBrowser?.[userId]
       ? { [userId]: db.cadernosBrowser[userId] }
       : {},
   };
+
+  // Contadores recalculados das linhas exportadas: o contador global
+  // vazaria volume de outros usuários (e o cursor de rodízio de chaves).
+  const counters: Record<string, number> = {};
+  for (const [name, rows] of Object.entries(userDb)) {
+    if (Array.isArray(rows)) counters[name] = counterFloor(rows);
+  }
+  userDb.counters = counters;
 
   const totalRecords =
     userDb.disciplines.length + userDb.topics.length + userDb.revisions.length;
@@ -4162,7 +4235,7 @@ export async function appendMentorMessage(
  * Estatística do rodízio de chaves de IA (6.10.2).
  *
  * Só fingerprint: a chave nunca é gravada, nem aqui, nem em log, nem em backup
- * (esta coleção fica fora do export/import de propósito).
+ * (viaja no backup como qualquer coleção, filtrada por usuário).
  */
 export async function listAiKeyStats(
   userId: number,

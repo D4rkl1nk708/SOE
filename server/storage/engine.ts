@@ -8,6 +8,7 @@ import {
 } from "./normalize";
 import { backupBeforeMigration } from "./backup";
 import { sanitizeDatabaseForBackup } from "./sanitize";
+import { DATABASE_ARRAY_COLLECTIONS } from "../../shared/databaseCollections";
 
 export { DatabaseCorruptError };
 
@@ -84,22 +85,12 @@ export async function runInTransaction<T>(
 }
 
 export function getEmptyDatabase(): Database {
-  return {
-    users: [],
-    disciplines: [],
-    topics: [],
-    revisions: [],
-    mockExams: [],
-    notes: [],
-    flashcards: [],
-    questionErrors: [],
-    essays: [],
-    subjectiveAnswers: [],
-    browserSnapshots: [],
+  const db: Record<string, unknown> = {
     cadernosBrowser: {},
-    questionAttempts: [],
     counters: getEmptyCounters(),
   };
+  for (const collection of DATABASE_ARRAY_COLLECTIONS) db[collection] = [];
+  return db as unknown as Database;
 }
 
 export function readDatabase(): Database {

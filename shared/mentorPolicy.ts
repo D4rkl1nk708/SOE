@@ -3,19 +3,20 @@
  *
  * Decide se um recado pode ser entregue ao aluno. Duas coisas mandam aqui:
  *
- * 1. Conteúdo, nunca horário. Não existe janela de impedimento: nenhuma hora
- *    bloqueia geração ou entrega (decisão do dono). Quem segura barulho é o
- *    Não Perturbe do sistema, não este módulo. Quem cala é o dono: a pausa de
- *    1, 7 ou 30 dias mora aqui, junto com o teto e a validade.
+ * 1. Conteúdo, nunca horário nem quantidade. Não existe janela de
+ *    impedimento, silêncio noturno, cooldown nem teto padrão: o Mentor
+ *    fala a hora que quiser e quanto quiser (decisão do dono). Quem cala
+ *    é o dono: a pausa explícita de 1, 7 ou 30 dias mora aqui, e um teto
+ *    diário só vale se ele mesmo configurar um número no perfil.
+ *    Novidade/fingerprint é registro e medição, não portão: o mesmo fato
+ *    pode voltar; só texto idêntico repetido no mesmo ciclo é deduplicado
+ *    (ver `cycleTexts`).
  * 2. Especificidade. Recado sem dado verificável do aluno é descartado, e
  *    número que não existe no contexto também (fato inventado pela IA).
  */
 
 import { addLocalDays, localDayISO } from "./localDay";
-import {
-  findInventedVocatives,
-  mentorAddressFromFacts,
-} from "./mentorMemory";
+import { findInventedVocatives, mentorAddressFromFacts } from "./mentorMemory";
 
 export type MentorSkipReason =
   | "vazio"
@@ -50,8 +51,15 @@ export type MentorRecadoKind =
   | "conversa";
 
 export interface MentorPolicyData {
-  /** Revisões que vencem hoje (ou já venceram). */
+  /** Revisões que vencem hoje (ou já venceram) — definição única de pendente. */
   pendingRevisions?: number;
+  /**
+   * Total real de revisões que vencem amanhã. A fila (`revisionQueue`) é
+   * cortada por cota, então a contagem do sinal revisao_vencendo vem
+   * daqui quando presente — com backlog de milhares, a fila sozinha
+   * subcontaria (ou, antes da cota reservada, nem trazia o amanhã).
+   */
+  revisionDueTomorrow?: number;
   /** Revisões de hoje, por disciplina/tópico, na ordem em que aparecem. */
   todayRevisions?: Array<{
     discipline?: string;
@@ -148,15 +156,13 @@ export function mentorMockSignalApplies(data: MentorPolicyData = {}): boolean {
   if (mock.cutoffPct != null && mock.scorePct < mock.cutoffPct) return true;
   return Boolean(
     mock.weakestDiscipline &&
-      mock.weakestAccuracy != null &&
-      mock.weakestAccuracy <= 50,
+    mock.weakestAccuracy != null &&
+    mock.weakestAccuracy <= 50,
   );
 }
 
 /** Discursiva sem treino recente, ou nota em queda. */
-export function mentorEssaySignalApplies(
-  data: MentorPolicyData = {},
-): boolean {
+export function mentorEssaySignalApplies(data: MentorPolicyData = {}): boolean {
   const essay = data.essayTraining;
   if (!essay) return false;
   if (essay.trendDelta != null && essay.trendDelta <= -0.5) return true;
@@ -174,9 +180,7 @@ export function mentorEditalSignalApplies(
   const edital = data.editalCoverage;
   if (!edital || data.daysToExam == null) return false;
   return (
-    data.daysToExam >= 0 &&
-    data.daysToExam <= 60 &&
-    edital.coveragePercent < 60
+    data.daysToExam >= 0 && data.daysToExam <= 60 && edital.coveragePercent < 60
   );
 }
 
@@ -192,14 +196,23 @@ export interface MentorPolicyContext {
   now?: number;
   data: MentorPolicyData;
   facts?: MentorFactLite[];
-  /** Teto de recados proativos por dia local (1 a 8 no Profile). */
+  /**
+   * Teto diário SOMENTE se o aluno configurou um número explicitamente.
+   * Ausente, 0 ou infinito = sem limite (padrão).
+   */
   dailyCap?: number;
   /** Quantos recados proativos já saíram hoje (dia local do aluno). */
   deliveredToday?: number;
-  /** contextHash do último recado entregue. */
+  /** contextHash do último recado entregue (registro/medição, não cala). */
   lastDeliveredContextHash?: string | null;
-  /** Textos entregues nos últimos 14 dias (anti-repetição). */
+  /** Textos recentes já entregues (registro/medição, não cala). */
   recentTexts?: string[];
+  /**
+   * Textos já entregues NESTE ciclo de decisão: texto idêntico em rajada
+   * no mesmo ciclo é deduplicado. Fora do ciclo, repetir é permitido —
+   * não há janela temporal de anti-repetição.
+   */
+  cycleTexts?: string[];
   /** Números que o chamador libera explicitamente (ex.: teto, hora). */
   allowedNumbers?: number[];
   /**
@@ -1125,9 +1138,7 @@ export function assertIsSpecific(
       "discursiva",
       "redação",
       ...(essay.weakestCriterion ? [essay.weakestCriterion] : []),
-      ...(essay.daysSinceLast != null
-        ? [`${essay.daysSinceLast} dia`]
-        : []),
+      ...(essay.daysSinceLast != null ? [`${essay.daysSinceLast} dia`] : []),
     ]);
   }
   if (data.editalCoverage) {
@@ -1429,9 +1440,7 @@ const SPELLED_UNIT_RULES: SpelledUnitRule[] = [
         data.daysWithoutStudy,
         data.daysToExam,
         data.essayTraining?.daysSinceLast,
-      ].filter(
-        (value): value is number => value != null,
-      ),
+      ].filter((value): value is number => value != null),
   },
   {
     unit: "questões",
@@ -1792,9 +1801,10 @@ export function assertRecado(
   if (findPromises(clean).length > 0) {
     return { ...base, ok: false, reason: "promessa" };
   }
-  if (mentorOpenedLikeLast(clean, ctx.recentTexts ?? [])) {
-    return { ...base, ok: false, reason: "repetido_14d" };
-  }
+  // Abertura igual à do recado anterior não cala mais (era anti-repetição
+  // temporal disfarçada de estilo). `mentorOpenedLikeLast` fica como
+  // medição para quem quiser olhar; dedupe é só de texto idêntico no
+  // mesmo ciclo, em decideMentorDelivery.
 
   // B1b: total da fila acima de 100 só passa com recorte real do dia.
   // Sem isso o guard entregava de volta a queixa do dono ("São 8970
@@ -1847,7 +1857,11 @@ export function assertRecado(
   return base;
 }
 
-/** Repetição exata nos últimos 14 dias (por hash do texto normalizado). */
+/**
+ * O texto é idêntico a algum da lista (hash do normalizado)? Medição/
+ * registro — quem decide entrega não usa isto como portão temporal; o
+ * dedupe de rajada olha só os textos do ciclo atual (`cycleTexts`).
+ */
 export function isRecentRepeat(
   text: string,
   recentTexts: string[],
@@ -1855,13 +1869,15 @@ export function isRecentRepeat(
 ): boolean {
   const hash = stableHash(normalizedText(text).trim());
   if (!text) return false;
-  // `recentTexts` já vem filtrado pela janela de 14 dias pelo chamador; o hash
-  // evita que pequenas mudanças de espaço/pontuação furem a regra.
+  // O hash do texto normalizado evita que espaço/pontuação disfarcem o
+  // mesmo texto idêntico. Sem janela temporal: a lista é de quem chama
+  // (no dedupe de entrega, só os textos do ciclo atual).
   return recentTexts.some(
     (recent) => stableHash(normalizedText(recent).trim()) === hash,
   );
 }
 
+/** Legado de medição (janela de 14 dias); não é portão de entrega. */
 export function withinRepeatWindow(
   deliveredAt: number,
   now = Date.now(),
@@ -1870,7 +1886,9 @@ export function withinRepeatWindow(
 }
 
 /**
- * Assinatura do que o mentor sabe. Igual significa "nada mudou": silêncio.
+ * Assinatura do que o mentor sabe (fingerprint de registro/medição).
+ * Igual significa "nada mudou" — e mesmo assim pode falar: novidade não
+ * é portão de entrega.
  */
 export function computeContextHash(ctx: MentorPolicyContext): string {
   const data = ctx.data ?? {};
@@ -2102,14 +2120,10 @@ export function buildTemplate(
 }
 
 /**
- * Teto de recados: o número saiu da mão do aluno (6.10.2).
- *
- *  - padrão AUTOMÁTICO: o plano do dia decide entre 1 e 3 conforme quantos
- *    sinais têm dado real (`autoMentorDailyCap`);
- *  - o perfil ainda pode escolher de 1 a 12, para quem quiser mexer;
- *  - disjuntor técnico em 24 por dia (MENTOR_DAILY_CAP_HARD): nenhum dia passa
- *    disto, nem com escolha alta nem com laço de bug. O limite de produto é a
- *    novidade, não o teto.
+ * Teto de recados: sem limite por padrão (ordem do dono: fala quanto
+ * quiser). Só existe teto se o aluno configurar um número explicitamente
+ * no perfil (1 a 12); automático/ausente é sem limite, e aprendizado por
+ * ignore não reduz nem aumenta nada.
  *
  * Uma regra só para perfil, política, agendador e prompt.
  */
@@ -2117,16 +2131,19 @@ export const MENTOR_DAILY_CAP_AUTO = 0;
 export const MENTOR_DAILY_CAP_PROFILE_MIN = 1;
 export const MENTOR_DAILY_CAP_PROFILE_MAX = 12;
 /**
- * Disjuntor técnico: 24 recados em 24 h. NÃO é meta nem limite de produto — a
- * cadência real é a novidade (automático 1 a 3/dia). Existe só para um bug ou
- * laço não inundar o aluno; se for atingido, o app grava uma linha de log com
- * o motivo.
+ * Legado: era o disjuntor técnico de 24/dia. Não há mais disjuntor de
+ * quantidade — infinito, para quem ainda faz `Math.min(HARD, cap)` ou
+ * `entregues >= HARD` herdar "sem limite" sem mudar código.
  */
-export const MENTOR_DAILY_CAP_HARD = 24;
+export const MENTOR_DAILY_CAP_HARD = Number.POSITIVE_INFINITY;
+/** Legado do teto automático 1..3; automático agora é sem limite. */
 export const MENTOR_AUTO_CAP_MIN = 1;
-export const MENTOR_AUTO_CAP_MAX = 3;
+export const MENTOR_AUTO_CAP_MAX = Number.POSITIVE_INFINITY;
 
-/** Escolha do perfil: 0 (ou ausente) = automático; senão 1..12. */
+/**
+ * Escolha do perfil: 0/ausente/inválido = sem limite (automático);
+ * número explícito vale como veio, preso à faixa do perfil (1..12).
+ */
 export function clampMentorDailyCap(value: unknown): number {
   const parsed = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return MENTOR_DAILY_CAP_AUTO;
@@ -2136,22 +2153,27 @@ export function clampMentorDailyCap(value: unknown): number {
   );
 }
 
-/** Teto automático: 1 a 3, conforme quantos sinais têm dado real. */
-export function autoMentorDailyCap(signalsWithData: number): number {
-  const count = Math.round(Number(signalsWithData) || 0);
-  return Math.max(MENTOR_AUTO_CAP_MIN, Math.min(MENTOR_AUTO_CAP_MAX, count));
+/** Automático = sem limite, quantos sinais com dado houver. */
+export function autoMentorDailyCap(_signalsWithData: number): number {
+  return Number.POSITIVE_INFINITY;
 }
 
 /**
- * Teto que vale no dia: escolha do perfil (0 = automático) sob o disjuntor 8.
+ * Teto que vale no dia: escolha explícita do perfil, ou sem limite
+ * (infinito) no automático. Quem serializa (snapshot/settings) grava
+ * 0/ausente para sem limite — infinito não sobrevive a JSON.
  */
 export function mentorDailyCapForDay(
   choice: unknown,
-  signalsWithData: number,
+  _signalsWithData: number,
 ): number {
   const chosen = clampMentorDailyCap(choice);
-  const cap = chosen > 0 ? chosen : autoMentorDailyCap(signalsWithData);
-  return Math.min(MENTOR_DAILY_CAP_HARD, Math.max(1, cap));
+  return chosen > 0 ? chosen : Number.POSITIVE_INFINITY;
+}
+
+/** Um teto só cala se for número finito e positivo (escolha explícita). */
+export function mentorDailyCapLimits(cap: number | null | undefined): boolean {
+  return cap != null && Number.isFinite(cap) && cap > 0;
 }
 
 /**
@@ -2220,22 +2242,23 @@ export function mentorPauseSkipReason(
 }
 
 /**
- * Veredito final. Sem janela de horário em nenhum caminho: 3h da manhã com
- * novidade real é entregue igual a 15h. Pausa, teto e validade daqui valem
- * para os dois motores (servidor e celular).
+ * Veredito final. Sem janela de horário, sem cooldown e sem teto padrão
+ * em nenhum caminho: 3h da manhã é entregue igual a 15h, e o mesmo fato
+ * pode voltar. Só calam: pausa explícita (fora daqui), teto que o aluno
+ * configurou, texto idêntico já entregue neste ciclo e falta de dado
+ * verificável. Vale para os dois motores (servidor e celular).
  */
 export function decideMentorDelivery(
   candidate: { text: string; kind?: MentorRecadoKind } | null,
   ctx: MentorPolicyContext,
 ): MentorPolicyVerdict {
   const contextHash = computeContextHash(ctx);
-  const now = ctx.now ?? Date.now();
-  const recentTexts = ctx.recentTexts ?? [];
-  const cap = Math.min(
-    MENTOR_DAILY_CAP_HARD,
-    Math.max(1, Math.round(ctx.dailyCap ?? MENTOR_AUTO_CAP_MAX)),
-  );
+  // Teto só se explícito (finito e positivo); padrão é sem limite.
+  const cap = mentorDailyCapLimits(ctx.dailyCap)
+    ? Math.round(ctx.dailyCap as number)
+    : Number.POSITIVE_INFINITY;
   const delivered = Math.max(0, ctx.deliveredToday ?? 0);
+  const cycleTexts = ctx.cycleTexts ?? [];
 
   const silence = (skipReason: MentorSkipReason): MentorPolicyVerdict => ({
     action: "silence",
@@ -2246,8 +2269,8 @@ export function decideMentorDelivery(
   });
 
   if (delivered >= cap) return silence("teto_atingido");
-  if (ctx.lastDeliveredContextHash === contextHash)
-    return silence("sem_novidade");
+  // Contexto igual ao último entregue (sem novidade) NÃO cala: fingerprint
+  // é registro/medição. O que dedup é texto idêntico no mesmo ciclo.
 
   const tryText = (
     text: string,
@@ -2262,7 +2285,9 @@ export function decideMentorDelivery(
       : (formatoOverride ?? ctx.formato ?? "relatorio");
     const specificity = assertRecado(text, ctx, formato);
     if (!specificity.ok) return null;
-    if (isRecentRepeat(text, recentTexts, now)) return null;
+    // Rajada no mesmo ciclo: mesmo texto idêntico não sai duas vezes.
+    // Texto de ciclo anterior (recentTexts) não bloqueia nada.
+    if (isRecentRepeat(text, cycleTexts)) return null;
     return {
       action: "deliver",
       text: text.trim(),
@@ -2324,7 +2349,7 @@ export function decideMentorDelivery(
       return silence("pergunta_em_relatorio");
     if (specificity.reason === "total_sem_recorte")
       return silence("total_sem_recorte");
-    if (isRecentRepeat(candidate.text, recentTexts, now))
+    if (isRecentRepeat(candidate.text, cycleTexts))
       return silence("repetido_14d");
     if (specificity.reason === "vazio") return silence("vazio");
   }

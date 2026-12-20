@@ -2,8 +2,9 @@
  * Orquestrador do motor de proatividade no servidor (P0).
  *
  * Mesma sequência do espelho local: lê o storage, reconstrói a tabela de fatos,
- * avalia o catálogo, chama o veredito puro e entrega no máximo UMA mensagem por
- * ciclo. Zero IA, zero rede: o texto é o molde do sinal, sempre pelo guardião.
+ * avalia o catálogo, chama o veredito puro e entrega a mensagem escolhida
+ * do ciclo (sem teto, cooldown ou gap; só pausa/limite explícitos calam).
+ * Zero IA, zero rede: o texto é o molde do sinal, sempre pelo guardião.
  */
 import type {
   MentorMessage,
@@ -15,21 +16,10 @@ import type {
   MentorPolicyData,
 } from "../shared/mentorPolicy";
 import {
-  MENTOR_DAILY_CAP_HARD,
   assertRecado,
   decideMentorDelivery,
-  mentorDailyCapForDay,
   mentorPauseSkipReason,
 } from "../shared/mentorPolicy";
-import {
-  learnMentorPreferences,
-  mentorEffectiveDailyCap,
-  sanitizeMentorFeedbackEvents,
-} from "../shared/mentorProactiveV2";
-import {
-  MENTOR_BEAT_MIN_GAP_MS,
-  mentorIntentCooldowns,
-} from "../shared/mentorBeatV21";
 import { buildMentorStudentModel } from "../shared/mentorModel";
 import { mentorVerdictBreakdown } from "../shared/mentorVerdict";
 import {
@@ -138,24 +128,14 @@ export async function runMentorProactiveCycle(
       turn.delivered &&
       !String(turn.contextHash ?? "").startsWith("follow_up:"),
   ).length;
-  const breakerTripped = deliveredToday >= MENTOR_DAILY_CAP_HARD;
-  // Teto aprendido também neste caminho (card), não só no plano semanal.
-  const feedbackEvents = sanitizeMentorFeedbackEvents(
-    (userSettings as any)?.mentorProactiveFeedback,
-  );
-  const learned = learnMentorPreferences(feedbackEvents, now);
-  const effectiveCap = mentorEffectiveDailyCap(
-    mentorDailyCapForDay((userSettings as any)?.mentorDailyCap, 3),
-    learned,
-  );
-  const intentCooldowns = mentorIntentCooldowns(feedbackEvents, now);
-  const lastDeliveredAt = turns
-    .filter((turn) => turn.delivered)
-    .map((turn) => Date.parse(turn.at))
-    .filter(Number.isFinite)
-    .sort((a, b) => b - a)[0];
-  const cycleDelivered =
-    lastDeliveredAt != null && now - lastDeliveredAt < 15 * 60_000 ? 1 : 0;
+  // Sem teto aprendido, sem cooldown e sem gap: só o limite diário que o
+  // aluno definiu explicitamente em settings pode segurar a entrega.
+  // Ausente/0 = sem limite (o Mentor fala quando e quanto quiser).
+  const explicitCapRaw = Number((userSettings as any)?.mentorDailyCap);
+  const explicitCap =
+    Number.isFinite(explicitCapRaw) && explicitCapRaw > 0
+      ? Math.round(explicitCapRaw)
+      : null;
   // Fase 0: quem cala é o dono. A pausa é lida da política única e vale para
   // o card e para o push; nenhum horário bloqueia nada.
   const pauseReason = mentorPauseSkipReason(userSettings, now);
@@ -181,27 +161,6 @@ export async function runMentorProactiveCycle(
       deliveredKeys: [],
     };
   }
-
-  const lastDeliveredMs = turns
-    .filter(
-      (turn) =>
-        turn.delivered &&
-        !String(turn.contextHash ?? "").startsWith("follow_up:"),
-    )
-    .map((turn) => Date.parse(turn.at))
-    .filter(Number.isFinite)
-    .sort((a, b) => b - a)[0];
-  // Teto/gap valem neste caminho também, mas NÃO com retorno antecipado:
-  // sair antes do plano apagava a reconstrução de fatos, o prepared e o
-  // ignore de 24h — o silêncio ficava sem auditoria. A conta roda, o plano
-  // roda, e teto/gap calam só a entrega (abaixo, com o candidato à vista).
-  const capOrGapReason =
-    deliveredToday >= effectiveCap
-      ? "teto_atingido"
-      : lastDeliveredMs != null &&
-          now - lastDeliveredMs < MENTOR_BEAT_MIN_GAP_MS
-        ? "intervalo_minimo"
-        : null;
 
   // 24 h sem reação: o item mostrado vira dispensa automática.
   for (const id of mentorOfferedToIgnore(history, now)) {
@@ -241,7 +200,7 @@ export async function runMentorProactiveCycle(
     previousFacts,
     now,
     deliveriesToday: deliveredToday,
-    cycleDelivered,
+    cycleDelivered: 0,
   });
   await storage.upsertStudentFacts(userId, plan.facts);
   const measurements = plan.measurements.length ? plan.measurements : null;
@@ -265,22 +224,15 @@ export async function runMentorProactiveCycle(
   const declaredSkip = result.skipped.find(
     (row) => row.reason === "ausencia_declarada",
   )?.reason;
-  const breakerSkip = result.skipped.find(
-    (row) => row.reason === "disjuntor",
-  )?.reason;
   const skipReason =
-    breakerSkip ??
-    (breakerTripped && declaredSkip ? "disjuntor" : undefined) ??
-    declaredSkip ??
-    result.skipped[0]?.reason ??
-    "sem_fato";
+    declaredSkip ?? result.skipped[0]?.reason ?? "sem_fato";
 
   if (!plan.verdict.chosen) {
     await storage.recordMentorTurn(userId, {
       kind: "proactive",
       contextHash: plan.verdict.contextHash,
       skipReason,
-      breakerTripped,
+      breakerTripped: false,
       measurements,
       delivered: false,
       at: new Date(now).toISOString(),
@@ -290,37 +242,17 @@ export async function runMentorProactiveCycle(
 
   const chosen = plan.verdict.chosen;
   const candidate = chosen.candidate;
-  if (capOrGapReason) {
-    const reason =
-      capOrGapReason === "teto_atingido" && breakerTripped
-        ? "disjuntor"
-        : capOrGapReason;
+  if (explicitCap != null && deliveredToday >= explicitCap) {
     await storage.recordMentorTurn(userId, {
       kind: "proactive",
       contextHash: chosen.candidateKey,
-      skipReason: reason,
-      breakerTripped,
+      skipReason: "teto_atingido",
+      breakerTripped: false,
       measurements,
       delivered: false,
       at: new Date(now).toISOString(),
     });
-    result.skipped.push({ key: candidate.key, reason });
-    return result;
-  }
-  if (
-    intentCooldowns.has(candidate.signalId) ||
-    intentCooldowns.has(candidate.group)
-  ) {
-    await storage.recordMentorTurn(userId, {
-      kind: "proactive",
-      contextHash: chosen.candidateKey,
-      skipReason: "cooldown_intent",
-      breakerTripped,
-      measurements,
-      delivered: false,
-      at: new Date(now).toISOString(),
-    });
-    result.skipped.push({ key: candidate.key, reason: "cooldown_intent" });
+    result.skipped.push({ key: candidate.key, reason: "teto_atingido" });
     return result;
   }
   const opportunity: MentorOpportunityRecord =
@@ -400,7 +332,7 @@ export async function runMentorProactiveCycle(
       kind: "proactive",
       contextHash: chosen.candidateKey,
       skipReason: skip,
-      breakerTripped,
+      breakerTripped: false,
       measurements,
       delivered: false,
       at: new Date(now).toISOString(),
@@ -412,7 +344,8 @@ export async function runMentorProactiveCycle(
     now,
     data: catalogPolicyData(input.policyData, candidate),
     facts: candidateFactLites(candidate),
-    dailyCap: effectiveCap,
+    // 0 = sem limite no veredito compartilhado.
+    dailyCap: explicitCap ?? 0,
     deliveredToday,
     recentTexts,
     contextSalt: chosen.candidateKey,
@@ -438,7 +371,7 @@ export async function runMentorProactiveCycle(
       kind: "proactive",
       contextHash: chosen.candidateKey,
       skipReason: String(reason),
-      breakerTripped,
+      breakerTripped: false,
       measurements,
       delivered: false,
       at: new Date(now).toISOString(),
@@ -473,27 +406,15 @@ export async function runMentorProactiveCycle(
   await storage.recordMentorTurn(userId, {
     kind: "proactive",
     contextHash: verdict.contextHash,
-    breakerTripped,
+    breakerTripped: false,
     measurements,
     delivered: true,
     messageId: message.id,
     at: iso,
   });
 
-  // P0 mantém o comportamento do card que ocupa o dia: só o P1 muda isso.
-  const pending = await storage.listMentorAgenda(userId, { state: "pending" });
-  // Follow-up não é recado de plano: o card não cancela compromisso do aluno.
-  const todayAgenda = pending.filter(
-    (item) => localDayFrom(item.at) === today && item.kind !== "follow_up",
-  );
-  for (const item of todayAgenda) {
-    await storage.updateMentorAgendaState(userId, item.id, "cancelled");
-  }
-  await storage.deleteMentorMessages(
-    userId,
-    todayAgenda.map((item) => item.messageId),
-  );
-
+  // O card não cancela mais a agenda do dia: sem teto, recado planejado
+  // e card convivem; quem cala é só a pausa explícita do aluno.
   result.delivered = 1;
   result.deliveredKeys.push(candidate.key);
   return result;

@@ -7,6 +7,7 @@ import {
   normalizeDatabase,
 } from "./normalize";
 import { backupBeforeMigration } from "./backup";
+import { DATABASE_ARRAY_COLLECTIONS } from "../../shared/databaseCollections";
 
 /**
  * Motor SQLite (node:sqlite) para o SOE.
@@ -18,31 +19,12 @@ import { backupBeforeMigration } from "./backup";
  * arquivo único. Agora: transação + WAL + diff por registro.
  */
 
-const COLLECTIONS = [
-  "users",
-  "disciplines",
-  "topics",
-  "revisions",
-  "mockExams",
-  "notes",
-  "flashcards",
-  "questionErrors",
-  "essays",
-  "subjectiveAnswers",
-  "browserSnapshots",
-  "questionAttempts",
-  "mentorThread",
-  "mentorMessage",
-  "mentorFact",
-  "mentorAgenda",
-  "mentorTurn",
-  "mentorOpportunity",
-  "studentFact",
-  "mentorFinding",
-  "aiKeyStat",
-] as const;
+// Todas as coleções de Database, da lista canônica compartilhada. A lista
+// local antiga não tinha conceptConfusions/mentorSessions/extraCollections:
+// essas linhas existiam em memória e sumiam no restart.
+const COLLECTIONS = DATABASE_ARRAY_COLLECTIONS;
 
-type Collection = (typeof COLLECTIONS)[number];
+type Collection = string;
 
 interface SqliteStatement {
   all(...params: unknown[]): unknown[];
@@ -193,28 +175,12 @@ export async function runInTransaction<T>(
 }
 
 export function getEmptyDatabase(): Database {
-  return {
-    users: [],
-    disciplines: [],
-    topics: [],
-    revisions: [],
-    mockExams: [],
-    notes: [],
-    flashcards: [],
-    questionErrors: [],
-    essays: [],
-    subjectiveAnswers: [],
-    browserSnapshots: [],
+  const db: Record<string, unknown> = {
     cadernosBrowser: {},
-    questionAttempts: [],
-    mentorThread: [],
-    mentorMessage: [],
-    mentorFact: [],
-    mentorAgenda: [],
-    mentorTurn: [],
-    aiKeyStat: [],
     counters: getEmptyCounters(),
   };
+  for (const collection of COLLECTIONS) db[collection] = [];
+  return db as unknown as Database;
 }
 
 function preserveCorruptCopy(): string {
@@ -341,23 +307,83 @@ function migrateFromJsonIfNeeded(handle: SqliteDatabase) {
   );
 }
 
-function rowsOf(db: Database): Map<Collection, Map<string, string>> {
+const warnedRowKeys = new Set<string>();
+
+function warnRowKeyOnce(signature: string, message: string): void {
+  if (warnedRowKeys.has(signature)) return;
+  warnedRowKeys.add(signature);
+  console.warn(message);
+}
+
+/**
+ * Linhas por coleção com chave de armazenamento estável.
+ *
+ * Id duplicado ou ausente NÃO colapsa mais em silêncio (o Map por
+ * String(id) fazia a última linha sobrescrever as anteriores e todas as
+ * sem id viravam a chave "undefined"): a primeira ocorrência mantém a
+ * chave normal (compatível com bancos já gravados) e as demais ganham
+ * chave sintética de armazenamento, com aviso no log. O `data` gravado é
+ * a linha original, então a leitura devolve todas as linhas.
+ * Coleção desconhecida (array fora da lista canônica) também persiste.
+ */
+function rowsOf(
+  db: Database,
+  warn = false,
+): Map<Collection, Map<string, string>> {
+  const raw = db as unknown as Record<string, unknown>;
+  const collections = new Set<string>(COLLECTIONS);
+  for (const [key, value] of Object.entries(raw)) {
+    if (Array.isArray(value)) collections.add(key);
+  }
   const target = new Map<Collection, Map<string, string>>();
-  for (const collection of COLLECTIONS) {
-    const records = ((db as unknown as Record<string, unknown>)[collection] ??
-      []) as Array<{ id: number | string }>;
+  for (const collection of collections) {
+    const records = Array.isArray(raw[collection])
+      ? (raw[collection] as unknown[])
+      : [];
     const map = new Map<string, string>();
-    for (const record of records) {
-      if (record == null) continue;
-      map.set(String(record.id), JSON.stringify(record));
-    }
+    records.forEach((record, index) => {
+      const id =
+        record && typeof record === "object"
+          ? ((record as { id?: unknown }).id ??
+            // extraCollections tem `key` como chave primária, não `id`.
+            (collection === "extraCollections"
+              ? (record as { key?: unknown }).key
+              : undefined))
+          : undefined;
+      const base = id != null && id !== "" ? String(id) : null;
+      let key = base;
+      if (key === null || map.has(key)) {
+        if (warn) {
+          warnRowKeyOnce(
+            `${collection}:${base ?? "<sem-id>"}`,
+            base === null
+              ? `[sqliteEngine] Coleção ${collection} tem linha sem id; ` +
+                  `preservada com chave sintética de armazenamento.`
+              : `[sqliteEngine] Coleção ${collection} tem id duplicado ` +
+                  `(${base}); linhas preservadas com chave sintética.`,
+          );
+        }
+        key =
+          base === null
+            ? `\u0000noid\u0000${index}`
+            : `\u0000dup\u0000${base}\u0000${index}`;
+        while (map.has(key)) key += "\u0000";
+      }
+      map.set(key, JSON.stringify(record ?? null));
+    });
     target.set(collection, map);
   }
   return target;
 }
 
+const META_KNOWN_KEYS = new Set([
+  "counters",
+  "cadernosBrowser",
+  "encodingFixed",
+]);
+
 function metaOf(db: Database): Map<string, string> {
-  return new Map<string, string>([
+  const meta = new Map<string, string>([
     ["counters", JSON.stringify(db.counters ?? getEmptyCounters())],
     ["cadernosBrowser", JSON.stringify(db.cadernosBrowser ?? {})],
     [
@@ -367,11 +393,29 @@ function metaOf(db: Database): Map<string, string> {
       ),
     ],
   ]);
+  // Campo de topo desconhecido e não-array (versão mais nova do app):
+  // persiste em meta em vez de sumir no restart. _mergeReport é
+  // metadado transitório e nunca é gravado.
+  for (const [key, value] of Object.entries(
+    db as unknown as Record<string, unknown>,
+  )) {
+    if (
+      META_KNOWN_KEYS.has(key) ||
+      key === "_encodingFixed" ||
+      key === "_mergeReport" ||
+      Array.isArray(value) ||
+      value === undefined
+    ) {
+      continue;
+    }
+    meta.set(`extra:${key}`, JSON.stringify(value));
+  }
+  return meta;
 }
 
 /** Grava somente o que mudou, em uma transação. */
 function persist(handle: SqliteDatabase, db: Database): void {
-  const target = rowsOf(db);
+  const target = rowsOf(db, true);
   const meta = metaOf(db);
 
   const upsertRecord = handle.prepare(
@@ -388,9 +432,14 @@ function persist(handle: SqliteDatabase, db: Database): void {
 
   handle.exec("BEGIN IMMEDIATE");
   try {
-    for (const collection of COLLECTIONS) {
+    const allCollections = new Set([
+      ..._persisted.keys(),
+      ...target.keys(),
+    ]);
+    for (const collection of allCollections) {
+      if (collection === "tecSnapshots") continue;
       const previous = _persisted.get(collection) ?? new Map<string, string>();
-      const next = target.get(collection)!;
+      const next = target.get(collection) ?? new Map<string, string>();
 
       for (const [id, json] of next) {
         if (previous.get(id) !== json) upsertRecord.run(collection, id, json);
@@ -402,6 +451,10 @@ function persist(handle: SqliteDatabase, db: Database): void {
 
     for (const [key, value] of meta) {
       if (_persistedMeta.get(key) !== value) upsertMeta.run(key, value);
+    }
+    const deleteMeta = handle.prepare("DELETE FROM meta WHERE key = ?");
+    for (const key of _persistedMeta.keys()) {
+      if (!meta.has(key)) deleteMeta.run(key);
     }
     // Limpeza das chaves anteriores à renomeação para "Browser" (já lidas e
     // migradas em readDatabase): não sobra nome antigo gravado.
@@ -435,9 +488,21 @@ export function readDatabase(): Database {
   const handle = ensureOpen();
 
   const db = getEmptyDatabase();
-  for (const collection of COLLECTIONS) {
+  // Coleções canônicas + qualquer coleção gravada no disco (desconhecida
+  // desta versão): nada que está no banco fica invisível na leitura.
+  const storedCollections = handle
+    .prepare("SELECT DISTINCT collection FROM records")
+    .all() as Array<{ collection: string }>;
+  const collectionsToRead = new Set<string>([
+    ...COLLECTIONS,
+    ...storedCollections.map((row) => row.collection),
+  ]);
+  for (const collection of collectionsToRead) {
+    if (collection === "tecSnapshots") continue;
     const rows = handle
-      .prepare("SELECT data FROM records WHERE collection = ?")
+      .prepare(
+        "SELECT data FROM records WHERE collection = ? ORDER BY rowid",
+      )
       .all(collection) as Array<{ data: string }>;
     (db as unknown as Record<string, unknown>)[collection] = rows.map((row) =>
       JSON.parse(row.data),
@@ -449,14 +514,21 @@ export function readDatabase(): Database {
     .prepare("SELECT data FROM records WHERE collection = ?")
     .all("tecSnapshots") as Array<{ data: string }>;
   if (legacySnapshotRows.length > 0) {
-    const byId = new Map(
-      (db.browserSnapshots || []).map((s: any) => [String(s.id), s]),
+    // Dedupe só de cópia idêntica: snapshot legado com id repetido e
+    // conteúdo distinto é preservado, não colapsado pelo id.
+    const seen = new Set(
+      (db.browserSnapshots || []).map((s: any) => JSON.stringify(s)),
     );
+    const merged = [...(db.browserSnapshots || [])];
     for (const row of legacySnapshotRows) {
       const parsed = JSON.parse(row.data);
-      if (!byId.has(String(parsed.id))) byId.set(String(parsed.id), parsed);
+      const key = JSON.stringify(parsed);
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(parsed);
+      }
     }
-    db.browserSnapshots = Array.from(byId.values()) as typeof db.browserSnapshots;
+    db.browserSnapshots = merged as typeof db.browserSnapshots;
   }
 
   const metaRows = handle
@@ -474,6 +546,9 @@ export function readDatabase(): Database {
       else if (key === "encodingFixed") {
         (db as unknown as { _encodingFixed?: boolean })._encodingFixed =
           value === "true";
+      } else if (key.startsWith("extra:")) {
+        (db as unknown as Record<string, unknown>)[key.slice(6)] =
+          JSON.parse(value);
       }
     } catch (error) {
       console.error(`[sqliteEngine] meta inválida (${key}):`, error);

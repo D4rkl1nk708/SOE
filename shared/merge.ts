@@ -12,6 +12,10 @@ import { mergeMentorReactions } from "./mentorReactions";
 import { migrateLegacyBrowserData } from "./legacyBrowserData";
 import { mergeQuestionErrorReview } from "./errorNotebook";
 import { deriveStudyStreakFromData } from "./studyStreak";
+import {
+  DATABASE_ARRAY_COLLECTION_SET,
+  counterFloor,
+} from "./databaseCollections";
 
 export const normalizeString = (s: string | null | undefined): string => {
   if (!s) return "";
@@ -24,6 +28,10 @@ export const normalizeString = (s: string | null | undefined): string => {
     .trim();
 };
 
+/**
+ * Entrada do merge: qualquer coleção pode faltar (export antigo).
+ * O resultado (`MergedDatabase`) sempre traz todas as coleções.
+ */
 export interface Database {
   users: any[];
   disciplines: any[];
@@ -39,8 +47,43 @@ export interface Database {
   subjectiveAnswers?: any[];
   conceptConfusions?: any[];
   extraCollections?: any[];
+  questionAttempts?: any[];
+  mentorThread?: any[];
+  mentorMessage?: any[];
+  mentorFact?: any[];
+  mentorAgenda?: any[];
+  mentorTurn?: any[];
+  mentorOpportunity?: any[];
+  studentFact?: any[];
+  mentorFinding?: any[];
+  aiKeyStat?: any[];
+  mentorSessions?: any[];
   counters: Record<string, number>;
   [key: string]: any;
+}
+
+export interface MergedDatabase extends Database {
+  mockExams: any[];
+  notes: any[];
+  flashcards: any[];
+  questionErrors: any[];
+  essays: any[];
+  browserSnapshots: any[];
+  cadernosBrowser: Record<string, any>;
+  subjectiveAnswers: any[];
+  conceptConfusions: any[];
+  extraCollections: any[];
+  questionAttempts: any[];
+  mentorThread: any[];
+  mentorMessage: any[];
+  mentorFact: any[];
+  mentorAgenda: any[];
+  mentorTurn: any[];
+  mentorOpportunity: any[];
+  studentFact: any[];
+  mentorFinding: any[];
+  aiKeyStat: any[];
+  mentorSessions: any[];
 }
 
 export interface MergeReport {
@@ -76,7 +119,7 @@ export function smartMergeDatabases(
   dbA: Database | null | undefined,
   dbB: Database | null | undefined,
   targetUserId?: number,
-): Database {
+): MergedDatabase {
   // Export antigo (antes da renomeação para "Browser") entra pelas chaves
   // novas; o resultado do merge só carrega os nomes novos.
   migrateLegacyBrowserData(dbA);
@@ -853,22 +896,75 @@ export function smartMergeDatabases(
 
   const canonicalConfusions = new Map<string, any>();
   let nextConfId = 1;
-  const processConfusions = (list: any[]) => {
+  const processConfusions = (list: any[], discMap?: Map<number, number>) => {
     if (!Array.isArray(list)) return;
     for (const c of list) {
-      if (!c || !c.conceptA || !c.conceptB) continue;
-      const key = `${normalizeString(c.conceptA)}::${normalizeString(c.conceptB)}`;
-      if (!canonicalConfusions.has(key)) {
-        canonicalConfusions.set(key, {
+      if (!c || typeof c !== "object") continue;
+      // Sem os dois conceitos não há chave de dedupe: preserva a linha
+      // como veio em vez de descartar em silêncio.
+      const disciplineId =
+        c.disciplineId != null
+          ? (discMap?.get(Number(c.disciplineId)) ?? c.disciplineId)
+          : c.disciplineId;
+      if (!c.conceptA || !c.conceptB) {
+        canonicalConfusions.set(`raw:${JSON.stringify(c)}`, {
           ...c,
+          disciplineId,
           id: nextConfId++,
           userId: effectiveUserId,
         });
+        continue;
+      }
+      // Par não ordenado: (A,B) e (B,A) são a mesma confusão. A forma do
+      // servidor (settings: occurrences/detectedAt, id string) e a local
+      // (coleção: count/lastDetectedAt, id numérico) são unificadas.
+      const pair = [
+        normalizeString(c.conceptA),
+        normalizeString(c.conceptB),
+      ].sort();
+      const key = pair.join("::");
+      const count = Math.max(Number(c.count) || 0, Number(c.occurrences) || 0);
+      const detectedAt = String(c.lastDetectedAt || c.detectedAt || "");
+      const existing = canonicalConfusions.get(key);
+      if (!existing) {
+        canonicalConfusions.set(key, {
+          ...c,
+          disciplineId,
+          id: nextConfId++,
+          userId: effectiveUserId,
+          count,
+          occurrences: count,
+          lastDetectedAt: detectedAt || nowIso(),
+          detectedAt: detectedAt || nowIso(),
+        });
+      } else {
+        const mergedCount = Math.max(existing.count || 0, count);
+        existing.count = mergedCount;
+        existing.occurrences = mergedCount;
+        if (detectedAt > String(existing.lastDetectedAt || "")) {
+          existing.lastDetectedAt = detectedAt;
+          existing.detectedAt = detectedAt;
+          if (c.explanation) existing.explanation = c.explanation;
+        } else if (
+          c.explanation &&
+          String(c.explanation).length >
+            String(existing.explanation || "").length
+        ) {
+          existing.explanation = c.explanation;
+        }
       }
     }
   };
-  processConfusions(safeA.conceptConfusions || []);
-  processConfusions(safeB.conceptConfusions || []);
+  processConfusions(safeA.conceptConfusions || [], mapDiscIdA);
+  processConfusions(safeB.conceptConfusions || [], mapDiscIdB);
+  // No servidor a coleção mora em settings.conceptConfusions; no celular é
+  // tabela própria. O merge lê os dois lugares e grava nos dois, senão a
+  // confusão some ao trocar de aparelho.
+  processConfusions(settingsA.conceptConfusions || [], mapDiscIdA);
+  processConfusions(settingsB.conceptConfusions || [], mapDiscIdB);
+  (mergedSettings as Record<string, any>).conceptConfusions = Array.from(
+    canonicalConfusions.values(),
+  );
 
   // 10. BrowserSnapshots
   const canonicalSnapshots = new Map<string, any>();
@@ -901,7 +997,18 @@ export function smartMergeDatabases(
   const processMentorSessions = (list: any[]) => {
     if (!Array.isArray(list)) return;
     for (const ms of list) {
-      if (!ms || !ms.id) continue;
+      if (!ms || typeof ms !== "object") continue;
+      // Sessão legada sem id não é descartada: dedupe pelo conteúdo.
+      if (ms.id == null || ms.id === "") {
+        const key = `raw:${JSON.stringify(ms)}`;
+        if (!canonicalMentorSessions.has(key)) {
+          canonicalMentorSessions.set(key, {
+            ...ms,
+            userId: effectiveUserId,
+          });
+        }
+        continue;
+      }
       const key = String(ms.id);
       if (!canonicalMentorSessions.has(key)) {
         canonicalMentorSessions.set(key, { ...ms, userId: effectiveUserId });
@@ -909,14 +1016,40 @@ export function smartMergeDatabases(
         const existing = canonicalMentorSessions.get(key);
         const msgsNew = ms.messages?.length || 0;
         const msgsCur = existing.messages?.length || 0;
-        if (msgsNew >= msgsCur) {
+        if (msgsNew > msgsCur) {
           canonicalMentorSessions.set(key, { ...ms, userId: effectiveUserId });
+        } else if (
+          msgsNew === msgsCur &&
+          JSON.stringify(ms) !==
+            JSON.stringify({ ...existing, userId: ms.userId })
+        ) {
+          // Mesmo id e mesmo tamanho, conteúdo diferente: são sessões
+          // distintas de aparelhos diferentes; preserva as duas com id
+          // remapeado em vez de uma sobrescrever a outra.
+          let suffix = 2;
+          let remapped = `${ms.id}#merge${suffix}`;
+          while (canonicalMentorSessions.has(remapped)) {
+            suffix += 1;
+            remapped = `${ms.id}#merge${suffix}`;
+          }
+          canonicalMentorSessions.set(remapped, {
+            ...ms,
+            id: remapped,
+            userId: effectiveUserId,
+          });
         }
       }
     }
   };
+  // No celular as sessões legadas podem vir dentro de extraCollections.
+  const extraSessions = (db: Database) =>
+    (Array.isArray(db.extraCollections) ? db.extraCollections : [])
+      .filter((extra: any) => extra?.key === "mentorSessions")
+      .flatMap((extra: any) => (Array.isArray(extra.data) ? extra.data : []));
   processMentorSessions(safeA.mentorSessions || []);
+  processMentorSessions(extraSessions(safeA));
   processMentorSessions(safeB.mentorSessions || []);
+  processMentorSessions(extraSessions(safeB));
 
   // 11b. Tentativas de questão (coleção própria desde a 6.9.4; settings é
   // fallback de bancos antigos). Depois de tópicos/disciplinas remapeados.
@@ -1007,7 +1140,17 @@ export function smartMergeDatabases(
   // anterior sobrescrevia a lista inteira quando os dois lados usavam a mesma
   // chave de usuário.
   const cadernoMap = new Map<string, any>();
-  for (const source of [safeA.cadernosBrowser, safeB.cadernosBrowser]) {
+  const extraCadernos = (db: Database) =>
+    (Array.isArray(db.extraCollections) ? db.extraCollections : [])
+      .filter((extra: any) => extra?.key === "cadernosBrowser")
+      .map((extra: any) => extra.data)
+      .filter((data: any) => data && typeof data === "object");
+  for (const source of [
+    safeA.cadernosBrowser,
+    ...extraCadernos(safeA),
+    safeB.cadernosBrowser,
+    ...extraCadernos(safeB),
+  ]) {
     for (const list of Object.values(source || {})) {
       for (const c of Array.isArray(list) ? list : []) {
         const id = String(c?.cadernoId || "");
@@ -1302,7 +1445,218 @@ export function smartMergeDatabases(
     });
   }
 
-  const mergedDb: Database = {
+  // 11d. Coleções que o merge descartava (oportunidade/fato observado/
+  // achado/estatística de chave/extras e qualquer coleção desconhecida):
+  // união com dedupe pela chave natural de cada uma, id de B remapeado
+  // quando colide, duplicata resolvida pela linha mais recente. Nada some
+  // em silêncio: linha sem chave natural entra pelo conteúdo.
+  const rowsOf = (db: Database, key: string): any[] =>
+    Array.isArray((db as Record<string, any>)[key])
+      ? (db as Record<string, any>)[key]
+      : [];
+  const mergeKeyedCollection = (
+    key: string,
+    keyOf: (row: any) => string,
+    mergeDuplicate: (existing: any, incoming: any) => any,
+    transformB?: (row: any) => any,
+    transformA?: (row: any) => any,
+  ): any[] => {
+    const listA = rowsOf(safeA, key);
+    const listB = rowsOf(safeB, key);
+    let nextId = Math.max(maxId(listA), maxId(listB)) + 1;
+    const byKey = new Map<string, any>();
+    const usedIds = new Set<string>();
+    const result: any[] = [];
+    const add = (raw: any, fromB: boolean) => {
+      if (!raw || typeof raw !== "object") {
+        // Linha primitiva de coleção desconhecida: preserva como veio.
+        const primitiveKey = `raw:${JSON.stringify(raw)}`;
+        if (!byKey.has(primitiveKey)) {
+          byKey.set(primitiveKey, raw);
+          result.push(raw);
+        }
+        return;
+      }
+      // Referências (tópico/disciplina) são remapeadas dos DOIS lados:
+      // os ids canônicos renumeram A também, e sem isso a linha de A
+      // apontava para tópico inexistente e a dedupe falhava.
+      const transform = fromB ? transformB : transformA;
+      let row = transform ? transform({ ...raw }) : { ...raw };
+      if ("userId" in row || key !== "extraCollections") {
+        row = { ...row, userId: effectiveUserId };
+      }
+      const dedupeKey = keyOf(row);
+      const existing = byKey.get(dedupeKey);
+      if (existing) {
+        const merged = mergeDuplicate(existing, row);
+        if (merged !== existing) {
+          const index = result.indexOf(existing);
+          if (index >= 0) result[index] = merged;
+          byKey.set(dedupeKey, merged);
+        }
+        return;
+      }
+      // Id numérico repetido com conteúdo distinto (ou id de B colidindo
+      // com o de A): remapeia em vez de sobrescrever.
+      if (typeof row.id === "number" && usedIds.has(String(row.id))) {
+        row = { ...row, id: nextId++ };
+      }
+      if (row.id != null) usedIds.add(String(row.id));
+      byKey.set(dedupeKey, row);
+      result.push(row);
+    };
+    for (const row of listA) add(row, false);
+    for (const row of listB) add(row, true);
+    return result;
+  };
+  const newerOf = (fields: string[]) => (existing: any, incoming: any) => {
+    const stamp = (row: any) =>
+      Math.max(
+        ...fields.map((field) => {
+          const value = row?.[field];
+          const parsed =
+            typeof value === "number" ? value : Date.parse(String(value ?? ""));
+          return Number.isFinite(parsed) ? parsed : 0;
+        }),
+      );
+    return stamp(incoming) > stamp(existing)
+      ? { ...incoming, id: existing.id }
+      : existing;
+  };
+
+  const remapTopicDisc =
+    (topMap: Map<number, number>, discMap: Map<number, number>) =>
+    (row: any) => ({
+      ...row,
+      topicId:
+        row.topicId != null
+          ? (topMap.get(Number(row.topicId)) ?? row.topicId)
+          : row.topicId,
+      disciplineId:
+        row.disciplineId != null
+          ? (discMap.get(Number(row.disciplineId)) ?? row.disciplineId)
+          : row.disciplineId,
+    });
+  const remapStudentFact =
+    (topMap: Map<number, number>, discMap: Map<number, number>) =>
+    (row: any) => ({
+      ...row,
+      subjectId:
+        row.subjectId == null
+          ? row.subjectId
+          : row.scope === "topic"
+            ? (topMap.get(Number(row.subjectId)) ?? row.subjectId)
+            : row.scope === "discipline"
+              ? (discMap.get(Number(row.subjectId)) ?? row.subjectId)
+              : row.subjectId,
+    });
+  const remapFindingSubjects =
+    (topMap: Map<number, number>, discMap: Map<number, number>) =>
+    (row: any) => ({
+      ...row,
+      subjects: Array.isArray(row.subjects)
+        ? row.subjects.map((subject: any) => ({
+            ...subject,
+            id:
+              subject?.kind === "topic"
+                ? (topMap.get(Number(subject.id)) ?? subject.id)
+                : subject?.kind === "discipline"
+                  ? (discMap.get(Number(subject.id)) ?? subject.id)
+                  : subject?.id,
+          }))
+        : row.subjects,
+    });
+
+  const mergedMentorOpportunity = mergeKeyedCollection(
+    "mentorOpportunity",
+    (row) =>
+      row.key
+        ? `key:${row.key}`
+        : `raw:${row.id ?? ""}:${row.createdAt ?? ""}:${row.kind ?? ""}`,
+    newerOf(["createdAt", "offeredAt", "reactionAt"]),
+    (row) => ({
+      ...remapTopicDisc(mapTopIdB, mapDiscIdB)(row),
+      messageId:
+        row.messageId != null
+          ? (messageRemapB.get(row.messageId) ?? row.messageId)
+          : row.messageId,
+    }),
+    remapTopicDisc(mapTopIdA, mapDiscIdA),
+  );
+  const mergedStudentFact = mergeKeyedCollection(
+    "studentFact",
+    (row) =>
+      row.key
+        ? `${row.scope ?? ""}::${row.subjectId ?? ""}::${row.window ?? ""}::${row.key}`
+        : `raw:${JSON.stringify(row)}`,
+    newerOf(["computedAt", "observedAt"]),
+    remapStudentFact(mapTopIdB, mapDiscIdB),
+    remapStudentFact(mapTopIdA, mapDiscIdA),
+  );
+  const mergedMentorFinding = mergeKeyedCollection(
+    "mentorFinding",
+    (row) =>
+      row.instanceKey
+        ? `instance:${row.instanceKey}`
+        : row.shapeKey
+          ? `shape:${row.shapeKey}:${JSON.stringify(row.subjects ?? [])}`
+          : `raw:${JSON.stringify(row)}`,
+    (existing, incoming) => {
+      const winner =
+        String(incoming.lastSeenAt ?? "") > String(existing.lastSeenAt ?? "")
+          ? { ...incoming, id: existing.id }
+          : existing;
+      for (const field of [
+        "timesSeen",
+        "distinctDays",
+        "timesDelivered",
+        "timesAccepted",
+        "timesDismissed",
+      ]) {
+        winner[field] = Math.max(
+          Number(existing[field]) || 0,
+          Number(incoming[field]) || 0,
+        );
+      }
+      if (existing.state === "promoted" || incoming.state === "promoted") {
+        winner.state = "promoted";
+        winner.promotedAt = winner.promotedAt ?? existing.promotedAt ?? incoming.promotedAt;
+      }
+      return winner;
+    },
+    remapFindingSubjects(mapTopIdB, mapDiscIdB),
+    remapFindingSubjects(mapTopIdA, mapDiscIdA),
+  );
+  const mergedAiKeyStat = mergeKeyedCollection(
+    "aiKeyStat",
+    (row) =>
+      row.id
+        ? `id:${row.id}`
+        : `raw:${row.fingerprint ?? ""}:${row.provider ?? ""}:${row.model ?? ""}:${row.day ?? ""}`,
+    (existing, incoming) => {
+      const winner = newerOf(["updatedAt", "lastUsedAt"])(existing, incoming);
+      return {
+        ...winner,
+        uses: Math.max(Number(existing.uses) || 0, Number(incoming.uses) || 0),
+        failures: Math.max(
+          Number(existing.failures) || 0,
+          Number(incoming.failures) || 0,
+        ),
+      };
+    },
+  );
+  // Extras: união por chave (A, o aparelho atual, vence). cadernosBrowser
+  // e mentorSessions já foram promovidos às coleções próprias acima.
+  const mergedExtraCollections = mergeKeyedCollection(
+    "extraCollections",
+    (row) =>
+      typeof row.key === "string" ? `key:${row.key}` : `raw:${JSON.stringify(row)}`,
+    (existing) => existing,
+  ).filter(
+    (row) => row?.key !== "cadernosBrowser" && row?.key !== "mentorSessions",
+  );
+
+  const mergedDb: MergedDatabase = {
     users: [primaryUser],
     disciplines: finalDisciplines,
     topics: finalTopics,
@@ -1322,25 +1676,13 @@ export function smartMergeDatabases(
     mentorFact: mergedMentorFacts,
     mentorAgenda: mergedMentorAgenda,
     mentorTurn: mergedMentorTurns,
+    mentorOpportunity: mergedMentorOpportunity,
+    studentFact: mergedStudentFact,
+    mentorFinding: mergedMentorFinding,
+    aiKeyStat: mergedAiKeyStat,
+    extraCollections: mergedExtraCollections,
     cadernosBrowser: mergedCadernos,
-    counters: {
-      users: 1,
-      disciplines: nextDiscId - 1,
-      topics: nextTopId - 1,
-      revisions: nextRevId - 1,
-      mockExams: nextMockId - 1,
-      notes: nextNoteId - 1,
-      flashcards: nextFlashId - 1,
-      questionErrors: nextErrId - 1,
-      essays: nextEssayId - 1,
-      browserSnapshots: nextSnapId - 1,
-      questionAttempts: finalAttempts.length,
-      mentorThread: mergedMentorThreads.length,
-      mentorMessage: mergedMentorMessages.length,
-      mentorFact: mergedMentorFacts.length,
-      mentorAgenda: mergedMentorAgenda.length,
-      mentorTurn: mergedMentorTurns.length,
-    },
+    counters: {},
     _mergeReport: {
       disciplinesCount: finalDisciplines.length,
       topicsCount: finalTopics.length,
@@ -1356,6 +1698,52 @@ export function smartMergeDatabases(
       overlapDetails: overlapDetails.slice(0, 20),
     },
   };
+
+  // Coleção/campo desconhecido (versão mais nova do app no outro
+  // aparelho): preserva em vez de descartar. Array une com dedupe por
+  // conteúdo; escalar/record fica o de A, ou o de B se A não tiver.
+  const handledKeys = new Set([
+    ...DATABASE_ARRAY_COLLECTION_SET,
+    "cadernosBrowser",
+    "counters",
+    "_mergeReport",
+  ]);
+  for (const source of [safeB, safeA]) {
+    for (const [key, value] of Object.entries(source)) {
+      if (handledKeys.has(key) || value === undefined) continue;
+      if (Array.isArray(value)) {
+        if (!Array.isArray(mergedDb[key])) {
+          mergedDb[key] = mergeKeyedCollection(
+            key,
+            (row) => `raw:${JSON.stringify(row)}`,
+            (existing) => existing,
+          );
+        }
+      } else if (!(key in mergedDb)) {
+        mergedDb[key] = value;
+      }
+    }
+  }
+
+  // Contadores: nenhum some e nenhum regride. Para cada coleção do
+  // resultado (e cada contador que existia em qualquer lado),
+  // counter = max(counterA, counterB, maior id, quantidade de linhas).
+  const countersA = (safeA.counters ?? {}) as Record<string, number>;
+  const countersB = (safeB.counters ?? {}) as Record<string, number>;
+  const mergedCounters: Record<string, number> = {};
+  const counterKeys = new Set([
+    ...Object.keys(countersA),
+    ...Object.keys(countersB),
+    ...Object.keys(mergedDb).filter((key) => Array.isArray(mergedDb[key])),
+  ]);
+  for (const key of counterKeys) {
+    mergedCounters[key] = counterFloor(
+      mergedDb[key],
+      countersA[key],
+      countersB[key],
+    );
+  }
+  mergedDb.counters = mergedCounters;
 
   return mergedDb;
 }
