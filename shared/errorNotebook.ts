@@ -25,6 +25,14 @@ export const ERROR_RETEST_INTERVAL_DAYS = {
   revisado: 3,
 } as const;
 
+/** Confiança declarada antes do gabarito (valores históricos da calibração). */
+export type ErrorConfidence = "chute" | "acho" | "certeza";
+
+export interface ErrorInterventionUse {
+  kind: "dica" | "exemplo" | "por_que_errei";
+  at: string;
+}
+
 export interface QuestionErrorReviewFields {
   reviewState?: QuestionErrorReviewState;
   reviewStateUpdatedAt?: string;
@@ -33,6 +41,13 @@ export interface QuestionErrorReviewFields {
   retestCount?: number;
   lastRetestAt?: string;
   lastRetestResult?: "acertei" | "errei" | null;
+  /** Confiança pré-gabarito do erro (chute/parcial/seguro na tela). */
+  confidence?: ErrorConfidence | null;
+  confidencePhase?: "before_result" | "after_result" | null;
+  /** Letra do distrator escolhido pelo aluno. */
+  chosenDistractor?: string | null;
+  /** Intervenções de 1 toque usadas neste erro. */
+  errorInterventions?: ErrorInterventionUse[];
 }
 
 export interface NormalizedQuestionErrorReview {
@@ -42,6 +57,10 @@ export interface NormalizedQuestionErrorReview {
   retestCount: number;
   lastRetestAt: string | null;
   lastRetestResult: "acertei" | "errei" | null;
+  confidence: ErrorConfidence | null;
+  confidencePhase: "before_result" | "after_result" | null;
+  chosenDistractor: string | null;
+  errorInterventions: ErrorInterventionUse[];
 }
 
 const STATES: QuestionErrorReviewState[] = ["pendente", "revisado", "superado"];
@@ -57,6 +76,43 @@ function cleanDay(value: unknown): string | null {
   return localDayFrom(value);
 }
 
+const CONFIDENCES: ErrorConfidence[] = ["chute", "acho", "certeza"];
+const INTERVENTION_KINDS: ErrorInterventionUse["kind"][] = [
+  "dica",
+  "exemplo",
+  "por_que_errei",
+];
+
+function cleanConfidence(value: unknown): ErrorConfidence | null {
+  return CONFIDENCES.includes(value as ErrorConfidence)
+    ? (value as ErrorConfidence)
+    : null;
+}
+
+function cleanDistractor(value: unknown): string | null {
+  const letter = String(value ?? "")
+    .trim()
+    .toUpperCase();
+  return /^[A-E]$/.test(letter) ? letter : null;
+}
+
+function cleanInterventions(value: unknown): ErrorInterventionUse[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const cleaned: ErrorInterventionUse[] = [];
+  for (const item of value) {
+    const kind = (item as ErrorInterventionUse)?.kind;
+    const at = (item as ErrorInterventionUse)?.at;
+    if (!INTERVENTION_KINDS.includes(kind)) continue;
+    if (typeof at !== "string" || !Number.isFinite(Date.parse(at))) continue;
+    const key = `${kind}|${at}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push({ kind, at });
+  }
+  return cleaned.sort((a, b) => a.at.localeCompare(b.at));
+}
+
 /** Leitura tolerante: legado e dado torto viram pendente com re-teste. */
 export function normalizeQuestionErrorReview(error: {
   createdAt?: string | null;
@@ -66,6 +122,11 @@ export function normalizeQuestionErrorReview(error: {
   retestCount?: unknown;
   lastRetestAt?: unknown;
   lastRetestResult?: unknown;
+  confidence?: unknown;
+  confidencePhase?: unknown;
+  chosenDistractor?: unknown;
+  userAnswer?: unknown;
+  errorInterventions?: unknown;
 }): NormalizedQuestionErrorReview {
   const reviewState = isQuestionErrorReviewState(error?.reviewState)
     ? error.reviewState
@@ -110,6 +171,19 @@ export function normalizeQuestionErrorReview(error: {
       error?.lastRetestResult === "errei"
         ? error.lastRetestResult
         : null,
+    confidence: cleanConfidence(error?.confidence),
+    confidencePhase:
+      error?.confidencePhase === "before_result" ||
+      error?.confidencePhase === "after_result"
+        ? error.confidencePhase
+        : cleanConfidence(error?.confidence)
+          ? "before_result"
+          : null,
+    // O distrator escolhido é a alternativa marcada; legado só tem userAnswer.
+    chosenDistractor:
+      cleanDistractor(error?.chosenDistractor) ??
+      cleanDistractor(error?.userAnswer),
+    errorInterventions: cleanInterventions(error?.errorInterventions),
   };
 }
 
@@ -152,6 +226,7 @@ export function transitionQuestionErrorReview(
           ? "revisado"
           : "superado";
     return {
+      ...current,
       reviewState,
       reviewStateUpdatedAt: at,
       retestDueAt:
@@ -193,7 +268,25 @@ export interface DueErrorRetest<T> {
   overdueDays: number;
 }
 
-/** Re-testes vencidos, mais atrasado primeiro (desempate: criação antiga). */
+/**
+ * Erro seguro: confiança alta declarada antes do gabarito. É o erro que mais
+ * corrige com feedback e o que mais volta sem reteste variante, então ele
+ * fura a fila. Confiança marcada depois do resultado não conta.
+ */
+export function isHighConfidenceError(
+  error: Parameters<typeof normalizeQuestionErrorReview>[0],
+): boolean {
+  const review = normalizeQuestionErrorReview(error);
+  return (
+    review.confidence === "certeza" &&
+    review.confidencePhase !== "after_result"
+  );
+}
+
+/**
+ * Re-testes vencidos: erro seguro primeiro, depois o mais atrasado
+ * (desempate: criação antiga).
+ */
 export function dueQuestionErrorRetests<
   T extends Parameters<typeof normalizeQuestionErrorReview>[0] & {
     createdAt?: string | null;
@@ -220,11 +313,57 @@ export function dueQuestionErrorRetests<
     )
     .sort(
       (a, b) =>
+        Number(isHighConfidenceError(b.error)) -
+          Number(isHighConfidenceError(a.error)) ||
         b.overdueDays - a.overdueDays ||
         String(a.error.createdAt ?? "").localeCompare(
           String(b.error.createdAt ?? ""),
         ),
     );
+}
+
+export interface VariantRetestItem<T> extends DueErrorRetest<T> {
+  highConfidence: boolean;
+  /** Por que este item está nesta posição da fila. */
+  reason: string;
+}
+
+/**
+ * Fila de reteste variante: os vencidos na ordem de prioridade, com o erro
+ * seguro marcado para a tela pedir item variante (não a mesma questão).
+ */
+export function variantRetestQueue<
+  T extends Parameters<typeof normalizeQuestionErrorReview>[0] & {
+    createdAt?: string | null;
+  },
+>(errors: T[], today: string = localDayISO()): VariantRetestItem<T>[] {
+  return dueQuestionErrorRetests(errors, today).map((row) => {
+    const highConfidence = isHighConfidenceError(row.error);
+    return {
+      ...row,
+      highConfidence,
+      reason: highConfidence
+        ? "Erro seguro: reteste com questão variante, sem ajuda."
+        : "Re-teste vencido: refaça sem ajuda e marque o resultado.",
+    };
+  });
+}
+
+/** Registra o uso de uma intervenção de 1 toque neste erro. */
+export function recordErrorInterventionUse(
+  error: Parameters<typeof normalizeQuestionErrorReview>[0],
+  kind: ErrorInterventionUse["kind"],
+  now: number = Date.now(),
+): NormalizedQuestionErrorReview {
+  const current = normalizeQuestionErrorReview(error);
+  if (!INTERVENTION_KINDS.includes(kind)) return current;
+  return {
+    ...current,
+    errorInterventions: cleanInterventions([
+      ...current.errorInterventions,
+      { kind, at: new Date(now).toISOString() },
+    ]),
+  };
 }
 
 const STATE_RANK: Record<QuestionErrorReviewState, number> = {
@@ -263,10 +402,22 @@ export function mergeQuestionErrorReview(
   }
   const lastRetest =
     (right.lastRetestAt ?? "") > (left.lastRetestAt ?? "") ? right : left;
+  const other = winner === left ? right : left;
   return {
     ...winner,
     retestCount: Math.max(left.retestCount, right.retestCount),
     lastRetestAt: lastRetest.lastRetestAt,
     lastRetestResult: lastRetest.lastRetestResult,
+    // Confiança e distrator são fato do erro original: cópia que os tem
+    // vence cópia legada sem eles, em qualquer direção do merge.
+    confidence: winner.confidence ?? other.confidence,
+    confidencePhase: winner.confidence
+      ? winner.confidencePhase
+      : other.confidencePhase,
+    chosenDistractor: winner.chosenDistractor ?? other.chosenDistractor,
+    errorInterventions: cleanInterventions([
+      ...left.errorInterventions,
+      ...right.errorInterventions,
+    ]),
   };
 }

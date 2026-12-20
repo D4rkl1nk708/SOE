@@ -9,6 +9,13 @@ import type { MentorPolicyData } from "./mentorPolicy";
 import type { MentorIntent } from "./mentorWeek";
 import type { MentorFeedbackEvent } from "./mentorProactiveV2";
 import { addLocalDays, localDayFrom } from "./localDay";
+import {
+  MENTOR_DELIVERY_WINDOW_GRACE_MS,
+  mentorCurrentDeliveryWindow,
+  mentorDeliveryWindowStart,
+  sanitizeMentorDeliveryWindows,
+  type MentorDeliveryWindow,
+} from "./mentorQuiet";
 
 export const MENTOR_BEAT_MIN_GAP_MS = 30 * 60 * 1000;
 export const MENTOR_RICH_INTENTS = [
@@ -23,7 +30,8 @@ export type MentorExtraIntent =
   | "vespera_prova"
   | "dia_prova"
   | "pos_simulado"
-  | "meta_semanal";
+  | "meta_semanal"
+  | "checkin_semanal";
 export type MentorBeatIntent = MentorIntent | MentorExtraIntent;
 
 export const MENTOR_EXTRA_INTENTS: MentorExtraIntent[] = [
@@ -33,6 +41,7 @@ export const MENTOR_EXTRA_INTENTS: MentorExtraIntent[] = [
   "dia_prova",
   "pos_simulado",
   "meta_semanal",
+  "checkin_semanal",
 ];
 
 export function isMentorExtraIntent(
@@ -42,8 +51,39 @@ export function isMentorExtraIntent(
 }
 
 /** Dados de progresso que a fotografia de déficit não carrega. */
+export interface MentorWeeklyPlan {
+  trigger: string;
+  action: string;
+  weekday: number;
+  updatedAt: number;
+}
+
+export function sanitizeMentorWeeklyPlan(
+  value: MentorWeeklyPlan | null | undefined,
+): MentorWeeklyPlan | null {
+  if (!value || typeof value !== "object") return null;
+  const trigger = String(value.trigger ?? "").trim().slice(0, 160);
+  const action = String(value.action ?? "").trim().slice(0, 160);
+  const weekday =
+    typeof value.weekday === "number" && Number.isFinite(value.weekday)
+      ? Math.min(6, Math.max(0, Math.round(value.weekday)))
+      : 1;
+  if (!trigger && !action) return null;
+  return {
+    trigger,
+    action,
+    weekday,
+    updatedAt: Number.isFinite(value.updatedAt)
+      ? Math.round(value.updatedAt)
+      : 0,
+  };
+}
+
 export interface MentorProgressData {
   weeklyMinutes?: number | null;
+  previousWeeklyMinutes?: number | null;
+  studyDaysLast7?: number | null;
+  weeklyPlan?: MentorWeeklyPlan | null;
   dailyGoalMinutes?: number | null;
   /** Dias de pausa antes do estudo de hoje (retorno), quando houve. */
   returnGapDays?: number | null;
@@ -195,6 +235,74 @@ export function buildMentorExtraSignals(
       action: { route: "/revisions", label: "Ver revisões" },
       numbers: [streak.current],
       targetDayOffset: 0,
+    });
+  }
+
+  if (
+    today &&
+    d.daysToExam !== 0 &&
+    d.daysToExam !== 1 &&
+    (progress.weeklyMinutes != null || progress.studyDaysLast7 != null)
+  ) {
+    const plan = sanitizeMentorWeeklyPlan(progress.weeklyPlan);
+    const weekday = plan?.weekday ?? 1;
+    const todayDate = new Date(`${today}T12:00:00`);
+    const diff = (weekday - todayDate.getDay() + 7) % 7;
+    const targetDayOffset = diff;
+    const weekStart = addLocalDays(today, -((todayDate.getDay() + 6) % 7));
+    const minutes =
+      progress.weeklyMinutes != null
+        ? Math.max(0, Math.round(progress.weeklyMinutes))
+        : null;
+    const studyDays =
+      progress.studyDaysLast7 != null
+        ? Math.max(0, Math.min(7, Math.round(progress.studyDaysLast7)))
+        : null;
+    const digestParts: string[] = [];
+    const numbers: number[] = [];
+    if (minutes != null) {
+      digestParts.push(
+        `${plural(minutes, "minuto", "minutos")} de estudo nos últimos 7 dias`,
+      );
+      numbers.push(minutes, 7);
+    }
+    if (studyDays != null) {
+      digestParts.push(
+        `estudo em ${plural(studyDays, "dia", "dias")} dessa janela`,
+      );
+      numbers.push(studyDays);
+    }
+    if (
+      minutes != null &&
+      progress.previousWeeklyMinutes != null &&
+      progress.previousWeeklyMinutes > 0
+    ) {
+      const previous = Math.round(progress.previousWeeklyMinutes);
+      const delta = minutes - previous;
+      if (delta !== 0) {
+        digestParts.push(
+          `${Math.abs(delta)} minutos ${delta > 0 ? "a mais" : "a menos"} que na semana anterior`,
+        );
+        numbers.push(Math.abs(delta));
+      }
+    }
+    const digest =
+      digestParts.length > 0
+        ? `Resumo da semana: ${digestParts.join(", ")}.`
+        : "Resumo da semana: ainda não há estudo registrado nos últimos 7 dias.";
+    if (digestParts.length === 0) numbers.push(7);
+    const planText =
+      plan?.trigger && plan?.action
+        ? `Seu plano: se ${plan.trigger}, então ${plan.action}. Esse gatilho apareceu nesta semana?`
+        : "Para a próxima semana, escolha um gatilho concreto e uma ação curta: se acontecer o gatilho, então você faz a ação. Qual gatilho você quer usar?";
+    signals.push({
+      intent: "checkin_semanal",
+      fingerprint: `checkin_semanal|${weekStart}|media`,
+      strength: 0.6,
+      fact: `${digest} ${planText}`,
+      action: { route: "/profile#settings", label: "Ajustar plano semanal" },
+      numbers,
+      targetDayOffset,
     });
   }
 
@@ -422,8 +530,16 @@ export function buildPersistentMentorPlan(input: {
   existingByDay?: Map<string, MentorDayLoad>;
   /** Extras com dia-alvo: entram substituindo slot comum do dia, sem furar teto. */
   extras?: Array<{ intent: string; targetDayOffset: number }>;
+  deliveryWindows?: MentorDeliveryWindow[] | null;
 }): { slots: MentorPlanCandidateSlot[]; persisted: MentorPersistedPlan } {
   const { today, now } = input;
+  const effectiveCap =
+    input.deliveryWindows == null
+      ? input.cap
+      : Math.min(
+          input.cap,
+          sanitizeMentorDeliveryWindows(input.deliveryWindows).length,
+        );
   const horizonDays = Array.from({ length: input.days }, (_, index) =>
     addLocalDays(today, index),
   );
@@ -437,9 +553,22 @@ export function buildPersistentMentorPlan(input: {
   const extraIntents = new Set(
     (input.extras ?? []).map((extra) => extra.intent),
   );
+  const windows =
+    input.deliveryWindows == null
+      ? null
+      : sanitizeMentorDeliveryWindows(input.deliveryWindows);
+  const inWindow = (at: number) =>
+    windows == null ||
+    mentorCurrentDeliveryWindow(at, windows) != null ||
+    windows.some((window) => {
+      const day = new Date(at);
+      day.setHours(0, 0, 0, 0);
+      return mentorDeliveryWindowStart(day.getTime(), window) === at;
+    });
   const kept: MentorPlanCandidateSlot[] = [];
   for (const slot of input.persisted?.slots ?? []) {
     if (!horizon.has(slot.day) || slot.at <= now) continue;
+    if (!input.generatedAts?.has(slot.at) && !inWindow(slot.at)) continue;
     const generated = input.generatedAts?.has(slot.at);
     if (!generated && !input.liveIntents.has(slot.intent)) continue;
     // Extra vivo (véspera/dia da prova/progresso) não está em `intents`:
@@ -470,7 +599,7 @@ export function buildPersistentMentorPlan(input: {
   const slots = [...kept];
   const inHorizon = new Set(slots.map((slot) => slot.intent));
   for (const day of horizonDays) {
-    const desired = Math.min(input.cap, desiredByDay.get(day) ?? 0);
+    const desired = Math.min(effectiveCap, desiredByDay.get(day) ?? 0);
     const daySlots = () => slots.filter((slot) => slot.day === day);
     const existing = input.existingByDay?.get(day);
     const existingCount = existing
@@ -490,7 +619,25 @@ export function buildPersistentMentorPlan(input: {
       if (usedAts.has(candidate.at)) continue;
       times.push({ at: candidate.at, formato: candidate.formato });
     }
-    if (times.length === 0) {
+    if (times.length === 0 && windows != null) {
+      const dayStart = Date.parse(`${day}T00:00:00`);
+      for (const window of windows) {
+        const at = mentorDeliveryWindowStart(dayStart, window);
+        if (at > now && !usedAts.has(at)) {
+          times.push({ at, formato: "relatorio" });
+          break;
+        }
+        if (
+          day === today &&
+          at <= now &&
+          now < at + MENTOR_DELIVERY_WINDOW_GRACE_MS &&
+          !usedAts.has(now + 5 * 60 * 1000)
+        ) {
+          times.push({ at: now + 5 * 60 * 1000, formato: "relatorio" });
+          break;
+        }
+      }
+    } else if (times.length === 0) {
       const base =
         day === today ? now + 5 * 60 * 1000 : Date.parse(`${day}T10:00:00`);
       if (Number.isFinite(base) && base > now)
@@ -535,14 +682,36 @@ export function buildPersistentMentorPlan(input: {
     const existingCount = existing
       ? Math.max(existing.delivered, existing.times.length)
       : 0;
-    if (daySlots.length < input.cap && existingCount < input.cap) {
+    if (daySlots.length < effectiveCap && existingCount < effectiveCap) {
       const lastAt = daySlots[daySlots.length - 1]?.at;
+      const windowAt =
+        windows == null
+          ? null
+          : windows
+              .map((window) =>
+                mentorDeliveryWindowStart(
+                  Date.parse(`${day}T00:00:00`),
+                  window,
+                ),
+              )
+              .find(
+                (candidate) =>
+                  candidate > now &&
+                  !daySlots.some(
+                    (slot) =>
+                      slot.at >= candidate &&
+                      slot.at < candidate + MENTOR_DELIVERY_WINDOW_GRACE_MS,
+                  ),
+              ) ?? null;
       const at =
-        lastAt != null
-          ? lastAt + MENTOR_BEAT_MIN_GAP_MS
-          : day === today
-            ? now + 5 * 60 * 1000
-            : Date.parse(`${day}T10:00:00`);
+        windowAt ??
+        (windows != null
+          ? Number.NaN
+          : lastAt != null
+            ? lastAt + MENTOR_BEAT_MIN_GAP_MS
+            : day === today
+              ? now + 5 * 60 * 1000
+              : Date.parse(`${day}T10:00:00`));
       if (Number.isFinite(at) && at > now) {
         slots.push({
           day,
@@ -572,7 +741,7 @@ export function buildPersistentMentorPlan(input: {
 
   const enforced = enforceMentorCapGap(
     slots.sort((a, b) => a.at - b.at),
-    { cap: input.cap, existingByDay: input.existingByDay },
+    { cap: effectiveCap, existingByDay: input.existingByDay },
   ).filter((slot) => slot.at > now);
 
   return {

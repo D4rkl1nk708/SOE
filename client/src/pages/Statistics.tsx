@@ -415,6 +415,7 @@ export default function Statistics() {
         predictionCurve={(calibration as any)?.predictionCurve}
         brier={(calibration as any)?.brier}
         threeWay={(calibration as any)?.threeWay}
+        mockPredictions={(calibration as any)?.mockPredictions}
       />
 
       {/* v6.9.15 (B): A/B interno — o SOE mede a própria política. */}
@@ -789,8 +790,27 @@ export default function Statistics() {
                     Sequência
                   </span>
                 </div>
-                <span className="text-xs font-bold text-accent-amber">
-                  {(stats as any)?.settings?.studyStreak?.current || 0} dias
+                <span className="text-right">
+                  <span className="block text-xs font-bold text-accent-amber">
+                    {(stats as any)?.settings?.studyStreak?.displayStreak ??
+                      (stats as any)?.settings?.studyStreak?.current ??
+                      0}{" "}
+                    dias
+                  </span>
+                  {(stats as any)?.settings?.studyStreak?.totalActiveDays !=
+                    null && (
+                    <span className="block text-[10px] text-muted-foreground">
+                      {
+                        (stats as any).settings.studyStreak.activeDaysLast7
+                      }{" "}
+                      de{" "}
+                      {(stats as any).settings.studyStreak.weeklyGoalDays ??
+                        5}{" "}
+                      na semana ·{" "}
+                      {(stats as any).settings.studyStreak.totalActiveDays} no
+                      total
+                    </span>
+                  )}
                 </span>
               </div>
 

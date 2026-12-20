@@ -4,6 +4,7 @@ import { extractJSON } from "./mentorRouter";
 import { computeRetentionMetrics } from "../shared/retention";
 import {
   calibrationCurve,
+  summarizeMockExamPredictions,
   summarizePredictions,
   summarizeThreeWayCalibration,
 } from "../shared/prediction";
@@ -194,6 +195,23 @@ export const studyRouter = router({
           .optional(),
         seconds: z.number().min(0).max(86400).optional(),
         source: z.enum(["manual", "browser", "simulado"]).optional(),
+        /** Ajuda do tutor nesta tentativa: separa acerto sem IA do assistido. */
+        assisted: z.boolean().nullable().optional(),
+        tutorInterventions: z
+          .array(z.enum(["dica", "exemplo", "por_que_errei"]))
+          .max(20)
+          .optional(),
+        studyMode: z
+          .enum(["diagnostico", "aprendizagem", "revisao", "simulado"])
+          .nullable()
+          .optional(),
+        assistanceLevel: z
+          .enum(["exemplo", "lacunas", "sozinho"])
+          .nullable()
+          .optional(),
+        chosenAnswer: z.string().max(2).nullable().optional(),
+        variantAfterHelp: z.boolean().optional(),
+        errorExplanation: z.string().max(2000).optional(),
         /** v6.9.15 (B): experimento que decidiu o padrão desta tentativa. */
         experiment: z
           .object({
@@ -513,6 +531,10 @@ export const studyRouter = router({
       predictions,
       /** v6.9.15 (A): previsto antes × estimado depois × real. */
       threeWay,
+      /** Previsão pré-simulado × resultado, separada dos blocos. */
+      mockPredictions: summarizeMockExamPredictions(
+        (settings?.accuracyPredictions || []) as any,
+      ),
       /** Brier/overconfidence da versão anterior (StudyPlan ainda usa). */
       legacy: legacyOverview.calibration,
       generatedAt: new Date().toISOString(),

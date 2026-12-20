@@ -7,6 +7,10 @@ import { PageShell } from "@/components/layout/PageShell";
 import { useSimuladoGeneration } from "@/contexts/SimuladoGenerationContext";
 import { PaceCard } from "@/components/apple/PaceCard";
 import { bancaPaceSeconds } from "@shared/examPace";
+import {
+  MOCK_EXAM_PROTOCOL,
+  recommendMockExamProtocol,
+} from "@shared/mockExamStats";
 import { ExamPrintView } from "@/components/exam/ExamPrintView";
 import {
   AlertTriangle,
@@ -113,6 +117,7 @@ export default function SimuladoInteligente() {
   const [mode, setMode] = useState<Mode>("multiple");
   const [totalQuestions, setTotalQuestions] = useState(10);
   const [durationMinutes, setDurationMinutes] = useState(20);
+  const [sleepHours, setSleepHours] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[] | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const answersRef = useRef<Record<string, string>>({});
@@ -851,6 +856,58 @@ export default function SimuladoInteligente() {
                     {generationError}
                   </div>
                 )}
+                <div className="mt-3 rounded border border-border bg-secondary/20 p-2.5">
+                  <p className="text-[9.5px] leading-relaxed text-muted-foreground">
+                    Protocolo de baixo risco: comece pelo nível leve (
+                    {MOCK_EXAM_PROTOCOL[0].description.toLowerCase()}) e suba a
+                    fidelidade nos próximos. Resultado privado, refazível,
+                    correção no mesmo dia.
+                  </p>
+                  <label className="mt-2 flex flex-wrap items-center gap-2 text-[9.5px] text-muted-foreground">
+                    Horas de sono na noite passada (opcional):
+                    <input
+                      type="number"
+                      min={0}
+                      max={24}
+                      step={0.5}
+                      value={sleepHours}
+                      onChange={(event) => setSleepHours(event.target.value)}
+                      className="h-7 w-16 rounded border border-border bg-secondary/30 px-2 text-center text-xs font-semibold"
+                      placeholder="—"
+                    />
+                  </label>
+                  {(() => {
+                    const raw = (stats?.settings as any)?.examDate;
+                    const target = raw
+                      ? new Date(`${String(raw).slice(0, 10)}T12:00:00`) // sweep-ok: data local da prova
+                      : null;
+                    const today = new Date();
+                    today.setHours(12, 0, 0, 0);
+                    const daysToExam =
+                      target && !Number.isNaN(target.getTime())
+                        ? Math.round(
+                            (target.getTime() - today.getTime()) / 86_400_000,
+                          )
+                        : null;
+                    const protocol = recommendMockExamProtocol({
+                      daysToExam:
+                        daysToExam !== null && daysToExam >= 0
+                          ? daysToExam
+                          : null,
+                      sleepHoursLastNight:
+                        sleepHours.trim() === ""
+                          ? null
+                          : Number(sleepHours.replace(",", ".")),
+                    });
+                    return protocol.shortSleep ||
+                      protocol.examEveProtected ? (
+                      <p className="mt-2 text-[9.5px] leading-relaxed text-muted-foreground">
+                        {protocol.reasons[0]} Você pode seguir com o tamanho
+                        que escolher.
+                      </p>
+                    ) : null;
+                  })()}
+                </div>
                 <Button
                   onClick={startExam}
                   className="mt-3 w-full"

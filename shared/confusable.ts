@@ -184,3 +184,168 @@ export function buildContrastPairs(
 
   return pairs.sort((x, y) => y.score - x.score);
 }
+
+/**
+ * Intercalação seletiva (M3): misturar só onde há confusão discriminável.
+ *
+ * A evidência (Brunmair & Richter, 2019) é condicional: intercalar ajuda
+ * quando o aluno precisa decidir QUAL instituto/estratégia/tipo de questão
+ * se aplica; para vocabulário e definição isolada, bloquear pode vencer
+ * (efeito negativo para palavras), e primeiro contato precisa de bloco
+ * para formar a base antes de contrastar. Por isso o plano abaixo separa
+ * elegíveis de bloqueados e explica a mistura — nunca embaralha tudo.
+ */
+
+export type InterleaveKind =
+  | "concept"
+  | "question-type"
+  | "vocabulary"
+  | "definition"
+  | "unknown";
+
+export interface InterleaveCandidate extends ContrastTopic {
+  kind?: InterleaveKind;
+  /** Tipo de questão dominante do tópico (ex.: "certo/errado", "caso"). */
+  questionType?: string | null;
+  /** Questões já respondidas no tópico; 0 = primeiro contato. */
+  attempts?: number;
+  firstContact?: boolean;
+}
+
+export interface InterleaveBlock {
+  id: number;
+  name: string;
+  reason: string;
+}
+
+export interface SelectiveInterleavePair extends ContrastPair {
+  aName: string;
+  bName: string;
+  /** Por que estes dois se confundem e o que a mistura treina. */
+  reason: string;
+}
+
+export interface SelectiveInterleavePlan {
+  mode: "interleaved" | "blocked" | "mixed";
+  pairs: SelectiveInterleavePair[];
+  blocked: InterleaveBlock[];
+  eligible: number;
+  /** Explicação da mistura para mostrar ao aluno antes da bateria. */
+  explanation: string;
+}
+
+const VOCABULARY_HINTS = ["vocabulario", "definicao", "glossario", "termos"];
+
+export function interleaveBlockReason(
+  candidate: InterleaveCandidate,
+): string | null {
+  if (candidate.kind === "vocabulary" || candidate.kind === "definition") {
+    return "Vocabulário/definição isolada rende mais em bloco: intercalar aqui tende a atrapalhar.";
+  }
+  const normalized = normalizeTerm(candidate.name);
+  if (VOCABULARY_HINTS.some((hint) => normalized.split(" ").includes(hint))) {
+    return "Vocabulário/definição isolada rende mais em bloco: intercalar aqui tende a atrapalhar.";
+  }
+  const attempts = Number(candidate.attempts);
+  if (candidate.firstContact === true || attempts === 0) {
+    return "Primeiro contato: estudar em bloco para formar a base antes de contrastar com tópico parecido.";
+  }
+  return null;
+}
+
+function sharedTerms(a: string, b: string): string[] {
+  const right = new Set(tokensOf(b));
+  return [...new Set(tokensOf(a))].filter((token) => right.has(token));
+}
+
+export function planSelectiveInterleave(
+  candidates: InterleaveCandidate[],
+  opts: ContrastOptions = {},
+): SelectiveInterleavePlan {
+  const blocked: InterleaveBlock[] = [];
+  const eligible: InterleaveCandidate[] = [];
+  for (const candidate of candidates || []) {
+    if (!candidate || !Number.isFinite(candidate.id)) continue;
+    const reason = interleaveBlockReason(candidate);
+    if (reason)
+      blocked.push({ id: candidate.id, name: candidate.name, reason });
+    else eligible.push(candidate);
+  }
+
+  const byId = new Map(eligible.map((candidate) => [candidate.id, candidate]));
+  const pairs: SelectiveInterleavePair[] = buildContrastPairs(
+    eligible,
+    opts,
+  ).map((pair) => {
+    const a = byId.get(pair.a)!;
+    const b = byId.get(pair.b)!;
+    const shared = sharedTerms(a.name, b.name);
+    const base =
+      shared.length > 0
+        ? `Compartilham "${shared.slice(0, 3).join(", ")}": a mistura treina decidir qual dos dois se aplica, que é onde a banca troca.`
+        : "Tópicos parecidos da mesma disciplina: a mistura treina discriminar um do outro.";
+    const formatContrast =
+      a.questionType && b.questionType && a.questionType !== b.questionType
+        ? ` Também contrasta formatos diferentes (${a.questionType} x ${b.questionType}).`
+        : "";
+    return {
+      ...pair,
+      aName: a.name,
+      bName: b.name,
+      reason: base + formatContrast,
+    };
+  });
+
+  // Contraste de tipo de questão: mesmo tema, formatos diferentes. Só entra
+  // para tópico ainda não pareado, com similaridade menor que a de instituto.
+  const paired = new Set(pairs.flatMap((pair) => [pair.a, pair.b]));
+  const typeCandidates = eligible.filter(
+    (candidate) => candidate.questionType && !paired.has(candidate.id),
+  );
+  for (let i = 0; i < typeCandidates.length; i += 1) {
+    for (let j = i + 1; j < typeCandidates.length; j += 1) {
+      const a = typeCandidates[i];
+      const b = typeCandidates[j];
+      if (a.disciplineId !== b.disciplineId) continue;
+      if (a.questionType === b.questionType) continue;
+      if (paired.has(a.id) || paired.has(b.id)) continue;
+      const score = topicSimilarity(a.name, b.name);
+      if (score < 0.2) continue;
+      paired.add(a.id);
+      paired.add(b.id);
+      pairs.push({
+        a: a.id,
+        b: b.id,
+        score,
+        aName: a.name,
+        bName: b.name,
+        reason: `Mesmo tema em formatos diferentes (${a.questionType} x ${b.questionType}): a mistura treina reconhecer o tipo antes de responder.`,
+      });
+    }
+  }
+  pairs.sort((x, y) => y.score - x.score);
+
+  const mode: SelectiveInterleavePlan["mode"] =
+    pairs.length === 0
+      ? "blocked"
+      : blocked.length > 0
+        ? "mixed"
+        : "interleaved";
+
+  const explanation =
+    pairs.length === 0
+      ? blocked.length > 0
+        ? "Nada para intercalar agora: o que há é primeiro contato ou vocabulário/definição, que rende mais em bloco. A intercalação entra quando houver tópicos parecidos já estudados para contrastar."
+        : "Nada para intercalar agora: não há par de tópicos parecidos o bastante para o contraste valer. Misturar assuntos sem confusão entre si não ajuda."
+      : `Esta bateria mistura ${pairs.length} ${pairs.length === 1 ? "par" : "pares"} de tópicos que se confundem (${pairs
+          .map((pair) => `${pair.aName} x ${pair.bName}`)
+          .join(
+            "; ",
+          )}). O objetivo não é variar: é treinar a decisão de qual instituto se aplica em cada questão.${
+          blocked.length > 0
+            ? ` ${blocked.length} ${blocked.length === 1 ? "tópico fica" : "tópicos ficam"} em bloco, fora da mistura (primeiro contato ou vocabulário/definição).`
+            : ""
+        }`;
+
+  return { mode, pairs, blocked, eligible: eligible.length, explanation };
+}

@@ -133,11 +133,26 @@ export {
   type MentorNativeQuietWindow,
 } from "./mentorQuiet";
 import {
+  mentorCurrentDeliveryWindow,
+  mentorDeliveryWindowUsed,
+  mentorIntentControlAllows,
   mentorNativeHourOutsideQuiet,
   mentorNativeInQuietWindow,
+  sanitizeMentorDeliveryWindows,
+  sanitizeMentorIntentControls,
   sanitizeMentorNativeQuietWindow,
+  type MentorDeliveryWindow,
+  type MentorIntentControl,
   type MentorNativeQuietWindow,
 } from "./mentorQuiet";
+import type { MentorIntentFade } from "./mentorProactiveV2";
+import {
+  mentorFadeAllows,
+  mentorIntentFade,
+  mentorStudyWithoutNotification,
+  mentorWhyNow,
+} from "./mentorProactiveV2";
+import { sanitizeMentorWeeklyPlan } from "./mentorBeatV21";
 
 function validHour(value: unknown): value is number {
   return (
@@ -521,6 +536,21 @@ export interface MentorNativeSnapshot {
   }>;
   /** Recados pré-gerados ainda pendentes no aparelho. */
   scheduled: Array<{ intent: string; fingerprint?: string | null; at: number }>;
+  deliveryWindows?: MentorDeliveryWindow[];
+  intentControls?: Record<string, MentorIntentControl>;
+  intentFade?: Record<string, MentorIntentFade>;
+  weeklyPlan?: {
+    trigger: string;
+    action: string;
+    weekday: number;
+    updatedAt: number;
+  } | null;
+  studyWithoutNotification?: {
+    studiedDays: number;
+    studiedWithoutNotificationDays: number;
+    ratioWithoutNotification: number | null;
+    windowDays: number;
+  } | null;
 }
 
 export interface MentorNativeSignal {
@@ -561,7 +591,13 @@ export type MentorNativeReasonCode =
   | "reserva_agendado"
   | "aguardando_hora_preferida"
   | "cooldown_intent"
-  | "sem_permissao_notificacao";
+  | "sem_permissao_notificacao"
+  | "fora_da_janela"
+  | "janela_ja_usada"
+  | "intencao_pausada"
+  | "menos_disso"
+  | "rotina_estabilizada"
+  | "expirado_suprimido";
 
 /** Tradução dos códigos de motivo para o status (nunca mostrar código cru). */
 export const MENTOR_NATIVE_REASON_LABELS: Record<
@@ -596,6 +632,13 @@ export const MENTOR_NATIVE_REASON_LABELS: Record<
   cooldown_intent: "esse tipo de recado foi ignorado demais, esfriando",
   sem_permissao_notificacao:
     "sem permissão de notificação: não entregou nem consumiu o fato",
+  fora_da_janela: "fora das janelas que você escolheu, calou",
+  janela_ja_usada: "esta janela já teve o item principal, calou",
+  intencao_pausada: "esse tipo de recado está pausado por você, calou",
+  menos_disso: "você pediu menos desse tipo de recado, calou",
+  rotina_estabilizada:
+    "rotina estabilizada: lembrete espaçado para não criar dependência",
+  expirado_suprimido: "recado expirado foi suprimido, sem despejar a fila",
 };
 
 export function mentorNativeReasonLabel(
@@ -620,8 +663,9 @@ export interface MentorNativeDecision {
   subject?: string | null;
   severityBand?: MentorSeverityBand | null;
   value?: number | null;
-  /** Só true quando a notificação foi postada de fato. */
   delivered?: boolean;
+  whyNow?: string | null;
+  source?: string | null;
 }
 
 function slug(value: string | undefined | null): string {
@@ -684,6 +728,11 @@ export function buildMentorNativeSnapshotBase(input: {
   | "ledger"
   | "intentCooldownUntil"
   | "intentCooldownMs"
+  | "deliveryWindows"
+  | "intentControls"
+  | "intentFade"
+  | "weeklyPlan"
+  | "studyWithoutNotification"
 > {
   const now = input.now ?? Date.now();
   const today = localDayISO(new Date(now));
@@ -881,6 +930,11 @@ export function finalizeMentorNativeSnapshot(
      */
     ledger?: Partial<MentorNativeLedger> | null;
     previousSnapshot?: Partial<MentorNativeSnapshot> | null;
+    deliveryWindows?: MentorDeliveryWindow[] | null;
+    intentControls?: Record<string, MentorIntentControl> | null;
+    intentFade?: Record<string, MentorIntentFade> | null;
+    weeklyPlan?: MentorNativeSnapshot["weeklyPlan"];
+    studyWithoutNotification?: MentorNativeSnapshot["studyWithoutNotification"];
   },
 ): MentorNativeSnapshot {
   const now = input.now ?? Date.now();
@@ -976,6 +1030,37 @@ export function finalizeMentorNativeSnapshot(
     scheduled: (input.scheduled ?? []).filter(
       (row) => row?.intent && Number.isFinite(row.at),
     ),
+    deliveryWindows:
+      input.deliveryWindows === undefined &&
+      input.previousSnapshot?.deliveryWindows === undefined
+        ? undefined
+        : sanitizeMentorDeliveryWindows(
+            input.deliveryWindows === null
+              ? []
+              : (input.deliveryWindows ??
+                  input.previousSnapshot?.deliveryWindows),
+            quietWindow,
+          ),
+    intentControls: (() => {
+      const fromSettings = sanitizeMentorIntentControls(input.intentControls);
+      const previous = sanitizeMentorIntentControls(
+        input.previousSnapshot?.intentControls,
+      );
+      const merged = { ...fromSettings };
+      for (const [intent, control] of Object.entries(previous)) {
+        const current = merged[intent];
+        if (!current || control.updatedAt > current.updatedAt) {
+          merged[intent] = control;
+        }
+      }
+      return merged;
+    })(),
+    intentFade: input.intentFade ?? input.previousSnapshot?.intentFade ?? {},
+    weeklyPlan: input.weeklyPlan ?? input.previousSnapshot?.weeklyPlan ?? null,
+    studyWithoutNotification:
+      input.studyWithoutNotification ??
+      input.previousSnapshot?.studyWithoutNotification ??
+      null,
   };
 }
 
@@ -1444,6 +1529,19 @@ function fromSignal(
   signal: MentorNativeSignal,
   snapshot: MentorNativeSnapshot,
 ): MentorNativeDecision {
+  const current =
+    snapshot.deliveryWindows === undefined
+      ? null
+      : mentorCurrentDeliveryWindow(now, snapshot.deliveryWindows);
+  const windowLabel = current
+    ? `${String(current.window.hour).padStart(2, "0")}h${current.window.minute ? String(current.window.minute).padStart(2, "0") : ""}`
+    : null;
+  const explanation = mentorWhyNow({
+    intent: signal.intent,
+    fact: signal.fact,
+    windowLabel,
+    severityBand: signal.severityBand,
+  });
   return {
     at: now,
     action,
@@ -1456,7 +1554,49 @@ function fromSignal(
     subject: signal.subject,
     severityBand: signal.severityBand,
     value: signal.value,
+    whyNow: explanation.whyNow,
+    source: explanation.source,
   };
+}
+
+function intentControlBlock(
+  snapshot: MentorNativeSnapshot,
+  intent: string,
+  history: MentorDeliveredFact[],
+  now: number,
+): MentorNativeReasonCode | null {
+  const control = snapshot.intentControls?.[intent];
+  const last = history
+    .filter(
+      (row) =>
+        (row.intent ?? parseMentorFingerprint(row.fingerprint).intent) ===
+        intent,
+    )
+    .sort((a, b) => b.at - a.at)[0];
+  if (control?.mode === "pausado") return "intencao_pausada";
+  if (!mentorIntentControlAllows(control, now, last?.at ?? null)) {
+    return "menos_disso";
+  }
+  const fade = snapshot.intentFade?.[intent];
+  if (!mentorFadeAllows(fade, now, last?.at ?? null)) {
+    return "rotina_estabilizada";
+  }
+  return null;
+}
+
+function windowBlock(
+  snapshot: MentorNativeSnapshot,
+  now: number,
+): MentorNativeReasonCode | null {
+  if (snapshot.deliveryWindows === undefined) return null;
+  const current = mentorCurrentDeliveryWindow(now, snapshot.deliveryWindows);
+  if (!current) return "fora_da_janela";
+  const deliveredAts = effectiveHistory(snapshot).map((row) => row.at);
+  const ledgerAts = (snapshot.ledger?.deliveries ?? []).map((row) => row.at);
+  if (mentorDeliveryWindowUsed([...deliveredAts, ...ledgerAts], current)) {
+    return "janela_ja_usada";
+  }
+  return null;
 }
 
 /**
@@ -1476,6 +1616,7 @@ export function decideMentorNative(input: {
   mode: "periodic" | "scheduled";
   scheduledIntent?: string | null;
   scheduledFingerprint?: string | null;
+  scheduledAt?: number | null;
 }): MentorNativeDecision {
   const now = input.now;
   const snapshot = input.snapshot;
@@ -1486,6 +1627,24 @@ export function decideMentorNative(input: {
       return skip(now, "pausado");
     if (mentorNativeInQuietWindow(now, quiet))
       return skip(now, "silencio_noturno");
+    if (
+      input.scheduledAt != null &&
+      Number.isFinite(input.scheduledAt) &&
+      now - input.scheduledAt > 45 * 60 * 1000
+    ) {
+      return skip(now, "expirado_suprimido");
+    }
+    if (snapshot && input.scheduledIntent) {
+      const controlBlock = intentControlBlock(
+        snapshot,
+        input.scheduledIntent,
+        effectiveHistory(snapshot),
+        now,
+      );
+      if (controlBlock) return skip(now, controlBlock);
+      const blockedByWindow = windowBlock(snapshot, now);
+      if (blockedByWindow) return skip(now, blockedByWindow);
+    }
     const passthrough = (
       reason: MentorNativeReasonCode,
     ): MentorNativeDecision => ({
@@ -1564,6 +1723,7 @@ export function decideMentorNative(input: {
       (signal) =>
         signal.intent !== current.intent &&
         !intentInCooldown(snapshot, signal.intent, history, now) &&
+        !intentControlBlock(snapshot, signal.intent, history, now) &&
         signalIsNovel(snapshot, signal, history, now),
     );
     if (strongest && mentorSwapAllowed(current, strongest)) {
@@ -1584,6 +1744,8 @@ export function decideMentorNative(input: {
     return skip(now, "snapshot_velho");
   if (mentorNativeInQuietWindow(now, quiet))
     return skip(now, "silencio_noturno");
+  const blockedByWindow = windowBlock(snapshot, now);
+  if (blockedByWindow) return skip(now, blockedByWindow);
 
   const signals = buildMentorNativeSignals(snapshot, now);
   const history = effectiveHistory(snapshot);
@@ -1619,19 +1781,26 @@ export function decideMentorNative(input: {
       !reservedFacts.has(signal.fingerprint) &&
       !reservedFacts.has(signal.intent) &&
       !intentInCooldown(snapshot, signal.intent, history, now) &&
+      !intentControlBlock(snapshot, signal.intent, history, now) &&
       signalIsNovel(snapshot, signal, history, now),
   );
   if (novel.length === 0) {
+    const controlBlock = signals
+      .map((signal) =>
+        intentControlBlock(snapshot, signal.intent, history, now),
+      )
+      .find((reason) => reason != null);
     const cooled = signals.some((signal) =>
       intentInCooldown(snapshot, signal.intent, history, now),
     );
     return skip(
       now,
-      cooled
-        ? "cooldown_intent"
-        : signals.length > 0
-          ? "sem_novidade_fato"
-          : "sem_sinal",
+      controlBlock ??
+        (cooled
+          ? "cooldown_intent"
+          : signals.length > 0
+            ? "sem_novidade_fato"
+            : "sem_sinal"),
     );
   }
   // Hora preferida aprendida segura o worker; fato crítico não espera.
@@ -1644,4 +1813,70 @@ export function decideMentorNative(input: {
     return fromSignal(now, "notify", "fato_novo", critical, snapshot);
   }
   return fromSignal(now, "notify", "fato_novo", novel[0], snapshot);
+}
+
+export interface MentorProactiveConfig {
+  deliveryWindows: MentorDeliveryWindow[];
+  intentControls: Record<string, MentorIntentControl>;
+  weeklyPlan: MentorNativeSnapshot["weeklyPlan"];
+  intentFade: Record<string, MentorIntentFade>;
+  studyWithoutNotification: NonNullable<
+    MentorNativeSnapshot["studyWithoutNotification"]
+  >;
+  studyDaysLast7: number;
+}
+
+export function buildMentorProactiveConfig(input: {
+  settings: Record<string, any> | null | undefined;
+  studyDays: string[];
+  notificationDays: string[];
+  today: string;
+  quietWindow?: MentorNativeQuietWindow | null;
+}): MentorProactiveConfig {
+  const settings = input.settings ?? {};
+  const deliveryWindows = sanitizeMentorDeliveryWindows(
+    settings.mentorDeliveryWindows,
+    input.quietWindow,
+  );
+  const intentControls = sanitizeMentorIntentControls(
+    settings.mentorIntentControls,
+  );
+  const weeklyPlan = sanitizeMentorWeeklyPlan(settings.mentorWeeklyPlan);
+  const intents = [
+    ...MENTOR_NATIVE_INTENTS,
+    "progresso",
+    "retorno_pausa",
+    "vespera_prova",
+    "dia_prova",
+    "pos_simulado",
+    "meta_semanal",
+    "checkin_semanal",
+  ];
+  const intentFade: Record<string, MentorIntentFade> = {};
+  for (const intent of intents) {
+    intentFade[intent] = mentorIntentFade({
+      intent,
+      studyDays: input.studyDays,
+      today: input.today,
+    });
+  }
+  const study = mentorStudyWithoutNotification({
+    studyDays: input.studyDays,
+    notificationDays: input.notificationDays,
+    today: input.today,
+    windowDays: 28,
+  });
+  return {
+    deliveryWindows,
+    intentControls,
+    weeklyPlan,
+    intentFade,
+    studyWithoutNotification: {
+      studiedDays: study.studiedDays,
+      studiedWithoutNotificationDays: study.studiedWithoutNotificationDays,
+      ratioWithoutNotification: study.ratioWithoutNotification,
+      windowDays: 28,
+    },
+    studyDaysLast7: intentFade.revisao_vencida?.studiedLast7 ?? 0,
+  };
 }

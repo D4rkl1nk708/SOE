@@ -245,3 +245,283 @@ export function rankMentorMeasureDemands(
 export function measureDay(now: number): string {
   return localDayISO(new Date(now));
 }
+
+/**
+ * Shadow mode (E1/E7): oportunidade elegível que NÃO foi enviada.
+ *
+ * Registrar o que poderia ter sido enviado — sem enviar — é o que permite
+ * comparar "enviou e estudou" com "não enviou e estudou mesmo assim". Sem
+ * esse contrafactual, o painel só aprende a enviar cada vez mais. O registro
+ * é barato (intent, instante, motivo de não envio), não muda nenhuma decisão
+ * de envio e fica consultável no painel de eficácia.
+ */
+export type MentorShadowReason =
+  | "teto_diario"
+  | "cooldown"
+  | "silencio"
+  | "pontuacao_baixa"
+  | "experimento_shadow"
+  | "pausado"
+  | "expirado_sem_envio"
+  | "outro";
+
+export const MENTOR_SHADOW_REASON_LABELS: Record<MentorShadowReason, string> = {
+  teto_diario: "teto do dia já atingido",
+  cooldown: "cooldown do assunto",
+  silencio: "janela de silêncio",
+  pontuacao_baixa: "relevância abaixo do corte",
+  experimento_shadow: "experimento em shadow (opt-in)",
+  pausado: "Mentor pausado pelo aluno",
+  expirado_sem_envio: "expirou sem ser enviado",
+  outro: "outro motivo registrado",
+};
+
+/** Teto do registro em settings: shadow é medição, não arquivo morto. */
+export const MENTOR_SHADOW_MAX_RECORDS = 500;
+/** Registros mais velhos que isso saem na próxima escrita. */
+export const MENTOR_SHADOW_RETENTION_DAYS = 180;
+
+export interface MentorShadowOpportunity {
+  /** Dedupe: intent|sujeito|dia local (ou chave do registro de origem). */
+  key: string;
+  intent: string;
+  /** ISO do instante em que era elegível e não foi enviado. */
+  at: string;
+  reason: MentorShadowReason;
+  /** Motivo cru do motor, quando existe (auditoria, nunca texto de aluno). */
+  reasonDetail?: string | null;
+  subjectKey?: string | null;
+}
+
+const SHADOW_REASONS = new Set<string>(
+  Object.keys(MENTOR_SHADOW_REASON_LABELS),
+);
+
+/** Classifica o motivo cru do motor sem inventar: desconhecido vira "outro". */
+export function mentorShadowReason(
+  raw: string | null | undefined,
+): MentorShadowReason {
+  const value = String(raw ?? "").toLowerCase();
+  if (!value) return "outro";
+  if (SHADOW_REASONS.has(value)) return value as MentorShadowReason;
+  if (/cooldown|novidade/.test(value)) return "cooldown";
+  if (/teto|cap|limite_diario|maximo/.test(value)) return "teto_diario";
+  if (/silencio|quiet|noite|madrugada/.test(value)) return "silencio";
+  if (/pausa|paused/.test(value)) return "pausado";
+  if (/shadow|experimento/.test(value)) return "experimento_shadow";
+  if (/expir|moot|vencid/.test(value)) return "expirado_sem_envio";
+  if (/score|pontu|relevan|fraco|baixo/.test(value)) return "pontuacao_baixa";
+  return "outro";
+}
+
+function sanitizeShadowRow(value: unknown): MentorShadowOpportunity | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const intent = typeof row.intent === "string" ? row.intent.trim() : "";
+  const atMs = Date.parse(String(row.at ?? ""));
+  if (!intent || !Number.isFinite(atMs)) return null;
+  const at = new Date(atMs).toISOString();
+  const subjectKey =
+    typeof row.subjectKey === "string" && row.subjectKey.trim()
+      ? row.subjectKey.trim()
+      : null;
+  const key =
+    typeof row.key === "string" && row.key.trim()
+      ? row.key.trim()
+      : `${intent}|${subjectKey ?? "student"}|${localDayISO(new Date(atMs))}`;
+  return {
+    key,
+    intent,
+    at,
+    reason: mentorShadowReason(
+      typeof row.reason === "string" ? row.reason : null,
+    ),
+    reasonDetail:
+      typeof row.reasonDetail === "string" && row.reasonDetail.trim()
+        ? row.reasonDetail.trim().slice(0, 80)
+        : null,
+    subjectKey,
+  };
+}
+
+/** Lê o registro vindo de settings/import sem confiar no formato. */
+export function sanitizeMentorShadowOpportunities(
+  value: unknown,
+): MentorShadowOpportunity[] {
+  if (!Array.isArray(value)) return [];
+  const byKey = new Map<string, MentorShadowOpportunity>();
+  for (const item of value) {
+    const row = sanitizeShadowRow(item);
+    if (row && !byKey.has(row.key)) byKey.set(row.key, row);
+  }
+  return [...byKey.values()]
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .slice(-MENTOR_SHADOW_MAX_RECORDS);
+}
+
+/**
+ * Acrescenta uma oportunidade shadow sem duplicar o mesmo intent/sujeito/dia
+ * e podando o que passou da retenção. Puro: quem chama grava em settings.
+ * Não envia nada e não altera decisão nenhuma — só registra.
+ */
+export function recordMentorShadowOpportunity(
+  current: MentorShadowOpportunity[] | null | undefined,
+  entry: {
+    intent: string;
+    at?: number | string;
+    reason: MentorShadowReason | string;
+    reasonDetail?: string | null;
+    subjectKey?: string | null;
+    key?: string | null;
+  },
+  now: number = Date.now(),
+): MentorShadowOpportunity[] {
+  const atMs =
+    entry.at == null
+      ? now
+      : typeof entry.at === "number"
+        ? entry.at
+        : Date.parse(entry.at);
+  const row = sanitizeShadowRow({
+    ...entry,
+    at: Number.isFinite(atMs) ? new Date(atMs).toISOString() : "",
+  });
+  const existing = sanitizeMentorShadowOpportunities(current ?? []);
+  const cutoff = now - MENTOR_SHADOW_RETENTION_DAYS * 86_400_000;
+  const kept = existing.filter((item) => Date.parse(item.at) >= cutoff);
+  if (!row || kept.some((item) => item.key === row.key)) return kept;
+  return [...kept, row]
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .slice(-MENTOR_SHADOW_MAX_RECORDS);
+}
+
+/** Registro de oportunidade já existente (motor), na forma mínima consumida. */
+export interface MentorOpportunityShadowSource {
+  key?: string | null;
+  kind?: string | null;
+  signalId?: string | null;
+  state?: string | null;
+  createdAt?: string | null;
+  offeredAt?: string | null;
+  messageId?: number | null;
+  decision?: { action?: string | null; reason?: string | null } | null;
+  pushDecision?: { action?: string | null; reason?: string | null } | null;
+}
+
+/**
+ * Deriva shadow do que o motor já gravou: decisão "skip" ou item que expirou
+ * / ficou preparado sem nunca ser oferecido. Item oferecido/enviado não é
+ * shadow. Assim o painel enxerga contrafactual sem exigir escrita nova do
+ * motor; quando o motor passar a gravar shadow explicitamente, os dois
+ * registros se fundem pela chave.
+ */
+export function shadowOpportunitiesFromRecords(
+  records: MentorOpportunityShadowSource[] | null | undefined,
+): MentorShadowOpportunity[] {
+  const rows: MentorShadowOpportunity[] = [];
+  for (const record of records ?? []) {
+    if (!record) continue;
+    const skip =
+      record.decision?.action === "skip"
+        ? record.decision
+        : record.pushDecision?.action === "skip"
+          ? record.pushDecision
+          : null;
+    const neverOffered =
+      !record.offeredAt &&
+      record.messageId == null &&
+      (record.state === "prepared" ||
+        record.state === "expired" ||
+        record.state === "moot");
+    if (!skip && !neverOffered) continue;
+    const intent = record.signalId || record.kind || "sem_intent";
+    const at = record.createdAt ?? "";
+    const row = sanitizeShadowRow({
+      key: record.key ? `opp:${record.key}` : null,
+      intent,
+      at,
+      reason: skip ? mentorShadowReason(skip.reason) : "expirado_sem_envio",
+      reasonDetail: skip?.reason ?? record.state ?? null,
+    });
+    if (row) rows.push(row);
+  }
+  return sanitizeMentorShadowOpportunities(rows);
+}
+
+export interface MentorShadowSummary {
+  total: number;
+  byIntent: Array<{ key: string; total: number }>;
+  byReason: Array<{ key: MentorShadowReason; label: string; total: number }>;
+  /** Estudou em até 60min mesmo sem recado: linha de base do contrafactual. */
+  studied60: number;
+  studied60Rate: number;
+  studied24: number;
+  studied24Rate: number;
+}
+
+/** Resume o shadow na janela e cruza com estudo posterior (sem envio). */
+export function summarizeMentorShadow(
+  records: MentorShadowOpportunity[] | null | undefined,
+  input: {
+    now?: number;
+    windowDays?: number;
+    studyAt?: Array<number | string | null | undefined>;
+  } = {},
+): MentorShadowSummary {
+  const now = input.now ?? Date.now();
+  const windowDays = input.windowDays ?? 30;
+  const cutoff = now - windowDays * 86_400_000;
+  const rows = sanitizeMentorShadowOpportunities(records ?? []).filter(
+    (row) => {
+      const at = Date.parse(row.at);
+      return at >= cutoff && at <= now;
+    },
+  );
+  const studyTimes = (input.studyAt ?? [])
+    .map((value) =>
+      typeof value === "number" ? value : Date.parse(String(value ?? "")),
+    )
+    .filter((at) => Number.isFinite(at))
+    .sort((a, b) => a - b);
+  const studiedWithin = (from: number, windowMs: number): boolean => {
+    let low = 0;
+    let high = studyTimes.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (studyTimes[middle] <= from) low = middle + 1;
+      else high = middle;
+    }
+    const first = studyTimes[low];
+    return first != null && first - from <= windowMs;
+  };
+
+  const intentCounts = new Map<string, number>();
+  const reasonCounts = new Map<MentorShadowReason, number>();
+  let studied60 = 0;
+  let studied24 = 0;
+  for (const row of rows) {
+    intentCounts.set(row.intent, (intentCounts.get(row.intent) ?? 0) + 1);
+    reasonCounts.set(row.reason, (reasonCounts.get(row.reason) ?? 0) + 1);
+    const at = Date.parse(row.at);
+    if (studiedWithin(at, 60 * 60 * 1000)) studied60 += 1;
+    if (studiedWithin(at, 24 * 60 * 60 * 1000)) studied24 += 1;
+  }
+  const total = rows.length;
+  return {
+    total,
+    byIntent: [...intentCounts.entries()]
+      .map(([key, count]) => ({ key, total: count }))
+      .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key)),
+    byReason: [...reasonCounts.entries()]
+      .map(([key, count]) => ({
+        key,
+        label: MENTOR_SHADOW_REASON_LABELS[key],
+        total: count,
+      }))
+      .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key)),
+    studied60,
+    studied60Rate: total > 0 ? studied60 / total : 0,
+    studied24,
+    studied24Rate: total > 0 ? studied24 / total : 0,
+  };
+}

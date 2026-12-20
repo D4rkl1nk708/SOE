@@ -80,7 +80,9 @@ import {
 import {
   initialQuestionErrorReview,
   normalizeQuestionErrorReview,
+  recordErrorInterventionUse,
   transitionQuestionErrorReview,
+  type ErrorInterventionUse,
   type QuestionErrorReviewAction,
 } from "../shared/errorNotebook";
 import { deriveStudyStreakFromData } from "../shared/studyStreak";
@@ -2277,6 +2279,17 @@ export async function getDashboardStats(userId: number) {
         current: derived.current,
         best: derived.best,
         lastStudyDate: derived.lastStudyDate,
+        totalActiveDays: derived.totalActiveDays,
+        activeDaysLast7: derived.activeDaysLast7,
+        weeklyGoalDays: derived.weeklyGoalDays,
+        weeklyGoalMet: derived.weeklyGoalMet,
+        weeklyGoalRemaining: derived.weeklyGoalRemaining,
+        state: derived.state,
+        displayStreak: derived.displayStreak,
+        repairedCurrent: derived.repairedCurrent,
+        repairsUsed: derived.repairsUsed,
+        canRepairToday: derived.canRepairToday,
+        message: derived.message,
       };
     })(),
   };
@@ -4980,6 +4993,7 @@ export async function recordTutorTurn(
     hintLevel: number;
     mayRevealAnswer: boolean;
     questionId?: string | null;
+    intervention?: string | null;
     createdAt: string;
   },
 ): Promise<void> {
@@ -5000,6 +5014,7 @@ export async function recordTutorTurn(
     ),
     mayRevealAnswer: turn.mayRevealAnswer === true,
     questionId: turn.questionId ?? null,
+    intervention: turn.intervention ?? null,
     createdAt: turn.createdAt || new Date().toISOString(),
   });
   settings.tutorTurns = list.slice(-MAX_TUTOR_TURNS);
@@ -6276,6 +6291,22 @@ export async function setQuestionErrorReviewState(
   );
   if (!error) return { success: false, error: null };
   Object.assign(error, transitionQuestionErrorReview(error, action));
+  writeDatabase(db);
+  return { success: true, error: sanitizeQuestionErrorData(error) };
+}
+
+/** Uso de intervenção de 1 toque no erro, mesma regra do Dexie. */
+export async function recordQuestionErrorIntervention(
+  userId: number,
+  errorId: number,
+  kind: ErrorInterventionUse["kind"],
+): Promise<{ success: boolean; error: QuestionError | null }> {
+  const db = readDatabase();
+  const error = db.questionErrors.find(
+    (item) => item.id === errorId && item.userId === userId,
+  );
+  if (!error) return { success: false, error: null };
+  Object.assign(error, recordErrorInterventionUse(error, kind));
   writeDatabase(db);
   return { success: true, error: sanitizeQuestionErrorData(error) };
 }
