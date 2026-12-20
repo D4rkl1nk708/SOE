@@ -16,7 +16,6 @@ global.ResizeObserver = class ResizeObserver {
 
 import Statistics from "@/pages/Statistics";
 import StatisticsPage from "@/pages/StatisticsPage";
-import MentorSession from "@/pages/MentorSession";
 import MentorTab from "@/pages/MentorTab";
 import Dashboard from "@/pages/Dashboard";
 import QuestionSession from "@/pages/QuestionSession";
@@ -28,7 +27,6 @@ import Topics from "@/pages/Topics";
 import Revisions from "@/pages/Revisions";
 import Notes from "@/pages/Notes";
 import Simulado from "@/pages/Simulado";
-import Home from "@/pages/Home";
 import QuestionErrors from "@/pages/QuestionErrors";
 import MockExams from "@/pages/MockExams";
 import Edital from "@/pages/Edital";
@@ -180,10 +178,6 @@ describe("Page Components", () => {
     expect(container).toBeTruthy();
   });
 
-  test("MentorSession renders without crashing", () => {
-    const { container } = render(<MentorSession />);
-    expect(container).toBeTruthy();
-  });
 
   test("QuestionSession renders without crashing", () => {
     const { container } = render(<QuestionSession />);
@@ -243,10 +237,6 @@ describe("Page Components", () => {
     expect(screen.getAllByText(/Simulado/i).length).toBeGreaterThan(0);
   });
 
-  test("Home renders without crashing", () => {
-    const { container } = render(<Home />);
-    expect(container).toBeTruthy();
-  });
 
   test("QuestionErrors renders without crashing", () => {
     const { container } = render(<QuestionErrors />);

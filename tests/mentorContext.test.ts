@@ -171,7 +171,7 @@ function seed(overrides: MentorContextInput = {}): MentorContextInput {
         wrong: 15,
         blank: 5,
         totalQuestions: 50,
-        score: 30,
+        score: 15,
         status: "completed",
         mode: "multiple",
       },
@@ -183,7 +183,7 @@ function seed(overrides: MentorContextInput = {}): MentorContextInput {
         wrong: 20,
         blank: 4,
         totalQuestions: 50,
-        score: 26,
+        score: 6,
         status: "completed",
         mode: "multiple",
         wrapper: { nextFocus: "Crase" },
@@ -378,6 +378,8 @@ describe("mentorContext: fotografia completa dos dados reais", () => {
       "[fonte: caderno_erros]",
       "[fonte: revisoes]",
       "[fonte: plano]",
+      "[fonte: flashcards]",
+      "[fonte: anotacoes]",
       "cobertura de 75%",
       "nota de 52%",
       "meta/corte estimado de 65%",
@@ -389,11 +391,11 @@ describe("mentorContext: fotografia completa dos dados reais", () => {
     expect(empty.promptBlock).toContain("nenhum edital importado");
     expect(empty.promptBlock).toContain("nenhum simulado concluído");
     expect(empty.promptBlock).toContain("nenhuma discursiva");
-    expect(empty.promptBlock).toContain("nenhuma prova cadastrada");
+    expect(empty.promptBlock).toContain("nenhum concurso ativo nem prova futura cadastrada");
     expect(empty.sources.every((source) => source.count === 0)).toBe(true);
   });
 
-  it("edital legado em settings e prova ativa fora de ordem", () => {
+  it("edital legado sem dono e prova ativa fora de ordem", () => {
     const legacy = buildMentorFullContext(
       seed({
         settings: {
@@ -415,7 +417,11 @@ describe("mentorContext: fotografia completa dos dados reais", () => {
       }),
     );
     expect(legacy.exam?.name).toBe("Prova ativa");
-    expect(legacy.edital?.rows).toBe(1);
+    // Edital legado com concursos cadastrados não tem dono conhecido:
+    // não é atribuído ao ativo nem à próxima prova.
+    expect(legacy.edital).toBeNull();
+    expect(legacy.editalLegacyRows).toBe(1);
+    expect(legacy.promptBlock).toContain("sem concurso vinculado");
     expect(legacy.mockExams.last?.cutoffPct).toBeNull();
     expect(legacy.mockExams.last?.belowCutoff).toBeNull();
   });
@@ -552,7 +558,7 @@ describe("sinais novos do Mentor: disparam e calam pelo dado", () => {
             wrong: 8,
             blank: 2,
             totalQuestions: 50,
-            score: 40,
+            score: 32,
             status: "completed",
             mode: "multiple",
           },

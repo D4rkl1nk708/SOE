@@ -66,7 +66,7 @@ describe("painel O que o Mentor vê", () => {
         weeklyPriorities={context.plan.weeklyPriorities}
       />,
     );
-    expect(screen.getByText("Edital do concurso ativo")).toBeTruthy();
+    expect(screen.getByText("Edital do concurso do Mentor")).toBeTruthy();
     expect(screen.getByText("Simulados e gabaritos")).toBeTruthy();
     expect(screen.getByText("Discursivas e redações")).toBeTruthy();
     expect(screen.getByText("40")).toBeTruthy();

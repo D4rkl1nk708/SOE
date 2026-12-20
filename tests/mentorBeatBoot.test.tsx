@@ -88,6 +88,8 @@ vi.mock("@/lib/mentorBeat", () => ({
   syncMentorNativeGuard: vi.fn().mockResolvedValue(undefined),
   syncMentorNativeSnapshot: vi.fn().mockResolvedValue(null),
   importMentorNativeLedgerFeedback: vi.fn().mockResolvedValue(0),
+  importMentorNativeLedgerDeliveries: vi.fn().mockResolvedValue(0),
+  applyMentorDesktopLedger: vi.fn((snapshot: any) => snapshot),
   recordMentorDesktopDecision: vi.fn((decision: any) => ({
     ...decision,
     delivered: false,
