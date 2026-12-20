@@ -21,14 +21,17 @@ import java.util.Set;
  *
  * Port fiel de shared/mentorNativeSnapshot.ts (buildMentorNativeSignals +
  * decideMentorNative) sobre o nucleo shared/mentorProactiveV2.ts: os 12
- * intents com os mesmos gates, fingerprint unico intent|assunto|faixa,
- * cooldown de 72h do mesmo fato (dias_parado nao fura pelo relogio),
- * orcamento unico entre worker, fila agendada e JS (teto com reserva dos
- * slots de hoje, gap, hora preferida, cooldown de ignore por intent),
- * pausa, silencio noturno (padrao 22h-7h), passthrough de intent
- * desconhecido/snapshot v1/velho (desconhecimento nunca e "motivo_morto",
- * mas teto/gap/novidade valem) e tom/forma de tratamento do snapshot
- * (sem apelido inventado).
+ * intents, fingerprint unico intent|assunto|faixa e tom/forma de
+ * tratamento do snapshot (sem apelido inventado).
+ *
+ * Ordem do dono: sem cooldown, sem silencio noturno, sem teto diario,
+ * sem gap, sem janela de entrega, sem fade e sem menos-disso por
+ * intervalo. O Mentor fala a hora que quiser e quanto quiser (recado
+ * das 3h entrega; o aluno le de manha). O unico portao de vontade e a
+ * pausa explicita do aluno (pausedUntil e intent pausado). Fora isso,
+ * so cala motivo morto no recado agendado e snapshot ausente/v1/velho
+ * no worker periodico; intent desconhecido/snapshot v1/velho no
+ * agendado fazem passthrough (desconhecimento nunca e "motivo_morto").
  * Constantes espelham mentorProactiveV2.ts; paridade travada em
  * tests/mentorCaminhoFechado.test.ts e revisao manual deste arquivo.
  *
@@ -42,13 +45,6 @@ final class MentorDecision {
 
     static final long PERIOD_MS = 30L * 60L * 1000L;
     static final long SNAPSHOT_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L;
-    static final long MIN_GAP_MS = 4L * 60L * 60L * 1000L;
-    static final long SCHEDULED_MIN_GAP_MS = 30L * 60L * 1000L;
-    static final long FACT_COOLDOWN_MS = 72L * 60L * 60L * 1000L;
-    static final int DEFAULT_QUIET_START_HOUR = 22;
-    static final int DEFAULT_QUIET_END_HOUR = 7;
-    static final long DELIVERY_WINDOW_GRACE_MS = 45L * 60L * 1000L;
-    static final long LESS_MIN_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L;
 
     /** Os 12 intents que o snapshot sabe revalidar (espelho do TS). */
     private static final Set<String> KNOWN_INTENTS = new HashSet<>();
@@ -233,54 +229,6 @@ final class MentorDecision {
         if ("media".equals(band)) return 1;
         if ("baixa".equals(band)) return 0;
         return -1;
-    }
-
-    // ─── Silencio noturno (espelho de sanitizeMentorNativeQuietWindow) ───
-
-    /**
-     * Janela [startHour, endHour) do snapshot. Retorna null se desligada
-     * (quietWindow null explicito ou start == end). Ausente/invalida
-     * (snapshot v1) cai no padrao 22h-7h.
-     */
-    private static int[] quietWindow(JSONObject snapshot) {
-        if (snapshot != null && snapshot.has("quietWindow")) {
-            if (snapshot.isNull("quietWindow")) return null;
-            JSONObject quiet = snapshot.optJSONObject("quietWindow");
-            if (quiet != null
-                    && hasNumber(quiet, "startHour")
-                    && hasNumber(quiet, "endHour")) {
-                int start = ((int) Math.round(quiet.optDouble("startHour")) % 24 + 24) % 24;
-                int end = ((int) Math.round(quiet.optDouble("endHour")) % 24 + 24) % 24;
-                if (start == end) return null;
-                return new int[]{start, end};
-            }
-        }
-        return new int[]{DEFAULT_QUIET_START_HOUR, DEFAULT_QUIET_END_HOUR};
-    }
-
-    static boolean inQuietWindow(JSONObject snapshot, long now) {
-        int[] window = quietWindow(snapshot);
-        if (window == null) return false;
-        Calendar calendar = Calendar.getInstance();
-        calendar.setTimeInMillis(now);
-        int hour = calendar.get(Calendar.HOUR_OF_DAY);
-        return window[0] < window[1]
-                ? hour >= window[0] && hour < window[1]
-                : hour >= window[0] || hour < window[1];
-    }
-
-    /** Quando a janela atual termina (epoch ms), ou 0 fora dela. */
-    static long quietEndsAt(JSONObject snapshot, long now) {
-        int[] window = quietWindow(snapshot);
-        if (window == null || !inQuietWindow(snapshot, now)) return 0L;
-        Calendar end = Calendar.getInstance();
-        end.setTimeInMillis(now);
-        end.set(Calendar.MINUTE, 0);
-        end.set(Calendar.SECOND, 0);
-        end.set(Calendar.MILLISECOND, 0);
-        end.set(Calendar.HOUR_OF_DAY, window[1]);
-        if (end.getTimeInMillis() <= now) end.add(Calendar.DAY_OF_MONTH, 1);
-        return end.getTimeInMillis();
     }
 
     // ─── Tom/tratamento (espelho de applyMentorNativeTone) ───
@@ -664,13 +612,11 @@ final class MentorDecision {
         return signals;
     }
 
-    /** Fato entregue lido do ledger/historico (novo e legado). */
+    /** Intent/assunto/faixa lidos de um fingerprint (novo ou legado). */
     private static final class DeliveredFact {
         String intent = "";
         String subject = "geral";
         String severityBand;
-        Double value;
-        long at;
     }
 
     /** Le fingerprint novo e legado (espelho de parseMentorFingerprint). */
@@ -724,259 +670,15 @@ final class MentorDecision {
         return fact;
     }
 
-    private static DeliveredFact deliveredFact(JSONObject row) {
-        DeliveredFact fact = parseFingerprint(clean(row, "fingerprint"));
-        String intent = clean(row, "intent");
-        if (!intent.isEmpty()) fact.intent = intent;
-        String subject = clean(row, "subject");
-        if (!subject.isEmpty()) fact.subject = slug(subject);
-        String band = clean(row, "severityBand");
-        if (bandRank(band) >= 0) fact.severityBand = band;
-        if (hasNumber(row, "value")) fact.value = row.optDouble("value", 0);
-        fact.at = row.optLong("at", 0L);
-        return fact;
-    }
-
-    /** Historico de novidade: ledger (fonte unica) + espelho, com dedupe. */
-    private static List<DeliveredFact> effectiveHistory(JSONObject snapshot) {
-        List<DeliveredFact> history = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        JSONObject ledger = snapshot == null ? null : snapshot.optJSONObject("ledger");
-        JSONArray deliveries = ledger == null ? null : ledger.optJSONArray("deliveries");
-        JSONArray legacy = snapshot == null ? null : snapshot.optJSONArray("history");
-        for (JSONArray rows : new JSONArray[]{deliveries, legacy}) {
-            if (rows == null) continue;
-            for (int i = 0; i < rows.length(); i++) {
-                JSONObject row = rows.optJSONObject(i);
-                if (row == null) continue;
-                String fingerprint = clean(row, "fingerprint");
-                long at = row.optLong("at", 0L);
-                if (fingerprint.isEmpty() || at <= 0) continue;
-                if (!seen.add(fingerprint + "|" + at)) continue;
-                history.add(deliveredFact(row));
-            }
-        }
-        return history;
-    }
-
-    private static boolean valueJumped(Double previous, Double next) {
-        if (previous == null || next == null) return false;
-        double diff = Math.abs(next - previous);
-        return diff >= 2 && diff >= 0.5 * Math.max(1, Math.abs(previous));
-    }
-
     /**
-     * Piora material que fura o cooldown (espelho de
-     * isMentorMaterialWorsening): faixa pior ou salto de valor na direcao
-     * que piora. dias_parado nunca fura pelo relogio.
+     * Pausa explicita do aluno para este intent: unico controle que cala.
+     * "menos", fade e qualquer aprendizado de ignore nao sao portao.
      */
-    private static boolean materialWorsening(DeliveredFact previous, Signal next) {
-        if (!previous.intent.equals(next.intent)
-                || !previous.subject.equals(next.subject)) return true;
-        if ("dias_parado".equals(next.intent)) return false;
-        if (previous.severityBand != null
-                && bandRank(next.severityBand) > bandRank(previous.severityBand)) {
-            return true;
-        }
-        if (!valueJumped(previous.value, next.value)) return false;
-        if ("prova_proxima".equals(next.intent)
-                || "edital_cobertura".equals(next.intent)) {
-            return next.value < previous.value;
-        }
-        return next.value > previous.value;
-    }
-
-    private static long intentCooldownMs(JSONObject snapshot, String intent) {
-        JSONObject record = snapshot == null
-                ? null : snapshot.optJSONObject("intentCooldownMs");
-        long learned = record == null ? 0L : record.optLong(intent, 0L);
-        return Math.max(FACT_COOLDOWN_MS, learned);
-    }
-
-    /** Mesmo fato em cooldown de 72h (ou aprendido maior), sem piora material? */
-    private static boolean signalIsNovel(JSONObject snapshot, Signal signal,
-                                         List<DeliveredFact> history, long now) {
-        DeliveredFact previous = null;
-        for (DeliveredFact row : history) {
-            if (!row.intent.equals(signal.intent)
-                    || !row.subject.equals(signal.subject)) continue;
-            if (previous == null || row.at > previous.at) previous = row;
-        }
-        if (previous == null) return true;
-        if (now - previous.at >= intentCooldownMs(snapshot, signal.intent)) {
-            return true;
-        }
-        return materialWorsening(previous, signal);
-    }
-
-    /** Fingerprint solto (passthrough) ainda em cooldown? */
-    private static boolean fingerprintIsNovel(JSONObject snapshot, String fingerprint,
-                                              List<DeliveredFact> history, long now) {
-        DeliveredFact parsed = parseFingerprint(fingerprint);
-        Signal signal = new Signal();
-        signal.intent = parsed.intent;
-        signal.subject = parsed.subject;
-        signal.severityBand = parsed.severityBand;
-        signal.value = 0;
-        DeliveredFact previous = null;
-        for (DeliveredFact row : history) {
-            if (!row.intent.equals(signal.intent)
-                    || !row.subject.equals(signal.subject)) continue;
-            if (previous == null || row.at > previous.at) previous = row;
-        }
-        if (previous == null) return true;
-        if (now - previous.at >= intentCooldownMs(snapshot, signal.intent)) {
-            return true;
-        }
-        if (signal.severityBand != null && previous.severityBand != null
-                && !"dias_parado".equals(signal.intent)
-                && bandRank(signal.severityBand) > bandRank(previous.severityBand)) {
-            return true;
-        }
-        return false;
-    }
-
-    /** Ignore aprendido calando este intent agora? */
-    private static boolean intentInCooldown(JSONObject snapshot, String intent,
-                                            List<DeliveredFact> history, long now) {
-        JSONObject until = snapshot == null
-                ? null : snapshot.optJSONObject("intentCooldownUntil");
-        if (until != null && until.optLong(intent, 0L) > now) return true;
-        long cooldownMs = intentCooldownMs(snapshot, intent);
-        if (cooldownMs > FACT_COOLDOWN_MS) {
-            long last = 0L;
-            for (DeliveredFact row : history) {
-                if (row.intent.equals(intent)) last = Math.max(last, row.at);
-            }
-            if (last > 0 && now - last < cooldownMs) return true;
-        }
-        return false;
-    }
-
-    /** Entregas do ledger num dia local (conta do teto compartilhada). */
-    private static int ledgerDeliveredOn(JSONObject snapshot, String day) {
-        JSONObject ledger = snapshot == null ? null : snapshot.optJSONObject("ledger");
-        JSONArray deliveries = ledger == null ? null : ledger.optJSONArray("deliveries");
-        if (deliveries == null) return 0;
-        int count = 0;
-        for (int i = 0; i < deliveries.length(); i++) {
-            JSONObject row = deliveries.optJSONObject(i);
-            if (row == null) continue;
-            long at = row.optLong("at", 0L);
-            if (at > 0 && day.equals(localDay(at))) count++;
-        }
-        return count;
-    }
-
-    private static int deliveredToday(JSONObject snapshot, long now) {
-        String today = localDay(now);
-        return Math.max(
-                today.equals(clean(snapshot, "deliveredDay"))
-                        ? snapshot.optInt("deliveredToday", 0)
-                        : 0,
-                ledgerDeliveredOn(snapshot, today));
-    }
-
-    private static long lastNotifyAt(JSONObject snapshot,
-                                     List<DeliveredFact> history) {
-        long last = snapshot == null ? 0L : snapshot.optLong("lastNotifyAt", 0L);
-        JSONObject ledger = snapshot == null ? null : snapshot.optJSONObject("ledger");
-        if (ledger != null) last = Math.max(last, ledger.optLong("lastNotifyAt", 0L));
-        for (DeliveredFact row : history) last = Math.max(last, row.at);
-        return last;
-    }
-
-
-    private static long lastDeliveredForIntent(List<DeliveredFact> history,
-                                               String intent) {
-        long last = 0L;
-        for (DeliveredFact row : history) {
-            if (intent.equals(row.intent)) last = Math.max(last, row.at);
-        }
-        return last;
-    }
-
-    private static String intentControlBlock(JSONObject snapshot, String intent,
-                                             List<DeliveredFact> history,
-                                             long now) {
-        if (snapshot == null || intent == null) return null;
-        long last = lastDeliveredForIntent(history, intent);
+    private static boolean intentPaused(JSONObject snapshot, String intent) {
+        if (snapshot == null || intent == null) return false;
         JSONObject controls = snapshot.optJSONObject("intentControls");
         JSONObject control = controls == null ? null : controls.optJSONObject(intent);
-        if (control != null) {
-            String mode = clean(control, "mode");
-            if ("pausado".equals(mode)) return "intencao_pausada";
-            if ("menos".equals(mode)) {
-                long lessUntil = control.optLong("lessUntil", 0L);
-                if (lessUntil <= 0 || lessUntil > now) {
-                    if (last > 0 && now - last < LESS_MIN_INTERVAL_MS) {
-                        return "menos_disso";
-                    }
-                }
-            }
-        }
-        JSONObject fades = snapshot.optJSONObject("intentFade");
-        JSONObject fade = fades == null ? null : fades.optJSONObject(intent);
-        if (fade != null && !fade.optBoolean("routineBroken", false)) {
-            int level = fade.optInt("level", 0);
-            long minIntervalDays = fade.optLong("minIntervalDays", 0L);
-            if (level > 0 && minIntervalDays > 0 && last > 0
-                    && now - last < minIntervalDays * 86400000L) {
-                return "rotina_estabilizada";
-            }
-        }
-        return null;
-    }
-
-    private static String windowBlock(JSONObject snapshot, long now) {
-        if (snapshot == null || !snapshot.has("deliveryWindows")
-                || snapshot.isNull("deliveryWindows")) {
-            return null;
-        }
-        JSONArray windows = snapshot.optJSONArray("deliveryWindows");
-        if (windows == null) return null;
-        Calendar day = Calendar.getInstance();
-        day.setTimeInMillis(now);
-        day.set(Calendar.HOUR_OF_DAY, 0);
-        day.set(Calendar.MINUTE, 0);
-        day.set(Calendar.SECOND, 0);
-        day.set(Calendar.MILLISECOND, 0);
-        long currentStart = -1L;
-        for (int i = 0; i < windows.length() && i < 3; i++) {
-            JSONObject window = windows.optJSONObject(i);
-            if (window == null || !hasNumber(window, "hour")) continue;
-            int hour = ((int) Math.round(window.optDouble("hour")) % 24 + 24) % 24;
-            int minute = hasNumber(window, "minute")
-                    ? (int) Math.round(window.optDouble("minute")) : 0;
-            if (minute < 0 || minute > 59) continue;
-            long start = day.getTimeInMillis()
-                    + (hour * 60L + minute) * 60000L;
-            if (now >= start && now < start + DELIVERY_WINDOW_GRACE_MS) {
-                currentStart = start;
-                break;
-            }
-        }
-        if (currentStart < 0) return "fora_da_janela";
-        for (DeliveredFact row : effectiveHistory(snapshot)) {
-            if (row.at >= currentStart
-                    && row.at < currentStart + DELIVERY_WINDOW_GRACE_MS) {
-                return "janela_ja_usada";
-            }
-        }
-        JSONObject ledger = snapshot.optJSONObject("ledger");
-        JSONArray deliveries = ledger == null ? null : ledger.optJSONArray("deliveries");
-        if (deliveries != null) {
-            for (int i = 0; i < deliveries.length(); i++) {
-                JSONObject row = deliveries.optJSONObject(i);
-                if (row == null) continue;
-                long at = row.optLong("at", 0L);
-                if (at >= currentStart
-                        && at < currentStart + DELIVERY_WINDOW_GRACE_MS) {
-                    return "janela_ja_usada";
-                }
-            }
-        }
-        return null;
+        return control != null && "pausado".equals(clean(control, "mode"));
     }
 
     private static String intentSource(String intent) {
@@ -1021,7 +723,7 @@ final class MentorDecision {
             result.put("value", signal == null ? JSONObject.NULL : signal.value);
             result.put("whyNow", signal == null ? JSONObject.NULL
                     : "Sinal de " + signal.intent.replace('_', ' ')
-                    + " passou no portão nesta janela. O fato atual é: "
+                    + " ativo agora. O fato atual é: "
                     + signal.fact);
             result.put("source", signal == null ? JSONObject.NULL
                     : intentSource(signal.intent));
@@ -1063,35 +765,14 @@ final class MentorDecision {
         return result;
     }
 
-    /** Teto/gap/novidade do orcamento unico; null quando pode entregar. */
-    private static JSONObject budgetBlock(JSONObject snapshot, long now,
-                                          String scheduledFingerprint,
-                                          boolean checkNovelty) {
-        if (snapshot == null) return null;
-        int dailyCap = snapshot.optInt("dailyCap", 0);
-        if (dailyCap > 0 && deliveredToday(snapshot, now) >= dailyCap) {
-            return decision(now, "skip", "teto_atingido", null, snapshot);
-        }
-        List<DeliveredFact> history = effectiveHistory(snapshot);
-        long last = lastNotifyAt(snapshot, history);
-        if (last > 0 && now - last < SCHEDULED_MIN_GAP_MS) {
-            return decision(now, "skip", "espacamento", null, snapshot);
-        }
-        if (checkNovelty && scheduledFingerprint != null
-                && !scheduledFingerprint.isEmpty()
-                && !fingerprintIsNovel(snapshot, scheduledFingerprint, history, now)) {
-            return decision(now, "skip", "sem_novidade_fato", null, snapshot);
-        }
-        return null;
-    }
-
     /**
-     * mode "periodic": worker de 30 em 30 min sob o orcamento unico (teto
-     * menos reserva dos slots de hoje, gap, hora preferida, cooldown de
-     * ignore, novidade de 72h). mode "scheduled": revalida o recado
-     * agendado (motivo morto cala, fato mais forte troca, motivo vivo
-     * entrega, intent desconhecido/snapshot v1/ausente/velho fazem
-     * passthrough). Pausa, silencio, teto, gap e novidade valem nos dois.
+     * mode "periodic": worker de 30 em 30 min; havendo sinal nao pausado,
+     * notifica o mais forte, a qualquer hora e sem limite de quantidade
+     * (o mesmo fato pode repetir no proximo despertar). mode "scheduled":
+     * revalida o recado agendado (motivo morto cala, fato mais forte
+     * troca, motivo vivo entrega, intent desconhecido/snapshot
+     * v1/ausente/velho fazem passthrough). So a pausa explicita do aluno
+     * (geral ou do intent) cala nos dois modos.
      */
     static JSONObject decide(JSONObject snapshot, long now, String mode,
                              String scheduledIntent, String scheduledFingerprint) {
@@ -1105,49 +786,28 @@ final class MentorDecision {
         if ("scheduled".equals(mode)) {
             long pausedUntil = snapshot == null ? 0L : snapshot.optLong("pausedUntil", 0L);
             if (pausedUntil > now) return decision(now, "skip", "pausado", null, snapshot);
-            if (inQuietWindow(snapshot, now)) {
-                return decision(now, "skip", "silencio_noturno", null, snapshot);
-            }
-            if (scheduledAt > 0 && now - scheduledAt > DELIVERY_WINDOW_GRACE_MS) {
-                return decision(now, "skip", "expirado_suprimido", null, snapshot);
-            }
-            if (snapshot != null && scheduledIntent != null) {
-                String controlBlock = intentControlBlock(snapshot,
-                        scheduledIntent, effectiveHistory(snapshot), now);
-                if (controlBlock != null) {
-                    return decision(now, "skip", controlBlock, null, snapshot);
-                }
-                String blockedByWindow = windowBlock(snapshot, now);
-                if (blockedByWindow != null) {
-                    return decision(now, "skip", blockedByWindow, null, snapshot);
-                }
+            if (intentPaused(snapshot, scheduledIntent)) {
+                return decision(now, "skip", "intencao_pausada", null, snapshot);
             }
             if (snapshot == null) {
                 return passthrough(now, "sem_snapshot_passthrough",
                         scheduledIntent, scheduledFingerprint);
             }
             if (snapshot.optInt("version", 0) == 1) {
-                JSONObject block = budgetBlock(snapshot, now, scheduledFingerprint, true);
-                return block != null ? block
-                        : passthrough(now, "snapshot_v1_passthrough",
-                                scheduledIntent, scheduledFingerprint);
+                return passthrough(now, "snapshot_v1_passthrough",
+                        scheduledIntent, scheduledFingerprint);
             }
             long updatedAt = snapshot.optLong("updatedAt", 0L);
             if (updatedAt <= 0 || now - updatedAt > SNAPSHOT_MAX_AGE_MS) {
-                JSONObject block = budgetBlock(snapshot, now, scheduledFingerprint, true);
-                return block != null ? block
-                        : passthrough(now, "snapshot_velho_passthrough",
-                                scheduledIntent, scheduledFingerprint);
+                return passthrough(now, "snapshot_velho_passthrough",
+                        scheduledIntent, scheduledFingerprint);
             }
             if (scheduledIntent == null || !KNOWN_INTENTS.contains(scheduledIntent)) {
-                JSONObject block = budgetBlock(snapshot, now, scheduledFingerprint, true);
-                return block != null ? block
-                        : passthrough(now, "intent_desconhecido_passthrough",
-                                scheduledIntent, scheduledFingerprint);
+                return passthrough(now, "intent_desconhecido_passthrough",
+                        scheduledIntent, scheduledFingerprint);
             }
 
             List<Signal> signals = buildSignals(snapshot, now);
-            List<DeliveredFact> history = effectiveHistory(snapshot);
             Signal current = null;
             for (Signal signal : signals) {
                 if (signal.intent.equals(scheduledIntent)) {
@@ -1158,34 +818,10 @@ final class MentorDecision {
             if (current == null) {
                 return decision(now, "skip", "motivo_morto", null, snapshot);
             }
-            if (intentInCooldown(snapshot, current.intent, history, now)) {
-                return decision(now, "skip", "cooldown_intent", current, snapshot);
-            }
-            boolean sameSubject = true;
-            if (scheduledFingerprint != null && !scheduledFingerprint.isEmpty()) {
-                DeliveredFact parsed = parseFingerprint(scheduledFingerprint);
-                sameSubject = parsed.intent.equals(current.intent)
-                        && parsed.subject.equals(current.subject);
-            }
-            if (sameSubject && !signalIsNovel(snapshot, current, history, now)) {
-                return decision(now, "skip", "sem_novidade_fato", current, snapshot);
-            }
-            JSONObject block = budgetBlock(snapshot, now, scheduledFingerprint, false);
-            if (block != null) {
-                try {
-                    block.put("intent", current.intent);
-                } catch (JSONException ignored) {
-                    // Motivo ja esta no log; intent e detalhe.
-                }
-                return block;
-            }
             Signal strongest = null;
             for (Signal signal : signals) {
                 if (signal.intent.equals(current.intent)) continue;
-                if (intentInCooldown(snapshot, signal.intent, history, now)) continue;
-                if (intentControlBlock(snapshot, signal.intent, history, now)
-                        != null) continue;
-                if (!signalIsNovel(snapshot, signal, history, now)) continue;
+                if (intentPaused(snapshot, signal.intent)) continue;
                 strongest = signal;
                 break;
             }
@@ -1210,98 +846,15 @@ final class MentorDecision {
         if (updatedAt <= 0 || now - updatedAt > SNAPSHOT_MAX_AGE_MS) {
             return decision(now, "skip", "snapshot_velho", null, snapshot);
         }
-        if (inQuietWindow(snapshot, now)) {
-            return decision(now, "skip", "silencio_noturno", null, snapshot);
-        }
-        String blockedByWindow = windowBlock(snapshot, now);
-        if (blockedByWindow != null) {
-            return decision(now, "skip", blockedByWindow, null, snapshot);
-        }
 
         List<Signal> signals = buildSignals(snapshot, now);
-        List<DeliveredFact> history = effectiveHistory(snapshot);
-        String today = localDay(now);
-        int delivered = deliveredToday(snapshot, now);
-        long last = lastNotifyAt(snapshot, history);
-
-        JSONArray scheduled = snapshot.optJSONArray("scheduled");
-        int reservedToday = 0;
-        if (scheduled != null) {
-            for (int i = 0; i < scheduled.length(); i++) {
-                JSONObject row = scheduled.optJSONObject(i);
-                if (row == null) continue;
-                long at = row.optLong("at", 0L);
-                if (at > now && at - now <= PERIOD_MS) {
-                    return decision(now, "skip", "recado_agendado_iminente", null, snapshot);
-                }
-                if (at > now && today.equals(localDay(at))) reservedToday++;
-            }
-        }
-        int dailyCap = snapshot.optInt("dailyCap", 0);
-        if (dailyCap <= 0 || delivered >= dailyCap) {
-            return decision(now, "skip", "teto_atingido", null, snapshot);
-        }
-        if (delivered + reservedToday >= dailyCap) {
-            return decision(now, "skip", "reserva_agendado", null, snapshot);
-        }
-        if (last > 0 && now - last < MIN_GAP_MS) {
-            return decision(now, "skip", "espacamento", null, snapshot);
-        }
-        // Fato ja agendado para hoje e do slot planejado: o worker nao
-        // entrega antes o mesmo fato e mata o slot por novidade.
-        Set<String> reservedFacts = new HashSet<>();
-        if (scheduled != null) {
-            for (int i = 0; i < scheduled.length(); i++) {
-                JSONObject row = scheduled.optJSONObject(i);
-                if (row == null) continue;
-                long at = row.optLong("at", 0L);
-                if (at > now && today.equals(localDay(at))) {
-                    String fingerprint = clean(row, "fingerprint");
-                    reservedFacts.add(fingerprint.isEmpty()
-                            ? clean(row, "intent") : fingerprint);
-                    reservedFacts.add(clean(row, "intent"));
-                }
-            }
-        }
-        List<Signal> novel = new ArrayList<>();
-        boolean cooled = false;
-        String controlBlock = null;
         for (Signal signal : signals) {
-            if (reservedFacts.contains(signal.fingerprint)
-                    || reservedFacts.contains(signal.intent)) continue;
-            if (intentInCooldown(snapshot, signal.intent, history, now)) {
-                cooled = true;
-                continue;
-            }
-            String blocked = intentControlBlock(snapshot, signal.intent,
-                    history, now);
-            if (blocked != null) {
-                if (controlBlock == null) controlBlock = blocked;
-                continue;
-            }
-            if (signalIsNovel(snapshot, signal, history, now)) novel.add(signal);
-        }
-        if (novel.isEmpty()) {
-            return decision(now, "skip",
-                    controlBlock != null ? controlBlock
-                            : cooled ? "cooldown_intent"
-                            : signals.isEmpty() ? "sem_sinal" : "sem_novidade_fato",
-                    null, snapshot);
-        }
-        if (hasNumber(snapshot, "preferredHour")) {
-            int preferredHour = (int) Math.round(snapshot.optDouble("preferredHour", 0));
-            Calendar calendar = Calendar.getInstance();
-            calendar.setTimeInMillis(now);
-            if (calendar.get(Calendar.HOUR_OF_DAY) < preferredHour) {
-                for (Signal signal : novel) {
-                    if ("critica".equals(signal.severityBand)) {
-                        return decision(now, "notify", "fato_novo", signal, snapshot);
-                    }
-                }
-                return decision(now, "skip", "aguardando_hora_preferida",
-                        novel.get(0), snapshot);
+            if (!intentPaused(snapshot, signal.intent)) {
+                return decision(now, "notify", "fato_novo", signal, snapshot);
             }
         }
-        return decision(now, "notify", "fato_novo", novel.get(0), snapshot);
+        return decision(now, "skip",
+                signals.isEmpty() ? "sem_sinal" : "intencao_pausada",
+                null, snapshot);
     }
 }

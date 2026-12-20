@@ -9,7 +9,6 @@ import {
   type MentorBeatStatus,
   type MentorBeatStorage,
 } from "@/lib/mentorBeatStatus";
-import { MENTOR_DAILY_CAP_HARD } from "@shared/mentorPolicy";
 import {
   MENTOR_RECADO_VALIDITY_MS,
   validateMentorActionRoute,
@@ -32,8 +31,9 @@ import {
 export interface MentorBeatPlanLike {
   today?: string;
   window?: string;
-  dailyCap?: number;
-  /** Já entregue hoje (worker incluído): a fila não pode somar além do teto. */
+  /** Limite diário explícito do aluno; null/ausente = sem limite. */
+  dailyCap?: number | null;
+  /** Já entregue hoje (worker incluído), para o limite explícito/status. */
   deliveredToday?: number;
   intents?: string[];
   pausedUntil?: string | null;
@@ -60,12 +60,9 @@ export interface MentorBeatPlanLike {
   }>;
   /** Aprendizado do feedback (v2); a tela de status lê do beatPlan. */
   feedback?: {
-    capDelta?: number;
-    preferredHour?: number | null;
     tone?: string;
     counts?: Record<string, number>;
     explanations?: string[];
-    intentCooldowns?: Record<string, { until: number; count: number }>;
   } | null;
   snapshot?: { updatedAt?: number } | null;
 }
@@ -200,7 +197,9 @@ export async function runMentorBeatIgnition(
     ),
   );
   base.queue = (previous?.queue ?? []).filter((item) => item.at > startedAt);
-  base.dailyCap = plan.dailyCap ?? previous?.dailyCap ?? null;
+  // null explícito = sem limite; não herda teto velho do status anterior.
+  base.dailyCap =
+    plan.dailyCap !== undefined ? plan.dailyCap : (previous?.dailyCap ?? null);
   base.snapshotUpdatedAt =
     plan.snapshot?.updatedAt ?? previous?.snapshotUpdatedAt ?? null;
   writeMentorBeatStatus(base, storage);
@@ -316,10 +315,10 @@ export async function runMentorBeatIgnition(
   const cycleAlreadyComplete = Boolean(
     cycleKey && storage?.getItem(MENTOR_BEAT_CYCLE_KEY) === cycleKey,
   );
-  const dailyCap = Math.max(
-    1,
-    Math.min(MENTOR_DAILY_CAP_HARD, plan.dailyCap || 1),
-  );
+  const dailyCap =
+    plan.dailyCap != null && plan.dailyCap > 0
+      ? Math.round(plan.dailyCap)
+      : null;
   const deadline = startedAt + (deps.budgetMs ?? MENTOR_BEAT_BUDGET_MS);
   const generatedItems: MentorBeatQueueItem[] = [];
   const preservedIds = new Set<number>();
@@ -407,7 +406,7 @@ export async function runMentorBeatIgnition(
       const result = await deps.proactive({
         provider: deps.provider ?? "gemini",
         apiKey: deps.apiKey,
-        dailyCap,
+        dailyCap: dailyCap ?? undefined,
         at: slot.atMs,
         intent: slot.intent,
         planDay: slot.dayOffset,
@@ -492,9 +491,8 @@ export async function runMentorBeatIgnition(
           validUntil: parseValidUntil(item.validUntil, item.at),
         },
   );
-  // Teto e gap valem também na fila final do aparelho: plano velho, item
-  // preservado e recado novo somados nunca passam do teto do dia nem
-  // encostam um no outro. Follow-up explícito fica fora da conta.
+  // Sem teto e sem gap por padrão na fila final: só o limite diário que o
+  // aluno definiu explicitamente corta item. Follow-up fica fora da conta.
   const trimmed: Array<{ item: MentorBeatQueueItem; reason: string }> = [];
   const queue: MentorBeatQueueItem[] = [];
   const byDay = new Map<string, number[]>();
@@ -508,12 +506,11 @@ export async function runMentorBeatIgnition(
     }
     const day = localDayKey(item.at);
     const times = byDay.get(day) ?? [];
-    if (times.length + (deliveredByDay.get(day) ?? 0) >= dailyCap) {
+    if (
+      dailyCap != null &&
+      times.length + (deliveredByDay.get(day) ?? 0) >= dailyCap
+    ) {
       trimmed.push({ item, reason: "teto_atingido" });
-      continue;
-    }
-    if (times.some((time) => Math.abs(time - item.at) < 30 * 60 * 1000)) {
-      trimmed.push({ item, reason: "intervalo_minimo" });
       continue;
     }
     times.push(item.at);

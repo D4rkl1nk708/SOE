@@ -201,15 +201,18 @@ function SettingsTab() {
   const [fsrsPreviewOpen, setFsrsPreviewOpen] = useState(false);
   const [layoutMode, setLayoutMode] = useState<"v2" | "classic">("v2");
   const [uiMode, setUiMode] = useState<"focused" | "complete">("focused");
-  // Fase 0: não existe janela de horário. Quem cala o app é o dono, com uma
-  // pausa de 1, 7 ou 30 dias que tem data de fim gravada.
+  // Sem cooldown, sem silêncio noturno e sem teto por padrão: o Mentor
+  // fala quando e quanto quiser. Quem cala é o dono, com pausa explícita
+  // (1, 7 ou 30 dias) ou limite que ele mesmo salvar abaixo.
   const [pausedUntil, setPausedUntil] = useState<string | null>(null);
   // F2: o card de sugestão dentro da conversa. Ligado por padrão, como no
   // motor (`mentorOpportunityDelivery !== false`).
   const [opportunityDelivery, setOpportunityDelivery] = useState(true);
+  // Vazio = sem limite de horário (qualquer hora). Janela só existe se o
+  // aluno salvar uma explicitamente.
   const [deliveryWindows, setDeliveryWindows] = useState<
     Array<{ hour: number; minute: number }>
-  >(() => sanitizeMentorDeliveryWindows(undefined));
+  >([]);
   const [intentControls, setIntentControls] = useState<
     Record<string, { mode: string; updatedAt: number; lessUntil?: number | null }>
   >({});
@@ -268,7 +271,9 @@ function SettingsTab() {
       );
       setOpportunityDelivery(s.mentorOpportunityDelivery !== false);
       setDeliveryWindows(
-        sanitizeMentorDeliveryWindows(s.mentorDeliveryWindows),
+        Array.isArray(s.mentorDeliveryWindows)
+          ? sanitizeMentorDeliveryWindows(s.mentorDeliveryWindows, null)
+          : [],
       );
       setIntentControls(sanitizeMentorIntentControls(s.mentorIntentControls));
       setWeeklyTrigger(s.mentorWeeklyPlan?.trigger ?? "");
@@ -332,7 +337,7 @@ function SettingsTab() {
   const saveDeliveryWindows = (
     windows: Array<{ hour: number; minute: number }>,
   ) => {
-    const clean = sanitizeMentorDeliveryWindows(windows);
+    const clean = sanitizeMentorDeliveryWindows(windows, null);
     setDeliveryWindows(clean);
     updateSettings.mutate({ mentorDeliveryWindows: clean } as any);
   };
@@ -676,10 +681,11 @@ function SettingsTab() {
 
             <div className="space-y-3">
               <p className="ml-1 text-[10px] leading-relaxed text-muted-foreground">
-                O Mentor chama em até três janelas que você escolhe, com um
-                item principal por janela. Sem fato relevante e acionável, a
-                janela fica vazia: cota não é meta. Recado proativo é
-                silencioso; lembrete que você pediu no chat continua audível.
+                O Mentor fala quando e quanto quiser: sem teto diário, sem
+                cooldown e sem silêncio noturno por padrão. Sem fato
+                relevante e acionável, ele não inventa recado. Recado
+                proativo é silencioso; lembrete que você pediu no chat
+                continua audível. Limite só existe se você salvar um aqui.
               </p>
               <div className="rounded-2xl border border-border/70 bg-secondary/20 p-4">
                 <div className="min-w-0">
@@ -689,7 +695,7 @@ function SettingsTab() {
                   <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
                     {pauseActive
                       ? `Pausado até ${new Date(pausedUntil as string).toLocaleDateString("pt-BR")}. Até lá ele não abre assunto na conversa nem avisa por notificação.`
-                      : "Ele respeita suas janelas e o silêncio noturno configurado. Se quiser silêncio total, pause aqui pelo tempo que quiser."}
+                      : "Ele pode chamar a qualquer hora, quantas vezes fizer sentido. Se quiser silêncio total, pause aqui pelo tempo que quiser."}
                   </span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -730,11 +736,12 @@ function SettingsTab() {
               />
               <div className="rounded-2xl border border-border/70 bg-secondary/20 p-4 space-y-3">
                 <span className="block text-xs font-bold text-foreground">
-                  Janelas do Mentor
+                  Limitar horários (opcional)
                 </span>
                 <span className="block text-[11px] leading-relaxed text-muted-foreground">
-                  Até três horários previsíveis por dia, um item por janela.
-                  Horário dentro do silêncio noturno não é usado.
+                  Por padrão não há limite: ele chama a qualquer hora. Se
+                  você salvar horários aqui, ele só chama dentro deles
+                  (até três por dia).
                 </span>
                 <div className="flex flex-wrap gap-2">
                   {deliveryWindows.map((window, index) => (
@@ -789,8 +796,8 @@ function SettingsTab() {
                 </div>
                 {deliveryWindows.length === 0 ? (
                   <span className="block text-[11px] text-muted-foreground">
-                    Sem janela: o Mentor não chama sozinho. Ele continua
-                    respondendo no chat e nos lembretes que você pedir.
+                    Sem limite de horário: o Mentor pode chamar a qualquer
+                    hora, inclusive de madrugada.
                   </span>
                 ) : null}
               </div>
@@ -799,8 +806,9 @@ function SettingsTab() {
                   Tipos de recado
                 </span>
                 <span className="block text-[11px] leading-relaxed text-muted-foreground">
-                  Controle cada tipo: menos disso espaça, pausar cala até você
-                  retomar. Ignorar nunca aumenta a frequência.
+                  Controle cada tipo: menos disso reduz esse tipo por um
+                  tempo, pausar cala até você retomar. Ignorar um recado não
+                  silencia o assunto.
                 </span>
                 <div className="space-y-2">
                   {[...MENTOR_INTENTS, "checkin_semanal" as const].map(

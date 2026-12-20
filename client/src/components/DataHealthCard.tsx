@@ -87,6 +87,23 @@ export function DataHealthCard({ className = "" }: { className?: string }) {
       `${data.attemptsWithoutTopic} tentativa(s) sem tópico — não entram no domínio por assunto.`,
     );
   }
+  const orphanSentinels =
+    (data.orphanNotes || 0) +
+    (data.orphanFlashcards || 0) +
+    (data.orphanEssays || 0) +
+    (data.orphanSnapshotTopics || 0);
+  if (orphanSentinels > 0) {
+    insights.push(
+      `${orphanSentinels} registro(s) sem disciplina (notas, flashcards, discursivas ou snapshots) — existem, mas não aparecem em disciplina nenhuma.`,
+    );
+  }
+  const fuzzyDuplicates =
+    (data.fuzzyDuplicateDisciplines || 0) + (data.fuzzyDuplicateTopics || 0);
+  if (fuzzyDuplicates > 0) {
+    insights.push(
+      `${fuzzyDuplicates} disciplina(s)/tópico(s) com nome parecido com outro — podem ser duplicata disfarçada.`,
+    );
+  }
 
   return (
     <div className={`soe-card p-5 ${className}`}>
@@ -100,7 +117,9 @@ export function DataHealthCard({ className = "" }: { className?: string }) {
             <p className="mt-0.5 text-sm font-semibold">
               {data.healthy
                 ? "Nenhuma correção pendente"
-                : `${actions.length} correção(ões) segura(s) disponível(is)`}
+                : actions.length > 0
+                  ? `${actions.length} correção(ões) segura(s) disponível(is)`
+                  : "Achados para revisar (sem correção automática segura)"}
             </p>
           </div>
         </div>
@@ -127,6 +146,14 @@ export function DataHealthCard({ className = "" }: { className?: string }) {
         </div>
       ) : (
         <div className="mt-3 space-y-2">
+          {(data.examples || []).slice(0, 6).map((example) => (
+            <p
+              key={example}
+              className="text-[11px] leading-snug text-muted-foreground"
+            >
+              {example}
+            </p>
+          ))}
           {actions.map((action) => (
             <div
               key={action.id}

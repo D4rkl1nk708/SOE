@@ -2,7 +2,8 @@
  * Orquestrador local do motor de proatividade (P0).
  *
  * Mesma sequência do servidor: reconstrói fatos, avalia o catálogo, chama o
- * veredito puro e entrega uma única mensagem por ciclo. Sem cron, sem rede e
+ * veredito puro e entrega a mensagem escolhida do ciclo
+ * (sem teto, cooldown ou gap; só pausa/limite explícitos calam). Sem cron, sem rede e
  * sem IA: o texto é o molde do sinal, sempre pelo guardião.
  */
 import type {
@@ -11,21 +12,10 @@ import type {
 } from "@shared/types";
 import type { MentorPolicyContext } from "@shared/mentorPolicy";
 import {
-  MENTOR_DAILY_CAP_HARD,
   assertRecado,
   decideMentorDelivery,
-  mentorDailyCapForDay,
   mentorPauseSkipReason,
 } from "@shared/mentorPolicy";
-import {
-  learnMentorPreferences,
-  mentorEffectiveDailyCap,
-  sanitizeMentorFeedbackEvents,
-} from "@shared/mentorProactiveV2";
-import {
-  MENTOR_BEAT_MIN_GAP_MS,
-  mentorIntentCooldowns,
-} from "@shared/mentorBeatV21";
 import { buildMentorStudentModel } from "@shared/mentorModel";
 import { mentorVerdictBreakdown } from "@shared/mentorVerdict";
 import {
@@ -44,11 +34,8 @@ import {
 } from "@shared/mentorCycle";
 import { localDayFrom, localDayISO } from "@shared/localDay";
 import {
-  localMentorAgendaList,
-  localMentorAgendaSetState,
   localMentorDecisionList,
   localMentorMessageAppend,
-  localMentorMessagesDelete,
   localMentorMessagesForUser,
   localMentorOpportunityList,
   localMentorOpportunityMarkOffered,
@@ -98,41 +85,14 @@ export async function runMentorProactiveLocalCycle(input?: {
       turn.delivered &&
       !String(turn.contextHash ?? "").startsWith("follow_up:"),
   ).length;
-  const breakerTripped = deliveredToday >= MENTOR_DAILY_CAP_HARD;
-  const lastDeliveredAt = turns.turns
-    .filter((turn) => turn.delivered)
-    .map((turn) => Date.parse(turn.at))
-    .filter(Number.isFinite)
-    .sort((a, b) => b - a)[0];
-  const cycleDelivered =
-    lastDeliveredAt != null && now - lastDeliveredAt < 15 * 60_000 ? 1 : 0;
-  // Teto aprendido, cooldown por intent e gap: mesma conta do servidor,
-  // aplicada depois do plano (retorno antecipado apagava fatos/prepared).
-  const feedbackEvents = sanitizeMentorFeedbackEvents(
-    (settings as any)?.mentorProactiveFeedback,
-  );
-  const learned = learnMentorPreferences(feedbackEvents, now);
-  const effectiveCap = mentorEffectiveDailyCap(
-    mentorDailyCapForDay((settings as any)?.mentorDailyCap, 3),
-    learned,
-  );
-  const intentCooldowns = mentorIntentCooldowns(feedbackEvents, now);
-  const lastDeliveredMs = turns.turns
-    .filter(
-      (turn) =>
-        turn.delivered &&
-        !String(turn.contextHash ?? "").startsWith("follow_up:"),
-    )
-    .map((turn) => Date.parse(turn.at))
-    .filter(Number.isFinite)
-    .sort((a, b) => b - a)[0];
-  const capOrGapReason =
-    deliveredToday >= effectiveCap
-      ? "teto_atingido"
-      : lastDeliveredMs != null &&
-          now - lastDeliveredMs < MENTOR_BEAT_MIN_GAP_MS
-        ? "intervalo_minimo"
-        : null;
+  // Sem teto aprendido, sem cooldown e sem gap: só o limite diário que o
+  // aluno definiu explicitamente em settings pode segurar a entrega.
+  // Ausente/0 = sem limite (o Mentor fala quando e quanto quiser).
+  const explicitCapRaw = Number((settings as any)?.mentorDailyCap);
+  const explicitCap =
+    Number.isFinite(explicitCapRaw) && explicitCapRaw > 0
+      ? Math.round(explicitCapRaw)
+      : null;
   // Fase 0: quem cala é o dono; a pausa vem da política única.
   const pauseReason = mentorPauseSkipReason(settings, now);
   const deliveryEnabled = settings.mentorOpportunityDelivery !== false;
@@ -195,7 +155,7 @@ export async function runMentorProactiveLocalCycle(input?: {
     previousFacts,
     now,
     deliveriesToday: deliveredToday,
-    cycleDelivered,
+    cycleDelivered: 0,
   });
   await localStudentFactUpsert(plan.facts);
   const measurements = plan.measurements.length ? plan.measurements : null;
@@ -219,22 +179,15 @@ export async function runMentorProactiveLocalCycle(input?: {
   const declaredSkip = result.skipped.find(
     (row) => row.reason === "ausencia_declarada",
   )?.reason;
-  const breakerSkip = result.skipped.find(
-    (row) => row.reason === "disjuntor",
-  )?.reason;
   const skipReason =
-    breakerSkip ??
-    (breakerTripped && declaredSkip ? "disjuntor" : undefined) ??
-    declaredSkip ??
-    result.skipped[0]?.reason ??
-    "sem_fato";
+    declaredSkip ?? result.skipped[0]?.reason ?? "sem_fato";
 
   if (!plan.verdict.chosen) {
     await localMentorTurnRecord({
       kind: "proactive",
       contextHash: plan.verdict.contextHash,
       skipReason,
-      breakerTripped,
+      breakerTripped: false,
       measurements,
       delivered: false,
       at: new Date(now).toISOString(),
@@ -244,37 +197,17 @@ export async function runMentorProactiveLocalCycle(input?: {
 
   const chosen = plan.verdict.chosen;
   const candidate = chosen.candidate;
-  if (capOrGapReason) {
-    const reason =
-      capOrGapReason === "teto_atingido" && breakerTripped
-        ? "disjuntor"
-        : capOrGapReason;
+  if (explicitCap != null && deliveredToday >= explicitCap) {
     await localMentorTurnRecord({
       kind: "proactive",
       contextHash: chosen.candidateKey,
-      skipReason: reason,
-      breakerTripped,
+      skipReason: "teto_atingido",
+      breakerTripped: false,
       measurements,
       delivered: false,
       at: new Date(now).toISOString(),
     });
-    result.skipped.push({ key: candidate.key, reason });
-    return result;
-  }
-  if (
-    intentCooldowns.has(candidate.signalId) ||
-    intentCooldowns.has(candidate.group)
-  ) {
-    await localMentorTurnRecord({
-      kind: "proactive",
-      contextHash: chosen.candidateKey,
-      skipReason: "cooldown_intent",
-      breakerTripped,
-      measurements,
-      delivered: false,
-      at: new Date(now).toISOString(),
-    });
-    result.skipped.push({ key: candidate.key, reason: "cooldown_intent" });
+    result.skipped.push({ key: candidate.key, reason: "teto_atingido" });
     return result;
   }
   const opportunity = await localMentorOpportunityUpsert({
@@ -347,7 +280,7 @@ export async function runMentorProactiveLocalCycle(input?: {
       kind: "proactive",
       contextHash: chosen.candidateKey,
       skipReason: skip,
-      breakerTripped,
+      breakerTripped: false,
       measurements,
       delivered: false,
       at: new Date(now).toISOString(),
@@ -359,7 +292,8 @@ export async function runMentorProactiveLocalCycle(input?: {
     now,
     data: catalogPolicyData(policyData, candidate),
     facts: candidateFactLites(candidate),
-    dailyCap: effectiveCap,
+    // 0 = sem limite no veredito compartilhado.
+    dailyCap: explicitCap ?? 0,
     deliveredToday,
     recentTexts,
     contextSalt: chosen.candidateKey,
@@ -385,7 +319,7 @@ export async function runMentorProactiveLocalCycle(input?: {
       kind: "proactive",
       contextHash: chosen.candidateKey,
       skipReason: String(reason),
-      breakerTripped,
+      breakerTripped: false,
       measurements,
       delivered: false,
       at: new Date(now).toISOString(),
@@ -420,24 +354,15 @@ export async function runMentorProactiveLocalCycle(input?: {
   await localMentorTurnRecord({
     kind: "proactive",
     contextHash: verdict.contextHash,
-    breakerTripped,
+    breakerTripped: false,
     measurements,
     delivered: true,
     messageId: message.id,
     at: iso,
   });
 
-  // P0 mantém o card ocupando o slot do recado do dia; o P1 muda isso.
-  const agenda = await localMentorAgendaList({ state: "pending" });
-  // Follow-up não é recado de plano: o card não cancela compromisso do aluno.
-  const todayAgenda = agenda.filter(
-    (item) => localDayFrom(item.at) === today && item.kind !== "follow_up",
-  );
-  for (const item of todayAgenda) {
-    await localMentorAgendaSetState({ id: item.id, state: "cancelled" });
-  }
-  await localMentorMessagesDelete(todayAgenda.map((item) => item.messageId));
-
+  // O card não cancela mais a agenda do dia: sem teto, recado planejado
+  // e card convivem; quem cala é só a pausa explícita do aluno.
   result.delivered = 1;
   result.deliveredKeys.push(candidate.key);
   return result;

@@ -1,4 +1,11 @@
 import { smartMergeDatabases, normalizeString } from "@shared/merge";
+import { recoverAttemptsFromStudyEvents } from "@shared/attemptRecovery";
+import { countDuePendingRevisions } from "@shared/pendingCounts";
+import {
+  DATABASE_ARRAY_COLLECTION_SET,
+  counterFloor,
+  maxNumericId,
+} from "@shared/databaseCollections";
 import { migrateLegacyBrowserData } from "@shared/legacyBrowserData";
 /**
  * Camada de armazenamento local (IndexedDB) para o app rodar standalone no Android.
@@ -117,11 +124,9 @@ import {
   isDeclaredAbsenceSignal,
 } from "@shared/mentorDeclaredAbsence";
 import {
-  MENTOR_DAILY_CAP_HARD,
   computeContextHash,
   decideMentorDelivery,
   factsToPolicyFacts,
-  mentorDailyCapForDay,
   mentorPauseSkipReason,
   mentorPausedUntil,
   type MentorPolicyContext,
@@ -130,13 +135,11 @@ import {
 } from "@shared/mentorPolicy";
 import {
   MENTOR_WEEK_DAYS,
-  mentorConversaAllowed,
   mentorFormatInstruction,
   mentorHistoryBlock,
   mentorIntentFallback,
   mentorIntentPrompt,
   mentorIntentsWithData,
-  mentorQuestionsOnDay,
   planMentorWeek,
   type MentorIntent,
 } from "@shared/mentorWeek";
@@ -153,9 +156,7 @@ import {
   buildMentorRevisionQueue,
   buildMentorSignalsV2,
   learnMentorPreferences,
-  mentorEffectiveDailyCap,
   mentorFactIsNovel,
-  mentorFadeAllows,
   mentorWhyNow,
   sanitizeMentorFeedbackEvents,
   type MentorFeedbackEvent,
@@ -181,13 +182,14 @@ import { buildMentorEfficacyPanel } from "@shared/mentorEfficacy";
 import { buildMentorNativeGuard } from "@shared/mentorNativeGuard";
 import {
   mentorIntentControlAllows,
+  sanitizeMentorDeliveryWindows,
+  type MentorDeliveryWindow,
   type MentorNativeQuietWindow,
 } from "@shared/mentorQuiet";
 import {
   buildMentorExtraSignals,
   buildPersistentMentorPlan,
   isMentorExtraIntent,
-  mentorIntentCooldowns,
   mentorSlotFits,
   sanitizeMentorPersistedPlan,
   type MentorDayLoad,
@@ -773,7 +775,7 @@ class LocalDb extends Dexie {
 const db = new LocalDb();
 
 // Snapshot do worker nativo: qualquer escrita relevante (revisão, erro,
-// tópico, settings/pausa/teto/feedback, agenda, turno) reagenda a gravação
+// tópico, settings/pausa/limite/feedback, agenda, turno) reagenda
 // do retrato no Android, para a decisão com o app fechado enxergar o dado
 // novo. Debounce de 2s; só no nativo; leitura do snapshot não escreve nas
 // tabelas observadas além de garantir o usuário, e a flag evita laço.
@@ -904,7 +906,52 @@ async function ensureLocalUser(): Promise<User> {
     await db.users.add(u);
     await db.counters.put({ key: "users", value: 1 });
   }
+  await recoverLocalAttemptsFromStudyEvents(u as User);
   return u as User;
+}
+
+let localAttemptRecoveryChecked = false;
+
+/**
+ * Migração segura (uma vez por sessão + marcador persistido): tentativas
+ * que só existem como evento `answer` em settings.studyEvents voltam para
+ * settings.questionAttempts, senão a calibração fica morta com o
+ * histórico presente. O marcador impede ressuscitar tentativa desfeita
+ * depois da recuperação; sem evento `answer`, nada é marcado nem gravado
+ * (um sync futuro ainda pode trazer os eventos).
+ */
+async function recoverLocalAttemptsFromStudyEvents(user: User): Promise<void> {
+  if (localAttemptRecoveryChecked) return;
+  localAttemptRecoveryChecked = true;
+  try {
+    const settings = (user.settings || {}) as Record<string, any>;
+    if (settings.attemptsStudyEventRecoveryV1) return;
+    const events = Array.isArray(settings.studyEvents)
+      ? settings.studyEvents
+      : [];
+    if (!events.some((event: any) => event?.type === "answer")) return;
+    const attempts: any[] = Array.isArray(settings.questionAttempts)
+      ? settings.questionAttempts
+      : [];
+    const recovered = recoverAttemptsFromStudyEvents({
+      events,
+      existingIds: new Set(attempts.map((attempt) => String(attempt?.id))),
+      userId: LOCAL_USER_ID,
+    });
+    const nextSettings = {
+      ...settings,
+      questionAttempts: [...attempts, ...recovered]
+        .sort((a, b) =>
+          String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
+        )
+        .slice(-3000),
+      attemptsStudyEventRecoveryV1: now(),
+    };
+    await db.users.update(LOCAL_USER_ID, { settings: nextSettings } as any);
+    (user as any).settings = nextSettings;
+  } catch {
+    // Recuperação é reparo, nunca pode derrubar a abertura do app.
+  }
 }
 
 export async function localAuthMe(): Promise<User | null> {
@@ -1418,7 +1465,8 @@ export async function localStudyWeeklyReview(): Promise<{
     (revision) => revision.userId === LOCAL_USER_ID,
   );
   const today = formatDateForDb(new Date());
-  const in7 = formatDateForDb(new Date(nowMs + 7 * DAY_MS));
+  // Janela de 7 dias [hoje, hoje+6] — +7 cobria 8 dias (paridade servidor).
+  const in7 = addLocalDays(today, 6);
 
   const revisionsCompleted = revisions.filter(
     (revision) =>
@@ -1954,10 +2002,19 @@ export async function localCalendarGetActivities(input: {
   };
 }
 
+/**
+ * Backup local: TODAS as coleções de `Database` (shared/databaseCollections)
+ * saem e voltam. Antes mentorOpportunity/studentFact/mentorFinding/
+ * questionAttempts/aiKeyStat ficavam fora do export e o import nem limpava
+ * essas tabelas: trocar de aparelho perdia o motor de proatividade, os
+ * fatos observados, o funil de descoberta, o histórico por questão e a
+ * estatística de chaves (só fingerprint, nunca a chave).
+ */
 export async function localImportExportBackup(): Promise<string> {
   // 6.10.2 (QA, ressalva alta): backup de dados do aluno não carrega
   // credencial. Mesma regra do desktop, uma função só (`shared/backupSecrets`).
-  const users = (await db.users.toArray()).map(withoutSecrets);
+  const rawUsers = await db.users.toArray();
+  const users = rawUsers.map(withoutSecrets);
   const disciplines = await localDisciplineList();
   const topics = await db.topics.toArray();
   const revisions = await db.revisions.toArray();
@@ -1973,41 +2030,165 @@ export async function localImportExportBackup(): Promise<string> {
   const extras: Record<string, any> = {};
   for (const ext of rawExtras) extras[ext.key] = ext.data;
 
-  // 6.10.0: a memória durável sai no backup. As 5 coleções vêm do storage
-  // (Dexie), não de localStorage: a chave antiga `soe_mentor_sessions` já foi
-  // apagada pela migração e não é mais lida por ninguém.
+  // Memória durável + motor de proatividade: tudo do storage (Dexie).
   const mentorThread = await db.mentorThread.toArray();
   const mentorMessage = await db.mentorMessage.toArray();
   const mentorFact = await db.mentorFact.toArray();
   const mentorAgenda = await db.mentorAgenda.toArray();
   const mentorTurn = await db.mentorTurn.toArray();
+  const mentorOpportunity = await db.mentorOpportunity.toArray();
+  const studentFact = await db.studentFact.toArray();
+  const mentorFinding = await db.mentorFinding.toArray();
+  const aiKeyStat = await db.aiKeyStat.toArray();
 
-  const c = await getCounters();
+  // No celular as tentativas moram em settings.questionAttempts; no
+  // servidor são coleção própria. O backup emite a coleção (união com um
+  // eventual extra legado), dedupe por id/conteúdo.
+  const attemptByKey = new Map<string, any>();
+  const collectAttempts = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const attempt of list) {
+      if (!attempt || typeof attempt !== "object") continue;
+      const key = attempt.id
+        ? `id:${attempt.id}`
+        : `raw:${JSON.stringify(attempt)}`;
+      if (!attemptByKey.has(key)) {
+        attemptByKey.set(key, {
+          ...attempt,
+          userId: attempt.userId ?? LOCAL_USER_ID,
+        });
+      }
+    }
+  };
+  for (const user of rawUsers) {
+    collectAttempts((user.settings as Record<string, any>)?.questionAttempts);
+  }
+  collectAttempts(extras.questionAttempts);
+  const questionAttempts = Array.from(attemptByKey.values());
+
+  // Sessões legadas e cadernos moram em extraCollections no celular; no
+  // backup são coleções/campos próprios de Database.
+  const mentorSessions = Array.isArray(extras.mentorSessions)
+    ? extras.mentorSessions
+    : [];
+  const cadernosBrowser =
+    extras.cadernosBrowser && typeof extras.cadernosBrowser === "object"
+      ? extras.cadernosBrowser
+      : {};
+
+  const collections: Record<string, any[]> = {
+    users,
+    disciplines,
+    topics,
+    revisions,
+    mockExams,
+    notes,
+    questionErrors,
+    flashcards,
+    browserSnapshots,
+    subjectiveAnswers,
+    essays,
+    conceptConfusions,
+    mentorThread,
+    mentorMessage,
+    mentorFact,
+    mentorAgenda,
+    mentorTurn,
+    mentorOpportunity,
+    studentFact,
+    mentorFinding,
+    aiKeyStat,
+    questionAttempts,
+    mentorSessions,
+    extraCollections: rawExtras,
+  };
+
+  // Contador exportado nunca abaixo de max(contador gravado, maior id,
+  // quantidade): id esparso (ex. mentorMessage 500 com 2 linhas) não pode
+  // voltar como 2 e colidir no próximo insert do outro aparelho.
+  const storedCounters = await getCounters();
+  const counters: Record<string, number> = { ...storedCounters };
+  for (const [name, rows] of Object.entries(collections)) {
+    counters[name] = counterFloor(rows, storedCounters[name]);
+  }
+
+  // Extras desconhecidos continuam saindo no topo (compat), mas nunca
+  // sobrescrevem uma coleção conhecida nem os contadores.
+  const unknownExtras: Record<string, any> = {};
+  for (const [key, value] of Object.entries(extras)) {
+    if (
+      !DATABASE_ARRAY_COLLECTION_SET.has(key) &&
+      key !== "cadernosBrowser" &&
+      key !== "counters"
+    ) {
+      unknownExtras[key] = value;
+    }
+  }
+
   return JSON.stringify(
     {
-      users,
-      disciplines,
-      topics,
-      revisions,
-      mockExams,
-      notes,
-      questionErrors,
-      flashcards,
-      browserSnapshots,
-      subjectiveAnswers,
-      essays,
-      conceptConfusions,
-      mentorThread,
-      mentorMessage,
-      mentorFact,
-      mentorAgenda,
-      mentorTurn,
-      counters: c,
-      ...extras,
+      ...unknownExtras,
+      ...collections,
+      cadernosBrowser,
+      counters,
     },
     null,
     2,
   );
+}
+
+/**
+ * Prepara linhas para bulkPut sem perder nenhuma em silêncio: id ausente
+ * ganha id novo acima do maior existente; id repetido com conteúdo
+ * distinto é remapeado (a segunda linha não sobrescreve a primeira).
+ * Tabelas `++id` (subjectiveAnswers/essays) aceitam linha sem id.
+ */
+function prepareRowsForBulkPut(
+  rows: unknown,
+  options: { autoId?: boolean; stringId?: (row: any, index: number) => string } = {},
+): any[] {
+  if (!Array.isArray(rows)) return [];
+  const list = rows.filter((row) => row && typeof row === "object");
+  let nextNumericId = maxNumericId(list) + 1;
+  const used = new Set<string>();
+  return list.map((raw, index) => {
+    const row = { ...raw };
+    if (options.stringId) {
+      if (row.id == null || row.id === "") row.id = options.stringId(row, index);
+      let candidate = String(row.id);
+      let suffix = 2;
+      while (used.has(candidate)) {
+        candidate = `${row.id}#import${suffix}`;
+        suffix += 1;
+      }
+      row.id = candidate;
+      used.add(candidate);
+      return row;
+    }
+    if (row.id == null || row.id === "") {
+      if (!options.autoId) row.id = nextNumericId++;
+      return row;
+    }
+    const key = String(row.id);
+    if (used.has(key) && typeof row.id === "number") {
+      row.id = nextNumericId++;
+      used.add(String(row.id));
+      return row;
+    }
+    if (used.has(key)) {
+      let candidate = `${key}#import2`;
+      let suffix = 3;
+      while (used.has(candidate)) {
+        candidate = `${key}#import${suffix}`;
+        suffix += 1;
+      }
+      row.id = candidate;
+      used.add(candidate);
+      return row;
+    }
+    used.add(key);
+    return row;
+  });
 }
 
 export async function localImportImportBackup(input: {
@@ -2036,142 +2217,233 @@ export async function localImportImportBackup(input: {
     }
   }
 
-  await db.transaction(
-    "rw",
-    [
-      db.users,
-      db.disciplines,
-      db.topics,
-      db.revisions,
-      db.mockExams,
-      db.notes,
-      db.questionErrors,
-      db.flashcards,
-      db.browserSnapshots,
-      db.subjectiveAnswers,
-      db.conceptConfusions,
-      db.essays,
-      db.extraCollections,
-      db.counters,
-      db.mentorThread,
-      db.mentorMessage,
-      db.mentorFact,
-      db.mentorAgenda,
-      db.mentorTurn,
-    ],
-    async () => {
-      // Clear all tables first
-      await db.users.clear();
-      await db.disciplines.clear();
-      await db.topics.clear();
-      await db.revisions.clear();
-      await db.mockExams.clear();
-      await db.notes.clear();
-      await db.questionErrors.clear();
-      await db.flashcards.clear();
-      await db.browserSnapshots.clear();
-      await db.subjectiveAnswers.clear();
-      await db.conceptConfusions.clear();
-      await db.essays.clear();
-      await db.extraCollections.clear();
-      await db.counters.clear();
-      await db.mentorThread.clear();
-      await db.mentorMessage.clear();
-      await db.mentorFact.clear();
-      await db.mentorAgenda.clear();
-      await db.mentorTurn.clear();
-
-      // Use put() (upsert) instead of add() to avoid "Key already exists" errors
-      for (const u of keepLocalSecrets(data.users, localUsersBefore))
-        await db.users.put(u);
-      for (const d of data.disciplines) await db.disciplines.put(d);
-      for (const t of data.topics) await db.topics.put(t);
-      for (const r of data.revisions) await db.revisions.put(r);
-      for (const m of data.mockExams ?? []) await db.mockExams.put(m);
-      for (const n of data.notes ?? []) await db.notes.put(n);
-      for (const qe of data.questionErrors ?? [])
-        await db.questionErrors.put(qe);
-
-      // Flashcards: may come as direct array or inside extraCollections
-      const flashcards = data.flashcards ?? [];
-      for (const f of flashcards) await db.flashcards.put(f);
-
-      // BrowserSnapshots: may come as direct array or inside extraCollections
-      const browserSnapshots = data.browserSnapshots ?? [];
-      for (const s of browserSnapshots) await db.browserSnapshots.put(s);
-
-      // SubjectiveAnswers and ConceptConfusions
-      for (const sa of data.subjectiveAnswers ?? [])
-        await db.subjectiveAnswers.put(sa);
-      for (const cc of data.conceptConfusions ?? [])
-        await db.conceptConfusions.put(cc);
-      for (const e of data.essays ?? []) await db.essays.put(e);
-
-      // Legacy: keep extraCollections for backward compat
-      if (data.cadernosBrowser)
-        await db.extraCollections.put({
-          key: "cadernosBrowser",
-          data: data.cadernosBrowser,
-        });
-
-      // 6.10.0: memória durável restaurada no storage. O import já passou pelo
-      // merge, que remapeia thread/mensagem/agenda/turno sem deixar órfão.
-      for (const thread of data.mentorThread ?? [])
-        await db.mentorThread.put(thread);
-      for (const message of data.mentorMessage ?? [])
-        await db.mentorMessage.put(message);
-      for (const fact of data.mentorFact ?? []) await db.mentorFact.put(fact);
-      for (const item of data.mentorAgenda ?? [])
-        await db.mentorAgenda.put(item);
-      for (const turn of data.mentorTurn ?? []) await db.mentorTurn.put(turn);
-
-      // Restore counters — use max of existing IDs to avoid future collisions
-      const c = data.counters ?? {};
-      for (const [k, v] of Object.entries(c))
-        await db.counters.put({ key: k, value: v as number });
-
-      // Recompute counters from actual data lengths if missing
-      const keys: [string, number][] = [
-        ["users", data.users.length],
-        ["disciplines", data.disciplines.length],
-        ["topics", data.topics.length],
-        ["revisions", data.revisions.length],
-        ["mockExams", (data.mockExams ?? []).length],
-        ["notes", (data.notes ?? []).length],
-        ["questionErrors", (data.questionErrors ?? []).length],
-        ["flashcards", flashcards.length],
-        ["browserSnapshots", browserSnapshots.length],
-      ];
-      for (const [k, fallback] of keys) {
-        const existing = await db.counters.get(k);
-        if (!existing || existing.value < fallback) {
-          await db.counters.put({ key: k, value: fallback });
-        }
-      }
-
-      // Memória do Mentor conta por MAIOR ID (id de linha, não quantidade),
-      // senão o próximo insert colide com o que acabou de voltar.
-      const mentorKeys: [string, number][] = [
-        ["mentorThread", data.mentorThread ?? []],
-        ["mentorMessage", data.mentorMessage ?? []],
-        ["mentorFact", data.mentorFact ?? []],
-        ["mentorAgenda", data.mentorAgenda ?? []],
-        ["mentorTurn", data.mentorTurn ?? []],
-      ].map(([key, rows]) => [
-        String(key),
-        (rows as Array<{ id?: number }>).reduce(
-          (max, row) => Math.max(max, Number(row?.id) || 0),
-          0,
-        ),
-      ]);
-      for (const [k, maxId] of mentorKeys) {
-        const existing = await db.counters.get(k);
-        if (!existing || existing.value < maxId) {
-          await db.counters.put({ key: k, value: maxId });
-        }
-      }
-    },
+  // Coleção pode vir no topo ou dentro de extraCollections (export antigo
+  // do celular): une os dois lugares, dedupe por id/conteúdo.
+  const extraRows: Array<{ key: string; data: unknown }> = (
+    Array.isArray(data.extraCollections) ? data.extraCollections : []
+  ).filter(
+    (extra: any) => extra && typeof extra === "object" && typeof extra.key === "string",
   );
+  const extraByKey = new Map(extraRows.map((extra) => [extra.key, extra.data]));
+  const effectiveRows = (name: string): any[] => {
+    const byKey = new Map<string, any>();
+    for (const list of [data[name], extraByKey.get(name)]) {
+      if (!Array.isArray(list)) continue;
+      for (const row of list) {
+        if (!row || typeof row !== "object") continue;
+        // Dedupe só de cópia idêntica (topo × extra): id repetido com
+        // conteúdo distinto é preservado e remapeado no bulkPut.
+        const key = `raw:${JSON.stringify(row)}`;
+        if (!byKey.has(key)) byKey.set(key, row);
+      }
+    }
+    return Array.from(byKey.values());
+  };
+
+  // Tentativas: coleção do arquivo + settings de cada usuário do arquivo.
+  const attemptByKey = new Map<string, any>();
+  const collectAttempts = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const attempt of list) {
+      if (!attempt || typeof attempt !== "object") continue;
+      const key = attempt.id
+        ? `id:${attempt.id}`
+        : `raw:${JSON.stringify(attempt)}`;
+      if (!attemptByKey.has(key)) attemptByKey.set(key, attempt);
+    }
+  };
+  collectAttempts(effectiveRows("questionAttempts"));
+  for (const user of Array.isArray(data.users) ? data.users : []) {
+    collectAttempts(user?.settings?.questionAttempts);
+  }
+  const questionAttempts = Array.from(attemptByKey.values());
+
+  // Confusões: coleção do arquivo + settings.conceptConfusions (servidor).
+  const confusionByPair = new Map<string, any>();
+  const collectConfusions = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const row of list) {
+      if (!row || typeof row !== "object") continue;
+      const key =
+        row.conceptA && row.conceptB
+          ? [normalizeString(row.conceptA), normalizeString(row.conceptB)]
+              .sort()
+              .join("::")
+          : `raw:${JSON.stringify(row)}`;
+      if (!confusionByPair.has(key)) confusionByPair.set(key, row);
+    }
+  };
+  collectConfusions(effectiveRows("conceptConfusions"));
+  for (const user of Array.isArray(data.users) ? data.users : []) {
+    collectConfusions(user?.settings?.conceptConfusions);
+  }
+  const conceptConfusions = Array.from(confusionByPair.values());
+
+  // Usuários restaurados carregam tentativas/confusões também em settings
+  // (é onde o celular lê tentativas e o servidor lê confusões).
+  const usersToRestore = keepLocalSecrets(
+    Array.isArray(data.users) ? data.users : [],
+    localUsersBefore,
+  ).map((user: any, index: number) => {
+    if (index !== 0) return user;
+    return {
+      ...user,
+      settings: {
+        ...(user.settings ?? {}),
+        ...(questionAttempts.length > 0 ? { questionAttempts } : {}),
+        ...(conceptConfusions.length > 0 ? { conceptConfusions } : {}),
+      },
+    };
+  });
+
+  const mentorSessions = effectiveRows("mentorSessions");
+  const cadernosBrowser =
+    data.cadernosBrowser && typeof data.cadernosBrowser === "object"
+      ? data.cadernosBrowser
+      : extraByKey.get("cadernosBrowser");
+
+  // Extras restaurados: os do arquivo + cadernos/sessões promovidos +
+  // qualquer campo desconhecido do topo (volta no próximo export).
+  const extrasToRestore = new Map<string, unknown>(
+    extraRows.map((extra) => [extra.key, extra.data]),
+  );
+  if (cadernosBrowser) extrasToRestore.set("cadernosBrowser", cadernosBrowser);
+  if (mentorSessions.length > 0) {
+    extrasToRestore.set("mentorSessions", mentorSessions);
+  }
+  if (usersToRestore.length === 0 && questionAttempts.length > 0) {
+    // Sem usuário para pendurar settings: as tentativas ficam no extra e
+    // o export as recolhe de lá.
+    extrasToRestore.set("questionAttempts", questionAttempts);
+  }
+  for (const [key, value] of Object.entries(data)) {
+    if (
+      !DATABASE_ARRAY_COLLECTION_SET.has(key) &&
+      key !== "cadernosBrowser" &&
+      key !== "counters" &&
+      key !== "_mergeReport" &&
+      value !== undefined &&
+      !extrasToRestore.has(key)
+    ) {
+      extrasToRestore.set(key, value);
+    }
+  }
+
+  const tableRows: Array<[any, any[]]> = [
+    [db.users, prepareRowsForBulkPut(usersToRestore)],
+    [db.disciplines, prepareRowsForBulkPut(effectiveRows("disciplines"))],
+    [db.topics, prepareRowsForBulkPut(effectiveRows("topics"))],
+    [db.revisions, prepareRowsForBulkPut(effectiveRows("revisions"))],
+    [db.mockExams, prepareRowsForBulkPut(effectiveRows("mockExams"))],
+    [db.notes, prepareRowsForBulkPut(effectiveRows("notes"))],
+    [db.questionErrors, prepareRowsForBulkPut(effectiveRows("questionErrors"))],
+    [db.flashcards, prepareRowsForBulkPut(effectiveRows("flashcards"))],
+    [
+      db.browserSnapshots,
+      prepareRowsForBulkPut(effectiveRows("browserSnapshots")),
+    ],
+    [
+      db.subjectiveAnswers,
+      prepareRowsForBulkPut(effectiveRows("subjectiveAnswers"), {
+        autoId: true,
+      }),
+    ],
+    [db.conceptConfusions, prepareRowsForBulkPut(conceptConfusions)],
+    [
+      db.essays,
+      prepareRowsForBulkPut(effectiveRows("essays"), { autoId: true }),
+    ],
+    [db.mentorThread, prepareRowsForBulkPut(effectiveRows("mentorThread"))],
+    [db.mentorMessage, prepareRowsForBulkPut(effectiveRows("mentorMessage"))],
+    [db.mentorFact, prepareRowsForBulkPut(effectiveRows("mentorFact"))],
+    [db.mentorAgenda, prepareRowsForBulkPut(effectiveRows("mentorAgenda"))],
+    [db.mentorTurn, prepareRowsForBulkPut(effectiveRows("mentorTurn"))],
+    [
+      db.mentorOpportunity,
+      prepareRowsForBulkPut(effectiveRows("mentorOpportunity")),
+    ],
+    [db.studentFact, prepareRowsForBulkPut(effectiveRows("studentFact"))],
+    [db.mentorFinding, prepareRowsForBulkPut(effectiveRows("mentorFinding"))],
+    [
+      db.aiKeyStat,
+      prepareRowsForBulkPut(effectiveRows("aiKeyStat"), {
+        stringId: (row, index) =>
+          row.fingerprint
+            ? `${row.fingerprint}|${row.provider ?? ""}|${row.model ?? ""}`
+            : `imported-${index + 1}`,
+      }),
+    ],
+  ];
+
+  // Contadores restaurados com piso max(contador, maior id, quantidade)
+  // para TODAS as coleções, não só as da memória do Mentor.
+  const incomingCounters =
+    data.counters && typeof data.counters === "object" ? data.counters : {};
+  const counterRows = new Map<string, number>();
+  for (const [key, value] of Object.entries(incomingCounters)) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) counterRows.set(key, numeric);
+  }
+  // Linhas já preparadas (ids remapeados/sintetizados) são a base do
+  // piso: contador tem que cobrir também o id novo criado no import.
+  const preparedNames = [
+    "users",
+    "disciplines",
+    "topics",
+    "revisions",
+    "mockExams",
+    "notes",
+    "questionErrors",
+    "flashcards",
+    "browserSnapshots",
+    "subjectiveAnswers",
+    "conceptConfusions",
+    "essays",
+    "mentorThread",
+    "mentorMessage",
+    "mentorFact",
+    "mentorAgenda",
+    "mentorTurn",
+    "mentorOpportunity",
+    "studentFact",
+    "mentorFinding",
+    "aiKeyStat",
+  ];
+  const rowsByCollection: Record<string, any[]> = {
+    questionAttempts,
+    mentorSessions,
+    extraCollections: Array.from(extrasToRestore.entries()).map(
+      ([key, value]) => ({ key, data: value }),
+    ),
+  };
+  tableRows.forEach(([, rows], index) => {
+    rowsByCollection[preparedNames[index]] = rows;
+  });
+  for (const [name, rows] of Object.entries(rowsByCollection)) {
+    counterRows.set(name, counterFloor(rows, counterRows.get(name)));
+  }
+
+  const tables = [
+    ...tableRows.map(([table]) => table),
+    db.extraCollections,
+    db.counters,
+  ];
+  await db.transaction("rw", tables, async () => {
+    // Limpa e regrava em lote (bulkPut por tabela, não put por linha:
+    // banco real tem dezenas de milhares de linhas).
+    for (const table of tables) await table.clear();
+    for (const [table, rows] of tableRows) {
+      if (rows.length > 0) await table.bulkPut(rows);
+    }
+    const extraBulk = Array.from(extrasToRestore.entries()).map(
+      ([key, value]) => ({ key, data: value }),
+    );
+    if (extraBulk.length > 0) await db.extraCollections.bulkPut(extraBulk);
+    const counterBulk = Array.from(counterRows.entries()).map(
+      ([key, value]) => ({ key, value }),
+    );
+    if (counterBulk.length > 0) await db.counters.bulkPut(counterBulk);
+  });
 
   // Backup do usuário no Preferences para persistência entre updates
   if (Capacitor.isNativePlatform()) {
@@ -2243,9 +2515,8 @@ export async function localDashboardGetStats(): Promise<
     .equals(LOCAL_USER_ID)
     .toArray();
   const today = formatDateForDb(new Date());
-  const pendingRevisions = revisions.filter(
-    (r) => !r.completed && !r.ignored && r.scheduledDate < today,
-  ).length;
+  // Pendente = vencida ou de hoje (definição única, igual ao servidor).
+  const pendingRevisions = countDuePendingRevisions(revisions, today);
   const completedRevisions = revisions.filter((r) => r.completed).length;
   const disciplineStats = disciplines.map((d) => {
     const discTopics = topics
@@ -6401,7 +6672,7 @@ export async function localMentorFeedbackRecord(input: {
         },
       ].slice(-100);
   if (!duplicate) await localUpdateSettings({ mentorProactiveFeedback: next });
-  return { feedback: learnMentorPreferences(next) };
+  return { feedback: neutralMentorFeedback(learnMentorPreferences(next)) };
 }
 
 async function localDetectIgnoredRecados(): Promise<void> {
@@ -6765,9 +7036,8 @@ export async function localMentorAgendaSetState(input: {
 }
 
 /**
- * Entregas que contam para o teto proativo. Follow-up pedido no chat é
- * compromisso do aluno, não recado do Mentor: não pode comer o teto e
- * silenciar a proatividade (nem o contrário).
+ * Entregas proativas do dia (status/limite explícito). Follow-up pedido
+ * no chat é compromisso do aluno, não recado do Mentor: fica fora.
  */
 export function mentorProactiveDeliveredCount(
   turns: Array<{ delivered: boolean; contextHash?: string }>,
@@ -7012,6 +7282,64 @@ export async function localMentorContextOverview() {
   return overview;
 }
 
+/**
+ * Sem cooldown, sem silêncio noturno e sem teto por padrão (espelho do
+ * servidor): limite só se o aluno definiu explicitamente em settings.
+ * Pausa explícita e controle por tipo continuam valendo. Nas APIs do
+ * núcleo compartilhado, 0 = sem limite.
+ */
+
+function explicitMentorDailyCap(choice: unknown): number | null {
+  const parsed = typeof choice === "number" ? choice : Number(choice);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.max(1, Math.round(parsed));
+}
+
+function mentorCapForShared(explicitCap: number | null): number {
+  return explicitCap ?? 0;
+}
+
+function explicitMentorQuietWindow(
+  value: unknown,
+): MentorNativeQuietWindow | null {
+  if (!value || typeof value !== "object") return null;
+  const { startHour, endHour } = value as {
+    startHour?: unknown;
+    endHour?: unknown;
+  };
+  if (!Number.isFinite(startHour) || !Number.isFinite(endHour)) return null;
+  const start = Math.round(startHour as number) % 24;
+  const end = Math.round(endHour as number) % 24;
+  if (start === end) return null;
+  return { startHour: start, endHour: end };
+}
+
+function explicitMentorDeliveryWindows(
+  settings: any,
+): MentorDeliveryWindow[] | undefined {
+  const raw = settings?.mentorDeliveryWindows;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const clean = sanitizeMentorDeliveryWindows(raw, null);
+  return clean.length > 0 ? clean : undefined;
+}
+
+function neutralMentorFeedback(learned: MentorLearnedPreferences) {
+  return {
+    ...learned,
+    capDelta: 0,
+    preferredHour: null,
+    intentCooldownMs: {},
+    intentCooldowns: {} as Record<
+      string,
+      { until: number; count: number; cooldownDays: number }
+    >,
+    explanations: (learned.explanations ?? []).filter(
+      (line) =>
+        !/teto|cooldown|horário|hora|empurrad|espaç|quantidade/i.test(line),
+    ),
+  };
+}
+
 export async function localMentorPolicyDataFor(): Promise<{
   policyData: MentorPolicyData;
   facts: MentorFactRecord[];
@@ -7019,7 +7347,7 @@ export async function localMentorPolicyDataFor(): Promise<{
   capChoice: unknown;
   snapshotBase: ReturnType<typeof buildMentorNativeSnapshotBase>;
   progress: MentorProgressData;
-  quietWindow: MentorNativeQuietWindow | null | undefined;
+  quietWindow: MentorNativeQuietWindow | null;
   address: string | null;
   proactiveConfig: ReturnType<typeof buildMentorProactiveConfig>;
 }> {
@@ -7179,6 +7507,14 @@ export async function localMentorPolicyDataFor(): Promise<{
   });
   const policyData: MentorPolicyData = {
     pendingRevisions: pending.length,
+    // Total real do amanhã: a fila é cortada por cota e subcontaria.
+    revisionDueTomorrow: revisions.filter(
+      (revision: any) =>
+        !revision.completed &&
+        !revision.ignored &&
+        String(revision.scheduledDate ?? "").slice(0, 10) === // sweep-ok: scheduledDate já é dia local YYYY-MM-DD gravado
+          addLocalDays(today, 1),
+    ).length,
     todayRevisions,
     weakDisciplines,
     recentErrors: errorPattern.slice(0, 5).map((row) => ({
@@ -7224,16 +7560,25 @@ export async function localMentorPolicyDataFor(): Promise<{
         .filter((value): value is string => Boolean(value)),
     ),
   ].sort();
+  const explicitQuietWindow = explicitMentorQuietWindow(
+    (user?.settings as any)?.mentorQuietWindow,
+  );
+  const explicitWindows = explicitMentorDeliveryWindows(user?.settings);
   const proactiveConfig = buildMentorProactiveConfig({
-    settings: (user?.settings as any) ?? {},
+    settings: {
+      ...((user?.settings as any) ?? {}),
+      mentorDeliveryWindows: explicitWindows ?? [],
+    },
     studyDays,
     notificationDays: deliveredAgenda
       .filter((item) => item.kind !== "follow_up" && item.deliveredAt)
       .map((item) => localDayFrom(item.deliveredAt))
       .filter((value): value is string => Boolean(value)),
     today,
-    quietWindow: (user?.settings as any)?.mentorQuietWindow,
+    quietWindow: explicitQuietWindow,
   });
+  (proactiveConfig as any).deliveryWindows = explicitWindows;
+  (proactiveConfig as any).intentFade = {};
   return {
     policyData,
     facts,
@@ -7261,7 +7606,7 @@ export async function localMentorPolicyDataFor(): Promise<{
           : null,
       today,
     },
-    quietWindow: (user?.settings as any)?.mentorQuietWindow,
+    quietWindow: explicitQuietWindow,
     address: mentorAddressFromFacts(facts as any),
     snapshotBase: buildMentorNativeSnapshotBase({
       data: policyData,
@@ -7275,7 +7620,7 @@ export async function localMentorPolicyDataFor(): Promise<{
 
 /**
  * Ledger JS importado do worker (merge na abertura, mentorBeat.ts): é a
- * conta compartilhada de teto/novidade do que saiu com o app fechado.
+ * conta compartilhada do que saiu com o app fechado.
  * Fora do WebView (teste) não há localStorage: ledger vazio.
  */
 function localMentorJsLedger(): MentorNativeLedger {
@@ -7288,21 +7633,6 @@ function localMentorJsLedger(): MentorNativeLedger {
   } catch {
     return parseMentorNativeLedger(null);
   }
-}
-
-function localMentorCooldownRecords(
-  learned: MentorLearnedPreferences,
-  cooldowns: ReturnType<typeof mentorIntentCooldowns>,
-): {
-  intentCooldownUntil: Record<string, number>;
-  intentCooldownMs: Record<string, number>;
-} {
-  return {
-    intentCooldownUntil: Object.fromEntries(
-      [...cooldowns.values()].map((row) => [row.intent, row.until]),
-    ),
-    intentCooldownMs: { ...(learned.intentCooldownMs ?? {}) },
-  };
 }
 
 /**
@@ -7328,19 +7658,11 @@ export async function localMentorNativeSnapshot(): Promise<MentorNativeSnapshot>
   );
   const feedbackEvents = await localMentorFeedbackEvents();
   const learned = learnMentorPreferences(feedbackEvents);
-  const cooldowns = mentorIntentCooldowns(feedbackEvents, Date.now());
   const jsLedger = localMentorJsLedger();
-  const intents = mentorIntentsWithData(policyData);
   const dailyCap =
     pausedUntil != null
       ? 0
-      : Math.min(
-          proactiveConfig.deliveryWindows.length,
-          mentorEffectiveDailyCap(
-            mentorDailyCapForDay(capChoice, intents.length),
-            learned,
-          ),
-        );
+      : mentorCapForShared(explicitMentorDailyCap(capChoice));
   const turns = await localMentorTurnList({ limit: 100 });
   const deliveredAgenda = await localMentorAgendaList({ state: "delivered" });
   return finalizeMentorNativeSnapshot(snapshotBase, {
@@ -7351,11 +7673,12 @@ export async function localMentorNativeSnapshot(): Promise<MentorNativeSnapshot>
       mentorNativeLedgerDeliveredOn(jsLedger, localDayISO()),
     ),
     quietWindow,
-    preferredHour: learned.preferredHour,
+    preferredHour: null,
     tone: learned.tone,
     address,
     ledger: jsLedger,
-    ...localMentorCooldownRecords(learned, cooldowns),
+    intentCooldownUntil: {},
+    intentCooldownMs: {},
     history: [
       ...deliveredAgenda
         .filter((item) => item.fingerprint)
@@ -7374,7 +7697,7 @@ export async function localMentorNativeSnapshot(): Promise<MentorNativeSnapshot>
       })),
     deliveryWindows: proactiveConfig.deliveryWindows,
     intentControls: proactiveConfig.intentControls,
-    intentFade: proactiveConfig.intentFade,
+    intentFade: {},
     weeklyPlan: proactiveConfig.weeklyPlan,
     studyWithoutNotification: proactiveConfig.studyWithoutNotification,
   });
@@ -7387,10 +7710,11 @@ export async function localMentorNativeSnapshot(): Promise<MentorNativeSnapshot>
 export async function localMentorBeatPlan(): Promise<{
   today: string;
   window: string;
-  dailyCap: number;
+  /** Limite explícito do aluno; null = sem limite. */
+  dailyCap: number | null;
   deliveredToday: number;
   pendingToday: number;
-  remaining: number;
+  remaining: number | null;
   at: string | null;
   intents: string[];
   slots: Array<{
@@ -7445,14 +7769,10 @@ export async function localMentorBeatPlan(): Promise<{
   if (pausedUntil != null) {
     const pausedFeedback = await localMentorFeedbackEvents();
     const pausedLearned = learnMentorPreferences(pausedFeedback);
-    const pausedCooldowns = mentorIntentCooldowns(
-      pausedFeedback,
-      Date.now(),
-    );
     return {
       today,
       window: `${today}:${MENTOR_WEEK_DAYS}`,
-      dailyCap: 0,
+      dailyCap: explicitMentorDailyCap(capChoice),
       deliveredToday: 0,
       pendingToday: 0,
       remaining: 0,
@@ -7472,11 +7792,12 @@ export async function localMentorBeatPlan(): Promise<{
         dailyCap: 0,
         deliveredToday: 0,
         quietWindow,
-        preferredHour: pausedLearned.preferredHour,
+        preferredHour: null,
         tone: pausedLearned.tone,
         address,
         ledger: localMentorJsLedger(),
-        ...localMentorCooldownRecords(pausedLearned, pausedCooldowns),
+        intentCooldownUntil: {},
+        intentCooldownMs: {},
         scheduled: agenda
           .filter((item) => item.kind !== "follow_up" && item.intent)
           .map((item) => ({
@@ -7486,24 +7807,22 @@ export async function localMentorBeatPlan(): Promise<{
           })),
         deliveryWindows: proactiveConfig.deliveryWindows,
         intentControls: proactiveConfig.intentControls,
-        intentFade: proactiveConfig.intentFade,
+        intentFade: {},
         weeklyPlan: proactiveConfig.weeklyPlan,
         studyWithoutNotification: proactiveConfig.studyWithoutNotification,
       }),
       proactiveConfig,
-      feedback: pausedLearned,
+      feedback: neutralMentorFeedback(pausedLearned),
     };
   }
   await localDetectIgnoredRecados();
   const feedbackEvents = await localMentorFeedbackEvents();
   const learned = learnMentorPreferences(feedbackEvents);
-  const cooldowns = mentorIntentCooldowns(feedbackEvents, Date.now());
   const turns = await localMentorTurnList({ limit: 100 });
-  // Follow-up não ocupa slot proativo: 3 lembretes pedidos hoje não podem
-  // zerar o recado do dia, e lembrete entregue não come o teto.
+  // Follow-up não entra na conta proativa do dia.
   const jsLedger = localMentorJsLedger();
-  // Entrega do worker com o app fechado conta no teto de hoje: sem isto o
-  // plano somava slots por cima e o dia passava do teto.
+  // Entrega do worker com o app fechado entra na conta do dia (status e
+  // limite explícito, quando existe).
   const deliveredToday = Math.max(
     mentorProactiveDeliveredCount(turns.turns),
     mentorNativeLedgerDeliveredOn(jsLedger, today),
@@ -7539,33 +7858,21 @@ export async function localMentorBeatPlan(): Promise<{
       proactiveConfig.intentControls[intent],
       now,
       lastDeliveredByIntent.get(intent) ?? null,
-    ) &&
-    mentorFadeAllows(
-      proactiveConfig.intentFade[intent],
-      now,
-      lastDeliveredByIntent.get(intent) ?? null,
     );
-  const intents = allIntents.filter(
-    (intent) => !cooldowns.has(intent) && intentAllowed(intent),
+  const intents = allIntents.filter((intent) => intentAllowed(intent));
+  const liveExtras = extraSignals.filter((signal) =>
+    intentAllowed(signal.intent),
   );
-  const liveExtras = extraSignals.filter(
-    (signal) => !cooldowns.has(signal.intent) && intentAllowed(signal.intent),
-  );
-  const dailyCap = Math.min(
-    proactiveConfig.deliveryWindows.length,
-    mentorEffectiveDailyCap(
-      mentorDailyCapForDay(capChoice, intents.length + liveExtras.length),
-      learned,
-    ),
-  );
+  const dailyCap = explicitMentorDailyCap(capChoice);
+  const sharedCap = mentorCapForShared(dailyCap);
   const candidates = planMentorWeek({
     now,
     days: MENTOR_WEEK_DAYS,
-    dailyCapChoice: dailyCap,
+    dailyCapChoice: sharedCap,
     deliveredToday,
     pendingToday: pendingToday.length,
     intents,
-    preferredHour: learned.preferredHour,
+    preferredHour: null,
     quietWindow,
     deliveryWindows: proactiveConfig.deliveryWindows,
     occupiedAts: agenda
@@ -7578,24 +7885,48 @@ export async function localMentorBeatPlan(): Promise<{
   const persistedPlan = sanitizeMentorPersistedPlan(
     (planUser.settings as any)?.mentorBeatPlanV21,
   );
+  // Dedupe de transição: a agenda pendente pré-existente e o que já
+  // saiu hoje alimentam intents/times por dia, para o plano novo (sem
+  // teto) completar só os intents que faltam em vez de duplicar os que
+  // já estão agendados/entregues no mesmo ciclo. Não é cooldown: no
+  // dia seguinte o intent volta.
   const existingByDay = new Map<string, MentorDayLoad>();
   for (const item of agenda) {
     if (item.kind === "follow_up") continue;
     const at = Date.parse(item.at);
     const day = localDayFrom(item.at);
-    if (!day || !Number.isFinite(at) || at <= now) continue;
-    const load = existingByDay.get(day) ?? { delivered: 0, times: [] };
+    if (!day || !Number.isFinite(at) || day < today) continue;
+    const load = existingByDay.get(day) ?? {
+      delivered: 0,
+      times: [],
+      intents: [],
+    };
     load.times.push(at);
+    if (item.intent) load.intents!.push(item.intent);
     existingByDay.set(day, load);
   }
-  const todayLoad = existingByDay.get(today) ?? { delivered: 0, times: [] };
+  const todayLoad = existingByDay.get(today) ?? {
+    delivered: 0,
+    times: [],
+    intents: [],
+  };
   todayLoad.delivered = deliveredToday;
+  todayLoad.intents ??= [];
+  for (const item of deliveredForAging) {
+    if (item.kind === "follow_up") continue;
+    const deliveredAt = item.deliveredAt ?? item.at;
+    if (localDayFrom(deliveredAt) !== today) continue;
+    if (item.intent) todayLoad.intents.push(item.intent);
+    const at = Date.parse(deliveredAt);
+    if (Number.isFinite(at) && !todayLoad.times.includes(at))
+      todayLoad.times.push(at);
+  }
   existingByDay.set(today, todayLoad);
   const builtPlan = buildPersistentMentorPlan({
     now,
     today,
     days: MENTOR_WEEK_DAYS,
-    cap: dailyCap,
+    cap: sharedCap,
     intents,
     candidates: candidates.map((slot) => ({
       day: slot.day,
@@ -7646,19 +7977,14 @@ export async function localMentorBeatPlan(): Promise<{
     const blocked = !intentAllowed(item.intent);
     if (
       !expired &&
-      (atMs <= now ||
-        (liveIntents.has(item.intent) &&
-          !cooldowns.has(item.intent) &&
-          !blocked))
+      (atMs <= now || (liveIntents.has(item.intent) && !blocked))
     )
       continue;
     const cancelReason = expired
       ? "expirado_suprimido"
       : blocked
         ? "intencao_pausada"
-        : cooldowns.has(item.intent)
-          ? "cooldown_intent"
-          : "motivo_morto";
+        : "motivo_morto";
     await localMentorAgendaSetState({
       id: item.id,
       state: "cancelled",
@@ -7681,7 +8007,10 @@ export async function localMentorBeatPlan(): Promise<{
     dailyCap,
     deliveredToday,
     pendingToday: pendingToday.length,
-    remaining: Math.max(0, dailyCap - deliveredToday - pendingToday.length),
+    remaining:
+      dailyCap == null
+        ? null
+        : Math.max(0, dailyCap - deliveredToday - pendingToday.length),
     at: slots[0] ? new Date(slots[0].at).toISOString() : null,
     intents: [...intents, ...liveExtras.map((signal) => signal.intent)],
     slots: slots.map((slot) => ({
@@ -7717,14 +8046,15 @@ export async function localMentorBeatPlan(): Promise<{
     guard: buildMentorNativeGuard(policyData, null, Date.now(), quietWindow),
     snapshot: finalizeMentorNativeSnapshot(snapshotBase, {
       pausedUntil: null,
-      dailyCap,
+      dailyCap: sharedCap,
       deliveredToday,
       quietWindow,
-      preferredHour: learned.preferredHour,
+      preferredHour: null,
       tone: learned.tone,
       address,
       ledger: jsLedger,
-      ...localMentorCooldownRecords(learned, cooldowns),
+      intentCooldownUntil: {},
+      intentCooldownMs: {},
       history: [
         ...deliveredAgenda
           .filter((item) => item.fingerprint)
@@ -7748,24 +8078,12 @@ export async function localMentorBeatPlan(): Promise<{
         })),
       deliveryWindows: proactiveConfig.deliveryWindows,
       intentControls: proactiveConfig.intentControls,
-      intentFade: proactiveConfig.intentFade,
+      intentFade: {},
       weeklyPlan: proactiveConfig.weeklyPlan,
       studyWithoutNotification: proactiveConfig.studyWithoutNotification,
     }),
     proactiveConfig,
-    feedback: {
-      ...learned,
-      intentCooldowns: Object.fromEntries(
-        [...cooldowns.values()].map((row) => [
-          row.intent,
-          {
-            until: row.until,
-            count: row.count,
-            cooldownDays: row.cooldownDays,
-          },
-        ]),
-      ),
-    },
+    feedback: neutralMentorFeedback(learned),
   };
 }
 
@@ -7932,18 +8250,14 @@ export async function localMentorProactiveTurn(input: {
 
   const recentMessages = await localMentorMessageList({ limit: 120 });
   const fourteenDaysAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
-  const intents = mentorIntentsWithData(policyData);
   const feedbackEvents = await localMentorFeedbackEvents();
   const learned = learnMentorPreferences(feedbackEvents);
-  const cooldowns = mentorIntentCooldowns(feedbackEvents, Date.now());
   const extraSignals = buildMentorExtraSignals(policyData, progress);
   const extraSignal = isMentorExtraIntent(intent)
     ? extraSignals.find((row) => row.intent === intent)
     : undefined;
-  const dailyCap = mentorEffectiveDailyCap(
-    mentorDailyCapForDay(capChoice, intents.length + extraSignals.length),
-    learned,
-  );
+  const dailyCap = explicitMentorDailyCap(capChoice);
+  const sharedCap = mentorCapForShared(dailyCap);
   const skipTurn = async (skipReason: string) => {
     await localMentorTurnRecord({
       kind: "proactive",
@@ -7960,7 +8274,6 @@ export async function localMentorProactiveTurn(input: {
       planDay,
     };
   };
-  if (intent && cooldowns.has(intent)) return skipTurn("cooldown_intent");
   if (isMentorExtraIntent(intent)) {
     if (!extraSignal || extraSignal.targetDayOffset !== planDay)
       return skipTurn("motivo_morto");
@@ -7976,7 +8289,7 @@ export async function localMentorProactiveTurn(input: {
       ? signalsV2.find((row) => row.intent === intent)
       : undefined;
   if (signal) {
-    // Novidade também para slot futuro, no horário do slot (igual servidor).
+    // Sem cooldown de fato: janela 0 desliga o padrão de 72h (igual servidor).
     const deliveredAgenda = await localMentorAgendaList({
       state: "delivered",
     });
@@ -7991,7 +8304,7 @@ export async function localMentorProactiveTurn(input: {
         signal.fingerprint,
         history,
         Math.max(Date.now(), at.getTime()),
-        learned.intentCooldownMs?.[signal.intent],
+        0,
       )
     ) {
       await localMentorTurnRecord({
@@ -8011,44 +8324,9 @@ export async function localMentorProactiveTurn(input: {
     }
   }
 
-  // Cadência da conversa: o plano reserva, a cadência real confere. Negar
-  // aqui REBAIXA para relatório em vez de silenciar o recado. O dia que conta
-  // é o do slot agendado: o plano gera 7 dias de uma vez, todos "agora".
-  const scheduledAtByMessage = new Map<number, number>();
-  for (const item of agenda) {
-    const parsed = Date.parse(item.at);
-    if (item.messageId == null || !Number.isFinite(parsed)) continue;
-    scheduledAtByMessage.set(Number(item.messageId), parsed);
-  }
-  const recados = recentMessages
-    .filter((message) => message.role === "assistant")
-    .map((message) => ({
-      at:
-        scheduledAtByMessage.get(Number(message.id)) ??
-        Date.parse(message.createdAt),
-      formato:
-        (message as any).kind === "conversa"
-          ? ("conversa" as const)
-          : undefined,
-      pergunta:
-        (message as any).kind === "conversa" || message.content.includes("?"),
-    }))
-    .filter((row) => Number.isFinite(row.at));
+  // Sem cadência de conversa nem teto de perguntas: formato pedido sai.
   const requestedFormato: MentorRecadoFormato = input.formato ?? "relatorio";
-  const targetAt = at.getTime();
-  const relevantRecados = recados.filter((row) => row.at <= targetAt);
-  const cadence = mentorConversaAllowed({
-    now: targetAt,
-    recados: relevantRecados,
-  });
-  const questionsOnDay = mentorQuestionsOnDay({
-    now: targetAt,
-    recados: relevantRecados,
-  });
-  const formato: MentorRecadoFormato =
-    requestedFormato === "conversa" && (!cadence.ok || questionsOnDay > 0)
-      ? "relatorio"
-      : requestedFormato;
+  const formato: MentorRecadoFormato = requestedFormato;
 
   // Plano B determinístico do assunto, ANTES do template genérico: primeiro o
   // formato pedido, depois o outro.
@@ -8062,8 +8340,7 @@ export async function localMentorProactiveTurn(input: {
       formato,
     );
     if (requestedFallback) fallbacks.push({ text: requestedFallback, formato });
-    // Só desce para o relatório quando o plano pediu conversa e ela passou na
-    // cadência; slot de relatório nunca vira conversa por fallback.
+    // Slot de relatório nunca vira conversa por fallback.
     if (requestedFormato === "conversa" && formato === "conversa") {
       const relatorioFallback = mentorIntentFallback(
         intent as MentorIntent,
@@ -8075,8 +8352,7 @@ export async function localMentorProactiveTurn(input: {
     }
   }
 
-  // Teto/gap do dia-alvo (entregue + pendente), igual ao servidor: dia
-  // futuro não é terra sem teto.
+  // Carga do dia-alvo: só importa com limite explícito do aluno.
   const targetDay = localDayFrom(at) ?? today;
   const deliveredAgendaAll = await localMentorAgendaList({
     state: "delivered",
@@ -8118,7 +8394,7 @@ export async function localMentorProactiveTurn(input: {
         confidence: fact.confidence,
       })),
     ),
-    dailyCap,
+    dailyCap: sharedCap,
     deliveredToday: targetDelivered,
     allowedNumbers: extraSignal?.numbers ?? [],
     lastDeliveredContextHash: futureDay
@@ -8172,12 +8448,13 @@ export async function localMentorProactiveTurn(input: {
     !futureDay &&
     (lastDelivered as any)?.contextHash ===
       computeContextHash({ ...policyContext, deliveredToday: 0 } as any);
-  if (!sameContext) {
+  if (!sameContext && dailyCap != null) {
     const slotFits = mentorSlotFits({
       at: at.getTime(),
       cap: dailyCap,
       load: { delivered: targetDelivered, times: targetTimes },
       replaceAt: input.replaceAt ? at.getTime() : null,
+      gapMs: 0,
     });
     if (!slotFits.ok) return skipTurn(slotFits.reason);
   }
@@ -8233,15 +8510,6 @@ DADOS:
   );
 
   if (verdict.action === "silence") {
-    // Disjuntor (24 em 24 h): quando dispara, fica uma linha de log com o
-    // motivo. Nunca é meta, é rede de segurança.
-    if (verdict.skipReason === "teto_atingido") {
-      console.warn(
-        `[mentor] disjuntor de ${MENTOR_DAILY_CAP_HARD} recados no dia local atingido ` +
-          `(dia local: ${today}, entregues: ${deliveredToday}). ` +
-          `Motivo do silêncio: ${verdict.skipReason}.`,
-      );
-    }
     await localMentorTurnRecord({
       kind: "proactive",
       contextHash: verdict.contextHash,

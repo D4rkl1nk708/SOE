@@ -230,8 +230,8 @@ export function MentorBeatBoot() {
     // uma vez por abertura — o efeito roda a cada mudança de plano).
     if (!ledgerImportedRef.current) {
       ledgerImportedRef.current = true;
-      // Entregas do worker entram no ledger JS antes do plano novo: teto e
-      // novidade da abertura enxergam o que saiu com o app fechado.
+      // Entregas do worker entram no ledger JS antes do plano novo: a
+      // abertura enxerga o que saiu com o app fechado.
       void importMentorNativeLedgerDeliveries()
         .then((added) => {
           if (added > 0) void utils.mentor.beatPlan.invalidate();

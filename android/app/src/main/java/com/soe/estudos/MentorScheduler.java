@@ -39,14 +39,14 @@ import java.util.TimeZone;
  * (recado silencioso) e a de follow-ups pedidos no chat (lembrete explicito,
  * canal audivel). Substituir uma nunca apaga a outra.
  *
- * Recado proativo respeita a janela de silencio noturno do snapshot
- * (padrao 22h-7h, configuravel; ver MentorDecision). Follow-up explicito
- * nunca e bloqueado por ela: foi o aluno quem pediu para ser chamado.
+ * Sem silencio noturno, cooldown, teto, gap ou janela de entrega:
+ * recado proativo entrega a qualquer hora; so a pausa explicita do
+ * aluno cala (ver MentorDecision e guardBlockReason).
  *
  * Ledger unico e duravel (chave "ledger", espelhado dentro do snapshot):
  * entregas do worker/agendado/JS e feedback (entregue/aberto/dispensado)
- * moram nele. Gravar snapshot novo faz MERGE do ledger, entao abrir o app
- * nao apaga entrega do worker nem reseta teto/espacamento/novidade.
+ * moram nele como registro, nunca como portao. Gravar snapshot novo faz
+ * MERGE do ledger, entao abrir o app nao apaga entrega do worker.
  */
 final class MentorScheduler {
 
@@ -94,7 +94,6 @@ final class MentorScheduler {
     /** Action do deleteIntent: aluno dispensou a notificacao proativa. */
     static final String ACTION_DISMISSED = "com.soe.estudos.MENTOR_DISMISSED";
     static final String ACTION_SNOOZE = "com.soe.estudos.MENTOR_SNOOZE";
-    static final String ACTION_LESS = "com.soe.estudos.MENTOR_LESS";
     static final String ACTION_PAUSE_INTENT = "com.soe.estudos.MENTOR_PAUSE_INTENT";
     static final String EXTRA_FINGERPRINT = "fingerprint";
     static final int DECISION_NOTIFICATION_ID = 1900000001;
@@ -208,16 +207,12 @@ final class MentorScheduler {
                 calendar.get(Calendar.DAY_OF_MONTH));
     }
 
-    static boolean hasGuard(Context context) {
-        return prefs(context).getString(KEY_GUARD, null) != null;
-    }
-
     /**
      * Decisao fresca no disparo (fallback sem snapshot): o motivo morreu
      * segundo o retrato? Espelho de mentorGuardBlockReason
      * (shared/mentorNativeGuard.ts). Follow-up explicito e teste nunca sao
-     * bloqueados. Retrato de outro dia nao cala nada (pausa e silencio
-     * noturno valem pelo proprio prazo/relogio). Intent desconhecido ou
+     * bloqueados. Retrato de outro dia nao cala nada (a pausa explicita
+     * vale pelo proprio prazo). Intent desconhecido ou
      * campo ausente em guard antigo: passthrough, nunca bloqueio.
      * Retorna o codigo do motivo, ou null se pode entregar.
      */
@@ -234,19 +229,6 @@ final class MentorScheduler {
         }
         long pausedUntil = guard.optLong("pausedUntil", 0L);
         if (pausedUntil > now) return "pausado";
-        // Silencio noturno: quietWindow do guard (null explicito = desligado,
-        // ausente = padrao 22h-7h, igual ao snapshot).
-        JSONObject quietHolder = new JSONObject();
-        try {
-            if (guard.has("quietWindow")) {
-                quietHolder.put("quietWindow", guard.get("quietWindow"));
-            }
-        } catch (JSONException ignored) {
-            // Sem janela legivel, vale o padrao dentro de inQuietWindow.
-        }
-        if (MentorDecision.inQuietWindow(quietHolder, now)) {
-            return "silencio_noturno";
-        }
         long updatedAt = guard.optLong("updatedAt", 0L);
         if (updatedAt <= 0 || !localDay(updatedAt).equals(localDay(now))) {
             return null;
@@ -453,8 +435,8 @@ final class MentorScheduler {
 
     /**
      * Escreve o ledger na chave duravel e espelha dentro do snapshot
-     * (history/deliveredToday/deliveredDay/lastNotifyAt), para a decisao e
-     * o JS lerem a mesma conta de teto/gap/novidade.
+     * (history/deliveredToday/deliveredDay/lastNotifyAt), para o JS ler
+     * o mesmo registro de entregas (contagem informativa, nao portao).
      */
     private static void persistLedger(Context context, JSONObject ledger, long now) {
         persistLedger(context, ledger, now, -1);
@@ -507,8 +489,8 @@ final class MentorScheduler {
     /**
      * Snapshot completo gravado pelo JS a cada escrita relevante e a cada
      * abertura/retorno. A gravacao faz MERGE do ledger (chave duravel +
-     * snapshot anterior + snapshot novo): entrega do worker sobrevive e o
-     * teto nao reseta ao abrir. Guardar tambem garante o alarme periodico
+     * snapshot anterior + snapshot novo): entrega do worker sobrevive ao
+     * abrir. Guardar tambem garante o alarme periodico
      * de decisao: e ele que acorda com o app fechado/morto (force-stop e
      * do sistema e continua respeitado).
      */
@@ -524,9 +506,7 @@ final class MentorScheduler {
             // JS antigo (v1) nao manda estes campos: preserva os do anterior
             // em vez de voltar ao padrao sem o dono pedir.
             for (String key : new String[]{
-                    "quietWindow", "tone", "address", "preferredHour",
-                    "intentCooldownUntil", "intentCooldownMs",
-                    "deliveryWindows", "intentFade", "weeklyPlan",
+                    "tone", "address", "weeklyPlan",
                     "studyWithoutNotification",
                     "diasParadoSubject"}) {
                 if (!snapshot.has(key) && previous != null && previous.has(key)) {
@@ -629,11 +609,10 @@ final class MentorScheduler {
     }
 
     /**
-     * Marca entrega nativa no ledger unico (+ feedback "delivered"):
-     * novidade, entregues hoje (teto) e ultimo aviso (espacamento) saem
-     * dele para JS e worker. Sem isso o worker repetiria o mesmo fato a
-     * cada 30 min; com ledger em chave duravel, snapshot novo do JS nao
-     * apaga a entrega.
+     * Marca entrega nativa no ledger unico (+ feedback "delivered"), como
+     * registro para o JS importar ao abrir. Nao e portao: sem cooldown,
+     * teto ou gap, registrar nao cala o proximo recado. Com ledger em
+     * chave duravel, snapshot novo do JS nao apaga a entrega.
      */
     static void markNativeDelivered(Context context, String fingerprint,
                                     String intent, String source, long now) {
@@ -643,7 +622,7 @@ final class MentorScheduler {
 
     /**
      * So quem notificou de fato chama isto: sem permissao nao registra
-     * entregue nem consome cooldown/teto.
+     * entregue.
      */
     static void markNativeDelivered(Context context, String fingerprint,
                                     String intent, String source, long now,
@@ -726,7 +705,8 @@ final class MentorScheduler {
     /**
      * Feedback do caminho nativo no ledger: "opened" no toque,
      * "dismissed" ao dispensar a notificacao. O JS importa ao abrir
-     * (getLedger) para o aprendizado de horario/tom/teto enxergar o worker.
+     * (getLedger) para enxergar o que o worker fez. Feedback nao vira
+     * cooldown nem cala intent: so pausa explicita cala.
      */
     static void recordFeedback(Context context, String type, String intent,
                                String fingerprint, int notificationId, long now) {
@@ -1045,9 +1025,6 @@ final class MentorScheduler {
             JSONObject control = new JSONObject();
             control.put("mode", mode);
             control.put("updatedAt", now);
-            if ("menos".equals(mode)) {
-                control.put("lessUntil", now + 14L * 86400000L);
-            }
             controls.put(intent, control);
             snapshot.put("intentControls", controls);
             prefs(context).edit()
@@ -1056,7 +1033,7 @@ final class MentorScheduler {
         }
     }
 
-    /** Fingerprint do recado guardado, para revalidar novidade no disparo. */
+    /** Fingerprint do recado guardado, para registrar a entrega no disparo. */
     static String storedFingerprint(Context context, int notificationId) {
         JSONArray items = storedItems(context);
         for (int i = 0; i < items.length(); i++) {
@@ -1303,7 +1280,6 @@ final class MentorScheduler {
                 && intent != null && !intent.isEmpty()) {
             String[][] actions = {
                     {ACTION_SNOOZE, "Adiar"},
-                    {ACTION_LESS, "Menos disso"},
                     {ACTION_PAUSE_INTENT, "Pausar intenção"},
             };
             for (int i = 0; i < actions.length; i++) {

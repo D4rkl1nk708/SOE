@@ -82,7 +82,7 @@ export interface MentorBeatStatus {
   skipReasons: Record<string, number>;
   slotResults: Record<string, MentorBeatSlotResult>;
   queue: MentorBeatQueueItem[];
-  /** Teto efetivo do plano (já com aprendizado), para a tela conferir a fila. */
+  /** Limite diário explícito do aluno; null = sem limite. */
   dailyCap: number | null;
   /** Quando o snapshot enviado ao worker foi gerado; idade visível no status. */
   snapshotUpdatedAt: number | null;
@@ -183,7 +183,7 @@ const REASON_LABELS: Record<string, string> = {
   sem_sinal_com_dado: "Nenhum sinal com dado para gerar recado",
   sem_dado_verificavel: "A IA não produziu recado verificável",
   sem_novidade: "Sem novidade desde o último recado",
-  teto_atingido: "Teto de recados atingido",
+  teto_atingido: "Limite diário que você definiu foi atingido",
   ja_agendado: "Já existe recado nesse horário",
   falha_geracao: "Falha ao gerar um ou mais recados",
   fila_nativa_nao_confirmada: "Android não confirmou toda a fila",

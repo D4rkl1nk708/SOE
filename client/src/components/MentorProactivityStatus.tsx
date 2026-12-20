@@ -49,8 +49,6 @@ function yesNo(value: boolean | null | undefined): string {
 
 /** Aprendizado do feedback (v2), como o beatPlan devolve. */
 export interface MentorLearnedFeedback {
-  capDelta: number;
-  preferredHour: number | null;
   tone: "direto" | "padrao" | "acolhedor";
   explanations: string[];
 }
@@ -64,16 +62,6 @@ export function parseMentorLearnedFeedback(
 ): MentorLearnedFeedback | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
-  const capDelta =
-    typeof raw.capDelta === "number" && Number.isFinite(raw.capDelta)
-      ? Math.max(-1, Math.min(1, Math.round(raw.capDelta)))
-      : 0;
-  const preferredHour =
-    typeof raw.preferredHour === "number" &&
-    raw.preferredHour >= 0 &&
-    raw.preferredHour <= 23
-      ? Math.round(raw.preferredHour)
-      : null;
   const tone =
     raw.tone === "direto" || raw.tone === "acolhedor" ? raw.tone : "padrao";
   const explanations = Array.isArray(raw.explanations)
@@ -82,7 +70,7 @@ export function parseMentorLearnedFeedback(
           typeof line === "string" && line.trim().length > 0,
       )
     : [];
-  return { capDelta, preferredHour, tone, explanations };
+  return { tone, explanations };
 }
 
 const BAND_LABELS: Record<string, string> = {
@@ -260,12 +248,14 @@ export function MentorProactivityStatus({
         : "nenhuma tentativa registrada",
     ],
     [
-      "Teto diário efetivo",
-      status?.dailyCap != null
-        ? `${status.dailyCap} recado(s)/dia`
-        : plan?.dailyCap != null
-          ? `${plan.dailyCap} recado(s)/dia`
-          : "—",
+      "Limite diário",
+      plan?.dailyCap != null
+        ? `${plan.dailyCap} recado(s)/dia (definido por você)`
+        : plan !== undefined
+          ? "sem limite"
+          : status?.dailyCap != null
+            ? `${status.dailyCap} recado(s)/dia (definido por você)`
+            : "—",
     ],
     [
       "Snapshot do worker",
@@ -345,32 +335,10 @@ export function MentorProactivityStatus({
           <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-3">
             <div className="flex items-baseline justify-between gap-3">
               <dt className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                Horário preferido
-              </dt>
-              <dd className="text-right text-[11px] font-semibold text-foreground">
-                {learned.preferredHour != null
-                  ? `por volta das ${learned.preferredHour}h`
-                  : "ainda aprendendo"}
-              </dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3">
-              <dt className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                 Tom
               </dt>
               <dd className="text-right text-[11px] font-semibold text-foreground">
                 {TONE_LABELS[learned.tone]}
-              </dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3">
-              <dt className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                Teto diário
-              </dt>
-              <dd className="text-right text-[11px] font-semibold text-foreground">
-                {learned.capDelta === 0
-                  ? "sem ajuste"
-                  : learned.capDelta > 0
-                    ? "+1 recado/dia"
-                    : "−1 recado/dia"}
               </dd>
             </div>
           </dl>
@@ -387,8 +355,8 @@ export function MentorProactivityStatus({
             </ul>
           ) : (
             <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-              Nenhum ajuste ainda: abrir, ignorar ou reagir com 👍/👎 aos
-              recados ensina horário, tom e quantidade.
+              Nenhum ajuste ainda: reagir com 👍/👎 aos recados ensina o tom.
+              Ignorar não silencia assunto nem reduz a quantidade.
             </p>
           )}
         </div>
@@ -401,7 +369,7 @@ export function MentorProactivityStatus({
         </span>
         <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
           {native
-            ? "De 30 em 30 minutos, com o app fechado, o Android reavalia os sinais do último snapshot (atualizado a cada estudo e abertura) e só notifica fato novo dentro do teto. Recado agendado também é revalidado no disparo: motivo morto cala, fato mais forte troca."
+            ? "De 30 em 30 minutos, com o app fechado, o Android reavalia os sinais do último snapshot (atualizado a cada estudo e abertura) e notifica quando há fato que vale o aviso, a qualquer hora. Recado agendado também é revalidado no disparo: motivo morto cala, fato mais forte troca."
             : "No desktop, o timer do app decide com ele aberto ou minimizado. Com o app encerrado não há processo e nada dispara: isso exigiria servidor/push."}
         </p>
         {lastDecision ? (

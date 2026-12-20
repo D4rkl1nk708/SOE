@@ -11,6 +11,27 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.24",
+    date: "20/12/2026",
+    title: "Mentor sem freio",
+    categories: [
+      {
+        title: "Proatividade livre",
+        type: "feature",
+        items: [
+          "Sem cooldown, sem silêncio noturno, sem teto e sem janela calando: o Mentor fala quando decidir e quanto decidir, a partir dos seus dados. Limite só se você configurar; pausa que você pedir continua valendo.",
+        ],
+      },
+      {
+        title: "Bugs corrigidos",
+        type: "fix",
+        items: [
+          "Backup local exporta e importa todas as coleções sem perder dados, contagens de pendentes padronizadas entre telas, flashcards e calibração corrigidos.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.23",
     date: "20/12/2026",
     title: "Ciência da aprendizagem aplicada",

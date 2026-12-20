@@ -13,11 +13,10 @@ import org.json.JSONObject;
  * as regras de MentorDecision e so entao notifica ou cala. Toda decisao vai
  * para o log persistido, visivel no status ao abrir o app.
  *
- * Silencio noturno (padrao 22h-7h) cala o worker de madrugada; o proximo
- * despertar e o fim da janela se ele vier antes do periodo de 30 min.
- * Entrega do worker so entra no ledger unico (teto/gap/novidade/feedback)
- * se a notificacao foi postada de fato: sem permissao nao registra
- * entregue nem consome cooldown, e o log diz isso.
+ * Sem silencio noturno, cooldown, teto ou gap: o worker notifica a
+ * qualquer hora, inclusive de madrugada. Entrega do worker so entra no
+ * ledger unico (registro/feedback) se a notificacao foi postada de
+ * fato: sem permissao nao registra entregue, e o log diz isso.
  *
  * Tambem recebe o deleteIntent da notificacao proativa: dispensar e
  * feedback "dismissed" no ledger, sem reagendar o worker.
@@ -32,7 +31,6 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
         long now = System.currentTimeMillis();
         if (intent != null
                 && (MentorScheduler.ACTION_SNOOZE.equals(intent.getAction())
-                || MentorScheduler.ACTION_LESS.equals(intent.getAction())
                 || MentorScheduler.ACTION_PAUSE_INTENT.equals(intent.getAction()))) {
             String mentorIntent = intent.getStringExtra(
                     MentorScheduler.EXTRA_INTENT);
@@ -46,10 +44,6 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
                     intent.getIntExtra(MentorScheduler.EXTRA_ID, 0),
                     now
             );
-            if (MentorScheduler.ACTION_LESS.equals(intent.getAction())) {
-                MentorScheduler.applyIntentControl(
-                        context, mentorIntent, "menos", now);
-            }
             if (MentorScheduler.ACTION_PAUSE_INTENT.equals(intent.getAction())) {
                 MentorScheduler.applyIntentControl(
                         context, mentorIntent, "pausado", now);
@@ -123,12 +117,6 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
                 }
             }
             MentorScheduler.recordDecision(context, decision);
-            if ("silencio_noturno".equals(decision.optString("reason", ""))) {
-                long quietEndsAt = MentorDecision.quietEndsAt(snapshot, now);
-                if (quietEndsAt > now && quietEndsAt < nextAt) {
-                    nextAt = quietEndsAt;
-                }
-            }
         } catch (Exception ignored) {
             // Decisao que falha cala e reagenda; nunca derruba o processo.
         } finally {

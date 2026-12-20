@@ -226,7 +226,7 @@ export const MENTOR_LEDGER_FEEDBACK_IMPORTED_KEY =
  * Importa o feedback do worker (aberto/dispensado/ignorado/adiado com o app
  * fechado) para o aprendizado do JS, uma vez só: dedupe por
  * tipo+intent+instante, marcado no aparelho só depois que `record` confirma.
- * Sem isso, ignore do worker nunca ensinava teto/tom/cooldown.
+ * Sem isso, a reação do worker nunca ensinava o tom.
  */
 export async function importMentorNativeLedgerFeedback(
   record: (event: {
@@ -280,7 +280,7 @@ export async function importMentorNativeLedgerFeedback(
 /**
  * Importa as entregas do worker/agendado para o ledger JS persistido no
  * aparelho (merge com dedupe, nunca sobrescrita). É essa conta que o plano
- * lê ao abrir: teto, gap e novidade enxergam o que saiu com o app fechado.
+ * lê ao abrir para enxergar o que saiu com o app fechado.
  * Devolve quantas entregas novas entraram.
  */
 export async function importMentorNativeLedgerDeliveries(
@@ -385,8 +385,8 @@ export function readMentorDesktopLedger(
 
 /**
  * Snapshot desktop com o ledger local fundido: a decisão seguinte enxerga
- * teto/gap/novidade do que este processo já entregou, em vez de notificar
- * o mesmo fato a cada tick de 5 minutos.
+ * o que este processo já entregou, em vez de notificar o mesmo fato a
+ * cada tick de 5 minutos.
  */
 export function applyMentorDesktopLedger(
   snapshot: MentorNativeSnapshot,
