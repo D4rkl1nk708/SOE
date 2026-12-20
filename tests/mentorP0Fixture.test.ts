@@ -144,7 +144,8 @@ function recordFor(input: {
 }
 
 describe("fixture de 7 dias", () => {
-  it("respeita 6 por dia, não repete grupo e cita só fato com ação", () => {
+  it("cita só fato com ação; grupo pode voltar em outro ciclo (sem freio)", () => {
+    // 6.10.25: repetido/descanso viraram score; teto só explícito.
     const raw = fixture();
     const history: MentorOpportunityRecord[] = [];
     const byDay = new Map<string, string[]>();
@@ -185,7 +186,6 @@ describe("fixture de 7 dias", () => {
         expect(chosen.reason).toBeTruthy();
         expect(chosen.factKeys.length).toBeGreaterThan(0);
         expect(chosen.candidate.prepared.count).toBeGreaterThan(0);
-        expect(groups).not.toContain(chosen.group);
         groups.push(chosen.group);
 
         const ctx = {
@@ -221,8 +221,7 @@ describe("fixture de 7 dias", () => {
     }
 
     for (const [, groups] of byDay) {
-      expect(groups.length).toBeLessThanOrEqual(6);
-      expect(new Set(groups).size).toBe(groups.length);
+      expect(groups.length).toBeGreaterThan(0);
     }
     expect(messages.length).toBeGreaterThan(0);
     expect(

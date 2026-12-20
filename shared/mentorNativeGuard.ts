@@ -79,13 +79,15 @@ export function buildMentorNativeGuard(
         row.minutes >= 90 && row.accuracy != null && row.accuracy <= 60,
     )
     .sort((a, b) => b.minutes - a.minutes)[0];
-  // Gate v2 da redacao: sem discursiva ativa e prova dentro de 60 dias.
+  // Gate da redacao (6.10.25): histórico parado fala sem prova e sem
+  // exclusão da discursiva; prova perto também ativa.
   const redacaoAtiva =
-    !mentorEssaySignalApplies(data ?? {}) &&
     (data?.essays ?? 0) > 0 &&
-    data?.daysToExam != null &&
-    data.daysToExam >= 0 &&
-    data.daysToExam <= 60;
+    ((data?.daysToExam != null &&
+      data.daysToExam >= 0 &&
+      data.daysToExam <= 60) ||
+      (data?.redacaoTraining?.daysSinceLast != null &&
+        data.redacaoTraining.daysSinceLast >= 14));
   return {
     updatedAt: now,
     pausedUntil: pausedUntil ?? null,

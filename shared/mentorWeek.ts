@@ -4,6 +4,7 @@ import {
   mentorEditalSignalApplies,
   mentorEssaySignalApplies,
   mentorMockSignalApplies,
+  mentorSemProvaEditalApplies,
   type MentorPolicyData,
   type MentorRecadoFormato,
 } from "./mentorPolicy";
@@ -23,6 +24,7 @@ import {
   mentorDiasParadoApplies,
   mentorErroRecorrenteApplies,
   mentorProvaProximaApplies,
+  mentorRevisionBatchFact,
   rankMentorSignalsWithAging,
   type MentorDeliveredFact,
   type MentorSignalV2,
@@ -69,7 +71,8 @@ export type MentorIntent =
   | "simulado"
   | "discursiva"
   | "edital_cobertura"
-  | "prova_proxima";
+  | "prova_proxima"
+  | "sem_prova_edital";
 
 /** Ordem de prioridade quando mais de um tipo tem dado. */
 export const MENTOR_INTENTS: MentorIntent[] = [
@@ -85,6 +88,7 @@ export const MENTOR_INTENTS: MentorIntent[] = [
   "tempo_materia",
   "discursiva",
   "redacao",
+  "sem_prova_edital",
 ];
 
 /**
@@ -127,6 +131,7 @@ export function mentorIntentsWithData(
   if (mentorMockSignalApplies(data)) available.add("simulado");
   if (mentorEssaySignalApplies(data)) available.add("discursiva");
   if (mentorEditalSignalApplies(data)) available.add("edital_cobertura");
+  if (mentorSemProvaEditalApplies(data)) available.add("sem_prova_edital");
   const ordered = MENTOR_INTENTS.filter((intent) => available.has(intent));
   if (!history) return ordered;
   const ranked = rankMentorSignalsWithAging(
@@ -438,6 +443,8 @@ export function mentorIntentLabel(intent: MentorIntent): string {
       return "cobertura do edital";
     case "prova_proxima":
       return "prova próxima";
+    case "sem_prova_edital":
+      return "prova e edital não cadastrados";
   }
 }
 
@@ -631,8 +638,21 @@ export function mentorIntentPrompt(input: {
 }): string {
   const data = input.data ?? {};
   const lines: string[] = [];
-  if (data.pendingRevisions != null)
-    lines.push(`- Revisões vencidas: ${data.pendingRevisions}`);
+  if ((data.pendingRevisions ?? 0) > 0) {
+    // Lote viável, nunca o total bruto: a IA não pode manchetar a dívida.
+    const batch = mentorRevisionBatchFact(data, data.pendingRevisions!);
+    lines.push(
+      `- Lote de revisão de hoje: ${batch.batchToday} revisões de ${batch.dueTopics} tópicos vencidos${batch.topTopics.length ? `; prioritários: ${batch.topTopics.join(", ")}` : ""}`,
+    );
+  }
+  if (data.mockAbandoned)
+    lines.push(
+      `- Simulado ${data.mockAbandoned.abandoned ? "abandonado sem conclusão" : "entregue em branco"}${data.mockAbandoned.name ? `: ${data.mockAbandoned.name}` : ""}`,
+    );
+  if (data.examRegistered === false || data.editalRegistered === false)
+    lines.push(
+      `- Cadastro faltando: ${[data.examRegistered === false ? "prova" : null, data.editalRegistered === false ? "edital" : null].filter(Boolean).join(" e ")}`,
+    );
   const revisions = (data.todayRevisions ?? []).slice(0, 4);
   if (revisions.length > 0) {
     lines.push(
@@ -786,33 +806,13 @@ export function mentorIntentFallback(
   }
 
   if (intent === "revisao_vencida" && (d.pendingRevisions ?? 0) > 0) {
-    const total = d.pendingRevisions!;
-    const materia = slice.materia ?? slice.topico;
+    const batch = mentorRevisionBatchFact(d, d.pendingRevisions!);
     if (conversa) {
-      if (!materia) return null;
-      return `Sua fila está parada em ${materia}. Quer atacar pelas questões ou pela regra?`;
+      const where = batch.topTopic ?? slice.materia ?? slice.topico;
+      if (!where) return null;
+      return `O lote de hoje começa por ${where}. Quer atacar pelas questões ou pela regra?`;
     }
-    if (total > 100) {
-      // Total grande nunca aparece sozinho: exige recorte do dia
-      // (`todayRevisions`). Disciplina fraca com questões não é recorte.
-      if (slice.hoje == null) return null;
-      // B1b: o total só entra com recorte real do dia. O tópico de hoje não
-      // gasta número, então cabe no teto de 2 do relatório ao lado das
-      // questões da disciplina fraca.
-      const todayTopic = (d.todayRevisions ?? [])
-        .map((revision) => revision.topic)
-        .find((topic) => Boolean(topic));
-      if (slice.questoes != null && slice.materia && todayTopic) {
-        return `Você tem ${plural(total, "revisão vencida", "revisões vencidas")} e não cabem hoje. ${slice.materia} é o pior índice, com ${plural(slice.questoes, "questão", "questões")}. Hoje entram as de ${todayTopic}. Comece por elas.`;
-      }
-      if (slice.questoes != null && slice.materia) {
-        return `Você tem ${plural(total, "revisão vencida", "revisões vencidas")} e não cabem hoje. ${slice.materia} é o pior índice, com ${plural(slice.questoes, "questão", "questões")}. Comece por ele.`;
-      }
-      return `Você tem ${plural(total, "revisão vencida", "revisões vencidas")} e não cabem hoje. Hoje entram ${plural(slice.hoje, "revisão", "revisões")}. Comece por elas.`;
-    }
-    return materia
-      ? `Você tem ${plural(total, "revisão vencida", "revisões vencidas")}. Comece por ${materia}.`
-      : `Você tem ${plural(total, "revisão vencida", "revisões vencidas")}. Comece pela mais antiga.`;
+    return batch.fact;
   }
 
   const repeated = (d.recentErrors ?? [])
@@ -865,12 +865,16 @@ export function mentorIntentFallback(
   }
 
   if (intent === "redacao" && (d.essays ?? 0) > 0) {
-    if (d.daysToExam == null) return null;
-    const days = plural(d.daysToExam, "dia", "dias");
+    const days =
+      d.daysToExam != null && d.daysToExam >= 0
+        ? plural(d.daysToExam, "dia", "dias")
+        : null;
     if (conversa) {
-      return `A prova é em ${days} e a redação ainda pesa. Quer treinar argumento em vez de texto novo?`;
+      return days
+        ? `A prova é em ${days} e a redação ainda pesa. Quer treinar argumento em vez de texto novo?`
+        : "A redação ficou parada. Quer treinar argumento em vez de texto novo?";
     }
-    return `${plural(d.essays!, "redação", "redações")} entregues e faltam ${days}. A reescrita da última ensina mais que uma nova. Comece por ela.`;
+    return `${plural(d.essays!, "redação", "redações")} entregues${days ? ` e faltam ${days}` : ""}. A reescrita da última ensina mais que uma nova. Comece por ela.`;
   }
 
   if (intent === "revisao_vencendo") {
@@ -894,6 +898,16 @@ export function mentorIntentFallback(
   }
 
   if (intent === "simulado" && mentorMockSignalApplies(d)) {
+    if (!d.mockExam && d.mockAbandoned) {
+      const name = d.mockAbandoned.name?.trim();
+      if (conversa)
+        return d.mockAbandoned.abandoned
+          ? "O simulado ficou aberto sem conclusão. Quer retomar ele hoje?"
+          : "O último simulado foi entregue em branco. Quer fazer um curto respondido hoje?";
+      return d.mockAbandoned.abandoned
+        ? `O simulado${name ? ` ${name}` : ""} ficou aberto sem conclusão. Retome ele ou feche com o que já respondeu.`
+        : `O último simulado${name ? ` (${name})` : ""} foi entregue em branco. Um simulado curto respondido vale mais que esse registro vazio.`;
+    }
     const mock = d.mockExam!;
     if (conversa) {
       return mock.weakestDiscipline
@@ -934,9 +948,29 @@ export function mentorIntentFallback(
         ? `A cobertura do edital ainda está baixa e ${where} pesa. Quer começar por ele hoje?`
         : null;
     }
+    const when =
+      d.daysToExam != null && d.daysToExam >= 0
+        ? ` a ${plural(d.daysToExam, "dia", "dias")} da prova`
+        : "";
     return where
-      ? `Cobertura do edital em ${edital.coveragePercent}% a ${plural(d.daysToExam!, "dia", "dias")} da prova. Comece por ${where}.`
-      : `Cobertura do edital em ${edital.coveragePercent}% a ${plural(d.daysToExam!, "dia", "dias")} da prova. Ligue as linhas aos tópicos e ataque as de maior incidência.`;
+      ? `Cobertura do edital em ${edital.coveragePercent}%${when}. Comece por ${where}.`
+      : `Cobertura do edital em ${edital.coveragePercent}%${when}. Ligue as linhas aos tópicos e ataque as de maior incidência.`;
+  }
+
+  if (intent === "sem_prova_edital" && mentorSemProvaEditalApplies(d)) {
+    const missingExam = d.examRegistered === false;
+    const missingEdital = d.editalRegistered === false;
+    if (conversa)
+      return missingExam && missingEdital
+        ? "Ainda não há prova nem edital cadastrados. Quer cadastrar o concurso agora?"
+        : missingExam
+          ? "Ainda não há prova cadastrada. Quer cadastrar o concurso agora?"
+          : "Ainda não há edital cadastrado. Quer cadastrar o edital agora?";
+    return missingExam && missingEdital
+      ? "Você já tem estudo registrado, mas nenhuma prova futura nem edital cadastrados. Sem isso eu não consigo medir cobertura nem proximidade: cadastre o concurso e o edital."
+      : missingExam
+        ? "Você já tem estudo registrado, mas nenhuma prova futura cadastrada. Sem a data eu não consigo medir proximidade: cadastre o concurso."
+        : "Você já tem estudo registrado, mas nenhum edital cadastrado. Sem ele eu não consigo medir cobertura: cadastre o edital do concurso.";
   }
 
   if (

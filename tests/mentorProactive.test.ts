@@ -110,7 +110,8 @@ describe("mentor.proactiveTurn", () => {
     });
 
     expect(result.delivered).toBe(true);
-    expect(result.text).toContain("5 dias");
+    // 6.10.25: template é o lote viável, não o total/calendário.
+    expect(result.text).toContain("Lote de hoje");
     expect(result.text).not.toMatch(/foco|consegue/i);
 
     // A mensagem existe no storage e é a mesma que a agenda aponta.
@@ -840,12 +841,13 @@ describe("mentor.proactiveTurn: segunda rodada do QA", () => {
       });
     }
 
-    // 6.10.23: o check-in semanal ocupa um slot da semana como relatório.
+    // 6.10.25: check-in é conversa por intent (guard por intent), então
+    // ele ocupa o slot como conversa.
     expect(delivered.filter((row) => row.formato === "conversa")).toHaveLength(
-      2,
+      3,
     );
     expect(delivered.filter((row) => row.formato === "relatorio")).toHaveLength(
-      5,
+      4,
     );
     for (const day of new Set(delivered.map((row) => row.day))) {
       const rows = delivered.filter((row) => row.day === day);

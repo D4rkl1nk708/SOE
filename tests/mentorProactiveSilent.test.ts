@@ -136,18 +136,19 @@ describe("runMentorProactiveCycle (F1)", () => {
     const after = await storage.listMentorMessages(userId, thread.id, 50);
     expect(after).toHaveLength(0);
     expect(await storage.listMentorAgenda(userId)).toHaveLength(0);
+    // 6.10.25: um turno auditado por grupo decidido (2 grupos).
     expect(
       await storage.getMentorTurnsForLocalDay(userId, localDayISO()),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
 
     const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     expect(rows[0].decision?.action).toBe("send");
     expect(rows[0].pushDecision).toBeNull();
     expect(rows[0].text).toBeNull();
   });
 
-  it("com muitos candidatos, entrega 1 e grava o resto como ritmo/disjuntor", async () => {
+  it("com muitos candidatos, entrega todos os grupos com fato", async () => {
     await storage.updateUserSettings(userId, {
       mentorOpportunityDelivery: true,
     } as any);
@@ -157,20 +158,20 @@ describe("runMentorProactiveCycle (F1)", () => {
       policyData: {},
       now: at.getTime(),
     });
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
     expect(result.prepared).toBeGreaterThanOrEqual(4);
     expect(
       result.skipped.some((row) =>
-        ["ritmo", "disjuntor", "sem_persistencia"].includes(row.reason),
+        ["disjuntor", "sem_persistencia"].includes(row.reason),
       ),
-    ).toBe(true);
+    ).toBe(false);
     const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     expect(rows[0].decision?.action).toBe("send");
     expect(rows[0].pushDecision).toBeNull();
   });
 
-  it("o mesmo estado não duplica item", async () => {
+  it("o mesmo estado não duplica item e o ciclo seguinte fala", async () => {
     await storage.updateUserSettings(userId, {
       mentorOpportunityDelivery: true,
     } as any);
@@ -184,9 +185,9 @@ describe("runMentorProactiveCycle (F1)", () => {
       now,
     });
     const rows = await storage.listMentorOpportunities(userId, { limit: 100 });
-    expect(first.delivered).toBe(1);
-    expect(second.delivered).toBe(0);
-    expect(rows).toHaveLength(1);
+    expect(first.delivered).toBe(2);
+    expect(second.delivered).toBeGreaterThanOrEqual(1);
+    expect(rows.length).toBeGreaterThanOrEqual(2);
     expect(second.prepared).toBe(first.prepared);
     const keys = rows.map((row) => row.key);
     expect(new Set(keys).size).toBe(keys.length);

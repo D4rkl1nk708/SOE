@@ -122,26 +122,31 @@ function snapshotFixture(
   return { ...finalizeMentorNativeSnapshot(base, finalizePatch), ...patch };
 }
 
-describe("snapshot v2: os 12 intents", () => {
+describe("snapshot v2: os 13 intents", () => {
   it("lista nativa é exatamente MENTOR_INTENTS", () => {
     expect([...MENTOR_NATIVE_INTENTS].sort()).toEqual(
       [...MENTOR_INTENTS].sort(),
     );
-    expect(MENTOR_NATIVE_INTENTS).toHaveLength(12);
+    // 6.10.25: + sem_prova_edital (ausência de prova/edital vira recado).
+    expect(MENTOR_NATIVE_INTENTS).toHaveLength(13);
   });
 
-  it("fotografia completa gera sinal para os 12 intents", () => {
+  it("fotografia completa gera sinal para os 13 intents", () => {
     // Gates unificados com o núcleo v2: dias_parado (>=2 dias) exclui
-    // sequencia_risco (estudou ontem) e redacao exclui discursiva ativa.
-    // Os 12 intents aparecem entre duas fotografias, nunca inventados.
+    // sequencia_risco (estudou ontem). 6.10.25: redacao NÃO exclui mais a
+    // discursiva (histórico parado fala sem prova). Os 13 intents aparecem
+    // entre duas fotografias, nunca inventados.
     const signals = buildMentorNativeSignals(snapshotFixture(), NOW);
     const intents = new Set(signals.map((signal) => signal.intent));
     expect(intents.has("dias_parado")).toBe(false);
-    expect(intents.has("redacao")).toBe(false);
+    expect(intents.has("redacao")).toBe(true);
     const other = buildMentorNativeSignals(
       snapshotFixture({
         lastStudyDay: "2026-12-15",
         essayTraining: null,
+        examRegistered: false,
+        editalRegistered: false,
+        hasStudyData: true,
       }),
       NOW,
     );
@@ -384,9 +389,10 @@ describe("ledger único com merge", () => {
     expect(mentorNativeLedgerDeliveredOn(merged, "2026-12-18")).toBe(1);
   });
 
-  it("ledger registra, mas o mesmo fato volta sem esperar 72h", () => {
-    // Sem cooldown (ordem do dono): fingerprint é registro/medição; o
-    // fato entregue pelo worker pode ser notificado de novo 5h depois.
+  it("ledger registra e o rodízio chama o próximo sem esperar 72h", () => {
+    // Sem cooldown (ordem do dono): fingerprint é registro/medição.
+    // 6.10.25: seleção periódica roda por recência — quem acabou de falar
+    // cede a vez ao próximo vivo, e o ciclo seguinte continua falando.
     const snapshot = snapshotFixture();
     const strongest = buildMentorNativeSignals(snapshot, NOW)[0];
     const withLedger = snapshotFixture({
@@ -406,7 +412,7 @@ describe("ledger único com merge", () => {
       mode: "periodic",
     });
     expect(decision.action).toBe("notify");
-    expect(decision.fingerprint).toBe(strongest.fingerprint);
+    expect(decision.intent).not.toBe(strongest.intent);
   });
 
   it("feedback do worker fica no ledger e exporta para o aprendizado", () => {

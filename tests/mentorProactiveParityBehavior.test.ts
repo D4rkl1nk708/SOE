@@ -315,8 +315,9 @@ describe("paridade executada do card", () => {
 
     const serverMessage = await serverCard();
     const localMessage = await localCard();
-    expect(serverResult.delivered).toBe(1);
-    expect(localResult.delivered).toBe(1);
+    // 6.10.25: todos os grupos com fato; paridade é entregarem o mesmo.
+    expect(serverResult.delivered).toBeGreaterThanOrEqual(1);
+    expect(localResult.delivered).toBe(serverResult.delivered);
     expect(serverMessage).toBeTruthy();
     expect(localMessage).toBeTruthy();
 

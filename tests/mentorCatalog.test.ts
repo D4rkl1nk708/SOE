@@ -274,8 +274,8 @@ describe("catálogo P0", () => {
     const cases = [
       [
         "prazo.overdue_queue.student.day",
-        "1 revisão vencida",
-        "2 revisões vencidas",
+        "Lote de hoje: 1 revisão de 2 tópicos vencidos",
+        "Lote de hoje: 2 revisões de 2 tópicos vencidos",
       ],
       ["delta.accuracy.topic.7d", "1 ponto", "2 pontos"],
       ["tendencia.accuracy.topic.30d", "1 leitura", "2 leituras"],

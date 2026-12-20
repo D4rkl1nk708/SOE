@@ -1,10 +1,13 @@
 /**
- * Veredito do P0: função pura, sem storage, rede ou IA.
+ * Veredito do catálogo: função pura, sem storage, rede ou IA.
  *
- * As cinco condições do CTO são checadas na ordem, e qualquer falha grava um
- * motivo fechado. O contador de produto morreu: o que segura o volume é
- * agrupamento, novidade, ritmo de um por ciclo e um disjuntor invisível de 24
- * entregas/dia só contra laço.
+ * Ordem do dono vigente: sem cooldown, sem silêncio, sem teto/janela
+ * calando. Todo candidato com fato real e ação preparada fala no ciclo —
+ * um por grupo, todos os grupos. sem_delta/repetido/descanso/persistência
+ * viraram SCORE (ordenação), não portão: fato que não mudou continua
+ * fato. Só calam: sem fato, sem ação, razão inválida, sem materialidade
+ * e ausência declarada pelo aluno. Dia da prova não cala ninguém aqui
+ * (quem decide é o despacho, e só para recado comum planejado).
  */
 import type { StudentFactRecord } from "./types";
 import type { MentorCatalogCandidate, MentorReasonCode } from "./mentorCatalog";
@@ -99,7 +102,10 @@ export interface MentorVerdictRejection {
 
 export interface MentorVerdict {
   action: "speak" | "silence";
+  /** Primeiro da ordem (compatibilidade); `choices` traz todos. */
   chosen?: MentorVerdictChoice;
+  /** Todos os grupos com fato, um por grupo, em ordem de score. */
+  choices: MentorVerdictChoice[];
   rejected: MentorVerdictRejection[];
   contextHash: string;
   cycleId: string;
@@ -295,10 +301,12 @@ function contextHash(
 }
 
 /**
- * Ordem: sem_fato, sem_acao, razao_invalida, sem_materialidade; no agregado,
- * o descanso de 14 dias vem antes da novidade pela contagem. Depois
- * sem_delta, repetido, silencioso (dia da prova), ritmo, disjuntor. Nenhuma
- * hora silencia: quem cala é o dono, pela pausa da política única.
+ * Ordem: sem_fato, sem_acao, razao_invalida, sem_materialidade — só
+ * fato/ação/materialidade calam. Persistência, delta, repetição e
+ * descanso de agregado entram no score (novidade/penalidade do
+ * breakdown), nunca como portão. Todos os grupos válidos falam no
+ * ciclo, um por grupo; `cycleDelivered`/`disjuntor` legados são
+ * ignorados (sem ritmo de um por ciclo, sem disjuntor de quantidade).
  */
 export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
   const rejected: MentorVerdictRejection[] = [];
@@ -306,6 +314,9 @@ export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
   const knownFacts = new Set(input.facts.map((fact) => fact.key));
   const factsByKey = new Map(input.facts.map((fact) => [fact.key, fact]));
   const day = localDayISO(new Date(input.now));
+  void input.daysToExam;
+  void input.cycleDelivered;
+  void input.disjuntor;
 
   for (const candidate of input.candidates) {
     const reject = (
@@ -344,14 +355,6 @@ export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
       reject("sem_materialidade");
       continue;
     }
-    const requiredDays = MENTOR_PERSISTENCE[candidate.reason]?.days ?? 1;
-    if (
-      candidate.reason !== "prazo" &&
-      persistedDays(candidate, candidate.reason, input.now) < requiredDays
-    ) {
-      reject("sem_persistencia");
-      continue;
-    }
     // A citação tem que apontar para linha real, não para chave inventada.
     if (
       candidate.factKeys.some((key) => {
@@ -362,31 +365,14 @@ export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
       reject("sem_fato", rejectionDemand(candidate, "sem_fato", day));
       continue;
     }
-    const previous = lastDelivery(candidate, input.deliveries);
-    if (aggregateResting(candidate, previous, input.now)) {
-      reject("repetido");
-      continue;
-    }
-    if (candidate.form === "aggregated") {
-      // Contagem ausente na entrega anterior conta como mudou.
-      if (previous?.count != null && candidate.numberValue === previous.count) {
-        reject("sem_delta");
-        continue;
-      }
-    } else if (
-      previous &&
-      Math.abs(candidate.value - Number(previous.value || 0)) <
-        Math.max(1, candidate.materialityThreshold)
-    ) {
-      reject("sem_delta");
-      continue;
-    }
+    // Reação explícita do aluno (aceitou/dispensou) é ordem dele, não
+    // freio imposto: esse grupo espera a janela da reação.
     if (
-      alreadySpoken(
-        candidate,
-        input.deliveries,
-        input.reactions ?? [],
-        input.now,
+      (input.reactions ?? []).some(
+        (row) =>
+          row.group === candidate.group &&
+          ((row.kind === "accepted" && ageMs(row.at, input.now) <= 7 * DAY) ||
+            (row.kind === "dismissed" && ageMs(row.at, input.now) <= 30 * DAY)),
       )
     ) {
       reject("repetido");
@@ -398,43 +384,10 @@ export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
     });
   }
 
-  if (input.daysToExam === 0) {
-    for (const row of valid) {
-      rejected.push({ candidateKey: row.candidate.key, reason: "silencioso" });
-    }
-    return {
-      action: "silence",
-      rejected,
-      contextHash: contextHash(input),
-      cycleId: input.cycleId,
-    };
-  }
-  if ((input.cycleDelivered ?? 0) >= 1) {
-    for (const row of valid) {
-      rejected.push({ candidateKey: row.candidate.key, reason: "ritmo" });
-    }
-    return {
-      action: "silence",
-      rejected,
-      contextHash: contextHash(input),
-      cycleId: input.cycleId,
-    };
-  }
-  if (input.disjuntor.deliveriesToday >= input.disjuntor.maxPerDay) {
-    for (const row of valid) {
-      rejected.push({ candidateKey: row.candidate.key, reason: "disjuntor" });
-    }
-    return {
-      action: "silence",
-      rejected,
-      contextHash: contextHash(input),
-      cycleId: input.cycleId,
-    };
-  }
-
   if (valid.length === 0) {
     return {
       action: "silence",
+      choices: [],
       rejected,
       contextHash: contextHash(input),
       cycleId: input.cycleId,
@@ -445,39 +398,42 @@ export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
     const previous = lastDelivery(candidate, input.deliveries);
     return previous ? Date.parse(previous.at) : 0;
   };
+  // Ordem: quem falou há mais tempo primeiro (rodízio), score desempata.
   valid.sort(
     (a, b) =>
-      b.score - a.score ||
       lastAt(a.candidate) - lastAt(b.candidate) ||
+      b.score - a.score ||
       a.candidate.key.localeCompare(b.candidate.key),
   );
-  const champion = valid[0];
-  const overflowReason: MentorRefusal =
-    valid.length > 6 ? "disjuntor" : "ritmo";
-  for (const row of valid.slice(1)) {
-    rejected.push({
+  // Um por grupo: o segundo do mesmo grupo é o mesmo assunto no ciclo.
+  const seenGroups = new Set<string>();
+  const choices: MentorVerdictChoice[] = [];
+  for (const row of valid) {
+    if (seenGroups.has(row.candidate.group)) {
+      rejected.push({ candidateKey: row.candidate.key, reason: "ritmo" });
+      continue;
+    }
+    seenGroups.add(row.candidate.group);
+    choices.push({
       candidateKey: row.candidate.key,
-      reason: overflowReason,
+      group: row.candidate.group,
+      reason: row.candidate.reason,
+      factKeys: row.candidate.factKeys,
+      text: renderCatalogTemplate(row.candidate),
+      source: "template",
+      relation: row.candidate.relation,
+      subjects: row.candidate.subjects,
+      score: row.score,
+      candidate: row.candidate,
     });
   }
 
-  const text = renderCatalogTemplate(champion.candidate);
   return {
     action: "speak",
-    chosen: {
-      candidateKey: champion.candidate.key,
-      group: champion.candidate.group,
-      reason: champion.candidate.reason,
-      factKeys: champion.candidate.factKeys,
-      text,
-      source: "template",
-      relation: champion.candidate.relation,
-      subjects: champion.candidate.subjects,
-      score: champion.score,
-      candidate: champion.candidate,
-    },
+    chosen: choices[0],
+    choices,
     rejected,
-    contextHash: contextHash(input, champion.candidate),
+    contextHash: contextHash(input, choices[0]?.candidate),
     cycleId: input.cycleId,
   };
 }

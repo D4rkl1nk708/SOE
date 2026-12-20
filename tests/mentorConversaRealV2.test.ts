@@ -221,8 +221,10 @@ describe("conversa real v2 — Mentor proativo", () => {
     );
 
     // 4. Recado agendado, aluno estuda antes → motivo morto, silêncio.
+    // 6.10.25: slot nomeado sem fato vivo não vira template genérico;
+    // revisao_vencida tem fato vivo e morre quando o aluno conclui a fila.
     const turn3 = await caller.mentor.proactiveTurn({
-      intent: "dias_parado",
+      intent: "revisao_vencida",
       at: Date.parse(turn2.at!) + 60_000,
     });
     expect(turn3.delivered).toBe(true);
@@ -242,7 +244,11 @@ describe("conversa real v2 — Mentor proativo", () => {
         lastStudyDate: today,
       },
     } as any);
-    say("  [aluno estudou hoje antes do disparo do recado de dias parado]");
+    for (const revision of await storage.getRevisionsByUser(userId)) {
+      if (!revision.completed)
+        await storage.markRevisionCompleted(revision.id, userId, true);
+    }
+    say("  [aluno concluiu a fila antes do disparo do recado de revisão]");
     const dispatch3 = await caller.mentor.followUpDispatch({
       now: Date.parse(turn3.at!) + 1000,
     });
@@ -283,7 +289,7 @@ describe("conversa real v2 — Mentor proativo", () => {
     tomorrow3h.setDate(tomorrow3h.getDate() + 1);
     tomorrow3h.setHours(3, 0, 0, 0);
     const madrugada = await caller.mentor.proactiveTurn({
-      intent: "revisao_vencida",
+      intent: "erro_recorrente",
       planDay: 1,
       at: tomorrow3h.getTime(),
     });
@@ -295,7 +301,7 @@ describe("conversa real v2 — Mentor proativo", () => {
       mentorPausedUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
     } as any);
     const pausado = await caller.mentor.proactiveTurn({
-      intent: "revisao_vencida",
+      intent: "erro_recorrente",
     });
     expect(pausado.delivered).toBe(false);
     expect(pausado.skipReason).toBe("pausado_ate");

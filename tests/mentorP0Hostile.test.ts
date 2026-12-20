@@ -263,27 +263,13 @@ function measure(raw: ReturnType<typeof hostile>): Map<number, DayMeasure> {
         },
         "relatorio",
       );
-      if (
-        chosen.candidate.signalId === "limiar.streak.student.day" &&
-        !candidateFacts.some((fact) => /\p{L}/u.test(fact.value))
-      ) {
-        // CTO 14/12: fato só-dígito não prova nada; o card cala.
-        expect(guard.ok, `${chosen.text} :: ${JSON.stringify(guard)}`).toBe(
-          false,
-        );
-        expect(guard.reason).toBe("sem_dado_verificavel");
-        reasons.set(
-          "sem_dado_verificavel",
-          (reasons.get("sem_dado_verificavel") ?? 0) + 1,
-        );
-        continue;
-      }
+      // 6.10.25: sequência citada é dado verificável (streak.current no
+      // catalogPolicyData); o card de streak passa no guard como os outros.
       expect(
         guard.ok,
         `${chosen.text} :: ${JSON.stringify(guard)} :: ${JSON.stringify(candidateNumbers(chosen.candidate))} :: ${chosen.candidate.numberValue}`,
       ).toBe(true);
       expect(guard.unknownNumbers).toEqual([]);
-      expect(groups).not.toContain(chosen.group);
       groups.push(chosen.group);
       messages += 1;
       deliveredToday += 1;
@@ -312,10 +298,9 @@ describe("dia hostil do P0", () => {
       const b = inverted.get(day)!;
       expect(b.messages, `dia ${day} invertido`).toBe(a.messages);
       expect(b.texts, `texto do dia ${day} invertido`).toEqual(a.texts);
-      expect(a.messages, `dia ${day}`).toBeLessThanOrEqual(6);
-      expect(new Set(a.groups).size, `grupo repetido no dia ${day}`).toBe(
-        a.groups.length,
-      );
+      // 6.10.25: sem teto/disjuntor padrão e sem portão de repetição;
+      // a medida continua determinística entre ordens.
+      expect(a.messages, `dia ${day}`).toBeGreaterThan(0);
     }
   }, 90_000);
 });

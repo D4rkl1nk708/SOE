@@ -351,7 +351,8 @@ describe("simulação adversarial: worker + fila, prova amanhã, sem teto", () =
     }
     expect(notifications).toBe(12);
     // Com a entrega gravada no ledger desktop, o tick seguinte fala de
-    // novo: ledger é registro, não cooldown.
+    // novo: ledger é registro, não cooldown. 6.10.25: rodízio por
+    // recência — o próximo tick é outro assunto vivo, não o mesmo.
     const decision = decideMentorNative({
       snapshot: snap,
       now: at(18, 7),
@@ -373,7 +374,7 @@ describe("simulação adversarial: worker + fila, prova amanhã, sem teto", () =
       mode: "periodic",
     });
     expect(next.action).toBe("notify");
-    expect(next.fingerprint).toBe(decision.fingerprint);
+    expect(next.intent).not.toBe(decision.intent);
   });
 });
 
