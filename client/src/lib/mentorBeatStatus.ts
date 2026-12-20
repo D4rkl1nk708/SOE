@@ -225,6 +225,13 @@ const REASON_LABELS: Record<string, string> = {
   sem_worker: "Sem worker neste aparelho: nada decide com o app encerrado",
   snapshot_velho: "Snapshot antigo demais para decidir com segurança",
   gerado: "Recado gerado e agendado",
+  fora_da_janela: "Fora das janelas que você escolheu",
+  janela_ja_usada: "Esta janela já teve o item principal",
+  intencao_pausada: "Esse tipo de recado está pausado por você",
+  menos_disso: "Você pediu menos desse tipo de recado",
+  rotina_estabilizada:
+    "Rotina estabilizada: lembrete espaçado para não criar dependência",
+  expirado_suprimido: "Recado expirado suprimido, sem despejar a fila",
 };
 
 export function mentorBeatReasonLabel(reason: string | null | undefined) {
@@ -266,6 +273,7 @@ const INTENT_LABELS: Record<string, string> = {
   dia_prova: "Dia da prova",
   pos_simulado: "Pós-simulado",
   meta_semanal: "Meta semanal",
+  checkin_semanal: "Check-in semanal",
 };
 
 export function mentorBeatIntentLabel(intent: string | null | undefined) {

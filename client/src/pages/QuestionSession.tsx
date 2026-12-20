@@ -70,11 +70,28 @@ import SubjectiveAnswersTab, {
 import { StudyTimer } from "@/components/StudyTimer";
 import { PretestDiagnostic } from "@/components/question-session/PretestDiagnostic";
 import {
+  CONFIDENCE_OPTIONS,
+  confidenceLabel,
   feedbackModeLabel,
   isFeedbackVisible,
   resolveFeedbackMode,
+  STUDY_MODES,
+  studyModeLabel,
+  studyModePolicy,
   type FeedbackMode,
+  type StudyMode,
 } from "@shared/feedbackMode";
+import {
+  ASSISTANCE_LABELS,
+  buildTaskFeedback,
+  deriveAssistanceLevel,
+  ERROR_INTERVENTIONS,
+  errorInterventionRequest,
+  needsUnaidedVariant,
+  summarizeAssistance,
+  type AssistanceLevel,
+  type ErrorIntervention,
+} from "@shared/tutorPolicy";
 import {
   EXPERIMENT_KEY,
   assignVariant,
@@ -98,6 +115,11 @@ interface QuestionResult {
   alternatives?: { letter: string; text: string }[];
   /** v6.9.11 (B3): auto-explicação do erro. */
   errorExplanation?: string;
+  assisted?: boolean;
+  tutorInterventions?: ErrorIntervention[];
+  chosenAnswer?: string | null;
+  variantAfterHelp?: boolean;
+  studyMode?: StudyMode;
 }
 
 interface ParsedQuestion {
@@ -310,6 +332,17 @@ export default function QuestionSession() {
   const [explanation, setExplanation] = useState("");
   const [explanationError, setExplanationError] = useState("");
   const [pretestDone, setPretestDone] = useState(false);
+  const [studyMode, setStudyMode] = useState<StudyMode>("aprendizagem");
+  const [chosenAnswer, setChosenAnswer] = useState<string | null>(null);
+  const [assistedCurrent, setAssistedCurrent] = useState(false);
+  const [interventionsCurrent, setInterventionsCurrent] = useState<
+    Array<{ kind: ErrorIntervention; at: string }>
+  >([]);
+  const [currentIsVariant, setCurrentIsVariant] = useState(false);
+  const [confidenceError, setConfidenceError] = useState(false);
+  const [immediateFeedback, setImmediateFeedback] = useState<string | null>(
+    null,
+  );
 
   const [showPasteArea, setShowPasteArea] = useState(false);
   const [pasteText, setPasteText] = useState("");
@@ -460,15 +493,41 @@ export default function QuestionSession() {
     EXPERIMENT_KEY,
   );
   const participantDefaultMode = variantDefaultFeedbackMode(experimentVariant);
-  const feedbackMode = resolveFeedbackMode(
-    totalQ,
-    feedbackChoice ?? participantDefaultMode,
-  );
+  const feedbackMode: FeedbackMode =
+    studyMode === "simulado"
+      ? "block"
+      : resolveFeedbackMode(totalQ, feedbackChoice ?? participantDefaultMode);
   const experimentOverride =
     feedbackChoice !== null && feedbackChoice !== participantDefaultMode;
   const selectedTopicMastery = selectedTopic
     ? appSettings.topicMastery?.[String(selectedTopic)]
     : null;
+  // Fading por tópico: a base vem do domínio já registrado (acerto espaçado
+  // em dias distintos); erro sem ajuda nesta sessão puxa um nível de volta.
+  const assistanceLevel: AssistanceLevel = (() => {
+    const masteryLevel = Number(selectedTopicMastery?.level ?? 0);
+    const base: AssistanceLevel =
+      masteryLevel >= 3 ? "sozinho" : masteryLevel === 2 ? "lacunas" : "exemplo";
+    const unaidedSession = results.filter(
+      (result) => result.assisted === false,
+    );
+    if (unaidedSession.length >= 3) {
+      const sessionLevel = deriveAssistanceLevel(
+        unaidedSession.map((result) => ({
+          answered: true,
+          correct: result.correct,
+          assisted: false,
+        })),
+      );
+      if (sessionLevel === "exemplo" && base !== "exemplo") {
+        return base === "sozinho" ? "lacunas" : "exemplo";
+      }
+    }
+    return base;
+  })();
+  const modePolicy = studyModePolicy(studyMode);
+  const tutorAllowedNow =
+    modePolicy.tutorHelpDuring && !currentIsVariant;
   const savePrediction = trpc.study.savePrediction.useMutation();
   // v6.9.15 (C1): ajuda do tutor (coleira no servidor: sem gabarito no prompt).
   const tutorTurn = trpc.mentor.tutorTurn.useMutation();
@@ -543,12 +602,19 @@ export default function QuestionSession() {
     `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 
   const advance = () => {
+    // Depois de ajuda, a próxima questão do tópico é a variante sem ajuda.
+    setCurrentIsVariant(needsUnaidedVariant({ assisted: assistedCurrent }));
     setShowPasteArea(false);
     setPasteText("");
     setParsed(null);
     setParseError("");
     setQSaved(false);
     setConfidence(null);
+    setConfidenceError(false);
+    setChosenAnswer(null);
+    setAssistedCurrent(false);
+    setInterventionsCurrent([]);
+    setImmediateFeedback(null);
     setSawResult(false);
     setTutorReply(null);
     setQuestionStartedAt(Date.now());
@@ -575,6 +641,12 @@ export default function QuestionSession() {
         : null,
       seconds: Math.max(0, Math.round((Date.now() - questionStartedAt) / 1000)),
       source: "manual",
+      assisted: assistedCurrent,
+      tutorInterventions: interventionsCurrent.map((item) => item.kind),
+      studyMode,
+      assistanceLevel,
+      chosenAnswer: chosenAnswer ?? parsed?.userAnswer ?? null,
+      variantAfterHelp: currentIsVariant,
       ...(errorExplanation ? { errorExplanation } : {}),
       // v6.9.15 (B): cada tentativa leva o experimento que decidiu o padrão.
       experiment: {
@@ -592,21 +664,34 @@ export default function QuestionSession() {
    * gabarito do prompt enquanto não houver 3 tentativas. Sem chave de IA ele
    * devolve a pergunta socrática padrão — que é o que aparece aqui.
    */
-  const askTutor = () => {
+  const askTutor = (intervention: ErrorIntervention = "dica") => {
     const provider = ["claude", "gemini", "openai"].includes(
       String(appSettings.aiProvider),
     )
       ? (String(appSettings.aiProvider) as "claude" | "gemini" | "openai")
       : "gemini";
+    setAssistedCurrent(true);
+    setInterventionsCurrent((previous) => [
+      ...previous,
+      { kind: intervention, at: new Date().toISOString() },
+    ]);
     tutorTurn.mutate(
       {
-        text: "me dá uma dica",
-        studentAttempts: results.filter((result) => !result.correct).length,
+        text: errorInterventionRequest(intervention),
+        // Tentativa registrada é a desta questão: erro já detectado conta;
+        // antes de responder, o tutor só pode dar dica graduada.
+        studentAttempts: awaitingOrigin ? 1 : 0,
+        hasRegisteredAttempt: awaitingOrigin,
+        attemptOutcome: awaitingOrigin ? "wrong" : null,
+        studyMode,
+        assistanceLevel,
+        intervention,
         question: parsed
           ? {
               id: parsed.questionId,
               statement: parsed.statement,
               alternatives: parsed.alternatives,
+              correctAnswer: parsed.correctAnswer,
               topicName: topics.find((t: any) => t.id === selectedTopic)?.name,
             }
           : undefined,
@@ -649,6 +734,13 @@ export default function QuestionSession() {
     setJolValue(60);
     setTutorReply(null);
     setForecastClosed(false);
+    setConfidence(null);
+    setConfidenceError(false);
+    setChosenAnswer(null);
+    setAssistedCurrent(false);
+    setInterventionsCurrent([]);
+    setCurrentIsVariant(false);
+    setImmediateFeedback(null);
     sessionStorage.removeItem("qs_prefill");
     if (totalQ >= 5 && selectedTopic) {
       savePrediction.mutate(
@@ -668,6 +760,12 @@ export default function QuestionSession() {
   };
 
   const handleAnswer = (correct: boolean) => {
+    // Confiança pré-gabarito em 1 toque faz parte da tentativa registrada.
+    if (!confidence && !sawResult) {
+      setConfidenceError(true);
+      return;
+    }
+    setConfidenceError(false);
     if (correct) {
       recordCurrentAttempt(true, true);
       setResults((p) => [
@@ -679,11 +777,30 @@ export default function QuestionSession() {
           confidence,
           sawResult,
           correctAnswer: parsed?.correctAnswer,
-          userAnswer: parsed?.userAnswer,
+          userAnswer: chosenAnswer ?? parsed?.userAnswer,
           alternatives: parsed?.alternatives,
+          assisted: assistedCurrent,
+          tutorInterventions: interventionsCurrent.map((item) => item.kind),
+          chosenAnswer: chosenAnswer ?? parsed?.userAnswer ?? null,
+          variantAfterHelp: currentIsVariant,
+          studyMode,
         },
       ]);
-      advance();
+      if (modePolicy.feedbackTiming === "immediate_elaborative") {
+        setImmediateFeedback(
+          buildTaskFeedback({
+            task: `a alternativa marcada${chosenAnswer ? ` (${chosenAnswer})` : ""} responde ao comando, com confiança ${confidenceLabel(confidence)?.toLowerCase() ?? "não declarada"}.`,
+            process: assistedCurrent
+              ? "acerto com ajuda não conta como domínio; ele pede uma variante sem ajuda."
+              : "acerto sem ajuda é a evidência que retira assistência do tópico.",
+            nextStep: assistedCurrent
+              ? "resolva a próxima questão do tópico sem ajuda."
+              : "siga para a próxima questão mantendo a confiança antes do resultado.",
+          }),
+        );
+      } else {
+        advance();
+      }
     } else {
       // v6.9.11 (B3/4.6): o erro só é registrado DEPOIS da auto-explicação.
       // Sem a frase, a questão continua pendente.
@@ -709,9 +826,14 @@ export default function QuestionSession() {
         confidence,
         sawResult,
         correctAnswer: parsed?.correctAnswer,
-        userAnswer: parsed?.userAnswer,
+        userAnswer: chosenAnswer ?? parsed?.userAnswer,
         alternatives: parsed?.alternatives,
         errorExplanation: text,
+        assisted: assistedCurrent,
+        tutorInterventions: interventionsCurrent.map((item) => item.kind),
+        chosenAnswer: chosenAnswer ?? parsed?.userAnswer ?? null,
+        variantAfterHelp: currentIsVariant,
+        studyMode,
       },
     ]);
     setAwaitingOrigin(false);
@@ -730,6 +852,11 @@ export default function QuestionSession() {
         errorOrigin: null,
         confidence,
         sawResult,
+        assisted: assistedCurrent,
+        tutorInterventions: interventionsCurrent.map((item) => item.kind),
+        chosenAnswer: chosenAnswer ?? parsed?.userAnswer ?? null,
+        variantAfterHelp: currentIsVariant,
+        studyMode,
       },
     ]);
     setAwaitingOrigin(false);
@@ -762,10 +889,19 @@ export default function QuestionSession() {
       contest: parsed.contest,
       statement: parsed.statement,
       alternatives: parsed.alternatives,
-      userAnswer: parsed.userAnswer,
+      userAnswer: chosenAnswer ?? parsed.userAnswer,
       correctAnswer: parsed.correctAnswer,
       errorOrigin: lastResult?.errorOrigin ?? undefined,
-    });
+      explanation: lastResult?.errorExplanation,
+      confidence: lastResult?.confidence ?? confidence,
+      confidencePhase: (lastResult?.confidence ?? confidence)
+        ? lastResult?.sawResult
+          ? "after_result"
+          : "before_result"
+        : null,
+      chosenDistractor: chosenAnswer ?? parsed.userAnswer ?? null,
+      errorInterventions: interventionsCurrent,
+    } as any);
   };
 
   /**
@@ -1212,6 +1348,38 @@ export default function QuestionSession() {
                     </div>
                   </div>
 
+                  {selectedTopic && (
+                    <div className="space-y-2 rounded-2xl border border-border bg-secondary/20 p-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <label className="text-[10px] font-black uppercase tracking-widest opacity-50">
+                          Modo de estudo
+                        </label>
+                        <span className="text-[10px] font-bold opacity-40">
+                          assistência: {ASSISTANCE_LABELS[assistanceLevel]}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {STUDY_MODES.map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setStudyMode(mode)}
+                            className={`rounded-xl px-3 py-2 text-[10px] font-black uppercase tracking-wider transition-colors ${
+                              studyMode === mode
+                                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                                : "bg-secondary/40 opacity-50 hover:opacity-100"
+                            }`}
+                          >
+                            {studyModeLabel(mode)}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[10px] opacity-50">
+                        {modePolicy.description}
+                      </p>
+                    </div>
+                  )}
+
                   {selectedTopic && totalQ >= 5 && (
                     <div className="space-y-2 rounded-2xl border border-border bg-secondary/20 p-4">
                       <div className="flex items-center justify-between gap-3">
@@ -1548,6 +1716,11 @@ export default function QuestionSession() {
             <p className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--primary)]">
               {topicName ?? discName}
             </p>
+            <p className="text-[10px] font-bold uppercase tracking-widest opacity-50">
+              {modePolicy.label} · assistência{" "}
+              {ASSISTANCE_LABELS[assistanceLevel]}
+              {currentIsVariant ? " · variante sem ajuda" : ""}
+            </p>
             <h2 className="text-4xl font-black tracking-tight">
               Questão {currentIndex + 1}{" "}
               <span className="opacity-20">/ {totalQ}</span>
@@ -1605,7 +1778,7 @@ export default function QuestionSession() {
           ))}
         </div>
 
-        {!awaitingOrigin && !showPasteArea && (
+        {!awaitingOrigin && !showPasteArea && !immediateFeedback && (
           <div className="soe-card p-10 space-y-8 flex flex-col items-center">
             <div className="w-20 h-20 rounded-2xl bg-secondary/40 border border-border flex items-center justify-center">
               <span className="text-3xl font-black opacity-30">
@@ -1636,22 +1809,17 @@ export default function QuestionSession() {
                 </label>
               </div>
               <div className="grid grid-cols-3 gap-2">
-                {[
-                  { id: "chute", label: "Chute" },
-                  { id: "acho", label: "Acho" },
-                  { id: "certeza", label: "Certeza" },
-                ].map((item) => (
+                {CONFIDENCE_OPTIONS.map((item) => (
                   <button
-                    key={item.id}
-                    onClick={() =>
+                    key={item.value}
+                    onClick={() => {
+                      setConfidenceError(false);
                       setConfidence((prev) =>
-                        prev === item.id
-                          ? null
-                          : (item.id as typeof confidence),
-                      )
-                    }
+                        prev === item.value ? null : item.value,
+                      );
+                    }}
                     className={`rounded-md border py-2 text-[10px] font-bold uppercase tracking-wider transition-colors ${
-                      confidence === item.id
+                      confidence === item.value
                         ? "border-primary bg-primary/10 text-primary"
                         : "border-border text-muted-foreground hover:text-foreground"
                     }`}
@@ -1661,26 +1829,66 @@ export default function QuestionSession() {
                 ))}
               </div>
               <p className="text-[9px] text-muted-foreground/70">
-                {sawResult
-                  ? "Marcado como pós-gabarito: não entra na calibração."
-                  : "Ideal: marcar antes de ver o resultado no Browser."}
+                {confidenceError
+                  ? "Marque a confiança em 1 toque antes de registrar o resultado."
+                  : sawResult
+                    ? "Marcado como pós-gabarito: não entra na calibração."
+                    : "Confiança antes do gabarito: erro seguro volta primeiro no reteste variante."}
               </p>
+              <div className="flex items-center gap-2 pt-1">
+                <p className="text-[9px] font-bold uppercase tracking-widest text-muted-foreground">
+                  Alternativa marcada
+                </p>
+                <div className="flex gap-1">
+                  {["A", "B", "C", "D", "E"].map((letter) => (
+                    <button
+                      key={letter}
+                      type="button"
+                      onClick={() =>
+                        setChosenAnswer((prev) =>
+                          prev === letter ? null : letter,
+                        )
+                      }
+                      className={`h-7 w-7 rounded-md border text-[10px] font-bold transition-colors ${
+                        chosenAnswer === letter
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {letter}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             <div className="w-full space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[9px] font-bold uppercase tracking-widest text-muted-foreground">
-                  Travou na questão?
+                  {currentIsVariant
+                    ? "Variante sem ajuda: registre a tentativa sozinho."
+                    : tutorAllowedNow
+                      ? "Travou na questão? Ajuda conta como assistido."
+                      : `Modo ${modePolicy.label}: sem ajuda durante a questão.`}
                 </p>
-                <button
-                  type="button"
-                  onClick={askTutor}
-                  disabled={tutorTurn.isPending}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-[10px] font-bold text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
-                >
-                  <MessageSquare className="h-3 w-3" />
-                  {tutorTurn.isPending ? "Pensando…" : "Me dá uma dica"}
-                </button>
+                {tutorAllowedNow && (
+                  <div className="flex gap-1.5">
+                    {ERROR_INTERVENTIONS.filter(
+                      (item) => item.kind !== "por_que_errei",
+                    ).map((item) => (
+                      <button
+                        key={item.kind}
+                        type="button"
+                        onClick={() => askTutor(item.kind)}
+                        disabled={tutorTurn.isPending}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-[10px] font-bold text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+                      >
+                        <MessageSquare className="h-3 w-3" />
+                        {tutorTurn.isPending ? "Pensando…" : item.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               {tutorReply && (
                 <div
@@ -1726,6 +1934,9 @@ export default function QuestionSession() {
                     errorOrigin: null,
                     confidence: null,
                     sawResult,
+                    assisted: assistedCurrent,
+                    variantAfterHelp: currentIsVariant,
+                    studyMode,
                   },
                 ]);
                 advance();
@@ -1733,6 +1944,24 @@ export default function QuestionSession() {
               className="flex items-center gap-2 text-xs font-black uppercase tracking-widest opacity-30 hover:opacity-100 transition-opacity"
             >
               <SkipForward className="w-4 h-4" /> Pular Questão
+            </button>
+          </div>
+        )}
+
+        {immediateFeedback && (
+          <div className="soe-card p-8 space-y-4">
+            <p className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--primary)]">
+              Feedback · {modePolicy.label}
+            </p>
+            <p className="text-sm leading-6 opacity-80">{immediateFeedback}</p>
+            <button
+              type="button"
+              onClick={advance}
+              className="w-full rounded-2xl bg-[var(--primary)] px-6 py-4 text-xs font-black uppercase tracking-widest text-[var(--primary-foreground)]"
+            >
+              {assistedCurrent
+                ? "Questão variante sem ajuda"
+                : "Próxima questão"}
             </button>
           </div>
         )}
@@ -1745,6 +1974,38 @@ export default function QuestionSession() {
               </div>
               <h3 className="font-black text-lg">O que causou o erro?</h3>
             </div>
+            {!currentIsVariant && studyMode !== "simulado" && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {ERROR_INTERVENTIONS.map((item) => (
+                    <button
+                      key={item.kind}
+                      type="button"
+                      onClick={() => askTutor(item.kind)}
+                      disabled={tutorTurn.isPending}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-[10px] font-bold text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+                    >
+                      <MessageSquare className="h-3 w-3" />
+                      {tutorTurn.isPending ? "Pensando…" : item.label}
+                    </button>
+                  ))}
+                </div>
+                {tutorReply && (
+                  <div
+                    role="note"
+                    data-testid="tutor-reply-error"
+                    className="rounded-lg border border-border bg-secondary/20 p-3"
+                  >
+                    <p className="text-[9px] font-black uppercase tracking-widest text-[var(--primary)]">
+                      {TUTOR_MOVE_LABELS[tutorReply.kind] ?? "Dica"} do tutor
+                    </p>
+                    <p className="mt-1 text-[11.5px] leading-5 opacity-80">
+                      {tutorReply.reply}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {ERROR_ORIGINS.map((o) => {
                 const Icon = o.icon;
@@ -2172,6 +2433,40 @@ export default function QuestionSession() {
             Recibo da sessão
           </h3>
         </div>
+        {(() => {
+          const assistance = summarizeAssistance(
+            results.map((result) => ({
+              answered: true,
+              correct: result.correct,
+              assisted: result.assisted ?? null,
+            })),
+          );
+          const variantPending = results.some(
+            (result, index) =>
+              result.assisted &&
+              !results
+                .slice(index + 1)
+                .some((later) => later.variantAfterHelp),
+          );
+          return (
+            <p className="mb-3 text-[11px] leading-5 opacity-70">
+              Modo {modePolicy.label}. Acerto sem IA:{" "}
+              {assistance.unaided.correct}/{assistance.unaided.answered}
+              {assistance.unaided.accuracy != null
+                ? ` (${assistance.unaided.accuracy}%)`
+                : ""}
+              {" · "}assistido: {assistance.assisted.correct}/
+              {assistance.assisted.answered}
+              {assistance.assisted.accuracy != null
+                ? ` (${assistance.assisted.accuracy}%)`
+                : ""}
+              .
+              {variantPending
+                ? " Próximo passo: uma questão variante deste tópico sem ajuda."
+                : ""}
+            </p>
+          );
+        })()}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
             { label: "Calibradas", value: calibratedResults.length },

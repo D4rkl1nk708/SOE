@@ -5,10 +5,16 @@ import { cn } from "@/lib/utils";
 export interface MentorProactiveMeta {
   intent?: string;
   fingerprint?: string;
-  /** Rota interna da ação de um toque, ex.: "/revisions?topicId=4". */
   actionRoute?: string | null;
   actionLabel?: string | null;
+  whyNow?: string | null;
+  source?: string | null;
 }
+
+export type MentorProactiveControlAction =
+  | "adiar"
+  | "menos_disso"
+  | "pausar_intencao";
 
 interface Props {
   proactive: MentorProactiveMeta;
@@ -18,6 +24,10 @@ interface Props {
   onNavigate: (route: string) => void;
   /** Mesma reação de emoji das outras falas (messageReact); null remove. */
   onReact: (emoji: string | null) => void;
+  onControlAction?: (
+    action: MentorProactiveControlAction,
+    intent: string,
+  ) => void;
 }
 
 /**
@@ -32,6 +42,7 @@ export function MentorProactiveActions({
   userEmoji = null,
   onNavigate,
   onReact,
+  onControlAction,
 }: Props) {
   const route = validateMentorActionRoute(proactive?.actionRoute);
   const label = proactive?.actionLabel?.trim() || "Abrir";
@@ -56,8 +67,37 @@ export function MentorProactiveActions({
     );
   };
 
+  const controlButton = (
+    action: MentorProactiveControlAction,
+    text: string,
+  ) => (
+    <button
+      type="button"
+      aria-label={text}
+      onClick={() =>
+        proactive?.intent && onControlAction?.(action, proactive.intent)
+      }
+      className="flex h-11 flex-1 items-center justify-center rounded-lg border border-border bg-card px-2 text-[12px] font-medium text-foreground transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+    >
+      {text}
+    </button>
+  );
+
   return (
     <div className="mt-2.5 space-y-2 border-t border-border/60 pt-2.5">
+      {proactive?.whyNow ? (
+        <p className="text-[12px] leading-[1.5] text-muted-foreground">
+          <span className="font-semibold text-foreground">Por que agora?</span>{" "}
+          {proactive.whyNow}
+          {proactive.source ? (
+            <>
+              {" "}
+              <span className="font-semibold text-foreground">Fonte:</span>{" "}
+              {proactive.source}.
+            </>
+          ) : null}
+        </p>
+      ) : null}
       {route ? (
         <button
           type="button"
@@ -68,6 +108,13 @@ export function MentorProactiveActions({
           <Play size={14} aria-hidden="true" />
           {label}
         </button>
+      ) : null}
+      {onControlAction && proactive?.intent ? (
+        <div className="flex gap-2">
+          {controlButton("adiar", "Adiar")}
+          {controlButton("menos_disso", "Menos disso")}
+          {controlButton("pausar_intencao", "Pausar intenção")}
+        </div>
       ) : null}
       <div className="flex gap-2">
         {thumb("👍", "Gostei deste recado")}

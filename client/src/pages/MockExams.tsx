@@ -24,6 +24,7 @@ import {
   countableMockExams,
   mockExamAccuracy,
   mockExamScore,
+  recommendMockExamProtocol,
   summarizeMockExams,
 } from "@shared/mockExamStats";
 import { ptBR } from "date-fns/locale";
@@ -53,6 +54,8 @@ export default function MockExams() {
   const [, navigate] = useLocation();
   const utils = trpc.useUtils();
   const { data: exams, isLoading } = trpc.mockExam.list.useQuery();
+  const { data: dashboardStats } = trpc.dashboard.getStats.useQuery();
+  const [sleepHours, setSleepHours] = useState("");
   const { data: errorIntel } = trpc.study.errorPatterns.useQuery();
   const createExam = trpc.mockExam.create.useMutation({
     onSuccess: () => {
@@ -173,6 +176,20 @@ export default function MockExams() {
     (best: number, exam: any) => Math.max(best, mockExamScore(exam)),
     0,
   );
+  const examDateRaw = (dashboardStats?.settings as any)?.examDate;
+  const daysToExam = examDateRaw
+    ? Math.ceil(
+        (parseISO(String(examDateRaw).slice(0, 10)).getTime() - // sweep-ok: data local da prova
+          parseISO(format(new Date(), "yyyy-MM-dd")).getTime()) /
+          86_400_000,
+      )
+    : null;
+  const protocol = recommendMockExamProtocol({
+    completedCount: countable.length,
+    daysToExam: daysToExam !== null && daysToExam >= 0 ? daysToExam : null,
+    sleepHoursLastNight:
+      sleepHours.trim() === "" ? null : Number(sleepHours.replace(",", ".")),
+  });
 
   return (
     <PageShell
@@ -206,6 +223,45 @@ export default function MockExams() {
           cada um na lista abaixo.
         </div>
       )}
+      <div
+        data-testid="mock-protocol-card"
+        className="soe-card flex flex-col gap-3 p-4"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-sm font-semibold">
+            Próximo simulado: nível {protocol.step.label.toLowerCase()}
+          </h2>
+          <span className="text-[10px] font-medium text-muted-foreground">
+            privado · refazível · correção no mesmo dia
+          </span>
+        </div>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          {protocol.step.description}
+        </p>
+        {protocol.reasons.map((reason) => (
+          <p
+            key={reason}
+            className="text-[11px] leading-relaxed text-muted-foreground"
+          >
+            {reason}
+          </p>
+        ))}
+        <label className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+          Horas de sono na noite passada (opcional, só ajusta a carga de
+          hoje):
+          <Input
+            type="number"
+            min={0}
+            max={24}
+            step={0.5}
+            value={sleepHours}
+            onChange={(e) => setSleepHours(e.target.value)}
+            className="h-8 w-20 text-sm"
+            placeholder="—"
+          />
+        </label>
+      </div>
+
       {errorIntel?.topTopics?.[0] && (
         <div className="soe-card flex flex-col gap-2 border-primary/20 p-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-2">

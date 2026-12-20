@@ -53,8 +53,10 @@ import {
 } from "@/components/mentor/MentorOpportunityActions";
 import {
   MentorProactiveActions,
+  type MentorProactiveControlAction,
   type MentorProactiveMeta,
 } from "@/components/mentor/MentorProactiveActions";
+import { applyMentorIntentControlAction } from "@shared/mentorQuiet";
 import {
   MentorDictationButton,
   MentorSpeakButton,
@@ -182,6 +184,46 @@ export default function MentorTab() {
   const reactOpportunity = trpc.mentor.reactOpportunity.useMutation();
   // Reação a uma fala (emoji), separada da reação de oportunidade acima.
   const messageReact = trpc.mentor.messageReact.useMutation();
+  const updateSettings = trpc.v10.updateV10Settings.useMutation();
+  const proactiveFeedback = trpc.mentor.proactiveFeedback.useMutation();
+  const utils = trpc.useUtils();
+  const handleProactiveControl = (
+    action: MentorProactiveControlAction,
+    intent: string,
+  ) => {
+    if (action === "adiar") {
+      proactiveFeedback.mutate(
+        { type: "snoozed", intent },
+        {
+          onSuccess: () =>
+            toast.success("Adiado. Esse assunto volta numa próxima janela."),
+          onError: (e) => toast.error("Não consegui adiar. " + e.message),
+        },
+      );
+      return;
+    }
+    const controls = applyMentorIntentControlAction(
+      (stats?.settings as any)?.mentorIntentControls,
+      intent,
+      action,
+      Date.now(),
+    );
+    updateSettings.mutate(
+      { mentorIntentControls: controls } as any,
+      {
+        onSuccess: () => {
+          utils.dashboard.getStats.invalidate();
+          utils.mentor.beatPlan.invalidate();
+          toast.success(
+            action === "pausar_intencao"
+              ? "Esse tipo de recado está pausado. Você pode retomar no Perfil."
+              : "Combinado: menos desse tipo de recado.",
+          );
+        },
+        onError: (e) => toast.error("Não consegui salvar. " + e.message),
+      },
+    );
+  };
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const pendingOpenRef = useRef<string>("");
   const screenRef = useRef<HTMLDivElement | null>(null);
@@ -1163,12 +1205,13 @@ export default function MentorTab() {
                         />
                       )}
 
-                      {!isUser && m.proactive?.actionRoute && (
+                      {!isUser && m.proactive?.intent && (
                         <MentorProactiveActions
                           proactive={m.proactive}
                           userEmoji={reactions?.user?.emoji ?? null}
                           onNavigate={(route) => navigate(route)}
                           onReact={(emoji) => handleMessageReact(m, emoji)}
+                          onControlAction={handleProactiveControl}
                         />
                       )}
 

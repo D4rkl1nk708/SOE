@@ -38,9 +38,13 @@ import {
 } from "@/components/ui/dialog";
 import { LessonStudio } from "@/components/learning/LessonStudio";
 import {
+  isHighConfidenceError,
   normalizeQuestionErrorReview,
   questionErrorRetestDue,
+  variantRetestQueue,
 } from "@shared/errorNotebook";
+import { confidenceLabel } from "@shared/feedbackMode";
+import { ERROR_INTERVENTIONS } from "@shared/tutorPolicy";
 import { localDayISO } from "@shared/localDay";
 
 const ORIGIN_LABELS: Record<string, { label: string; color: string }> = {
@@ -274,6 +278,12 @@ export default function QuestionErrors() {
     }
   }, []);
 
+  const recordIntervention =
+    trpc.questionError.recordIntervention.useMutation({
+      onSuccess: () => utils.questionError.list.invalidate(),
+      onError: (error) => toast.error(error.message),
+    });
+
   const deleteError = trpc.questionError.delete.useMutation({
     onSuccess: () => {
       refetch();
@@ -416,6 +426,36 @@ export default function QuestionErrors() {
           </button>
         </div>
       </div>
+
+      {(() => {
+        const queue = variantRetestQueue(errors as any[], localDayISO());
+        if (queue.length === 0) return null;
+        return (
+          <div className="soe-card space-y-2 p-4">
+            <p className="text-[10px] font-black uppercase tracking-widest text-[var(--primary)]">
+              Fila de reteste variante
+            </p>
+            {queue.slice(0, 5).map((row: any) => (
+              <button
+                key={row.error.id}
+                type="button"
+                onClick={() => setExpanded(row.error.id)}
+                className="flex w-full flex-wrap items-center gap-2 rounded-md border border-border bg-secondary/20 px-3 py-2 text-left text-[11px]"
+              >
+                <span className="font-bold">
+                  {topicName(row.error.topicId)}
+                </span>
+                {row.highConfidence && (
+                  <span className="rounded-full border border-rose-500/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-rose-500">
+                    Erro seguro
+                  </span>
+                )}
+                <span className="opacity-60">{row.reason}</span>
+              </button>
+            ))}
+          </div>
+        );
+      })()}
 
       <div className="soe-card grid grid-cols-1 gap-3 p-4 md:grid-cols-4">
         <div className="md:col-span-1 space-y-2">
@@ -743,6 +783,53 @@ export default function QuestionErrors() {
                             ordena o deck de erros
                           </span>
                         )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isHighConfidenceError(e as any) && (
+                          <span className="rounded-full border border-rose-500/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-rose-500">
+                            Erro seguro · reteste variante prioritário
+                          </span>
+                        )}
+                        {(e as any).confidence && (
+                          <span className="text-[9px] font-semibold uppercase tracking-wider opacity-50">
+                            confiança:{" "}
+                            {confidenceLabel((e as any).confidence)}
+                            {(e as any).chosenDistractor ||
+                            e.userAnswer
+                              ? ` · distrator ${(e as any).chosenDistractor ?? e.userAnswer}`
+                              : ""}
+                          </span>
+                        )}
+                        {ERROR_INTERVENTIONS.map((item) => {
+                          const used = (
+                            ((e as any).errorInterventions ?? []) as any[]
+                          ).filter((use) => use.kind === item.kind).length;
+                          return (
+                            <button
+                              key={item.kind}
+                              type="button"
+                              disabled={recordIntervention.isPending}
+                              onClick={() => {
+                                recordIntervention.mutate({
+                                  id: e.id,
+                                  kind: item.kind,
+                                });
+                                if (item.kind === "por_que_errei") {
+                                  callAI(e.id, "analyze");
+                                } else if (item.kind === "exemplo") {
+                                  callAI(e.id, "similarQuestions");
+                                } else {
+                                  callAI(e.id, "revisionTip");
+                                }
+                              }}
+                              className="rounded-full border border-border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+                            >
+                              {item.label}
+                              {used > 0 ? ` (${used})` : ""}
+                            </button>
+                          );
+                        })}
                       </div>
 
                       {e.userAnswer && e.correctAnswer && (

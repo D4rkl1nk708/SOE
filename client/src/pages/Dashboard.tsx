@@ -482,7 +482,12 @@ function ClassicDashboard() {
               Frequência de Estudo
             </h3>
           </div>
-          <StudyHeatmap logs={heatmapData as any} compact showStreakCard />
+          <StudyHeatmap
+            logs={heatmapData as any}
+            compact
+            showStreakCard
+            streak={(stats?.settings as any)?.studyStreak ?? null}
+          />
         </div>
       )}
 

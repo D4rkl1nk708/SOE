@@ -51,6 +51,7 @@ import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/layout/PageShell";
 import { formatDateForDb } from "@shared/scheduling";
+import { editalLearningRisk } from "@shared/editalCoverage";
 import { EditalCoveragePanel } from "@/components/EditalCoveragePanel";
 import { cn } from "@/lib/utils";
 
@@ -2251,6 +2252,46 @@ export default function Edital() {
 
       {tab === "edital" && (
         <>
+          {rows.some((row) => !row.isHeader) &&
+            (() => {
+              const risk = editalLearningRisk(rows as any);
+              return (
+                <section className="rounded-xl border border-border/70 bg-secondary/20 px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+                      Risco de cobertura
+                    </span>
+                    <Badge variant="secondary">
+                      {risk.testedPercent}% do edital testado
+                    </Badge>
+                    {risk.weightedTestedPercent !== null && (
+                      <Badge variant="outline">
+                        {risk.weightedTestedPercent}% do peso (incidência)
+                      </Badge>
+                    )}
+                    <Badge
+                      variant={
+                        risk.riskLevel === "alto" ? "destructive" : "outline"
+                      }
+                    >
+                      {risk.rowsNeverTested} nunca testadas
+                    </Badge>
+                  </div>
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {risk.explanation}
+                  </p>
+                  {risk.topNeverTested.length > 0 && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Nunca testadas de maior peso:{" "}
+                      {risk.topNeverTested
+                        .map((row) => `${row.discipline} > ${row.topic}`)
+                        .join("; ")}
+                      .
+                    </p>
+                  )}
+                </section>
+              );
+            })()}
           <EditalCoveragePanel />
           <EditalTab rows={rows} setRows={setRows} data={data} />
         </>

@@ -13,6 +13,14 @@ import {
   type MentorNativeDecision,
 } from "@shared/mentorNativeSnapshot";
 import {
+  MENTOR_EFFICACY_GAP_LABELS,
+  type MentorEfficacyGap,
+} from "@shared/mentorEfficacy";
+import {
+  setMentorExperimentEnabled,
+  type MentorExperimentId,
+} from "@shared/experiment";
+import {
   MENTOR_BEAT_RERUN_EVENT,
   MENTOR_BEAT_STATUS_EVENT,
   mentorBeatDecisionLabel,
@@ -116,6 +124,33 @@ export function MentorProactivityStatus({
     staleTime: 60_000,
     retry: false,
   });
+  const utils = trpc.useUtils();
+  const updateSettings = trpc.v10.updateV10Settings.useMutation({
+    onSuccess: () => {
+      void utils.mentor.efficacy.invalidate();
+    },
+    onError: (error: any) => {
+      toast.error(error?.message ?? "Não foi possível salvar a escolha.");
+    },
+  });
+  const toggleExperiment = (
+    experimentId: MentorExperimentId,
+    enabled: boolean,
+  ) => {
+    const current = (efficacy?.experiments ?? []).map((row) => ({
+      experimentId: row.id,
+      enabled: row.enabled,
+      enrolledAt: row.enrolledAt,
+      disabledAt: row.disabledAt,
+    }));
+    updateSettings.mutate({
+      mentorExperiments: setMentorExperimentEnabled(
+        current,
+        experimentId,
+        enabled,
+      ),
+    } as any);
+  };
   const [status, setStatus] = useState<MentorBeatStatus | null>(() =>
     readMentorBeatStatus(),
   );
@@ -436,7 +471,15 @@ export function MentorProactivityStatus({
                   [
                     ["Entregues", String(efficacy.totals.delivered)],
                     [
-                      "Abertos",
+                      "Ação em 60min",
+                      `${efficacy.totals.action60 ?? 0} (${percent(efficacy.totals.action60Rate)})`,
+                    ],
+                    [
+                      "Conclusão em 24h",
+                      `${efficacy.totals.completed24 ?? 0} (${percent(efficacy.totals.completed24Rate)})`,
+                    ],
+                    [
+                      "Abertos (métrica fraca)",
                       `${efficacy.totals.opened} (${percent(efficacy.totals.openRate)})`,
                     ],
                     ["Ignorados", String(efficacy.totals.ignored)],
@@ -466,8 +509,9 @@ export function MentorProactivityStatus({
                 ))}
               </dl>
               <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-                Viraram estudo = estudo registrado em até 2h depois da abertura
-                do recado.
+                Ação em 60min e conclusão em 24h contam da entrega do recado.
+                Abertura é métrica fraca: abrir não é aprender. Viraram estudo =
+                estudo registrado em até 2h depois da abertura.
               </p>
               {(efficacy as { coverage?: { note?: string } }).coverage?.note ? (
                 <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
@@ -489,9 +533,11 @@ export function MentorProactivityStatus({
                         {mentorBeatIntentLabel(row.key)}
                       </span>
                       <span>
-                        {row.delivered} entregues, {row.opened} abertos (
-                        {percent(row.openRate)}), {row.converted} viraram
-                        estudo, {row.ignored} ignorados
+                        {row.delivered} entregues, {row.action60 ?? 0} ação em
+                        60min ({percent(row.action60Rate)}),{" "}
+                        {row.completed24 ?? 0} conclusão em 24h, {row.ignored}{" "}
+                        ignorados, {row.dismissed} dispensados
+                        {row.optOut ? `, ${row.optOut} opt-out` : ""}
                       </span>
                     </li>
                   ))}
@@ -509,14 +555,145 @@ export function MentorProactivityStatus({
                         {BAND_LABELS[row.key] ?? row.key}
                       </span>
                       <span>
-                        {row.delivered} entregues, {row.opened} abertos (
-                        {percent(row.openRate)}), {row.converted} viraram estudo
+                        {row.delivered} entregues, {row.action60 ?? 0} ação em
+                        60min, {row.converted} viraram estudo
                       </span>
                     </li>
                   ))}
               </ul>
+              {efficacy.shadow ? (
+                <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+                  Shadow mode: {efficacy.shadow.total} oportunidade(s)
+                  elegível(is) não enviada(s)
+                  {efficacy.shadow.total > 0
+                    ? `; estudo em 60min mesmo sem recado em ${efficacy.shadow.studied60} (${percent(efficacy.shadow.studied60Rate)}), em 24h em ${efficacy.shadow.studied24} (${percent(efficacy.shadow.studied24Rate)}). É a linha de base para não creditar ao recado o estudo que aconteceria de qualquer jeito.`
+                    : "."}
+                </p>
+              ) : null}
+              {efficacy.autonomy ? (
+                <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                  Estudo sem notificação:{" "}
+                  {efficacy.autonomy.studyDaysWithoutNotification} de{" "}
+                  {efficacy.autonomy.studyDays} dia(s) de estudo (
+                  {percent(efficacy.autonomy.studyWithoutNotificationRate)}).
+                  Retorno pós-falta: {efficacy.autonomy.gapReturns} retorno(s)
+                  após 2+ dias parado,{" "}
+                  {efficacy.autonomy.returnsWithNotification} com recado na
+                  volta ou na véspera,{" "}
+                  {efficacy.autonomy.returnsWithoutNotification} sem recado.
+                </p>
+              ) : null}
+              {efficacy.learning ? (
+                <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                  Retenção em questão variante:{" "}
+                  {efficacy.learning.retention
+                    .map((horizon) =>
+                      horizon.available
+                        ? `${horizon.days} dias ${percent(horizon.accuracy)} (n=${horizon.sample})`
+                        : `${horizon.days} dias amostra insuficiente (n=${horizon.sample})`,
+                    )
+                    .join("; ")}
+                  . Acerto sem IA:{" "}
+                  {efficacy.learning.unaided.available
+                    ? `${percent(efficacy.learning.unaided.accuracy)} (n=${efficacy.learning.unaided.sample})`
+                    : `ainda sem marcador suficiente (n=${efficacy.learning.unaided.sample})`}
+                  .
+                </p>
+              ) : null}
+              {(efficacy.habituation ?? []).some(
+                (row) => row.weeks.length > 1,
+              ) ? (
+                <div className="mt-2">
+                  <p className="text-[11px] font-semibold text-foreground">
+                    Habituação por intenção (semana de exposição)
+                  </p>
+                  <ul className="mt-1 space-y-1">
+                    {(efficacy.habituation ?? [])
+                      .filter((row) => row.weeks.length > 1)
+                      .map((row) => (
+                        <li
+                          key={row.intent}
+                          className="text-[11px] leading-relaxed text-muted-foreground"
+                        >
+                          <span className="font-semibold text-foreground">
+                            {mentorBeatIntentLabel(row.intent)}
+                          </span>
+                          {": "}
+                          {row.weeks
+                            .map(
+                              (week) =>
+                                `semana ${week.week}: ação ${percent(week.action60Rate)}, descarte ${percent(week.discardRate)} (n=${week.delivered})`,
+                            )
+                            .join("; ")}
+                          {row.signal === "aposentar_ou_redesenhar"
+                            ? ". Sinal de aposentar ou redesenhar: ação caiu e descarte subiu."
+                            : row.signal === "amostra_pequena"
+                              ? ". Amostra pequena para concluir."
+                              : "."}
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              ) : null}
+              {(efficacy.gaps ?? []).length > 0 ? (
+                <ul className="mt-2 space-y-1">
+                  {(efficacy.gaps ?? []).map((gap) => (
+                    <li
+                      key={gap}
+                      className="text-[11px] leading-relaxed text-muted-foreground"
+                    >
+                      Lacuna de medição:{" "}
+                      {MENTOR_EFFICACY_GAP_LABELS[gap as MentorEfficacyGap] ??
+                        gap}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </>
           )}
+          {(efficacy.experiments ?? []).length > 0 ? (
+            <div className="mt-3 border-t border-border/60 pt-2.5">
+              <p className="text-[11px] font-semibold text-foreground">
+                Experimentos n=1 (só com o seu opt-in)
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                Todos nascem desligados. Desligado, nada muda no seu
+                comportamento; ligado, o app alterna os braços e mede o
+                desfecho. Prazo crítico nunca entra em shadow.
+              </p>
+              <ul className="mt-2 space-y-2">
+                {(efficacy.experiments ?? []).map((experiment) => (
+                  <li
+                    key={experiment.id}
+                    className="flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-foreground">
+                        {experiment.code} — {experiment.name}
+                      </p>
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        {experiment.description} Métrica:{" "}
+                        {experiment.primaryMetric}.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={experiment.enabled}
+                      aria-label={`${experiment.code} ${experiment.name}`}
+                      disabled={updateSettings.isPending}
+                      onClick={() =>
+                        toggleExperiment(experiment.id, !experiment.enabled)
+                      }
+                      className="shrink-0 rounded-full border border-border px-2.5 py-1 text-[10px] font-black uppercase tracking-widest text-muted-foreground transition-all hover:border-primary/60 hover:text-primary disabled:opacity-40"
+                    >
+                      {experiment.enabled ? "Ligado" : "Desligado"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       ) : null}
 

@@ -38,6 +38,7 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
         long validUntil = intent.getLongExtra(MentorScheduler.EXTRA_VALID_UNTIL, 0L);
         String mentorIntent = intent.getStringExtra(MentorScheduler.EXTRA_INTENT);
         if (notificationId == 0 || body == null || body.isEmpty()) return;
+        long scheduledAt = MentorScheduler.storedAt(context, notificationId);
         String fingerprint = MentorScheduler.storedFingerprint(context, notificationId);
         if (fingerprint == null || fingerprint.isEmpty()) {
             fingerprint = intent.getStringExtra(MentorScheduler.EXTRA_FINGERPRINT);
@@ -57,7 +58,8 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
             JSONObject snapshot = MentorScheduler.storedSnapshot(context);
             if (snapshot != null) {
                 decision = MentorDecision.decide(
-                        snapshot, now, "scheduled", mentorIntent, fingerprint);
+                        snapshot, now, "scheduled", mentorIntent, fingerprint,
+                        scheduledAt);
                 if ("skip".equals(decision.optString("action", "skip"))) {
                     MentorScheduler.recordDecision(context, decision);
                 }
@@ -84,6 +86,14 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
                     blockReason = "silencio_noturno";
                 }
                 if (blockReason != null) return;
+            }
+        }
+        if (decision != null) {
+            String whyNow = decision.optString("whyNow", "");
+            String source = decision.optString("source", "");
+            if (!whyNow.isEmpty() && !body.contains("Por que agora?")) {
+                body = body + "\n\nPor que agora? " + whyNow
+                        + (source.isEmpty() ? "" : "\nFonte: " + source + ".");
             }
         }
         boolean posted = MentorScheduler.notifyNow(

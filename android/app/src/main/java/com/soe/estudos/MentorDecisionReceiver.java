@@ -31,6 +31,34 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         long now = System.currentTimeMillis();
         if (intent != null
+                && (MentorScheduler.ACTION_SNOOZE.equals(intent.getAction())
+                || MentorScheduler.ACTION_LESS.equals(intent.getAction())
+                || MentorScheduler.ACTION_PAUSE_INTENT.equals(intent.getAction()))) {
+            String mentorIntent = intent.getStringExtra(
+                    MentorScheduler.EXTRA_INTENT);
+            boolean snooze = MentorScheduler.ACTION_SNOOZE.equals(
+                    intent.getAction());
+            MentorScheduler.recordFeedback(
+                    context,
+                    snooze ? "snoozed" : "dismissed",
+                    mentorIntent,
+                    intent.getStringExtra(MentorScheduler.EXTRA_FINGERPRINT),
+                    intent.getIntExtra(MentorScheduler.EXTRA_ID, 0),
+                    now
+            );
+            if (MentorScheduler.ACTION_LESS.equals(intent.getAction())) {
+                MentorScheduler.applyIntentControl(
+                        context, mentorIntent, "menos", now);
+            }
+            if (MentorScheduler.ACTION_PAUSE_INTENT.equals(intent.getAction())) {
+                MentorScheduler.applyIntentControl(
+                        context, mentorIntent, "pausado", now);
+            }
+            MentorScheduler.cancelNotification(
+                    context, intent.getIntExtra(MentorScheduler.EXTRA_ID, 0));
+            return;
+        }
+        if (intent != null
                 && MentorScheduler.ACTION_DISMISSED.equals(intent.getAction())) {
             MentorScheduler.recordFeedback(
                     context,
@@ -50,6 +78,12 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
             String action = decision.optString("action", "skip");
             if ("notify".equals(action)) {
                 String fact = decision.optString("fact", "");
+                String whyNow = decision.optString("whyNow", "");
+                String source = decision.optString("source", "");
+                if (!fact.isEmpty() && !whyNow.isEmpty()) {
+                    fact = fact + "\n\nPor que agora? " + whyNow
+                            + (source.isEmpty() ? "" : "\nFonte: " + source + ".");
+                }
                 String route = decision.optString("route", "");
                 String mentorIntent = decision.optString("intent", "");
                 String fingerprint = decision.optString("fingerprint", "");
