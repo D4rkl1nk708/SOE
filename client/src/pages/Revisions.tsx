@@ -95,6 +95,32 @@ export default function Revisions() {
   const topicsQuery = trpc.topic.list.useQuery();
   const { data: topicsData } = topicsQuery;
   const { data: stats } = trpc.dashboard.getStats.useQuery();
+  // Coalescer dívida antiga (6.10.25): prévia explícita, aplicar só no
+  // clique, Desfazer pelo lote. Nada automático.
+  const coalescePreview = trpc.study.coalesceReviewDebtPreview.useQuery();
+  const [coalesceBatch, setCoalesceBatch] = useState<string | null>(null);
+  const [coalesceConfirm, setCoalesceConfirm] = useState(false);
+  const coalesceApply = trpc.study.coalesceReviewDebt.useMutation({
+    onSuccess: (result) => {
+      setCoalesceConfirm(false);
+      if (result.batchId) setCoalesceBatch(result.batchId);
+      toast.success(
+        `${result.coalesced} revisões antigas arquivadas; um representante por tópico ficou na fila.`,
+      );
+      void invalidateStudyState(utils, "revision");
+      void coalescePreview.refetch();
+    },
+    onError: () => toast.error("Não consegui coalescer a dívida antiga."),
+  });
+  const coalesceUndo = trpc.study.undoCoalesceReviewDebt.useMutation({
+    onSuccess: (result) => {
+      setCoalesceBatch(null);
+      toast.success(`${result.restored} revisões restauradas.`);
+      void invalidateStudyState(utils, "revision");
+      void coalescePreview.refetch();
+    },
+    onError: () => toast.error("Não consegui desfazer."),
+  });
 
   // Item 1 (v6.9.4): a fila mostra o top N e o resto fica em "Em espera".
   // Nada é apagado nem reagendado — a geração 25/50 não é tocada.
@@ -662,6 +688,68 @@ export default function Revisions() {
       )}
       <PreExamBanner />
       <SleepWarning />
+
+      {coalescePreview.data &&
+        coalescePreview.data.coalesceIds.length > 0 && (
+          <Card className="mb-4">
+            <CardContent className="space-y-2 p-4">
+              <h2 className="text-sm font-semibold">
+                Dívida antiga de revisões
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                {coalescePreview.data.coalesceIds.length} revisões vencidas
+                há mais de {coalescePreview.data.minOverdueDays} dias, de{" "}
+                {coalescePreview.data.topicIds.length} tópicos, podem ser
+                arquivadas mantendo 1 representante por tópico na fila. A
+                fila vencida cai de {coalescePreview.data.duePendingBefore}{" "}
+                para {coalescePreview.data.duePendingAfter}. Nada é apagado:
+                dá para desfazer.
+              </p>
+              {!coalesceConfirm ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCoalesceConfirm(true)}
+                >
+                  Arquivar dívida antiga…
+                </Button>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    disabled={coalesceApply.isPending}
+                    onClick={() => coalesceApply.mutate(undefined)}
+                  >
+                    Confirmar arquivamento
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setCoalesceConfirm(false)}
+                  >
+                    Cancelar
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+      {coalesceBatch && (
+        <div
+          role="status"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border px-4 py-3"
+        >
+          <p className="text-sm">Dívida antiga arquivada neste lote.</p>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={coalesceUndo.isPending}
+            onClick={() => coalesceUndo.mutate({ batchId: coalesceBatch })}
+          >
+            Desfazer
+          </Button>
+        </div>
+      )}
 
       {focusedTopic && (
         <div

@@ -422,7 +422,8 @@ describe("mentorWeek: fallback determinístico com recorte", () => {
           formato,
           text: true,
         });
-        const check = assertRecado(text!, ctx, formato);
+        // Caminho real passa o intent do slot ao guard (6.10.25).
+        const check = assertRecado(text!, { ...ctx, intent }, formato);
         expect({ intent, formato, ok: check.ok, reason: check.reason }).toEqual(
           {
             intent,
@@ -433,7 +434,7 @@ describe("mentorWeek: fallback determinístico com recorte", () => {
         );
         const verdict = decideMentorDelivery(
           { text: text! },
-          { ...ctx, formato },
+          { ...ctx, formato, intent },
         );
         expect({ intent, formato, action: verdict.action }).toEqual({
           intent,
@@ -444,7 +445,7 @@ describe("mentorWeek: fallback determinístico com recorte", () => {
     }
   });
 
-  test("total grande nunca aparece sozinho", () => {
+  test("total grande não é manchete: fato é o lote viável", () => {
     const slice = mentorQueueSlice(mentorFixtureData);
     expect(slice.total).toBe(8970);
     expect(slice.hoje).toBe(40);
@@ -453,9 +454,9 @@ describe("mentorWeek: fallback determinístico com recorte", () => {
       mentorFixtureData,
       "relatorio",
     )!;
-    expect(text).toContain("8970");
-    expect(text).toContain("não cabem hoje");
-    expect(text).toContain("12 questões");
+    // 6.10.25: lote de hoje + comece por; total bruto fora da manchete.
+    expect(text).toContain("Lote de hoje: 25 revisões");
+    expect(text).not.toContain("8970");
     // conversa não cita o total: só a âncora.
     const conversa = mentorIntentFallback(
       "revisao_vencida",
@@ -465,11 +466,16 @@ describe("mentorWeek: fallback determinístico com recorte", () => {
     expect(conversa).not.toContain("8970");
   });
 
-  test("sem recorte real, o total não é citado", () => {
+  test("sem recorte real, o lote derivado fala sem citar o total", () => {
     const semRecorte = { pendingRevisions: 8970 };
-    expect(
-      mentorIntentFallback("revisao_vencida", semRecorte, "relatorio"),
-    ).toBeNull();
+    const relatorio = mentorIntentFallback(
+      "revisao_vencida",
+      semRecorte,
+      "relatorio",
+    )!;
+    expect(relatorio).toContain("Lote de hoje: 25 revisões");
+    expect(relatorio).not.toContain("8970");
+    // Conversa sem tópico âncora continua null (sem inventar assunto).
     expect(
       mentorIntentFallback("revisao_vencida", semRecorte, "conversa"),
     ).toBeNull();
@@ -479,22 +485,22 @@ describe("mentorWeek: fallback determinístico com recorte", () => {
 // ─── Segunda rodada: recorte e contador de perguntas (B9/B5) ────────────────
 
 describe("mentorWeek: recorte exige todayRevisions (B9)", () => {
-  test("questões da disciplina fraca não contam como recorte do dia", () => {
-    expect(
-      mentorIntentFallback(
-        "revisao_vencida",
-        {
-          pendingRevisions: 8970,
-          weakDisciplines: [
-            { name: "Raciocínio Lógico", accuracy: 32, questionsResolved: 12 },
-          ],
-        },
-        "relatorio",
-      ),
-    ).toBeNull();
+  test("questões da disciplina fraca não viram manchete; lote fala", () => {
+    const text = mentorIntentFallback(
+      "revisao_vencida",
+      {
+        pendingRevisions: 8970,
+        weakDisciplines: [
+          { name: "Raciocínio Lógico", accuracy: 32, questionsResolved: 12 },
+        ],
+      },
+      "relatorio",
+    )!;
+    expect(text).toContain("Lote de hoje");
+    expect(text).not.toContain("8970");
   });
 
-  test("com uma revisão de hoje, o total volta acompanhado", () => {
+  test("com uma revisão de hoje, o lote nomeia o tópico", () => {
     const text = mentorIntentFallback(
       "revisao_vencida",
       {
@@ -504,9 +510,9 @@ describe("mentorWeek: recorte exige todayRevisions (B9)", () => {
       },
       "relatorio",
     )!;
-    expect(text).toContain("8970");
-    expect(text).toContain("não cabem hoje");
-    expect(text).toContain("12 questões");
+    // 6.10.25: lote de hoje + comece por; total bruto fora da manchete.
+    expect(text).toContain("Lote de hoje: 25 revisões");
+    expect(text).not.toContain("8970");
   });
 });
 

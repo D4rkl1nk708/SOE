@@ -269,13 +269,27 @@ export function catalogPolicyData(
   };
   const name = candidate.topicName ?? candidate.disciplineName;
   if (candidate.signalId === "prazo.overdue_queue.student.day") {
-    data.pendingRevisions = candidate.numberValue;
+    // numberValue é o LOTE de hoje, não o total bruto da dívida.
+    data.revisionBatch = {
+      batchToday: candidate.numberValue,
+      dueTopics: candidate.secondNumberValue ?? candidate.numberValue,
+      topTopics: candidate.displayTopicName
+        ? [candidate.displayTopicName]
+        : candidate.topicName
+          ? [candidate.topicName]
+          : [],
+      topTopic: candidate.displayTopicName ?? candidate.topicName,
+      topTopicId: candidate.topicId,
+    };
   }
   if (candidate.attribute === "days_without_study") {
     data.daysWithoutStudy = candidate.numberValue;
   }
   if (candidate.attribute === "days_to_exam") {
     data.daysToExam = candidate.numberValue;
+  }
+  if (candidate.attribute === "streak") {
+    data.streak = { current: candidate.numberValue, studiedToday: false };
   }
   const examples = candidate.examples ?? [];
   if (candidate.unit === "pct") {

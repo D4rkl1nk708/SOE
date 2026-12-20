@@ -92,6 +92,12 @@ export interface MentorPolicyData {
   minutesByDiscipline?: Array<{ name: string; minutes: number }>;
   /** Redações/subjetivas entregues (rotação de assunto). */
   essays?: number;
+  redacaoTraining?: {
+    count: number;
+    daysSinceLast?: number;
+    lastScore?: number;
+    weakestCriterion?: string;
+  };
   /** Fila de revisões com atraso/vencimento por tópico (sinais v2). */
   revisionQueue?: Array<{
     topic?: string;
@@ -139,6 +145,40 @@ export interface MentorPolicyData {
     weakestCriterion?: string;
     editalHasDiscursiva?: boolean;
   };
+  /**
+   * Lote viável de revisão de hoje (prioritizeReviews, cap do aluno):
+   * é o fato acionável do sinal revisao_vencida. O total bruto da fila
+   * (pendingRevisions) é só contexto interno, nunca a manchete.
+   */
+  revisionBatch?: {
+    batchToday: number;
+    dueTopics?: number;
+    topTopics?: string[];
+    topTopic?: string;
+    topTopicId?: number;
+    cap?: number;
+  };
+  /** Cap diário de revisão configurado (fila do dia); padrão 25. */
+  revisionDailyCap?: number;
+  /**
+   * Simulado em branco/abandonado: fato honesto próprio, não entra em
+   * média. `abandoned` = começou e não concluiu; em branco = entregou
+   * sem responder. Ausente = nenhum registro assim conhecido.
+   */
+  mockAbandoned?: {
+    name?: string;
+    date?: string;
+    blank?: number;
+    totalQuestions?: number;
+    daysSince?: number;
+    abandoned?: boolean;
+  };
+  /**
+   * Prova/edital cadastrados? `false` é fato conhecido (ausência vira
+   * recado acionável); ausente = desconhecido, e desconhecido não fala.
+   */
+  examRegistered?: boolean;
+  editalRegistered?: boolean;
   /** Cobertura do edital ativo (contexto completo do Mentor). */
   editalCoverage?: {
     coveragePercent: number;
@@ -149,8 +189,14 @@ export interface MentorPolicyData {
   };
 }
 
-/** Simulado abaixo da meta/corte, ou bloco fraco dentro dele. */
+/**
+ * Simulado abaixo da meta/corte, bloco fraco dentro dele, ou simulado
+ * em branco/abandonado. O em branco não entra em média nenhuma, mas é
+ * fato: silêncio sobre ele escondia o abandono (base real: simulado em
+ * branco e nenhum sinal).
+ */
 export function mentorMockSignalApplies(data: MentorPolicyData = {}): boolean {
+  if (data.mockAbandoned) return true;
   const mock = data.mockExam;
   if (!mock) return false;
   if (mock.cutoffPct != null && mock.scorePct < mock.cutoffPct) return true;
@@ -161,27 +207,56 @@ export function mentorMockSignalApplies(data: MentorPolicyData = {}): boolean {
   );
 }
 
-/** Discursiva sem treino recente, ou nota em queda. */
+/**
+ * Discursiva sem treino recente, ou nota em queda. Quem JÁ treinou e
+ * parou fala pelo histórico, sem exigir prova/edital cadastrados (base
+ * real: ~70 dias parada, sem prova, e o gate calava). Quem nunca
+ * treinou só é cobrado com relevância conhecida (edital com discursiva
+ * ou prova perto): sem isso, "nunca treinou" pode nem ser do concurso.
+ */
 export function mentorEssaySignalApplies(data: MentorPolicyData = {}): boolean {
   const essay = data.essayTraining;
   if (!essay) return false;
   if (essay.trendDelta != null && essay.trendDelta <= -0.5) return true;
+  if (essay.count > 0) return (essay.daysSinceLast ?? 0) >= 14;
   const relevant =
     essay.editalHasDiscursiva ||
     (data.daysToExam != null && data.daysToExam >= 0 && data.daysToExam <= 90);
-  if (!relevant) return false;
-  return essay.count === 0 || (essay.daysSinceLast ?? 0) >= 14;
+  return Boolean(relevant);
 }
 
-/** Cobertura do edital baixa com a prova perto. */
+/**
+ * Cobertura do edital baixa. A data da prova muda a força, não a
+ * existência do fato: cobertura baixa sem data cadastrada continua
+ * sendo cobertura baixa (antes calava sem daysToExam).
+ */
 export function mentorEditalSignalApplies(
   data: MentorPolicyData = {},
 ): boolean {
   const edital = data.editalCoverage;
-  if (!edital || data.daysToExam == null) return false;
-  return (
-    data.daysToExam >= 0 && data.daysToExam <= 60 && edital.coveragePercent < 60
-  );
+  if (!edital) return false;
+  if (data.daysToExam != null && data.daysToExam < 0) return false;
+  return edital.coveragePercent < 60;
+}
+
+/**
+ * Ausência de prova e/ou edital cadastrados é fato acionável quando o
+ * aluno já tem estudo registrado. Só fala com ausência CONHECIDA
+ * (false explícito do builder); campo ausente é desconhecido e cala.
+ */
+export function mentorSemProvaEditalApplies(
+  data: MentorPolicyData = {},
+): boolean {
+  const missingExam = data.examRegistered === false;
+  const missingEdital = data.editalRegistered === false;
+  if (!missingExam && !missingEdital) return false;
+  const hasStudy =
+    (data.pendingRevisions ?? 0) > 0 ||
+    (data.questionsResolved ?? 0) > 0 ||
+    (data.essays ?? 0) > 0 ||
+    (data.minutesByDiscipline ?? []).some((row) => (row.minutes ?? 0) > 0) ||
+    Boolean(data.mockExam || data.mockAbandoned || data.essayTraining?.count);
+  return hasStudy;
 }
 
 export interface MentorFactLite {
@@ -228,6 +303,17 @@ export interface MentorPolicyContext {
    * A ordem manda: primeiro o formato pedido, depois o outro.
    */
   fallbacks?: Array<{ text: string; formato?: MentorRecadoFormato }>;
+  /**
+   * Intent nomeado deste recado. Com intent, o template genérico de
+   * calendário NUNCA substitui o assunto: fallback é o fato do sinal
+   * (fallbacks) ou silêncio com motivo — nunca outro assunto disfarçado.
+   */
+  intent?: string;
+  /**
+   * Números do próprio fato do sinal (extra/v2): não estouram o teto de
+   * números do formato e contam como evidência do fato citado.
+   */
+  factNumbers?: number[];
 }
 
 export interface MentorCitation {
@@ -563,6 +649,28 @@ function allowedNumbersForCitations(
   for (const extra of ctx.allowedNumbers ?? []) {
     if (Number.isFinite(extra)) allowed.add(Math.abs(Math.round(extra)));
   }
+  // Números do próprio fato do sinal são dado verificável (lote de hoje,
+  // dias do fato): citá-los não é número inventado.
+  for (const extra of ctx.factNumbers ?? []) {
+    if (Number.isFinite(extra)) allowed.add(Math.abs(Math.round(extra)));
+  }
+  const batch = ctx.data?.revisionBatch;
+  if (
+    !batch &&
+    ctx.intent === "revisao_vencida" &&
+    (ctx.data?.pendingRevisions ?? 0) > 0
+  ) {
+    const cap = ctx.data?.revisionDailyCap ?? 25;
+    allowed.add(
+      Math.min(ctx.data!.pendingRevisions!, cap > 0 ? cap : 25),
+    );
+  }
+  if (batch) {
+    for (const value of [batch.batchToday, batch.dueTopics, batch.cap]) {
+      if (value != null && Number.isFinite(value))
+        allowed.add(Math.abs(Math.round(value)));
+    }
+  }
   return allowed;
 }
 
@@ -828,6 +936,19 @@ const MENTOR_UNIT_RULES: MentorUnitRule[] = [
     values: (data) => [
       ...(data.pendingRevisions != null ? [data.pendingRevisions] : []),
       ...(data.todayRevisions?.length ? [data.todayRevisions.length] : []),
+      // Lote de hoje também é contagem de revisões verificável.
+      ...(data.revisionBatch?.batchToday != null
+        ? [data.revisionBatch.batchToday]
+        : data.pendingRevisions != null
+          ? [
+              Math.min(
+                data.pendingRevisions,
+                data.revisionDailyCap && data.revisionDailyCap > 0
+                  ? data.revisionDailyCap
+                  : 25,
+              ),
+            ]
+          : []),
     ],
   },
   {
@@ -900,6 +1021,13 @@ export function assertNumberUnits(
         .filter((value) => Number.isFinite(value))
         .map((value) => Math.round(value)),
       ...citedFactNumbers(ctx, text, rule.unit),
+      // Números do fato do sinal já vêm com a unidade certa do gerador.
+      ...(ctx.factNumbers ?? [])
+        .filter((value) => Number.isFinite(value))
+        .map((value) => Math.abs(Math.round(value))),
+      ...(ctx.allowedNumbers ?? [])
+        .filter((value) => Number.isFinite(value))
+        .map((value) => Math.abs(Math.round(value))),
     ]);
     const regex = new RegExp(rule.pattern.source, rule.pattern.flags);
     let match: RegExpExecArray | null;
@@ -1066,6 +1194,43 @@ export function assertIsSpecific(
       [
         `${data.pendingRevisions} revis`,
         ...spelledUnitNeedles(data.pendingRevisions, "revis"),
+      ],
+    );
+  }
+  // Lote viável de hoje (6.10.25): citar o lote é citar dado verificável,
+  // mesmo sem o total bruto. Sem plumbing, lote = min(pendentes, cap).
+  if (data.pendingRevisions != null && data.pendingRevisions > 0) {
+    const cap =
+      data.revisionBatch?.cap ??
+      data.revisionDailyCap ??
+      25;
+    const batchToday =
+      data.revisionBatch?.batchToday ??
+      Math.min(data.pendingRevisions, cap > 0 ? cap : 25);
+    push(
+      "revisionBatch",
+      "Lote de revisões de hoje",
+      `${batchToday} revisão(ões) no lote de hoje`,
+      [`lote de hoje: ${batchToday} revis`],
+    );
+    if (data.revisionBatch?.dueTopics) {
+      push(
+        "revisionBatch.dueTopics",
+        "Tópicos vencidos",
+        `${data.revisionBatch.dueTopics} tópico(s) vencido(s)`,
+        [`${data.revisionBatch.dueTopics} tópico`],
+      );
+    }
+  }
+  if (data.streak?.current != null && data.streak.current > 0) {
+    push(
+      "streak.current",
+      "Sequência de estudo",
+      `${data.streak.current} dia(s) de sequência`,
+      [
+        `sequência está em ${data.streak.current}`,
+        `${data.streak.current} dia`,
+        ...spelledUnitNeedles(data.streak.current, "dia"),
       ],
     );
   }
@@ -1469,6 +1634,19 @@ const SPELLED_UNIT_RULES: SpelledUnitRule[] = [
     values: (data) => [
       ...(data.pendingRevisions != null ? [data.pendingRevisions] : []),
       ...(data.todayRevisions?.length ? [data.todayRevisions.length] : []),
+      // Lote de hoje também é contagem de revisões verificável.
+      ...(data.revisionBatch?.batchToday != null
+        ? [data.revisionBatch.batchToday]
+        : data.pendingRevisions != null
+          ? [
+              Math.min(
+                data.pendingRevisions,
+                data.revisionDailyCap && data.revisionDailyCap > 0
+                  ? data.revisionDailyCap
+                  : 25,
+              ),
+            ]
+          : []),
     ],
   },
   {
@@ -1838,23 +2016,61 @@ export function assertRecado(
     return { ...base, ok: false, reason: "duas_perguntas" };
   }
 
-  if (formato !== "conversa") {
+  // Guard por intent: check-in semanal é conversa por natureza (resumo +
+  // pergunta do plano), mesmo quando o slot nasceu como relatório; e os
+  // números do próprio fato não estouram o teto do formato — o teto é
+  // contra número solto da IA, não contra o fato que o sinal citou.
+  const effectiveFormato: MentorRecadoFormato =
+    ctx.intent === "checkin_semanal" ? "conversa" : formato;
+  const factNumbers = new Set(
+    (ctx.factNumbers ?? []).map((value) => Math.round(value)),
+  );
+  const citedOutsideNames = numbersOutsideContextNames(clean, ctx);
+  const extraNumbers =
+    citedOutsideNames.filter((value) => !factNumbers.has(value)).length +
+    extractSpelledNumbers(clean).length;
+  const withFactEvidence =
+    !base.ok &&
+    base.reason === "sem_dado_verificavel" &&
+    base.unknownNumbers.length === 0 &&
+    factNumbers.size > 0 &&
+    citedOutsideNames.some((value) => factNumbers.has(value))
+      ? {
+          ...base,
+          ok: true,
+          reason: undefined,
+          evidence: [...base.evidence, `fato do sinal ${ctx.intent ?? ""}`.trim()],
+          citations: [
+            ...base.citations,
+            {
+              field: "signal.fact",
+              label: "Fato do sinal",
+              value: [...factNumbers].join(", "),
+            },
+          ],
+        }
+      : base;
+
+  if (effectiveFormato !== "conversa") {
     if (questions > 0) {
-      return { ...base, ok: false, reason: "pergunta_em_relatorio" };
+      return { ...withFactEvidence, ok: false, reason: "pergunta_em_relatorio" };
     }
-    if (countMentorNumbersOutsideNames(clean, ctx) > 2) {
-      return { ...base, ok: false, reason: "muitos_numeros" };
+    if (extraNumbers > 2) {
+      return { ...withFactEvidence, ok: false, reason: "muitos_numeros" };
     }
-    return base;
+    return withFactEvidence;
   }
 
-  if (countMentorNumbersOutsideNames(clean, ctx) > 1) {
-    return { ...base, ok: false, reason: "muitos_numeros" };
+  if (extraNumbers > 1 && ctx.intent !== "checkin_semanal") {
+    return { ...withFactEvidence, ok: false, reason: "muitos_numeros" };
   }
-  if (mentorAnchors(clean, ctx).length === 0) {
-    return { ...base, ok: false, reason: "sem_ancora" };
+  if (
+    mentorAnchors(clean, ctx).length === 0 &&
+    !(factNumbers.size > 0 && citedOutsideNames.length > 0)
+  ) {
+    return { ...withFactEvidence, ok: false, reason: "sem_ancora" };
   }
-  return base;
+  return withFactEvidence;
 }
 
 /**
@@ -1956,6 +2172,42 @@ export function buildTemplate(
   const todaySlice = (data.todayRevisions ?? []).filter(
     (revision) => revision.discipline || revision.topic,
   );
+
+  // Lote viável primeiro: o fato acionável é o lote de hoje, não o
+  // total bruto da dívida (9.376 vencidas não cabem em dia nenhum).
+  const batch = data.revisionBatch;
+  if (batch && batch.batchToday > 0) {
+    const topics = (batch.topTopics ?? []).filter(Boolean).slice(0, 3);
+    const start = topics[0] ?? batch.topTopic;
+    const rest = topics.slice(1);
+    const dueTopics = batch.dueTopics ?? 0;
+    const head =
+      dueTopics > batch.batchToday
+        ? `Lote de hoje: ${plural(batch.batchToday, "revisão", "revisões")} de ${plural(dueTopics, "tópico vencido", "tópicos vencidos")}.`
+        : `Lote de hoje: ${plural(batch.batchToday, "revisão vencida", "revisões vencidas")}.`;
+    const tail = start
+      ? ` Comece por ${start}${rest.length ? `; depois ${rest.join(" e ")}` : ""}.`
+      : " Comece pela primeira da fila.";
+    return {
+      text: `${head}${tail}`,
+      citations: [
+        {
+          field: "revisionBatch.batchToday",
+          label: "Lote de revisão de hoje",
+          value: String(batch.batchToday),
+        },
+        ...(start
+          ? [
+              {
+                field: "revisionBatch.topTopics",
+                label: "Tópicos prioritários do lote",
+                value: topics.join(", ") || start,
+              },
+            ]
+          : []),
+      ],
+    };
+  }
 
   // Fila gigante: total acima de 100 nunca aparece sozinho nem com o disfarce
   // de "hoje". Só entra com o recorte do dia; sem recorte, o total desaparece.
@@ -2319,7 +2571,10 @@ export function decideMentorDelivery(
     if (verdict) return verdict;
   }
 
-  const template = buildTemplate(ctx);
+  // Intent nomeado nunca vira template genérico de calendário: se o
+  // fato do sinal não passou, cala com motivo em vez de trocar o
+  // assunto por "revisões de hoje" sob o slot alheio.
+  const template = ctx.intent ? null : buildTemplate(ctx);
   if (template) {
     const verdict = tryText(
       template.text,

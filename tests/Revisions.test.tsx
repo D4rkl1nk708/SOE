@@ -31,6 +31,18 @@ vi.mock("@/lib/trpc", () => ({
     dashboard: {
       getStats: { useQuery: vi.fn() },
     },
+    // 6.10.25: card de coalescência da dívida antiga.
+    study: {
+      coalesceReviewDebtPreview: {
+        useQuery: () => ({ data: undefined, refetch: vi.fn() }),
+      },
+      coalesceReviewDebt: {
+        useMutation: () => ({ mutate: vi.fn(), isPending: false }),
+      },
+      undoCoalesceReviewDebt: {
+        useMutation: () => ({ mutate: vi.fn(), isPending: false }),
+      },
+    },
     v10: {
       updateV10Settings: { useMutation: vi.fn() },
     },

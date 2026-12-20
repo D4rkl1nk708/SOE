@@ -1,4 +1,9 @@
 import { smartMergeDatabases, normalizeString } from "@shared/merge";
+import {
+  applyReviewCoalesce,
+  planReviewCoalesce,
+  undoReviewCoalesce,
+} from "@shared/reviewCoalesce";
 import { recoverAttemptsFromStudyEvents } from "@shared/attemptRecovery";
 import { countDuePendingRevisions } from "@shared/pendingCounts";
 import {
@@ -126,6 +131,7 @@ import {
 import {
   computeContextHash,
   decideMentorDelivery,
+  extractNumbers,
   factsToPolicyFacts,
   mentorPauseSkipReason,
   mentorPausedUntil,
@@ -153,6 +159,7 @@ import {
   MENTOR_IGNORE_AFTER_MS,
   MENTOR_RECADO_VALIDITY_MS,
   buildMentorErrorPattern,
+  buildMentorRevisionBatch,
   buildMentorRevisionQueue,
   buildMentorSignalsV2,
   learnMentorPreferences,
@@ -1903,6 +1910,114 @@ export async function localRevisionCompleteTopicBacklog(input: {
     completed: due.length,
     revisionIds: due.map((revision) => revision.id),
   };
+}
+
+/**
+ * Coalescer dívida antiga no aparelho (paridade do servidor): prévia,
+ * backup local antes, UMA transação, desfazer por lote.
+ */
+export async function localCoalesceReviewDebtPreview(input?: {
+  today?: string;
+  minOverdueDays?: number;
+}) {
+  const today = normalizeLocalDay(input?.today) || localDayISO();
+  const revisions = await db.revisions
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return {
+    ...planReviewCoalesce(revisions as any, today, {
+      minOverdueDays: input?.minOverdueDays,
+    }),
+    today,
+  };
+}
+
+async function localCoalesceBackup(label: string): Promise<void> {
+  try {
+    const json = await localImportExportBackup();
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(
+        `soe_backup_${label}_${Date.now()}`,
+        json,
+      );
+    }
+  } catch {
+    // Backup local é rede de segurança; o Desfazer do lote é a reversão.
+  }
+}
+
+export async function localCoalesceReviewDebt(input?: {
+  today?: string;
+  minOverdueDays?: number;
+}): Promise<{
+  batchId: string | null;
+  coalesced: number;
+  topics: number;
+  duePendingAfter: number;
+}> {
+  const today = normalizeLocalDay(input?.today) || localDayISO();
+  const revisions = await db.revisions
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  const plan = planReviewCoalesce(revisions as any, today, {
+    minOverdueDays: input?.minOverdueDays,
+  });
+  if (plan.coalesceIds.length === 0) {
+    return {
+      batchId: null,
+      coalesced: 0,
+      topics: 0,
+      duePendingAfter: plan.duePendingAfter,
+    };
+  }
+  await localCoalesceBackup("coalesce-revisoes");
+  const batchId = `coalesce-${today}-${Date.now().toString(36)}`;
+  const applied = applyReviewCoalesce(
+    revisions as any,
+    plan,
+    batchId,
+    now(),
+  );
+  const ids = new Set(plan.coalesceIds);
+  const changed = applied.revisions.filter((revision: any) =>
+    ids.has(revision.id),
+  );
+  await db.transaction("rw", db.revisions, async () => {
+    await db.revisions.bulkPut(changed as any);
+  });
+  return {
+    batchId,
+    coalesced: applied.changed,
+    topics: plan.topicIds.length,
+    duePendingAfter: plan.duePendingAfter,
+  };
+}
+
+export async function localUndoCoalesceReviewDebt(input: {
+  batchId: string;
+}): Promise<{ restored: number }> {
+  const revisions = await db.revisions
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  if (
+    !revisions.some(
+      (revision: any) => revision.coalescedBatchId === input.batchId,
+    )
+  ) {
+    return { restored: 0 };
+  }
+  await localCoalesceBackup("coalesce-revisoes-desfazer");
+  const undone = undoReviewCoalesce(revisions as any, input.batchId, now());
+  const changed = undone.revisions.filter(
+    (revision: any, index: number) => revision !== (revisions as any)[index],
+  );
+  await db.transaction("rw", db.revisions, async () => {
+    await db.revisions.bulkPut(changed as any);
+  });
+  return { restored: undone.restored };
 }
 
 export async function localRevisionMarkIgnored(input: {
@@ -7505,8 +7620,23 @@ export async function localMentorPolicyDataFor(): Promise<{
     subjectiveAnswers,
     unavailableSources,
   });
+  const revisionDailyCap = Number((user?.settings as any)?.dailyReviewCap);
   const policyData: MentorPolicyData = {
     pendingRevisions: pending.length,
+    revisionDailyCap:
+      Number.isFinite(revisionDailyCap) && revisionDailyCap > 0
+        ? Math.round(revisionDailyCap)
+        : undefined,
+    revisionBatch: buildMentorRevisionBatch({
+      revisions,
+      topics: catalog.topics ?? [],
+      disciplines: catalog.disciplines ?? [],
+      today,
+      cap:
+        Number.isFinite(revisionDailyCap) && revisionDailyCap > 0
+          ? Math.round(revisionDailyCap)
+          : undefined,
+    }),
     // Total real do amanhã: a fila é cortada por cota e subcontaria.
     revisionDueTomorrow: revisions.filter(
       (revision: any) =>
@@ -8332,7 +8462,13 @@ export async function localMentorProactiveTurn(input: {
   // formato pedido, depois o outro.
   const fallbacks: Array<{ text: string; formato: MentorRecadoFormato }> = [];
   if (extraSignal) {
-    fallbacks.push({ text: extraSignal.fact, formato: "relatorio" });
+    fallbacks.push({
+          text: extraSignal.fact,
+          formato:
+            extraSignal.intent === "checkin_semanal"
+              ? "conversa"
+              : "relatorio",
+        });
   } else if (intent) {
     const requestedFallback = mentorIntentFallback(
       intent as MentorIntent,
@@ -8383,6 +8519,10 @@ export async function localMentorProactiveTurn(input: {
         targetTimes.push(parsed);
     }
   }
+  // Fallback final é o fato do próprio sinal, nunca template genérico.
+  if (!extraSignal && signal && "fact" in signal && signal.fact) {
+    fallbacks.push({ text: signal.fact, formato: "relatorio" });
+  }
   const policyContext: MentorPolicyContext = {
     now: Date.now(),
     data: policyData,
@@ -8397,6 +8537,12 @@ export async function localMentorProactiveTurn(input: {
     dailyCap: sharedCap,
     deliveredToday: targetDelivered,
     allowedNumbers: extraSignal?.numbers ?? [],
+    intent: intent ?? undefined,
+    factNumbers:
+      extraSignal?.numbers ??
+      (signal && "fact" in signal && signal.fact
+        ? extractNumbers(signal.fact)
+        : []),
     lastDeliveredContextHash: futureDay
       ? null
       : ((lastDelivered as any)?.contextHash ?? null),

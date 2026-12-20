@@ -72,10 +72,19 @@ import {
   mentorRedacaoBand,
   mentorRevisaoVencendoBand,
   mentorRevisaoVencidaBand,
+  mentorDiasParadoStrength,
+  mentorErroRecorrenteStrength,
+  mentorErroRetesteStrength,
+  mentorRevisaoVencidaStrength,
   mentorSequenciaRiscoBand,
+  mentorSequenciaRiscoStrength,
   mentorSimuladoBand,
   mentorStableFingerprint,
   mentorSwapAllowed,
+  isMentorMaterialWorsening,
+  parseMentorFingerprint,
+  buildMentorRevisionBatch,
+  pickMentorSignalByRecency,
   mentorTempoMateriaBand,
   type MentorDeliveredFact,
   type MentorSeverityBand,
@@ -90,7 +99,7 @@ export const MENTOR_NATIVE_MIN_GAP_MS = MENTOR_WORKER_MIN_GAP_MS;
 export { MENTOR_FACT_COOLDOWN_MS, MENTOR_SCHEDULED_MIN_GAP_MS };
 
 /**
- * Os 12 intents que o snapshot sabe revalidar (espelho de MENTOR_INTENTS em
+ * Os 13 intents que o snapshot sabe revalidar (espelho de MENTOR_INTENTS em
  * mentorWeek.ts; paridade travada em tests/mentorNativeV21.test.ts).
  * Intent fora desta lista é desconhecido: revalidação faz passthrough.
  */
@@ -107,6 +116,7 @@ export const MENTOR_NATIVE_INTENTS = [
   "tempo_materia",
   "discursiva",
   "redacao",
+  "sem_prova_edital",
 ] as const;
 
 export type MentorNativeIntent = (typeof MENTOR_NATIVE_INTENTS)[number];
@@ -175,6 +185,15 @@ export interface MentorNativeLedgerDelivery {
   subject?: string | null;
   severityBand?: MentorSeverityBand | null;
   value?: number | null;
+  /**
+   * Texto entregue (worker/agendado): é ele que vira mensagem no chat na
+   * abertura, com dedupe por fingerprint+instante. Sem texto, a
+   * notificação do worker nunca existia na conversa.
+   */
+  text?: string | null;
+  route?: string | null;
+  label?: string | null;
+  notificationId?: number | null;
 }
 
 /** Feedback registrado no ledger (o worker também registra o dele). */
@@ -229,6 +248,12 @@ function sanitizeLedger(
           ? row.severityBand
           : null,
       value: Number.isFinite(row.value) ? (row.value as number) : null,
+      text: typeof row.text === "string" && row.text.trim() ? row.text : null,
+      route: typeof row.route === "string" && row.route ? row.route : null,
+      label: typeof row.label === "string" && row.label ? row.label : null,
+      notificationId: Number.isFinite(row.notificationId)
+        ? (row.notificationId as number)
+        : null,
     }))
     .sort((a, b) => a.at - b.at)
     .slice(-LEDGER_MAX_DELIVERIES);
@@ -283,7 +308,20 @@ export function mergeMentorNativeLedger(
   const deliveries: MentorNativeLedgerDelivery[] = [];
   for (const row of [...left.deliveries, ...right.deliveries]) {
     const key = `${row.fingerprint ?? row.intent ?? ""}|${row.at}`;
-    if (deliveryKeys.has(key)) continue;
+    if (deliveryKeys.has(key)) {
+      // Mesma entrega vista dos dois lados: o texto de um lado não pode
+      // se perder porque o outro lado registrou sem texto.
+      const existing = deliveries.find(
+        (item) => `${item.fingerprint ?? item.intent ?? ""}|${item.at}` === key,
+      );
+      if (existing && !existing.text && row.text) {
+        existing.text = row.text;
+        existing.route = existing.route ?? row.route;
+        existing.label = existing.label ?? row.label;
+        existing.notificationId = existing.notificationId ?? row.notificationId;
+      }
+      continue;
+    }
     deliveryKeys.add(key);
     deliveries.push(row);
   }
@@ -499,6 +537,29 @@ export interface MentorNativeSnapshot {
   diasParadoSubject: string | null;
   /** Redações entregues (intent redacao). */
   essays: number;
+  /**
+   * Lote viável de revisão de hoje (prioritizeReviews no JS): o worker
+   * fala o lote e os tópicos prioritários, nunca o total bruto.
+   */
+  revisionBatch?: {
+    batchToday: number;
+    dueTopics: number;
+    topTopics: string[];
+    topTopicId?: number;
+  } | null;
+  /** Simulado em branco/abandonado (fato, não nota). */
+  mockAbandoned?: {
+    name?: string;
+    lastDay?: string | null;
+    abandoned?: boolean;
+  } | null;
+  /** Prova/edital cadastrados; false conhecido vira recado próprio. */
+  examRegistered?: boolean;
+  editalRegistered?: boolean;
+  /** Já tem estudo registrado (gate do recado de ausência). */
+  hasStudyData?: boolean;
+  /** Último dia de redação (redacao parada fala sem prova). */
+  redacaoLastDay?: string | null;
   /** Legado: sempre null — não há silêncio noturno. */
   quietWindow: MentorNativeQuietWindow | null;
   /** Hora preferida aprendida (preferência de plano; não segura entrega). */
@@ -705,8 +766,9 @@ export function buildMentorNativeSnapshotBase(input: {
     id: number;
     name?: string | null;
     disciplineId?: number | null;
+    performance?: any;
   }>;
-  disciplines?: Array<{ id?: number; name?: string | null }>;
+  disciplines?: Array<{ id?: number; name?: string | null; weight?: number; performance?: any }>;
   now?: number;
 }): Omit<
   MentorNativeSnapshot,
@@ -806,9 +868,75 @@ export function buildMentorNativeSnapshotBase(input: {
     )
     .sort((a, b) => b.minutes - a.minutes)[0];
 
+  // Lote viável de hoje com a MESMA priorização da tela de Revisões
+  // (buildMentorRevisionBatch): o worker fala lote + tópicos
+  // prioritários, nunca o total bruto da dívida.
+  const revisionBatch =
+    data.revisionBatch && data.revisionBatch.batchToday > 0
+      ? {
+          batchToday: Math.round(data.revisionBatch.batchToday),
+          dueTopics: Math.round(data.revisionBatch.dueTopics ?? 0),
+          topTopics: (data.revisionBatch.topTopics ?? [])
+            .filter(Boolean)
+            .slice(0, 3),
+          topTopicId: data.revisionBatch.topTopicId,
+        }
+      : (() => {
+          const built = buildMentorRevisionBatch({
+            revisions: input.revisions as any,
+            topics: input.topics,
+            disciplines: input.disciplines,
+            today,
+            cap: data.revisionDailyCap,
+          });
+          return built
+            ? {
+                batchToday: built.batchToday,
+                dueTopics: built.dueTopics ?? 0,
+                topTopics: built.topTopics ?? [],
+                topTopicId: built.topTopicId,
+              }
+            : null;
+        })();
+
   return {
     version: 2,
     updatedAt: now,
+    revisionBatch,
+    mockAbandoned: data.mockAbandoned
+      ? {
+          name: data.mockAbandoned.name,
+          lastDay: data.mockAbandoned.date
+            ? String(data.mockAbandoned.date).slice(0, 10) // sweep-ok: dia já gravado como YYYY-MM-DD local; recorte é leitura, não conversão
+            : data.mockAbandoned.daysSince != null
+              ? addLocalDays(today, -Math.max(0, Math.round(data.mockAbandoned.daysSince)))
+              : null,
+          abandoned: Boolean(data.mockAbandoned.abandoned),
+        }
+      : null,
+    examRegistered: data.examRegistered,
+    editalRegistered: data.editalRegistered,
+    redacaoLastDay:
+      (data as any).redacaoTraining?.daysSinceLast != null
+        ? addLocalDays(
+            today,
+            -Math.max(0, Math.round((data as any).redacaoTraining.daysSinceLast)),
+          )
+        : data.essayTraining?.daysSinceLast != null
+          ? addLocalDays(
+              today,
+              -Math.max(0, Math.round(data.essayTraining.daysSinceLast)),
+            )
+          : null,
+    hasStudyData: Boolean(
+      (data.pendingRevisions ?? 0) > 0 ||
+        (data.questionsResolved ?? 0) > 0 ||
+        (data.essays ?? 0) > 0 ||
+        (data.minutesByDiscipline ?? []).some((row) => (row.minutes ?? 0) > 0) ||
+        data.mockExam ||
+        data.mockAbandoned ||
+        data.essayTraining?.count,
+    ),
     revisionDueDays: [...revisionMap.values()].sort((a, b) =>
       a.day.localeCompare(b.day),
     ),
@@ -1145,18 +1273,42 @@ export function buildMentorNativeSignals(
   if (pending > 0) {
     const oldest = overdueRows[0];
     const overdueDays = Math.max(0, dayDiff(oldest.day, today));
+    // Lote viável + tópicos prioritários (snapshot); sem lote gravado,
+    // deriva do que há: lote limitado e tópicos distintos das linhas.
+    const batch = snapshot.revisionBatch;
+    const batchToday = Math.max(
+      1,
+      Math.min(pending, Math.round(batch?.batchToday ?? Math.min(pending, 25))),
+    );
+    const rowTopics: string[] = [];
+    for (const row of overdueRows) {
+      const name = row.topic ?? row.discipline;
+      if (name && !rowTopics.includes(name)) rowTopics.push(name);
+    }
+    const topTopics = (
+      batch?.topTopics?.filter(Boolean).length
+        ? batch.topTopics.filter(Boolean)
+        : rowTopics
+    ).slice(0, 3);
+    const dueTopics = Math.max(
+      1,
+      Math.round(batch?.dueTopics ?? (rowTopics.length || 1)),
+    );
+    const topTopic = topTopics[0] ?? oldest.topic;
+    const rest = topTopics.filter((name) => name !== topTopic).slice(0, 2);
+    const head =
+      dueTopics > batchToday
+        ? `Lote de hoje: ${plural(batchToday, "revisão", "revisões")} de ${plural(dueTopics, "tópico vencido", "tópicos vencidos")}.`
+        : `Lote de hoje: ${plural(batchToday, "revisão vencida", "revisões vencidas")}.`;
+    const topicId = batch?.topTopicId ?? oldest.topicId;
     push({
       intent: "revisao_vencida",
-      subjectRaw: oldest.topic ?? oldest.discipline ?? "fila",
+      subjectRaw: topTopic ?? oldest.discipline ?? "fila",
       severityBand: mentorRevisaoVencidaBand(pending, overdueDays),
       value: pending,
-      strength: Math.min(1, 0.55 + pending / 40 + overdueDays / 30),
-      fact: oldest.topic
-        ? `${plural(pending, "revisão vencida", "revisões vencidas")}, a mais antiga é ${oldest.topic}${overdueDays > 0 ? `, há ${plural(overdueDays, "dia", "dias")}` : ""}.`
-        : `${plural(pending, "revisão vencida", "revisões vencidas")} na fila.`,
-      route: oldest.topicId
-        ? `/revisions?topicId=${oldest.topicId}`
-        : "/revisions",
+      strength: mentorRevisaoVencidaStrength(pending, overdueDays),
+      fact: `${head}${topTopic ? ` Comece por ${topTopic}${rest.length ? `; depois ${rest.join(" e ")}` : ""}.` : " Comece pela primeira da fila."}`,
+      route: topicId ? `/revisions?topicId=${topicId}` : "/revisions",
       label: "Abrir revisões",
     });
   }
@@ -1209,7 +1361,7 @@ export function buildMentorNativeSignals(
       subjectRaw: patternPlace,
       severityBand: mentorErroRecorrenteBand(pattern.count),
       value: pattern.count,
-      strength: Math.min(0.9, 0.45 + pattern.count / 12),
+      strength: mentorErroRecorrenteStrength(pattern.count),
       fact: `${patternPlace} de novo: ${plural(pattern.count, "erro", "erros")} recentes no mesmo ponto.`,
       route: pattern.topicId
         ? `/question-session?topicId=${pattern.topicId}&topicName=${encodeURIComponent(patternPlace)}`
@@ -1231,7 +1383,7 @@ export function buildMentorNativeSignals(
       subjectRaw: place ?? "caderno",
       severityBand: mentorErroRetesteBand(retestDue, overdueDays),
       value: retestDue,
-      strength: Math.min(0.9, 0.55 + retestDue / 20 + overdueDays / 60),
+      strength: mentorErroRetesteStrength(retestDue, overdueDays),
       fact: place
         ? `${plural(retestDue, "re-teste de erro vencido", "re-testes de erro vencidos")}, o mais antigo é de ${place}. Refaça essa questão e marque se acertou.`
         : `${plural(retestDue, "re-teste de erro vencido", "re-testes de erro vencidos")} no caderno. Refaça o mais antigo e marque se acertou.`,
@@ -1253,7 +1405,7 @@ export function buildMentorNativeSignals(
       subjectRaw: "sequencia",
       severityBand: mentorSequenciaRiscoBand(snapshot.streakCurrent),
       value: snapshot.streakCurrent,
-      strength: Math.min(0.85, 0.5 + snapshot.streakCurrent / 40),
+      strength: mentorSequenciaRiscoStrength(snapshot.streakCurrent),
       fact: `Sua sequência está em ${plural(snapshot.streakCurrent, "dia", "dias")} e hoje ainda não entrou estudo. Uma revisão curta mantém ela viva.`,
       route: "/revisions",
       label: "Manter a sequência",
@@ -1269,7 +1421,7 @@ export function buildMentorNativeSignals(
         subjectRaw: where ?? "ritmo",
         severityBand: mentorDiasParadoBand(daysWithout),
         value: daysWithout,
-        strength: Math.min(0.9, 0.4 + daysWithout / 14),
+        strength: mentorDiasParadoStrength(daysWithout),
         fact: where
           ? `Fora há ${plural(daysWithout, "dia", "dias")} e ${where} segue esperando.`
           : `Fora há ${plural(daysWithout, "dia", "dias")}. Uma revisão curta hoje já recoloca o ritmo.`,
@@ -1303,6 +1455,33 @@ export function buildMentorNativeSignals(
   }
 
   const mock = snapshot.mockExam;
+  const mockWeakOrBelow = Boolean(
+    mock &&
+      Number.isFinite(mock.scorePct) &&
+      ((mock.cutoffPct != null && mock.scorePct < mock.cutoffPct) ||
+        (mock.weakestDiscipline &&
+          mock.weakestAccuracy != null &&
+          mock.weakestAccuracy <= 50)),
+  );
+  if (!mockWeakOrBelow && snapshot.mockAbandoned) {
+    const abandoned = snapshot.mockAbandoned;
+    const days = abandoned.lastDay
+      ? Math.max(0, dayDiff(abandoned.lastDay, today))
+      : null;
+    const name = abandoned.name?.trim();
+    push({
+      intent: "simulado",
+      subjectRaw: name ?? "simulado",
+      severityBand: "alta",
+      value: days ?? 0,
+      strength: 0.66,
+      fact: abandoned.abandoned
+        ? `O simulado${name ? ` ${name}` : ""} ficou aberto sem conclusão${days != null && days > 0 ? ` há ${plural(days, "dia", "dias")}` : ""}. Retome ele ou feche com o que já respondeu.`
+        : `O último simulado${name ? ` (${name})` : ""} foi entregue em branco${days != null && days > 0 ? ` há ${plural(days, "dia", "dias")}` : ""}. Um simulado curto respondido vale mais que esse registro vazio.`,
+      route: "/mock-exams",
+      label: "Abrir simulados",
+    });
+  }
   if (mock && Number.isFinite(mock.scorePct)) {
     const below = mock.cutoffPct != null && mock.scorePct < mock.cutoffPct;
     const weakBlock =
@@ -1340,9 +1519,11 @@ export function buildMentorNativeSignals(
     const relevant =
       Boolean(essay.editalHasDiscursiva) ||
       (daysToExam != null && daysToExam >= 0 && daysToExam <= 90);
+    // Histórico parado fala sem prova/edital; nunca treinou exige relevância.
     const stale =
-      relevant &&
-      (essay.count === 0 || (daysSinceLast != null && daysSinceLast >= 14));
+      essay.count > 0
+        ? daysSinceLast != null && daysSinceLast >= 14
+        : relevant;
     discursivaApplies = falling || stale;
     if (discursivaApplies) {
       const fact = falling
@@ -1373,21 +1554,31 @@ export function buildMentorNativeSignals(
     }
   }
 
+  void discursivaApplies;
   const essays = Math.max(0, Math.round(snapshot.essays ?? 0));
+  const redacaoStaleDays = snapshot.redacaoLastDay
+    ? Math.max(0, dayDiff(snapshot.redacaoLastDay, today))
+    : null;
   if (
-    !discursivaApplies &&
     essays > 0 &&
-    daysToExam != null &&
-    daysToExam >= 0 &&
-    daysToExam <= 60
+    ((daysToExam != null && daysToExam >= 0 && daysToExam <= 60) ||
+      (redacaoStaleDays != null && redacaoStaleDays >= 14))
   ) {
     push({
       intent: "redacao",
       subjectRaw: "redacao",
-      severityBand: mentorRedacaoBand(daysToExam),
+      severityBand: mentorRedacaoBand(daysToExam ?? 90),
       value: essays,
-      strength: daysToExam <= 14 ? 0.66 : daysToExam <= 30 ? 0.56 : 0.46,
-      fact: `${plural(essays, "redação entregue", "redações entregues")} e faltam ${plural(daysToExam, "dia", "dias")} para a prova. A reescrita da última ensina mais que uma nova.`,
+      strength:
+        daysToExam != null && daysToExam <= 14
+          ? 0.66
+          : daysToExam != null && daysToExam <= 30
+            ? 0.56
+            : 0.52,
+      fact:
+        redacaoStaleDays != null && redacaoStaleDays >= 14
+          ? `Faz ${plural(redacaoStaleDays, "dia", "dias")} sem redação${daysToExam != null && daysToExam >= 0 ? ` e faltam ${plural(daysToExam, "dia", "dias")} para a prova` : ""}. Reescrever a última ensina mais que uma nova.`
+          : `${plural(essays, "redação entregue", "redações entregues")}${daysToExam != null && daysToExam >= 0 ? ` e faltam ${plural(daysToExam, "dia", "dias")} para a prova` : ""}. A reescrita da última ensina mais que uma nova.`,
       route: "/question-session",
       label: "Reescrever a última",
     });
@@ -1396,9 +1587,7 @@ export function buildMentorNativeSignals(
   const edital = snapshot.editalCoverage;
   if (
     edital &&
-    daysToExam != null &&
-    daysToExam >= 0 &&
-    daysToExam <= 60 &&
+    (daysToExam == null || daysToExam >= 0) &&
     edital.coveragePercent < 60
   ) {
     const where = edital.emptyBlock ?? edital.topPriority;
@@ -1407,10 +1596,39 @@ export function buildMentorNativeSignals(
       subjectRaw: where ?? "edital",
       severityBand: mentorEditalCoberturaBand(edital.coveragePercent),
       value: edital.coveragePercent,
-      strength: daysToExam <= 14 ? 0.9 : daysToExam <= 30 ? 0.78 : 0.62,
-      fact: `Cobertura do edital em ${edital.coveragePercent}% a ${plural(daysToExam, "dia", "dias")} da prova.${where ? ` Comece por ${where}.` : ""}`,
+      strength:
+        daysToExam != null && daysToExam <= 14
+          ? 0.9
+          : daysToExam != null && daysToExam <= 30
+            ? 0.78
+            : 0.62,
+      fact: `Cobertura do edital em ${edital.coveragePercent}%${daysToExam != null && daysToExam >= 0 ? ` a ${plural(daysToExam, "dia", "dias")} da prova` : ""}.${where ? ` Comece por ${where}.` : ""}`,
       route: "/edital",
       label: "Abrir o edital",
+    });
+  }
+
+  if (
+    snapshot.hasStudyData &&
+    (snapshot.examRegistered === false || snapshot.editalRegistered === false)
+  ) {
+    const missingExam = snapshot.examRegistered === false;
+    const missingEdital = snapshot.editalRegistered === false;
+    push({
+      intent: "sem_prova_edital",
+      subjectRaw:
+        missingExam && missingEdital ? "prova-edital" : missingExam ? "prova" : "edital",
+      severityBand: "media",
+      value: (missingExam ? 1 : 0) + (missingEdital ? 1 : 0),
+      strength: 0.54,
+      fact:
+        missingExam && missingEdital
+          ? "Você já tem estudo registrado, mas nenhuma prova futura nem edital cadastrados. Sem isso eu não consigo medir cobertura nem proximidade: cadastre o concurso e o edital."
+          : missingExam
+            ? "Você já tem estudo registrado, mas nenhuma prova futura cadastrada. Sem a data eu não consigo medir proximidade: cadastre o concurso."
+            : "Você já tem estudo registrado, mas nenhum edital cadastrado. Sem ele eu não consigo medir cobertura: cadastre o edital do concurso.",
+      route: "/profile",
+      label: "Cadastrar prova e edital",
     });
   }
 
@@ -1529,8 +1747,8 @@ function intentPaused(snapshot: MentorNativeSnapshot, intent: string): boolean {
  * A decisão do worker/alarm nativo. Sem silêncio noturno, sem cooldown,
  * sem teto padrão, sem janela, sem espaçamento e sem hora preferida
  * segurando: fala a hora que quiser e quanto quiser.
- * - `periodic`: notifica o sinal com dado mais forte que não esteja
- *   pausado pelo aluno. Só calam pausa (tudo/intenção), teto diário que
+ * - `periodic`: notifica, em rodízio por menor recência de entrega no
+ *   ledger, um sinal vivo não pausado pelo aluno (força desempata). Só calam pausa (tudo/intenção), teto diário que
  *   o aluno configurou, snapshot ausente/velho/v1 (dado não confiável
  *   para fato novo) e nenhum sinal com dado.
  * - `scheduled`: revalida o recado que ia disparar; motivo morto cala,
@@ -1613,8 +1831,28 @@ export function decideMentorNative(input: {
         signal.intent !== current.intent &&
         !intentPaused(snapshot, signal.intent),
     );
-    if (strongest && mentorSwapAllowed(current, strongest)) {
-      return fromSignal(now, "swap", "sinal_mais_forte", strongest, snapshot);
+    if (strongest) {
+      // Slot planejado entrega o próprio intent: swap só com piora
+      // material contra a última entrega do candidato no ledger
+      // (agendado conta igual) ou fato crítico nunca entregue.
+      const previous = effectiveHistory(snapshot)
+        .filter(
+          (row) =>
+            (row.intent ?? parseMentorFingerprint(row.fingerprint).intent) ===
+            strongest.intent,
+        )
+        .sort((a, b) => b.at - a.at)[0];
+      const materialWorsening = Boolean(
+        previous && isMentorMaterialWorsening(previous, strongest),
+      );
+      const criticalNew =
+        !previous && strongest.severityBand === "critica";
+      if (
+        (materialWorsening || criticalNew) &&
+        mentorSwapAllowed(current, strongest, { materialWorsening: true })
+      ) {
+        return fromSignal(now, "swap", "sinal_mais_forte", strongest, snapshot);
+      }
     }
     return fromSignal(now, "deliver", "motivo_vivo", current, snapshot);
   }
@@ -1643,7 +1881,14 @@ export function decideMentorNative(input: {
       signals[0] ?? null,
     );
   }
-  return fromSignal(now, "notify", "fato_novo", available[0], snapshot);
+  // Rodízio com memória: fala quem está há mais tempo sem falar no
+  // ledger único (worker + agendado + JS). Argmax puro fazia
+  // revisao_vencida ganhar todo ciclo de 30 min para sempre. Com N
+  // vivos cada um fala antes de repetir; com 1, repete todo ciclo.
+  const chosen =
+    pickMentorSignalByRecency(available, effectiveHistory(snapshot)) ??
+    available[0];
+  return fromSignal(now, "notify", "fato_novo", chosen, snapshot);
 }
 
 export interface MentorProactiveConfig {

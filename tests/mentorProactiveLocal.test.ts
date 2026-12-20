@@ -262,8 +262,9 @@ describe("ciclo local: escrita zero e thread", () => {
     expect(await count("mentorThread")).toBe(0);
     expect(await count("mentorMessage")).toBe(0);
     expect(await count("mentorAgenda")).toBe(0);
-    // P0 audita o silêncio: um turno por ciclo, sem mensagem e sem thread.
-    expect(await count("mentorTurn")).toBe(2);
+    // P0 audita o silêncio sem mensagem e sem thread. 6.10.25: um turno
+    // por grupo decidido (2 grupos no segundo ciclo).
+    expect(await count("mentorTurn")).toBe(4);
   });
 });
 
@@ -379,34 +380,34 @@ describe("janela de erros", () => {
   });
 });
 
-describe("ritmo e disjuntor no ciclo local", () => {
-  it("com muitos candidatos, entrega 1 e registra o resto como ritmo/disjuntor", async () => {
+describe("sem ritmo/disjuntor no ciclo local", () => {
+  it("com muitos candidatos, entrega todos os grupos com fato", async () => {
+    // 6.10.25: 1 campeão/ciclo e ritmo/disjuntor eram freio disfarçado.
     await withDb(seedUser);
     await withDb(seedMaterial);
     const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
     expect(result.prepared).toBeGreaterThanOrEqual(4);
-    expect(result.skipped.length).toBe(result.prepared - 1);
     expect(
       result.skipped.some((row) =>
-        ["ritmo", "disjuntor", "sem_persistencia"].includes(row.reason),
+        ["disjuntor", "sem_persistencia"].includes(row.reason),
       ),
-    ).toBe(true);
-    expect(await count("mentorMessage")).toBe(1);
+    ).toBe(false);
+    expect(await count("mentorMessage")).toBe(2);
     const rows = await withDb((db) => db.table("mentorOpportunity").toArray());
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     expect(rows[0].decision?.action).toBe("send");
     expect(rows[0].pushDecision).toBeNull();
   });
 });
 
 describe("card local (F2)", () => {
-  it("entrega uma mensagem e não duplica no ciclo seguinte", async () => {
+  it("entrega os grupos sem duplicar o mesmo texto no ciclo seguinte", async () => {
     await withDb(seedUser);
     await withDb(seedMaterial);
     const first = await cycle.runMentorProactiveLocalCycle({ now: noon() });
-    expect(first.delivered).toBe(1);
-    expect(await count("mentorMessage")).toBe(1);
+    expect(first.delivered).toBe(2);
+    expect(await count("mentorMessage")).toBe(2);
     const message = await withDb((db) => db.table("mentorMessage").toArray());
     expect(message[0].kind).toBe("oportunidade");
     expect(message[0].opportunity).toMatchObject({
@@ -418,8 +419,10 @@ describe("card local (F2)", () => {
     expect(message[0].citations.length).toBeGreaterThanOrEqual(2);
 
     const second = await cycle.runMentorProactiveLocalCycle({ now: noon() });
+    // Mesmo texto já oferecido não duplica; nada cala por repetição de
+    // assunto quando o fato muda.
     expect(second.delivered).toBe(0);
-    expect(await count("mentorMessage")).toBe(1);
+    expect(await count("mentorMessage")).toBe(2);
   });
 
   it("interruptor gravado no settings local desliga e religa o card", async () => {
@@ -442,8 +445,8 @@ describe("card local (F2)", () => {
 
     await local.localUpdateSettings({ mentorOpportunityDelivery: true });
     const on = await cycle.runMentorProactiveLocalCycle({ now: noon() });
-    expect(on.delivered).toBe(1);
-    expect(await count("mentorMessage")).toBe(1);
+    expect(on.delivered).toBe(2);
+    expect(await count("mentorMessage")).toBe(2);
   });
 
   it("flag desligada mantém o mudo e não cria thread", async () => {
@@ -486,7 +489,7 @@ describe("card local (F2)", () => {
     });
     vi.stubGlobal("fetch", trap);
     const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
     expect(trap).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
@@ -592,7 +595,7 @@ describe("Fase 0 no espelho do celular", () => {
     await withDb(seedUser);
     await withDb(seedMaterial);
     const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
     const rows: any[] = await withDb((db) =>
       db.table("mentorOpportunity").toArray(),
     );
@@ -628,6 +631,6 @@ describe("Fase 0 no espelho do celular", () => {
     );
     await withDb(seedMaterial);
     const result = await cycle.runMentorProactiveLocalCycle({ now: noon() });
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
   });
 });

@@ -86,6 +86,10 @@ export interface Revision {
   recallRating?: 1 | 2 | 3 | 4 | 5; // 1=não lembrei nada, 5=lembrei fácil
   // F01 - Free Recall Mode
   freeRecallText?: string; // O que o usuário escreveu no free recall
+  // Coalescência da dívida antiga (6.10.25): arquivada com carimbo de
+  // lote, reversível pelo Desfazer. null/ausente = nunca coalescida.
+  coalescedBatchId?: string | null;
+  coalescedAt?: string | null;
 }
 
 export interface SimuladoQuestion {

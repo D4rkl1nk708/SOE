@@ -80,7 +80,7 @@ export async function runMentorProactiveLocalCycle(input?: {
   const history: MentorOpportunityRecord[] = await localMentorDecisionList({
     limit: 500,
   });
-  const deliveredToday = turns.turns.filter(
+  let deliveredToday = turns.turns.filter(
     (turn) =>
       turn.delivered &&
       !String(turn.contextHash ?? "").startsWith("follow_up:"),
@@ -195,7 +195,10 @@ export async function runMentorProactiveLocalCycle(input?: {
     return result;
   }
 
-  const chosen = plan.verdict.chosen;
+  // Todos os grupos com fato falam neste ciclo (um por grupo); o teto
+  // explícito do aluno, se houver, é a única conta que segura.
+  const cycleTexts: string[] = [];
+  for (const chosen of plan.verdict.choices) {
   const candidate = chosen.candidate;
   if (explicitCap != null && deliveredToday >= explicitCap) {
     await localMentorTurnRecord({
@@ -208,7 +211,7 @@ export async function runMentorProactiveLocalCycle(input?: {
       at: new Date(now).toISOString(),
     });
     result.skipped.push({ key: candidate.key, reason: "teto_atingido" });
-    return result;
+    break;
   }
   const opportunity = await localMentorOpportunityUpsert({
     key: candidate.key,
@@ -285,7 +288,7 @@ export async function runMentorProactiveLocalCycle(input?: {
       delivered: false,
       at: new Date(now).toISOString(),
     });
-    return result;
+    continue;
   }
 
   const ctx: MentorPolicyContext = {
@@ -299,6 +302,9 @@ export async function runMentorProactiveLocalCycle(input?: {
     contextSalt: chosen.candidateKey,
     formato: "relatorio",
     allowedNumbers: candidateNumbers(candidate),
+    intent: candidate.signalId,
+    factNumbers: candidateNumbers(candidate),
+    cycleTexts,
   };
   const specificity = assertRecado(chosen.text, ctx, "relatorio");
   const verdict = specificity.ok
@@ -324,7 +330,7 @@ export async function runMentorProactiveLocalCycle(input?: {
       delivered: false,
       at: new Date(now).toISOString(),
     });
-    return result;
+    continue;
   }
 
   const iso = new Date(now).toISOString();
@@ -363,7 +369,10 @@ export async function runMentorProactiveLocalCycle(input?: {
 
   // O card não cancela mais a agenda do dia: sem teto, recado planejado
   // e card convivem; quem cala é só a pausa explícita do aluno.
-  result.delivered = 1;
+  result.delivered += 1;
+  deliveredToday += 1;
+  cycleTexts.push(verdict.text);
   result.deliveredKeys.push(candidate.key);
+  }
   return result;
 }

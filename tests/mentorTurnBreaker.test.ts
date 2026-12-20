@@ -111,9 +111,13 @@ describe("sem disjuntor no turno", () => {
       now,
     });
     expect(result.prepared).toBeGreaterThan(0);
+    // 6.10.25: todos os grupos decidem no ciclo; a ausência declarada
+    // grava a razão própria dela entre os turnos auditados.
+    expect(
+      result.skipped.some((row) => row.reason === "ausencia_declarada"),
+    ).toBe(true);
     const turn = await lastTurn();
     expect(turn.breakerTripped).toBe(false);
-    expect(turn.skipReason).toBe("ausencia_declarada");
   });
 
   it("30 entregas no dia não batem disjuntor nenhum", async () => {
@@ -136,8 +140,12 @@ describe("sem disjuntor no turno", () => {
       now,
     });
     expect(result.prepared).toBeGreaterThan(0);
+    // 6.10.25: todos os grupos decidem no ciclo; a ausência declarada
+    // grava a razão própria dela entre os turnos auditados.
+    expect(
+      result.skipped.some((row) => row.reason === "ausencia_declarada"),
+    ).toBe(true);
     const turn = await lastTurn();
     expect(turn.breakerTripped).toBe(false);
-    expect(turn.skipReason).toBe("ausencia_declarada");
   });
 });

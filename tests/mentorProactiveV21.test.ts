@@ -373,7 +373,8 @@ describe("sinais tempo_materia e redacao", () => {
     ).toBeUndefined();
   });
 
-  it("redacao chama com redação entregue e prova perto, sem duplicar discursiva", () => {
+  it("redacao chama com redação entregue e prova perto, ao lado da discursiva", () => {
+    // 6.10.25: redação não é mais excluída pela discursiva ativa.
     const signal = signalOf({ essays: 3, daysToExam: 25 }, "redacao")!;
     expect(signal.fact).toContain("3 redações entregues");
     expect(signal.fact).toContain("25 dias");
@@ -385,7 +386,7 @@ describe("sinais tempo_materia e redacao", () => {
       essayTraining: { count: 2, daysSinceLast: 30 },
     }).map((row) => row.intent);
     expect(both).toContain("discursiva");
-    expect(both).not.toContain("redacao");
+    expect(both).toContain("redacao");
   });
 
   it("redacao usa recência quando o chamador passa redacaoTraining", () => {
@@ -401,13 +402,22 @@ describe("sinais tempo_materia e redacao", () => {
 });
 
 describe("swap contido e rotação com aging", () => {
-  it("swap para revisao_vencida exige margem maior que os outros", () => {
+  it("swap para revisao_vencida crônica é proibido sem piora material", () => {
+    // 6.10.25: margem não basta — dívida crônica nunca rouba slot; só
+    // piora material comprovada libera. Outros intents mantêm a margem.
     const current = { intent: "tempo_materia" as const, strength: 0.55 };
     expect(
       mentorSwapAllowed(current, { intent: "revisao_vencida", strength: 0.85 }),
     ).toBe(false);
     expect(
       mentorSwapAllowed(current, { intent: "revisao_vencida", strength: 0.96 }),
+    ).toBe(false);
+    expect(
+      mentorSwapAllowed(
+        current,
+        { intent: "revisao_vencida", strength: 0.96 },
+        { materialWorsening: true },
+      ),
     ).toBe(true);
     expect(
       mentorSwapAllowed(current, { intent: "prova_proxima", strength: 0.85 }),

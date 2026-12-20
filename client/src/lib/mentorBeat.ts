@@ -510,14 +510,80 @@ export function recordMentorDesktopDecision(
           fingerprint: decision.fingerprint ?? null,
           intent: decision.intent ?? null,
           at,
-          source: "js",
+          source: "worker",
           subject: decision.subject ?? null,
           severityBand: decision.severityBand ?? null,
           value: decision.value ?? null,
+          text: decision.fact ? String(decision.fact) : null,
+          route: (decision as any).route ?? null,
+          label: (decision as any).label ?? null,
         },
       );
       store.setItem(MENTOR_DESKTOP_LEDGER_KEY, JSON.stringify(ledger));
     }
   } catch {}
   return honest;
+}
+
+export const MENTOR_WORKER_MATERIALIZED_KEY =
+  "soe_mentor_worker_materialized";
+
+/**
+ * Worker vira chat: entregas do ledger com texto (worker/agendado com o
+ * app fechado, timer desktop) viram mensagem na conversa na abertura,
+ * uma vez só — dedupe por fingerprint+instante marcado só depois que a
+ * gravação confirma. Sem isto a notificação existia e a conversa não.
+ */
+export async function materializeMentorWorkerDeliveries(
+  append: (input: {
+    role: "assistant";
+    content: string;
+    createdAt: string;
+    kind: string;
+  }) => Promise<unknown>,
+  ledger?: MentorNativeLedger | null,
+  storage?: {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+  } | null,
+): Promise<number> {
+  const source =
+    ledger ?? (await mentorNativeLedger()) ?? readMentorDesktopLedger(storage);
+  if (!source) return 0;
+  const store =
+    storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+  let done = new Set<string>();
+  try {
+    const raw = store?.getItem(MENTOR_WORKER_MATERIALIZED_KEY);
+    if (raw) done = new Set(JSON.parse(raw) as string[]);
+  } catch {}
+  let count = 0;
+  const deliveries = [...source.deliveries]
+    .filter((row) => row.text?.trim() && row.source !== "js")
+    .sort((a, b) => a.at - b.at);
+  for (const delivery of deliveries) {
+    const key = `${delivery.fingerprint ?? delivery.intent ?? ""}|${delivery.at}`;
+    if (done.has(key)) continue;
+    try {
+      await append({
+        role: "assistant",
+        content: delivery.text!.trim(),
+        createdAt: new Date(delivery.at).toISOString(),
+        kind: "proativo_worker",
+      });
+    } catch {
+      continue;
+    }
+    done.add(key);
+    count += 1;
+  }
+  if (count > 0) {
+    try {
+      store?.setItem(
+        MENTOR_WORKER_MATERIALIZED_KEY,
+        JSON.stringify([...done].slice(-200)),
+      );
+    } catch {}
+  }
+  return count;
 }

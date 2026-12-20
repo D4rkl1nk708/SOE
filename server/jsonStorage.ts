@@ -91,6 +91,11 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { withoutSecrets } from "../shared/backupSecrets";
+import {
+  applyReviewCoalesce,
+  planReviewCoalesce,
+  undoReviewCoalesce,
+} from "../shared/reviewCoalesce";
 
 // ── Core Storage Engine delegated to server/storage (SQLite ou JSON) ──────────
 import {
@@ -1757,6 +1762,88 @@ export async function completeTopicBacklog(
     completed: due.length,
     revisionIds: due.map((revision) => revision.id),
   };
+}
+
+/**
+ * Coalescer dívida antiga (6.10.25): prévia sem escrita; aplicar com
+ * backup antes e UMA escrita; desfazer por lote. Mantém representante
+ * por tópico, nada apagado, nada automático — só ação explícita.
+ */
+export async function previewCoalesceReviewDebt(
+  userId: number,
+  todayLocal: string,
+  minOverdueDays?: number,
+) {
+  const today = normalizeLocalDay(todayLocal) || localDayISO();
+  const db = readDatabase();
+  const plan = planReviewCoalesce(
+    db.revisions.filter((revision) => revision.userId === userId),
+    today,
+    { minOverdueDays },
+  );
+  return { ...plan, today };
+}
+
+export async function coalesceReviewDebt(
+  userId: number,
+  todayLocal: string,
+  minOverdueDays?: number,
+): Promise<{
+  batchId: string | null;
+  coalesced: number;
+  topics: number;
+  duePendingAfter: number;
+}> {
+  const today = normalizeLocalDay(todayLocal) || localDayISO();
+  const db = readDatabase();
+  const mine = db.revisions.filter((revision) => revision.userId === userId);
+  const plan = planReviewCoalesce(mine, today, { minOverdueDays });
+  if (plan.coalesceIds.length === 0) {
+    return {
+      batchId: null,
+      coalesced: 0,
+      topics: 0,
+      duePendingAfter: plan.duePendingAfter,
+    };
+  }
+  backupJsonPayload(getDataDir(), "coalesce-revisoes", db);
+  const stamp = now();
+  const batchId = `coalesce-${today}-${Date.now().toString(36)}`;
+  const applied = applyReviewCoalesce(mine, plan, batchId, stamp);
+  const byId = new Map(applied.revisions.map((revision) => [revision.id, revision]));
+  db.revisions = db.revisions.map((revision) =>
+    revision.userId === userId && byId.has(revision.id)
+      ? (byId.get(revision.id) as typeof revision)
+      : revision,
+  );
+  writeDatabase(db);
+  return {
+    batchId,
+    coalesced: applied.changed,
+    topics: plan.topicIds.length,
+    duePendingAfter: plan.duePendingAfter,
+  };
+}
+
+export async function undoCoalesceReviewDebt(
+  userId: number,
+  batchId: string,
+): Promise<{ restored: number }> {
+  const db = readDatabase();
+  const mine = db.revisions.filter((revision) => revision.userId === userId);
+  if (!mine.some((revision) => revision.coalescedBatchId === batchId)) {
+    return { restored: 0 };
+  }
+  backupJsonPayload(getDataDir(), "coalesce-revisoes-desfazer", db);
+  const undone = undoReviewCoalesce(mine, batchId, now());
+  const byId = new Map(undone.revisions.map((revision) => [revision.id, revision]));
+  db.revisions = db.revisions.map((revision) =>
+    revision.userId === userId && byId.has(revision.id)
+      ? (byId.get(revision.id) as typeof revision)
+      : revision,
+  );
+  writeDatabase(db);
+  return { restored: undone.restored };
 }
 
 /**

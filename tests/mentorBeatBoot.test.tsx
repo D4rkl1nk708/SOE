@@ -94,6 +94,9 @@ vi.mock("@/lib/mentorBeat", () => ({
     ...decision,
     delivered: false,
   })),
+  // 6.10.25: worker vira chat.
+  materializeMentorWorkerDeliveries: vi.fn().mockResolvedValue(0),
+  readMentorDesktopLedger: vi.fn(() => null),
 }));
 
 vi.mock("@/lib/mentorFollowUpNative", () => ({
@@ -132,6 +135,13 @@ vi.mock("@/lib/trpc", () => ({
       },
       followUpDispatch: {
         useMutation: () => ({ mutate: h.followUpDispatch, isPending: false }),
+      },
+      // 6.10.25: worker vira chat (materialização do ledger na abertura).
+      messageAppend: {
+        useMutation: () => ({
+          mutateAsync: vi.fn().mockResolvedValue({ id: 1 }),
+          isPending: false,
+        }),
       },
     },
   },

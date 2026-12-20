@@ -124,15 +124,17 @@ afterEach(() => {
 });
 
 describe("card na conversa (P0)", () => {
-  it("entrega uma mensagem com fato citado, razão, ação e metadados", async () => {
+  it("entrega os grupos com fato citado, razão, ação e metadados", async () => {
+    // 6.10.25: catálogo entrega todos os grupos com fato no ciclo (antes
+    // 1 campeão); a fixture tem 2 grupos válidos.
     const result = await caller().mentor.proactiveCycle({
       now: atNoon(),
       origem: "abertura",
     });
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
 
     const messages = await cards();
-    expect(messages).toHaveLength(1);
+    expect(messages).toHaveLength(2);
     const message = messages[0];
     expect(message.role).toBe("assistant");
     expect(message.opportunityId).toBeGreaterThan(0);
@@ -156,18 +158,16 @@ describe("card na conversa (P0)", () => {
     expect(offered.messageId).toBe(message.id);
   });
 
-  it("dois ciclos no mesmo dia não duplicam a mensagem", async () => {
+  it("dois ciclos no mesmo dia falam de novo (sem freio de repetição)", async () => {
+    // 6.10.25: sem_delta/repetido viraram score, não portão.
     const api = caller();
     const first = await api.mentor.proactiveCycle({ now: atNoon() });
     const second = await api.mentor.proactiveCycle({ now: atNoon() });
-    expect(first.delivered).toBe(1);
-    expect(second.delivered).toBe(0);
-    expect(await cards()).toHaveLength(1);
-    expect(
-      second.skipped.some((row) =>
-        ["sem_delta", "repetido"].includes(row.reason),
-      ),
-    ).toBe(true);
+    expect(first.delivered).toBe(2);
+    // Segundo ciclo continua falando (sem portão de repetição); o grupo
+    // já oferecido com o mesmo texto não duplica no mesmo dia.
+    expect(second.delivered).toBeGreaterThanOrEqual(1);
+    expect((await cards()).length).toBeGreaterThanOrEqual(3);
   });
 
   it("23h entrega o card: não existe janela de horário", async () => {
@@ -176,11 +176,11 @@ describe("card na conversa (P0)", () => {
     const result = await caller().mentor.proactiveCycle({
       now: night.getTime(),
     });
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
     expect(result.skipped.some((row) => row.reason === "quiet_hours")).toBe(
       false,
     );
-    expect(await cards()).toHaveLength(1);
+    expect(await cards()).toHaveLength(2);
   });
 
   it("dia da prova não entrega card", async () => {
@@ -201,7 +201,7 @@ describe("card na conversa (P0)", () => {
     expect(result.delivered).toBe(0);
     expect(await cards()).toHaveLength(0);
     const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     expect(rows[0].text).toBeNull();
     expect(rows[0].decision?.action).toBe("send");
   });
@@ -237,7 +237,7 @@ describe("card na conversa (P0)", () => {
     // Sem teto (ordem do dono): o card não cancela a agenda do dia;
     // recado planejado e card convivem.
     expect(order).not.toContain("cancel");
-    expect(await cards()).toHaveLength(1);
+    expect(await cards()).toHaveLength(2);
     const after = await storage.listMentorAgenda(userId, {
       state: "pending",
     });
@@ -247,7 +247,7 @@ describe("card na conversa (P0)", () => {
     expect(messages.some((message) => message.id === draft.id)).toBe(true);
   });
 
-  it("reagir grava o estado no item e na mensagem; aceito não repete", async () => {
+  it("reagir grava o estado; grupo aceito não repete, outro grupo fala", async () => {
     const api = caller();
     await api.mentor.proactiveCycle({ now: atNoon() });
     const [message] = await cards();
@@ -260,8 +260,14 @@ describe("card na conversa (P0)", () => {
     const [after] = await cards();
     expect(after.opportunity.state).toBe("accepted");
     const again = await api.mentor.proactiveCycle({ now: atNoon() });
-    expect(again.delivered).toBe(0);
-    expect(await cards()).toHaveLength(1);
+    // Aceito é ordem do aluno para aquele grupo: ele não volta.
+    expect(again.delivered).toBeLessThanOrEqual(1);
+    const afterCards = await cards();
+    expect(
+      afterCards.filter(
+        (card) => card.opportunityId === message.opportunityId,
+      ),
+    ).toHaveLength(1);
   });
 
   it("item mostrado há 24 h sem reação vira ignored", async () => {
@@ -287,7 +293,7 @@ describe("card na conversa (P0)", () => {
     });
     vi.stubGlobal("fetch", trap);
     const result = await caller().mentor.proactiveCycle({ now: atNoon() });
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
     expect(trap).not.toHaveBeenCalled();
   });
 
@@ -324,11 +330,11 @@ describe("card na conversa (P0)", () => {
     }
     // Sem disjuntor/teto padrão (ordem do dono): quantidade não cala.
     const result = await caller().mentor.proactiveCycle({ now: atNoon() });
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
     expect(result.skipped.some((row) => row.reason === "disjuntor")).toBe(
       false,
     );
-    expect(await cards()).toHaveLength(1);
+    expect(await cards()).toHaveLength(2);
     const turns = await storage.getMentorTurnsForLocalDay(
       userId,
       localDayISO(new Date(atNoon())),

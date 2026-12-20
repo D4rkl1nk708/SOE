@@ -15,7 +15,6 @@ import { getStudyLedger } from "./studyLedger";
 import {
   backlogSummary,
   planSessionReschedule,
-  selectBacklog,
   suggestBacklogAction,
 } from "./revisionPlanning";
 import { formatDateForDb } from "../shared/scheduling";
@@ -101,43 +100,49 @@ export const studyRouter = router({
   }),
 
   /**
-   * Triagem explícita do backlog. `arquivar` marca como ignoradas; `reagendar`
-   * espalha as pendências antigas nos próximos 14 dias. Nunca cria revisão nova
-   * e nunca altera a lógica 25/50.
+   * Coalescer dívida antiga (6.10.25): prévia, aplicar e desfazer.
+   * Substitui a antiga triageBacklog (arquivar/reagendar em massa, uma
+   * escrita por item, sem backup/prévia/Desfazer): agora mantém um
+   * representante por tópico, backup antes, uma escrita, reversível.
    */
-  triageBacklog: protectedProcedure
+  coalesceReviewDebtPreview: protectedProcedure
     .input(
-      z.object({
-        action: z.enum(["arquivar", "reagendar"]),
-        olderThanDays: z.number().min(1).max(3650).default(90),
-      }),
+      z
+        .object({
+          today: z.string().optional(),
+          minOverdueDays: z.number().min(1).max(3650).optional(),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) => {
+      return storage.previewCoalesceReviewDebt(
+        ctx.user.id,
+        input?.today ?? formatDateForDb(new Date()),
+        input?.minOverdueDays,
+      );
+    }),
+
+  coalesceReviewDebt: protectedProcedure
+    .input(
+      z
+        .object({
+          today: z.string().optional(),
+          minOverdueDays: z.number().min(1).max(3650).optional(),
+        })
+        .optional(),
     )
     .mutation(async ({ ctx, input }) => {
-      const revisions = await storage.getRevisionsByUser(ctx.user.id);
-      const today = formatDateForDb(new Date());
-      const selected = selectBacklog(
-        revisions as any,
-        today,
-        input.olderThanDays,
+      return storage.coalesceReviewDebt(
+        ctx.user.id,
+        input?.today ?? formatDateForDb(new Date()),
+        input?.minOverdueDays,
       );
-      for (let index = 0; index < selected.length; index += 1) {
-        if (input.action === "arquivar") {
-          await storage.markRevisionIgnored(
-            selected[index].id,
-            ctx.user.id,
-            true,
-          );
-        } else {
-          const target = new Date();
-          target.setDate(target.getDate() + 1 + Math.floor(index / 10));
-          await storage.rescheduleRevision(
-            selected[index].id,
-            ctx.user.id,
-            formatDateForDb(target),
-          );
-        }
-      }
-      return { affected: selected.length, action: input.action };
+    }),
+
+  undoCoalesceReviewDebt: protectedProcedure
+    .input(z.object({ batchId: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      return storage.undoCoalesceReviewDebt(ctx.user.id, input.batchId);
     }),
 
   /** Reagenda a revisão pendente do tópico para a data sugerida pela sessão. */

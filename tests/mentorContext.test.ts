@@ -641,18 +641,19 @@ describe("sinais novos do Mentor: disparam e calam pelo dado", () => {
     expect(signal?.action.route).toBeTruthy();
   });
 
-  it("edital descoberto longe da prova ou sem prova cala", () => {
+  it("edital descoberto fala longe da prova e sem prova (cobertura é fato)", () => {
+    // 6.10.25: gate honesto — cobertura baixa fala sem exigir data.
     const far: MentorPolicyData = {
       daysToExam: 120,
       editalCoverage: { coveragePercent: 20, rows: 10, rowsLinked: 2 },
     };
-    expect(buildMentorSignalsV2(far).map((s) => s.intent)).not.toContain(
+    expect(buildMentorSignalsV2(far).map((s) => s.intent)).toContain(
       "edital_cobertura",
     );
     const noExam: MentorPolicyData = {
       editalCoverage: { coveragePercent: 20, rows: 10, rowsLinked: 2 },
     };
-    expect(buildMentorSignalsV2(noExam).map((s) => s.intent)).not.toContain(
+    expect(buildMentorSignalsV2(noExam).map((s) => s.intent)).toContain(
       "edital_cobertura",
     );
     const near: MentorPolicyData = { ...far, daysToExam: 20 };

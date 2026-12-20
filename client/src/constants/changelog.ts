@@ -11,6 +11,28 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.10.25",
+    date: "20/12/2026",
+    title: "Mentor variado, sem repetir o mesmo recado",
+    categories: [
+      {
+        title: "Proatividade",
+        type: "feature",
+        items: [
+          "Revisões vencidas não dominam mais: rodízio entre os assuntos com fato, recado em lote viável do dia em vez do total acumulado, e notificação do Mentor também aparece na conversa.",
+          "Sem prova ou edital cadastrados, o Mentor avisa e pede o cadastro em vez de calar.",
+        ],
+      },
+      {
+        title: "Revisões",
+        type: "feature",
+        items: [
+          "Card para coalescer dívida antiga de revisões com prévia, backup e Desfazer — nada é apagado sem volta.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.24",
     date: "20/12/2026",
     title: "Mentor sem freio",

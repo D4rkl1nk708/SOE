@@ -82,10 +82,12 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
                 String mentorIntent = decision.optString("intent", "");
                 String fingerprint = decision.optString("fingerprint", "");
                 boolean posted = false;
+                int notificationId =
+                        MentorScheduler.decisionNotificationIdFor(mentorIntent);
                 if (!fact.isEmpty()) {
                     posted = MentorScheduler.notifyNow(
                             context,
-                            MentorScheduler.DECISION_NOTIFICATION_ID,
+                            notificationId,
                             0L,
                             "Mentor SOE",
                             fact,
@@ -103,7 +105,9 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
                                 context, fingerprint, mentorIntent, "worker", now,
                                 decision.optString("subject", ""),
                                 decision.optString("severityBand", ""),
-                                value);
+                                value, fact, route,
+                                decision.optString("label", ""),
+                                notificationId);
                     }
                 }
                 try {
