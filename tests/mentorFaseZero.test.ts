@@ -354,7 +354,9 @@ describe("(c) nenhum texto promete janela de horário", () => {
       const source = fs.readFileSync(path.join(root, file), "utf8");
       expect(source, file).toContain("mentorPauseSkipReason(");
       expect(source, file).toContain("mentorVerdictBreakdown(");
-      expect(source, file).toContain("MENTOR_DAILY_CAP_HARD");
+      // Sem teto/disjuntor (ordem do dono): o motor não cita o disjuntor
+      // antigo; só pausa explícita e limite que o aluno configurou calam.
+      expect(source, file).not.toContain("MENTOR_DAILY_CAP_HARD");
     }
   });
 });
@@ -427,7 +429,7 @@ describe("(d) pausa sobrevive a reinício e expira no dia certo", () => {
   });
 });
 
-describe("validade e teto numa fonte só", () => {
+describe("validade numa fonte só, sem teto padrão", () => {
   it("validade vencida é a mesma decisão nos dois motores", () => {
     const now = Date.parse("2026-12-08T12:00:00.000Z");
     expect(mentorValidityExpired(new Date(now - 1).toISOString(), now)).toBe(
@@ -440,8 +442,10 @@ describe("validade e teto numa fonte só", () => {
     expect(mentorValidityExpired("lixo", now)).toBe(true);
   });
 
-  it("o motor usa o disjuntor técnico da política, não um 24 solto", () => {
-    expect(MENTOR_DAILY_CAP_HARD).toBe(24);
+  it("não há disjuntor: a constante legada é infinita, sem 24 solto", () => {
+    // Sem teto de quantidade (ordem do dono); o legado vale infinito para
+    // quem ainda comparava com ele herdar "sem limite".
+    expect(MENTOR_DAILY_CAP_HARD).toBe(Number.POSITIVE_INFINITY);
     for (const file of [
       "server/mentorProactive.ts",
       "client/src/lib/mentorProactiveLocal.ts",

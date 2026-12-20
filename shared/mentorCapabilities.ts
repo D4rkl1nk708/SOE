@@ -173,7 +173,9 @@ export function mentorCapabilitiesPromptBlock(
   }
   lines.push(capabilityClaim("pause_by_owner", safePlatform) ?? "");
   lines.push(capabilityClaim("signal_count", safePlatform) ?? "");
-  lines.push("Sem dado novo, você cala.");
+  lines.push(
+    "Você fala quando um sinal com dado fizer sentido, a qualquer hora e quantas vezes fizer sentido; sem cooldown, sem silêncio noturno e sem teto, salvo pausa ou limite que o aluno configurar.",
+  );
   return lines.filter(Boolean).join(" ");
 }
 

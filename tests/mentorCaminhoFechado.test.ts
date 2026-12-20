@@ -1,8 +1,9 @@
 /** @vitest-environment node */
 /**
- * Caminho real com o app fechado (6.10.22): worker periódico + fila
- * agendada sob um orçamento só, sem permissão, ignore total, snapshot
- * velho/v1, prova amanhã e madrugada. Simulação adversarial determinística
+ * Caminho real com o app fechado: worker periódico + fila agendada sem
+ * cooldown, sem silêncio noturno e sem teto padrão (ordem do dono), sem
+ * permissão, ignore total, snapshot velho/v1, prova amanhã e madrugada.
+ * Simulação adversarial determinística
  * sobre decideMentorNative (espelho do Java) com o ledger gravando só
  * quando a notificação é postada de fato, como nos receivers Android.
  */
@@ -190,7 +191,7 @@ describe("fingerprint único JS=nativo", () => {
     }
   });
 
-  it("dias_parado não fura cooldown pelo relógio; prova crítica fura", () => {
+  it("sem cooldown: dias_parado volta pelo relógio; piora material é medição", () => {
     const delivered = {
       fingerprint: "dias_parado|crase|baixa",
       at: at(18, 10),
@@ -218,7 +219,7 @@ describe("fingerprint único JS=nativo", () => {
         history: [delivered],
         now: at(20, 10),
       }).novel,
-    ).toBe(false);
+    ).toBe(true); // sem cooldown de 72h: o mesmo fato pode voltar
     expect(
       isMentorMaterialWorsening(
         {
@@ -238,9 +239,10 @@ describe("fingerprint único JS=nativo", () => {
   });
 });
 
-describe("simulação adversarial: worker + fila, prova amanhã, teto 3", () => {
-  it("dentro do teto, slot planejado vivo, zero repetição, madrugada zero", () => {
-    let snap = snapshot(at(18, 7));
+describe("simulação adversarial: worker + fila, prova amanhã, sem teto", () => {
+  it("vários no dia, slot planejado vivo, fato repete, madrugada entrega", () => {
+    // Sem teto padrão (dailyCap 0): worker + fila falam quanto quiserem.
+    let snap = snapshot(at(18, 7), {}, { dailyCap: 0 });
     const posted: Posted[] = [];
     const queue = [
       { intent: "prova_proxima", fingerprint: "prova_proxima|matematica|critica", at: at(18, 10) },
@@ -267,20 +269,39 @@ describe("simulação adversarial: worker + fila, prova amanhã, teto 3", () => 
       snap = post(snap, decision, "worker", true, posted);
     }
     const on18 = posted.filter((row) => row.at < at(19, 0));
-    expect(on18.length).toBeLessThanOrEqual(3);
+    expect(on18.length).toBeGreaterThan(3);
     // Slot das 10h não morreu gasto pelo worker; extra das 20h entregou.
     expect(posted.some((row) => row.source === "scheduled" && row.at === at(18, 10))).toBe(true);
     expect(posted.some((row) => row.intent === "vespera_prova")).toBe(true);
-    // Zero repetição do mesmo fato.
+    // O mesmo fato volta sem esperar 72h (repetição é permitida).
     const facts = posted.map((row) => row.fingerprint);
-    expect(new Set(facts).size).toBe(facts.length);
-    // Madrugada zero.
-    expect(
-      posted.filter((row) => {
-        const hour = new Date(row.at).getHours();
-        return hour >= 22 || hour < 7;
-      }),
-    ).toEqual([]);
+    expect(new Set(facts).size).toBeLessThan(facts.length);
+    // Madrugada entrega, inclusive às 3h (sem silêncio noturno).
+    const madrugada = posted.filter((row) => {
+      const hour = new Date(row.at).getHours();
+      return hour >= 22 || hour < 7;
+    });
+    expect(madrugada.length).toBeGreaterThan(0);
+    expect(posted.some((row) => row.at === at(19, 3))).toBe(true);
+  });
+
+  it("pausa explícita cala worker e fila, mesmo às 3h", () => {
+    const snap = snapshot(
+      at(18, 7),
+      {},
+      { dailyCap: 0, pausedUntil: at(19, 23) },
+    );
+    for (const mode of ["periodic", "scheduled"] as const) {
+      const decision = decideMentorNative({
+        snapshot: snap,
+        now: at(19, 3),
+        mode,
+        scheduledIntent: "prova_proxima",
+        scheduledFingerprint: "prova_proxima|matematica|critica",
+      });
+      expect(decision.action, mode).toBe("skip");
+      expect(decision.reason, mode).toBe("pausado");
+    }
   });
 
   it("sem permissão: não registra entregue nem consome o fato", () => {
@@ -305,7 +326,7 @@ describe("simulação adversarial: worker + fila, prova amanhã, teto 3", () => 
     expect(second.fingerprint).toBe(first.fingerprint);
   });
 
-  it("desktop grava entrega e não repete a cada 5 min", () => {
+  it("desktop grava entrega e o fato volta 5 min depois (sem cooldown)", () => {
     const store = new Map<string, string>();
     const storage = {
       getItem: (key: string) => store.get(key) ?? null,
@@ -329,7 +350,8 @@ describe("simulação adversarial: worker + fila, prova amanhã, teto 3", () => 
       if (decision.action === "notify") notifications += 1;
     }
     expect(notifications).toBe(12);
-    // Com a entrega gravada no ledger desktop, o tick seguinte cala.
+    // Com a entrega gravada no ledger desktop, o tick seguinte fala de
+    // novo: ledger é registro, não cooldown.
     const decision = decideMentorNative({
       snapshot: snap,
       now: at(18, 7),
@@ -350,12 +372,13 @@ describe("simulação adversarial: worker + fila, prova amanhã, teto 3", () => 
       now: at(18, 7, 5),
       mode: "periodic",
     });
-    expect(next.action).toBe("skip");
+    expect(next.action).toBe("notify");
+    expect(next.fingerprint).toBe(decision.fingerprint);
   });
 });
 
-describe("ignore total ensina o worker", () => {
-  it("entrega sem reação vira ignored e o cooldown chega à decisão nativa", () => {
+describe("ignore total não cala o worker", () => {
+  it("entrega sem reação vira ignored (registro) e não cala a decisão nativa", () => {
     let ledger = recordMentorNativeDelivery(null, {
       fingerprint: "simulado|matematica|alta",
       intent: "simulado",
@@ -374,7 +397,9 @@ describe("ignore total ensina o worker", () => {
       events.map((row) => ({ ...row, messageId: null })),
       at(18, 10),
     );
-    expect(learned.intentCooldownMs.simulado).toBeGreaterThan(72 * HOUR);
+    // Ignore é medição, não cooldown (ordem do dono).
+    expect(learned.intentCooldownMs).toEqual({});
+    expect(learned.capDelta).toBe(0);
     const cooldowns = mentorIntentCooldowns(
       events.map((row) => ({ ...row, messageId: null })),
       at(18, 10),
@@ -397,17 +422,19 @@ describe("ignore total ensina o worker", () => {
       scheduledIntent: "simulado",
       scheduledFingerprint: "simulado|matematica|alta",
     });
-    expect(decision.action).toBe("skip");
-    expect(decision.reason).toBe("cooldown_intent");
+    expect(["deliver", "swap"]).toContain(decision.action);
+    expect(decision.reason).not.toBe("cooldown_intent");
   });
 
-  it("hora preferida segura o worker; fato crítico passa", () => {
+  it("hora preferida não segura o worker; fato crítico também passa", () => {
     const waiting = decideMentorNative({
       snapshot: snapshot(at(18, 8), { scheduled: [], preferredHour: 20, examDay: "2027-01-20" }),
       now: at(18, 8),
       mode: "periodic",
     });
-    expect(waiting.reason).toBe("aguardando_hora_preferida");
+    // Hora preferida é preferência registrada, não portão (ordem do dono).
+    expect(waiting.action).toBe("notify");
+    expect(waiting.reason).toBe("fato_novo");
     const critical = decideMentorNative({
       snapshot: snapshot(at(18, 8), { scheduled: [], preferredHour: 20 }),
       now: at(18, 8),
@@ -436,13 +463,14 @@ describe("snapshot velho, v1 e reativação", () => {
     ).toBe("snapshot_v1");
   });
 
-  it("mais de 7 dias: periódico cala, agendado passa, sem rajada na reativação", () => {
+  it("mais de 7 dias: periódico cala, agendado passa sob teto explícito", () => {
     const old = snapshot(at(10, 10));
     expect(
       decideMentorNative({ snapshot: old, now: at(18, 10), mode: "periodic" })
         .reason,
     ).toBe("snapshot_velho");
-    // Rajada de vencidos em passthrough: gap e teto seguram.
+    // Passthrough sem gap: encostados entregam; só o teto explícito do
+    // snapshot (3) segura o resto.
     let snap = { ...old, deliveredToday: 0, deliveredDay: "2026-12-18" };
     const posted: Posted[] = [];
     for (const minute of [0, 10, 40, 80, 120, 160]) {
@@ -455,9 +483,9 @@ describe("snapshot velho, v1 e reativação", () => {
       });
       snap = post(snap, decision, "scheduled", true, posted);
     }
-    expect(posted.length).toBeLessThanOrEqual(3);
+    expect(posted).toHaveLength(3);
     expect(posted.map((row) => new Date(row.at).getMinutes())).toEqual([
-      0, 40, 20,
+      0, 10, 40,
     ]);
   });
 
@@ -574,15 +602,27 @@ describe("paridade Java (revisado à mão, sem JDK local)", () => {
     "utf8",
   );
 
-  it("constantes iguais às do núcleo: 72h, gap 4h/30min, sem 48h", () => {
-    expect(decision).toContain("FACT_COOLDOWN_MS = 72L * 60L * 60L * 1000L");
-    expect(decision).toContain("MIN_GAP_MS = 4L * 60L * 60L * 1000L");
-    expect(decision).toContain("SCHEDULED_MIN_GAP_MS = 30L * 60L * 1000L");
+  it("sem constantes de cooldown/gap; pausa continua no Java", () => {
+    // Sem cooldown/silêncio/gap (ordem do dono): as constantes e os
+    // motivos de portão sumiram do Java igual ao núcleo.
+    expect(decision).not.toContain("FACT_COOLDOWN_MS");
+    expect(decision).not.toContain("MIN_GAP_MS");
+    expect(decision).not.toContain("SCHEDULED_MIN_GAP_MS");
     expect(decision).not.toContain("48L");
     for (const reason of [
       "reserva_agendado",
       "aguardando_hora_preferida",
       "cooldown_intent",
+      "silencio_noturno",
+      "sem_novidade_fato",
+    ]) {
+      expect(decision + alarm + worker, reason).not.toContain(
+        `"${reason}"`,
+      );
+    }
+    for (const reason of [
+      "pausado",
+      "intencao_pausada",
       "snapshot_v1_passthrough",
       "sem_permissao_notificacao",
     ]) {

@@ -264,6 +264,8 @@ async function runDispatchMentorAgendaLocal(input?: {
         data: policyData ?? {},
         history,
         now,
+        // Sem cooldown de fato: 0 desliga o padrão de 72h do núcleo.
+        cooldownMsByIntent: { [item.intent]: 0 },
       });
       if (fresh.action === "skip") {
         if (item.messageId) await localMentorMessagesDelete([item.messageId]);

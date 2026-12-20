@@ -1,7 +1,7 @@
 /** @vitest-environment node */
 /**
- * Mentor proativo v2 — núcleo puro: sinais ricos, novidade por fato,
- * decisão fresca na entrega e aprendizado por feedback.
+ * Mentor proativo v2 — núcleo puro: sinais ricos, fato sem cooldown,
+ * decisão fresca na entrega e aprendizado por feedback (tom, não teto).
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -95,30 +95,29 @@ describe("sinais v2", () => {
   });
 });
 
-describe("novidade por fato", () => {
-  it("mesmo fingerprint na janela não repete; valor novo libera", () => {
+describe("fato sem cooldown", () => {
+  it("mesmo fingerprint volta na hora, sem esperar 72h", () => {
     const now = Date.parse("2026-12-18T12:00:00Z");
     const signal = buildMentorSignalsV2(base).find(
       (s) => s.intent === "revisao_vencida",
     )!;
     const history = [{ fingerprint: signal.fingerprint, at: now - 3600_000 }];
-    expect(mentorFactIsNovel(signal.fingerprint, history, now)).toBe(false);
+    // Sem cooldown (ordem do dono): 1h depois o mesmo fato já pode voltar.
+    expect(mentorFactIsNovel(signal.fingerprint, history, now)).toBe(true);
     const changed = buildMentorSignalsV2({
       ...base,
       pendingRevisions: 5,
     }).find((s) => s.intent === "revisao_vencida")!;
     expect(changed.fingerprint).not.toBe(signal.fingerprint);
     expect(mentorFactIsNovel(changed.fingerprint, history, now)).toBe(true);
-    // Cooldown estável de 72h: a 49h ainda cala (era a janela antiga de
-    // 48h sobre fingerprint com relógio, que repetia todo dia).
+    // Nem a 49h nem a 1h há espera: não existe mais cooldown de 72h.
     expect(
       mentorFactIsNovel(
         signal.fingerprint,
         [{ fingerprint: signal.fingerprint, at: now - 49 * 3600_000 }],
         now,
       ),
-    ).toBe(false);
-    // Fora do cooldown de 72h, pode repetir.
+    ).toBe(true);
     expect(
       mentorFactIsNovel(
         signal.fingerprint,
@@ -159,7 +158,7 @@ describe("decisão fresca na entrega", () => {
     ).toBe("skip");
   });
 
-  it("mesmo fato já entregue → sem novidade", () => {
+  it("mesmo fato já entregue há 1h → entrega de novo", () => {
     const signal = buildMentorSignalsV2(base).find(
       (s) => s.intent === "erro_recorrente",
     )!;
@@ -170,7 +169,8 @@ describe("decisão fresca na entrega", () => {
       history: [{ fingerprint: signal.fingerprint, at: now - 3600_000 }],
       now,
     });
-    expect(decision).toEqual({ action: "skip", reason: "sem_novidade_fato" });
+    // Novidade não é portão (ordem do dono): motivo vivo entrega.
+    expect(decision.action).toBe("deliver");
   });
 
   it("sinal bem mais forte surgiu → troca o recado", () => {
@@ -211,7 +211,7 @@ describe("aprendizado por feedback", () => {
     hour: hour ?? null,
   });
 
-  it("1-2 ignores não mudam nada; 3+ reduz teto sem zerar", () => {
+  it("ignores não reduzem teto nenhum, nem 3+", () => {
     expect(
       learnMentorPreferences([ev("ignored", 1), ev("ignored", 2)], now)
         .capDelta,
@@ -220,10 +220,13 @@ describe("aprendizado por feedback", () => {
       [ev("ignored", 1), ev("ignored", 2), ev("dismissed", 3)],
       now,
     );
-    expect(learned.capDelta).toBe(-1);
-    expect(mentorEffectiveDailyCap(2, learned)).toBe(1);
+    // Aprendizado não ajusta quantidade (ordem do dono): capDelta 0 e o
+    // teto efetivo é o que veio (explícito vale, sem limite continua).
+    expect(learned.capDelta).toBe(0);
+    expect(mentorEffectiveDailyCap(2, learned)).toBe(2);
     expect(mentorEffectiveDailyCap(1, learned)).toBe(1);
-    expect(learned.explanations.join(" ")).toContain("teto");
+    expect(mentorEffectiveDailyCap(0, learned)).toBe(0);
+    expect(learned.intentCooldownMs).toEqual({});
   });
 
   it("👎 repetido → tom direto; aberturas ensinam horário", () => {
@@ -241,7 +244,7 @@ describe("aprendizado por feedback", () => {
     expect(learned.preferredHour).toBe(20);
   });
 
-  it("bem recebido sem rejeição → teto +1 e tom acolhedor com 👍", () => {
+  it("bem recebido → tom acolhedor com 👍, sem mexer em teto", () => {
     const learned = learnMentorPreferences(
       [
         ev("accepted", 1),
@@ -252,7 +255,7 @@ describe("aprendizado por feedback", () => {
       ],
       now,
     );
-    expect(learned.capDelta).toBe(1);
+    expect(learned.capDelta).toBe(0);
     expect(learned.tone).toBe("acolhedor");
   });
 });

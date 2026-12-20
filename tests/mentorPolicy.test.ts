@@ -165,15 +165,17 @@ describe("mentorPolicy: número inventado que coincide com a data", () => {
 });
 
 describe("mentorPolicy: decisão de entrega", () => {
-  it("silencia quando nada mudou (mesmo contextHash)", () => {
+  it("mesmo fato volta sem esperar: contextHash igual não cala", () => {
+    // Sem cooldown/novidade-portão (ordem do dono): fingerprint é
+    // registro/medição; nada ter mudado não silencia o recado.
     const ctx: MentorPolicyContext = { data: baseData };
     ctx.lastDeliveredContextHash = computeContextHash(ctx);
     const verdict = decideMentorDelivery(
       { text: "São 4 revisões hoje. Comece por Direito Administrativo, 58%." },
       ctx,
     );
-    expect(verdict.action).toBe("silence");
-    expect(verdict.skipReason).toBe("sem_novidade");
+    expect(verdict.action).toBe("deliver");
+    expect(verdict.skipReason).toBeUndefined();
   });
 
   it("entrega quando o contexto mudou", () => {
@@ -189,7 +191,7 @@ describe("mentorPolicy: decisão de entrega", () => {
     expect(verdict.usedTemplate).toBe(false);
   });
 
-  it("bloqueia o mesmo texto repetido em 14 dias", () => {
+  it("texto de ciclo anterior repete; idêntico no mesmo ciclo dedup", () => {
     const text = "Sua meta é passar na PF.";
     const ctx: MentorPolicyContext = {
       data: {},
@@ -197,9 +199,16 @@ describe("mentorPolicy: decisão de entrega", () => {
       recentTexts: [text],
     };
     expect(isRecentRepeat(text, ctx.recentTexts!)).toBe(true);
+    // Sem janela anti-repetição (ordem do dono): recentTexts não cala.
     const verdict = decideMentorDelivery({ text }, ctx);
-    expect(verdict.action).toBe("silence");
-    expect(verdict.skipReason).toBe("repetido_14d");
+    expect(verdict.action).toBe("deliver");
+    // Só a rajada idêntica dentro do mesmo ciclo é deduplicada.
+    const sameCycle = decideMentorDelivery(
+      { text },
+      { ...ctx, cycleTexts: [text] },
+    );
+    expect(sameCycle.action).toBe("silence");
+    expect(sameCycle.skipReason).toBe("repetido_14d");
   });
 
   it("texto genérico reprovado pelo guard cai no template com dado real", () => {
@@ -225,7 +234,7 @@ describe("mentorPolicy: decisão de entrega", () => {
     expect(["cliche", "sem_dado_verificavel"]).toContain(verdict.skipReason);
   });
 
-  it("respeita o teto diário e recusa teto fora da faixa", () => {
+  it("teto explícito cala; sem teto, vários recados no mesmo dia", () => {
     const ctx: MentorPolicyContext = {
       data: baseData,
       dailyCap: 4,
@@ -233,14 +242,18 @@ describe("mentorPolicy: decisão de entrega", () => {
     };
     expect(decideMentorDelivery(null, ctx).skipReason).toBe("teto_atingido");
 
+    // Sem teto padrão (ordem do dono): 0/ausente é sem limite, mesmo com
+    // muitos já entregues hoje.
     const capZero: MentorPolicyContext = {
       data: baseData,
       dailyCap: 0,
-      deliveredToday: 1,
+      deliveredToday: 30,
     };
-    expect(decideMentorDelivery(null, capZero).skipReason).toBe(
-      "teto_atingido",
-    );
+    expect(decideMentorDelivery(null, capZero).action).toBe("deliver");
+    expect(
+      decideMentorDelivery(null, { data: baseData, deliveredToday: 30 })
+        .action,
+    ).toBe("deliver");
 
     const capped: MentorPolicyContext = {
       data: baseData,
@@ -558,7 +571,7 @@ describe("mentorPolicy: formato relatorio x conversa", () => {
     }
   });
 
-  it("abertura repetida derruba o recado", () => {
+  it("abertura repetida é medição, não derruba o recado", () => {
     const repeated = mentorFixtureCtx({
       recentTexts: ["Raciocínio Lógico está te derrubando. O que travou ali?"],
     });
@@ -568,13 +581,15 @@ describe("mentorPolicy: formato relatorio x conversa", () => {
         repeated.recentTexts,
       ),
     ).toBe(true);
-    expect(
-      assertRecado(
-        "Raciocínio Lógico está te derrubando de novo. Quer começar pelas questões?",
-        repeated,
-        "conversa",
-      ).reason,
-    ).toBe("repetido_14d");
+    // Anti-repetição temporal removida (ordem do dono): a abertura igual
+    // continua detectável acima, mas não reprova o recado.
+    const check = assertRecado(
+      "Raciocínio Lógico está te derrubando de novo. Quer começar pelas questões?",
+      repeated,
+      "conversa",
+    );
+    expect(check.ok).toBe(true);
+    expect(check.reason).not.toBe("repetido_14d");
   });
 
   it("âncora: número sozinho não conta", () => {

@@ -20,6 +20,7 @@ import type {
 } from "./types";
 import type { MentorStudentModel } from "./mentorModel";
 import { localDayISO } from "./localDay";
+import { isFlashcardDue } from "./pendingCounts";
 
 export type StudentFactDraft = Omit<StudentFactRecord, "id" | "userId">;
 
@@ -531,10 +532,7 @@ export function buildStudentFacts(input: MentorFactsInput): StudentFactDraft[] {
     );
   }
 
-  const dueCards = flashcards.filter(
-    (card) =>
-      !card.archived && card.nextReviewDate && card.nextReviewDate <= today,
-  );
+  const dueCards = flashcards.filter((card) => isFlashcardDue(card, today));
   if (flashcards.length > 0) {
     rows.push(
       row({

@@ -1186,6 +1186,23 @@ export interface DataHealth {
   incoherentPerformance: number;
   /** Tentativas sem tópico (ou com tópico inexistente). */
   attemptsWithoutTopic: number;
+  /**
+   * Órfãos sentinela: `disciplineId <= 0` (ou disciplina inexistente) em
+   * coleções que o verificador antigo não olhava — o registro existe mas
+   * não aparece em nenhuma disciplina.
+   */
+  orphanNotes: number;
+  orphanFlashcards: number;
+  orphanEssays: number;
+  /** Linhas de tópico dentro de snapshots com disciplineId sentinela/órfão. */
+  orphanSnapshotTopics: number;
+  /**
+   * Duplicadas fuzzy: nome contido no outro ("Português" × "Português -
+   * Gramática") sem ser duplicata exata — a conta antiga só via o nome
+   * normalizado idêntico e declarava a base consistente.
+   */
+  fuzzyDuplicateDisciplines: number;
+  fuzzyDuplicateTopics: number;
   /** Correções seguras disponíveis — sempre com backup antes de gravar. */
   actions: DataHealthAction[];
   examples: string[];
@@ -1203,6 +1220,9 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
     mockExams,
     flashcards,
     attempts,
+    notes,
+    essays,
+    snapshots,
   ] = await Promise.all([
     storage.getDisciplinesByUser(userId),
     storage.getTopicsByUser(userId),
@@ -1212,6 +1232,9 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
     storage.getMockExamsByUser(userId),
     storage.getFlashcardsByUser(userId),
     storage.getAllQuestionAttempts(userId),
+    storage.getNotesByUser(userId),
+    storage.getEssaysByUser(userId),
+    storage.getBrowserSnapshots(userId, 60),
   ]);
   const disciplineIds = new Set(disciplines.map((d) => d.id));
   const topicIds = new Set(topics.map((t) => t.id));
@@ -1241,6 +1264,96 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
       attempt.topicId !== undefined &&
       !topicIds.has(attempt.topicId),
   );
+  // Órfão sentinela: disciplineId <= 0 é o "sem disciplina" gravado por
+  // caminhos antigos (fallback `?? 0`); > 0 inexistente também é órfão.
+  const isOrphanDiscipline = (disciplineId: unknown): boolean => {
+    const id = Number(disciplineId);
+    return !Number.isFinite(id) || id <= 0 || !disciplineIds.has(id);
+  };
+  const orphanNotes = notes.filter((note) =>
+    isOrphanDiscipline(note.disciplineId),
+  );
+  const orphanFlashcards = flashcards.filter((card) =>
+    isOrphanDiscipline(card.disciplineId),
+  );
+  const orphanEssays = essays.filter((essay) =>
+    isOrphanDiscipline(essay.disciplineId),
+  );
+  // Snapshot não tem disciplineId próprio no tipo atual, mas linhas de
+  // tópico gravadas por importações antigas podem carregar o campo —
+  // sentinela ali também é acusado (ausente = formato atual, não é órfão).
+  let orphanSnapshotTopics = 0;
+  for (const snapshot of snapshots) {
+    const snapshotDiscipline = (snapshot as any)?.disciplineId;
+    if (
+      snapshotDiscipline !== undefined &&
+      snapshotDiscipline !== null &&
+      isOrphanDiscipline(snapshotDiscipline)
+    )
+      orphanSnapshotTopics += 1;
+    for (const row of snapshot.topics ?? []) {
+      const rowDiscipline = (row as any)?.disciplineId;
+      if (
+        rowDiscipline !== undefined &&
+        rowDiscipline !== null &&
+        isOrphanDiscipline(rowDiscipline)
+      )
+        orphanSnapshotTopics += 1;
+    }
+  }
+  // Duplicadas fuzzy (contenção de nome), sem recountar a duplicata exata.
+  const fuzzyDuplicates = (
+    rows: Array<{ name: string; group: string }>,
+  ): string[] => {
+    const found: string[] = [];
+    const byGroup = new Map<string, Array<{ name: string; key: string }>>();
+    for (const row of rows) {
+      const key = normalizeString(row.name);
+      if (!key) continue;
+      const list = byGroup.get(row.group) ?? [];
+      list.push({ name: row.name, key });
+      byGroup.set(row.group, list);
+    }
+    for (const list of byGroup.values()) {
+      // Ordenar por tamanho: contenção só acontece do menor para o maior,
+      // e o teto de comparações protege base com milhares de tópicos.
+      const sorted = [...list].sort((a, b) => a.key.length - b.key.length);
+      let comparisons = 0;
+      for (let i = 0; i < sorted.length; i += 1) {
+        for (let j = i + 1; j < sorted.length; j += 1) {
+          if (sorted[i].key === sorted[j].key) continue; // exata já contada
+          comparisons += 1;
+          if (comparisons > 200_000) break;
+          // Contenção com fronteira de palavra: "crase" em "crase e
+          // regencia" acusa, "lei" dentro de "leitura" não. (O
+          // isFuzzyMatch compartilhado exige >5 letras e perdia nomes
+          // curtos; aqui a acusação é só relatório, sem merge automático.)
+          const shorter = sorted[i].key;
+          const longer = sorted[j].key;
+          const wordContained =
+            shorter.length >= 4 &&
+            (longer.startsWith(`${shorter} `) ||
+              longer.includes(` ${shorter} `) ||
+              longer.endsWith(` ${shorter}`));
+          if (wordContained || isFuzzyMatch(sorted[i].name, sorted[j].name)) {
+            found.push(sorted[j].name);
+            break; // um registro, uma acusação
+          }
+        }
+        if (comparisons > 200_000) break;
+      }
+    }
+    return found;
+  };
+  const fuzzyDuplicateDisciplines = fuzzyDuplicates(
+    disciplines.map((discipline) => ({ name: discipline.name, group: "all" })),
+  );
+  const fuzzyDuplicateTopics = fuzzyDuplicates(
+    topics.map((topic) => ({
+      name: topic.name,
+      group: String(topic.disciplineId),
+    })),
+  );
   const examples = [
     ...duplicatesDisc
       .slice(0, 2)
@@ -1248,6 +1361,24 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
     ...duplicateTopics.slice(0, 2).map((name) => `Tópico duplicado: ${name}`),
     ...orphanTopics.slice(0, 2).map((t) => `Tópico sem disciplina: ${t.name}`),
     ...orphanRevisions.slice(0, 2).map((r) => `Revisão sem tópico: #${r.id}`),
+    ...orphanNotes
+      .slice(0, 2)
+      .map((note) => `Nota sem disciplina: ${note.title}`),
+    ...orphanFlashcards
+      .slice(0, 2)
+      .map((card) => `Flashcard sem disciplina: #${card.id}`),
+    ...orphanEssays
+      .slice(0, 2)
+      .map((essay) => `Discursiva sem disciplina: ${essay.title}`),
+    ...(orphanSnapshotTopics > 0
+      ? [`${orphanSnapshotTopics} linha(s) de snapshot sem disciplina`]
+      : []),
+    ...fuzzyDuplicateDisciplines
+      .slice(0, 2)
+      .map((name) => `Disciplina parecida com outra: ${name}`),
+    ...fuzzyDuplicateTopics
+      .slice(0, 2)
+      .map((name) => `Tópico parecido com outro: ${name}`),
   ];
   const totalProblems =
     duplicatesDisc.length +
@@ -1255,7 +1386,13 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
     orphanTopics.length +
     orphanRevisions.length +
     orphanErrors.length +
-    orphanAttempts.length;
+    orphanAttempts.length +
+    orphanNotes.length +
+    orphanFlashcards.length +
+    orphanEssays.length +
+    orphanSnapshotTopics +
+    fuzzyDuplicateDisciplines.length +
+    fuzzyDuplicateTopics.length;
 
   // ── verificadores novos (v6.9.8, item 2.4) ──────────────────────────────
   const today = localDayISO();
@@ -1390,6 +1527,12 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
     topicBacklog,
     incoherentPerformance,
     attemptsWithoutTopic,
+    orphanNotes: orphanNotes.length,
+    orphanFlashcards: orphanFlashcards.length,
+    orphanEssays: orphanEssays.length,
+    orphanSnapshotTopics,
+    fuzzyDuplicateDisciplines: fuzzyDuplicateDisciplines.length,
+    fuzzyDuplicateTopics: fuzzyDuplicateTopics.length,
     actions,
     examples,
     healthy: actionable === 0,
@@ -1436,7 +1579,8 @@ export async function getWeeklyReview(userId: number): Promise<WeeklyReview> {
     0,
   );
   const today = localDayISO();
-  const next7 = addLocalDays(today, 7);
+  // Janela de 7 dias [hoje, hoje+6] — hoje+7 cobria 8 dias.
+  const next7 = addLocalDays(today, 6);
   const revisionsCompleted = revisions.filter(
     (revision) =>
       revision.completed &&

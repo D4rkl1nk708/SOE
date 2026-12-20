@@ -342,7 +342,9 @@ describe("mentorContext: fotografia completa dos dados reais", () => {
       dominantCause: "conceito",
     });
     expect(context.revisions).toMatchObject({
-      pending: 3,
+      // Pendente = vencida + de hoje; a futura entra só no total em aberto.
+      pending: 2,
+      openTotal: 3,
       overdue: 1,
       dueToday: 1,
       next7d: 2,

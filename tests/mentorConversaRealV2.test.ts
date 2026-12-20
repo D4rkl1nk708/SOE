@@ -4,12 +4,13 @@
  * caminho real (tRPC + jsonStorage real), nesta ordem:
  *   1. sinal semeado (revisão vencida + sequência + erros) → beatPlan mostra
  *      os motivos novos e o Mentor chama por iniciativa, com ação de um toque;
- *   2. repetir o mesmo fato → skip sem_novidade_fato;
+ *   2. repetir o mesmo fato → entrega de novo (sem cooldown/novidade);
  *   3. padrão de erro novo em outro tópico → recado novo, fato novo, ação
  *      para treinar o tópico;
  *   4. aluno estuda antes do disparo → recado vencido é calado
  *      (motivo_morto), nada entra na conversa;
- *   5. 👎 + ignores → aprendizado visível no beatPlan.feedback.
+ *   5. 👎 + ignores → tom aprendido visível, sem reduzir quantidade;
+ *   6. recado às 3h agenda/entrega; pausa explícita do aluno cala.
  * REAL: tRPC, storage, agenda, despacho, guard/template. MOCK: IA (recado
  * sem chave, template determinístico) e relógio do despacho (now injetado).
  */
@@ -148,7 +149,7 @@ afterEach(() => {
 });
 
 describe("conversa real v2 — Mentor proativo", () => {
-  it("chama por iniciativa, não repete fato, troca com fato novo, cala motivo morto e aprende", async () => {
+  it("chama por iniciativa, repete fato sem cooldown, troca com fato novo, cala motivo morto, aprende tom e respeita pausa", async () => {
     const caller = appRouter.createCaller({ user: { id: userId } } as any);
     say("=== TRANSCRIÇÃO v2 — conversa real com o Mentor SOE ===");
     say(`(horários ${TZ}; IA mockada/sem chave; relógio do despacho injetado)`);
@@ -184,24 +185,22 @@ describe("conversa real v2 — Mentor proativo", () => {
       `  [ação de um toque] ${recado1.proactive!.actionLabel} → ${recado1.proactive!.actionRoute}`,
     );
 
-    // 2. Mesmo fato de novo → novidade barra.
+    // 2. Mesmo fato de novo, minutos depois → entrega de novo. Sem
+    // cooldown de 72h nem novidade-portão (ordem do dono).
     const repeat = await caller.mentor.proactiveTurn({
       intent: "revisao_vencida",
+      at: Date.parse(turn1.at!) + 60_000,
     });
-    expect(repeat.delivered).toBe(false);
-    expect(repeat.skipReason).toBe("sem_novidade_fato");
-    say(
-      `  [repetir mesmo fato] skip=${repeat.skipReason} (não chamou de novo)`,
-    );
+    expect(repeat.delivered).toBe(true);
+    expect(repeat.skipReason ?? null).toBeNull();
+    say(`  [repetir mesmo fato] delivered=true (sem esperar 72h)`);
 
     // 3. Padrão de erro novo em outro tópico → fato novo, ação nova.
-    // O espaçamento mínimo de 30 min entre recados vale também aqui
-    // (diagnóstico v2.1): o segundo recado é agendado para depois do gap,
-    // não empilhado no mesmo minuto do primeiro.
+    // Sem gap mínimo: pode encostar no recado anterior (1 min depois).
     await seedError(atosTopicId, 4);
     const turn2 = await caller.mentor.proactiveTurn({
       intent: "erro_recorrente",
-      at: Date.parse(turn1.at!) + 31 * 60_000,
+      at: Date.parse(turn1.at!) + 2 * 60_000,
     });
     expect(turn2.delivered).toBe(true);
     expect(turn2.actionRoute).toContain(
@@ -210,7 +209,9 @@ describe("conversa real v2 — Mentor proativo", () => {
     const dispatch2 = await caller.mentor.followUpDispatch({
       now: Date.parse(turn2.at!) + 1000,
     });
-    expect(dispatch2.delivered).toBe(1);
+    // Despacha a repetição do passo 2 + o fato novo: vários no mesmo
+    // dia, sem teto/gap barrar.
+    expect(dispatch2.delivered).toBe(2);
     messages = await storage.listMentorMessagesForUser(userId, 50);
     const recado2 = messages.filter((m) => m.proactive).at(-1)!;
     expect(recado2.proactive?.intent).toBe("erro_recorrente");
@@ -222,7 +223,7 @@ describe("conversa real v2 — Mentor proativo", () => {
     // 4. Recado agendado, aluno estuda antes → motivo morto, silêncio.
     const turn3 = await caller.mentor.proactiveTurn({
       intent: "dias_parado",
-      at: Date.parse(turn2.at!) + 31 * 60_000,
+      at: Date.parse(turn2.at!) + 60_000,
     });
     expect(turn3.delivered).toBe(true);
     const before = (await storage.listMentorMessagesForUser(userId, 50)).length;
@@ -271,9 +272,37 @@ describe("conversa real v2 — Mentor proativo", () => {
         `counts=${JSON.stringify(plan2.feedback.counts)}`,
     );
     for (const line of plan2.feedback.explanations) say(`  [aprendeu] ${line}`);
-    expect(plan2.feedback.capDelta).toBe(-1);
+    // Ignore/👎 ensina tom, não quantidade (ordem do dono).
+    expect(plan2.feedback.capDelta).toBe(0);
     expect(plan2.feedback.tone).toBe("direto");
-    expect(plan2.dailyCap).toBeGreaterThanOrEqual(1);
+    expect(plan2.dailyCap).toBe(12); // teto explícito semeado continua
+
+    // 6. Às 3h entrega igual (sem silêncio noturno); vários recados no
+    // mesmo dia já saíram acima sem teto de quantidade barrar.
+    const tomorrow3h = new Date();
+    tomorrow3h.setDate(tomorrow3h.getDate() + 1);
+    tomorrow3h.setHours(3, 0, 0, 0);
+    const madrugada = await caller.mentor.proactiveTurn({
+      intent: "revisao_vencida",
+      planDay: 1,
+      at: tomorrow3h.getTime(),
+    });
+    expect(madrugada.delivered).toBe(true);
+    say(`  [3h da manhã] delivered=true at=${madrugada.at}`);
+
+    // Pausa explícita do aluno continua calando, mesmo com fato vivo.
+    await storage.updateUserSettings(userId, {
+      mentorPausedUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    } as any);
+    const pausado = await caller.mentor.proactiveTurn({
+      intent: "revisao_vencida",
+    });
+    expect(pausado.delivered).toBe(false);
+    expect(pausado.skipReason).toBe("pausado_ate");
+    say(`  [pausa explícita] skip=${pausado.skipReason} (calou)`);
+    await storage.updateUserSettings(userId, {
+      mentorPausedUntil: null,
+    } as any);
 
     say("=== FIM DA TRANSCRIÇÃO v2 ===");
     // eslint-disable-next-line no-console

@@ -1,7 +1,8 @@
 /**
- * Beat v2.1 (compartilhado servidor/celular): plano persistente com aging,
- * teto/gap em todos os caminhos, cooldown por intent ignorado e sinais de
- * progresso. Nada aqui lê storage, rede ou IA: quem persiste é o chamador
+ * Beat v2.1 (compartilhado servidor/celular): plano persistente com aging
+ * e sinais de progresso. Sem teto padrão, sem gap e sem cooldown por
+ * intent ignorado: limite só o que o aluno configurar explicitamente.
+ * Nada aqui lê storage, rede ou IA: quem persiste é o chamador
  * (settings no servidor, Dexie no celular). Mora em shared/ para o espelho
  * local usar exatamente as mesmas regras, sem duplicar constante nem conta.
  */
@@ -11,13 +12,13 @@ import type { MentorFeedbackEvent } from "./mentorProactiveV2";
 import { addLocalDays, localDayFrom } from "./localDay";
 import {
   MENTOR_DELIVERY_WINDOW_GRACE_MS,
-  mentorCurrentDeliveryWindow,
   mentorDeliveryWindowStart,
   sanitizeMentorDeliveryWindows,
   type MentorDeliveryWindow,
 } from "./mentorQuiet";
 
-export const MENTOR_BEAT_MIN_GAP_MS = 30 * 60 * 1000;
+/** Legado: era o espaçamento mínimo de 30 min. Sem espaçamento — zero. */
+export const MENTOR_BEAT_MIN_GAP_MS = 0;
 export const MENTOR_RICH_INTENTS = [
   "simulado",
   "discursiva",
@@ -62,8 +63,12 @@ export function sanitizeMentorWeeklyPlan(
   value: MentorWeeklyPlan | null | undefined,
 ): MentorWeeklyPlan | null {
   if (!value || typeof value !== "object") return null;
-  const trigger = String(value.trigger ?? "").trim().slice(0, 160);
-  const action = String(value.action ?? "").trim().slice(0, 160);
+  const trigger = String(value.trigger ?? "")
+    .trim()
+    .slice(0, 160);
+  const action = String(value.action ?? "")
+    .trim()
+    .slice(0, 160);
   const weekday =
     typeof value.weekday === "number" && Number.isFinite(value.weekday)
       ? Math.min(6, Math.max(0, Math.round(value.weekday)))
@@ -116,8 +121,8 @@ function dayDiff(a: string, b: string): number {
  * Sinais que não são déficit: comemoração, retorno, véspera/dia da prova,
  * pós-simulado e meta semanal. Só nascem de dado existente e com alvo de dia
  * curto, para não virarem ruído planejado para a semana inteira.
- * Fingerprint estável intent|assunto|faixa, igual ao núcleo: com data/valor
- * cru dentro, "progresso" repetia todo dia furando o cooldown de 72h.
+ * Fingerprint estável intent|assunto|faixa, igual ao núcleo, para
+ * registro e dedupe do mesmo ciclo (não é portão temporal).
  */
 export function buildMentorExtraSignals(
   data: MentorPolicyData = {},
@@ -309,7 +314,7 @@ export function buildMentorExtraSignals(
   return signals.sort((a, b) => b.strength - a.strength);
 }
 
-// ─── Cooldown por intent ignorado/dispensado ────────────────────────────────
+// ─── Ignore por intent (registro, sem cooldown) ─────────────────────────────
 
 export interface MentorIntentCooldown {
   intent: string;
@@ -319,57 +324,41 @@ export interface MentorIntentCooldown {
 }
 
 /**
- * Ignore ensina o intent: 1 ignore = 2 dias de cooldown, dobrando a cada
- * repetição (teto de 14). Abertura/aceite depois do último ignore limpa.
- * A fonte é o feedback já persistido em settings; nada novo para gravar.
+ * Legado: ignore/dispensa repetido já virou cooldown por intent (2 dias
+ * dobrando até 14), calando o assunto no JS, no servidor e no worker.
+ * Não vira mais: sempre mapa vazio, para todo chamador que filtrava por
+ * `cooldowns.has(intent)` deixar de calar sem mudar código. Quem quer
+ * menos pausa a intenção explicitamente.
  */
 export function mentorIntentCooldowns(
-  events: MentorFeedbackEvent[],
-  now: number = Date.now(),
+  _events: MentorFeedbackEvent[],
+  _now: number = Date.now(),
 ): Map<string, MentorIntentCooldown> {
-  const byIntent = new Map<string, MentorFeedbackEvent[]>();
-  for (const event of events ?? []) {
-    if (!event?.intent) continue;
-    const list = byIntent.get(event.intent) ?? [];
-    list.push(event);
-    byIntent.set(event.intent, list);
-  }
-  const result = new Map<string, MentorIntentCooldown>();
-  for (const [intent, list] of byIntent) {
-    const sorted = [...list].sort(
-      (a, b) => Date.parse(a.at) - Date.parse(b.at),
-    );
-    let count = 0;
-    let lastNegativeAt = 0;
-    for (const event of sorted) {
-      const at = Date.parse(event.at);
-      if (!Number.isFinite(at) || at > now) continue;
-      if (event.type === "ignored" || event.type === "dismissed") {
-        count += 1;
-        lastNegativeAt = at;
-      } else if (event.type === "opened" || event.type === "accepted") {
-        count = 0;
-        lastNegativeAt = 0;
-      }
-    }
-    if (count === 0 || lastNegativeAt === 0) continue;
-    const cooldownDays = Math.min(14, 2 ** count);
-    const until = lastNegativeAt + cooldownDays * 86_400_000;
-    if (until > now) result.set(intent, { intent, count, until, cooldownDays });
-  }
-  return result;
+  return new Map();
 }
 
-// ─── Teto/gap ───────────────────────────────────────────────────────────────
+// ─── Teto explícito (sem gap) ──────────────────────────────────────────────
 
 export interface MentorDayLoad {
   /** Recados já entregues no dia (sem follow-up). */
   delivered: number;
   /** Horários ocupados no dia (entregues + pendentes), epoch ms. */
   times: number[];
+  /**
+   * Intents que já ocupam o dia (agenda pendente pré-existente + já
+   * entregues hoje). É dedupe do mesmo ciclo, não cooldown nem teto: o
+   * plano novo completa os intents que faltam no dia sem repetir os que
+   * já estão agendados/entregues — na transição do plano com teto para o
+   * sem teto, a agenda antiga não duplica com o plano novo.
+   */
+  intents?: string[];
 }
 
-/** Cabe mais um recado neste dia, neste horário, sob teto e gap? */
+/**
+ * Cabe mais um recado neste dia? Só um teto explícito (finito e positivo,
+ * configurado pelo aluno) pode dizer não. Sem espaçamento mínimo:
+ * recado encostado no outro cabe. `gapMs` legado é ignorado.
+ */
 export function mentorSlotFits(input: {
   at: number;
   cap: number;
@@ -378,23 +367,28 @@ export function mentorSlotFits(input: {
   replaceAt?: number | null;
   gapMs?: number;
 }): { ok: true } | { ok: false; reason: "teto_atingido" | "intervalo_minimo" } {
-  const gap = input.gapMs ?? MENTOR_BEAT_MIN_GAP_MS;
+  void input.at;
+  void input.gapMs;
+  if (!Number.isFinite(input.cap) || input.cap <= 0) return { ok: true };
   const times = (input.load.times ?? []).filter(
     (time) => time !== input.replaceAt,
   );
   const used = Math.max(input.load.delivered, times.length);
-  if (used >= Math.max(1, Math.round(input.cap)))
+  if (used >= Math.round(input.cap))
     return { ok: false, reason: "teto_atingido" };
-  if (times.some((time) => Math.abs(time - input.at) < gap))
-    return { ok: false, reason: "intervalo_minimo" };
   return { ok: true };
 }
 
 /**
- * Aplica teto e gap a uma lista de slots já ordenada, contando o que já
- * existe em cada dia. Slot que não cabe sai; nenhum caminho fura o teto.
+ * Aplica o teto explícito (quando houver) a uma lista de slots já
+ * ordenada, contando o que já existe em cada dia. Sem teto explícito,
+ * tudo fica — só o mesmo slot idêntico (dia+horário+intent) repetido na
+ * mesma lista é deduplicado, para não sair em rajada no mesmo ciclo.
+ * Sem gap: horário encostado não derruba slot.
  */
-export function enforceMentorCapGap<T extends { at: number; day: string }>(
+export function enforceMentorCapGap<
+  T extends { at: number; day: string; intent?: string },
+>(
   slots: T[],
   input: { cap: number; existingByDay?: Map<string, MentorDayLoad> },
 ): T[] {
@@ -402,8 +396,12 @@ export function enforceMentorCapGap<T extends { at: number; day: string }>(
   for (const [day, load] of input.existingByDay ?? []) {
     loads.set(day, { delivered: load.delivered, times: [...load.times] });
   }
+  const seen = new Set<string>();
   const kept: T[] = [];
   for (const slot of [...slots].sort((a, b) => a.at - b.at)) {
+    const identity = `${slot.day}|${slot.at}|${slot.intent ?? ""}`;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
     const load = loads.get(slot.day) ?? { delivered: 0, times: [] };
     // Slot que já virou item pendente já está contado em `existingByDay`.
     if (load.times.includes(slot.at)) {
@@ -458,7 +456,9 @@ export function sanitizeMentorPersistedPlan(
         | "relatorio"
         | "conversa",
     }))
-    .slice(0, 64);
+    // Sem teto de quantidade no plano: só um limite de sanidade de storage
+    // bem acima de 7 dias × todos os intents, para não truncar slot válido.
+    .slice(0, 512);
   const lastPlanned: Record<string, string> = {};
   if (raw.lastPlanned && typeof raw.lastPlanned === "object") {
     for (const [intent, day] of Object.entries(raw.lastPlanned)) {
@@ -518,7 +518,7 @@ export function buildPersistentMentorPlan(input: {
   today: string;
   days: number;
   cap: number;
-  /** Intents com dado, em ordem de prioridade (sem cooldown). */
+  /** Intents com dado, em ordem de prioridade. */
   intents: string[];
   /** Slots candidatos do gerador semanal (horários/formato de referência). */
   candidates: MentorPlanCandidateSlot[];
@@ -528,18 +528,17 @@ export function buildPersistentMentorPlan(input: {
   /** Horários com item já gerado: slot preservado mesmo sem intent vivo. */
   generatedAts?: Set<number>;
   existingByDay?: Map<string, MentorDayLoad>;
-  /** Extras com dia-alvo: entram substituindo slot comum do dia, sem furar teto. */
+  /** Extras com dia-alvo: entram no dia-alvo (substituindo só se houver teto explícito cheio). */
   extras?: Array<{ intent: string; targetDayOffset: number }>;
   deliveryWindows?: MentorDeliveryWindow[] | null;
 }): { slots: MentorPlanCandidateSlot[]; persisted: MentorPersistedPlan } {
   const { today, now } = input;
+  // Janelas de entrega são preferência registrada, não teto: o cap é só
+  // o que veio (infinito/0 = sem limite; número = escolha do aluno).
   const effectiveCap =
-    input.deliveryWindows == null
+    Number.isFinite(input.cap) && input.cap > 0
       ? input.cap
-      : Math.min(
-          input.cap,
-          sanitizeMentorDeliveryWindows(input.deliveryWindows).length,
-        );
+      : Number.POSITIVE_INFINITY;
   const horizonDays = Array.from({ length: input.days }, (_, index) =>
     addLocalDays(today, index),
   );
@@ -557,18 +556,11 @@ export function buildPersistentMentorPlan(input: {
     input.deliveryWindows == null
       ? null
       : sanitizeMentorDeliveryWindows(input.deliveryWindows);
-  const inWindow = (at: number) =>
-    windows == null ||
-    mentorCurrentDeliveryWindow(at, windows) != null ||
-    windows.some((window) => {
-      const day = new Date(at);
-      day.setHours(0, 0, 0, 0);
-      return mentorDeliveryWindowStart(day.getTime(), window) === at;
-    });
   const kept: MentorPlanCandidateSlot[] = [];
+  const keptByDayIntent = new Map<string, number>();
   for (const slot of input.persisted?.slots ?? []) {
     if (!horizon.has(slot.day) || slot.at <= now) continue;
-    if (!input.generatedAts?.has(slot.at) && !inWindow(slot.at)) continue;
+    // Slot fora das janelas registradas continua válido: janela não cala.
     const generated = input.generatedAts?.has(slot.at);
     if (!generated && !input.liveIntents.has(slot.intent)) continue;
     // Extra vivo (véspera/dia da prova/progresso) não está em `intents`:
@@ -579,6 +571,24 @@ export function buildPersistentMentorPlan(input: {
       !extraIntents.has(slot.intent)
     )
       continue;
+    // Dedupe de transição: intent que já está na agenda pendente do dia
+    // (item real, outro horário) não ganha um segundo slot do plano
+    // persistido. Slot gerado (mesmo horário do item) é o próprio item.
+    const existingIntents = input.existingByDay?.get(slot.day)?.intents;
+    if (!generated && existingIntents?.includes(slot.intent)) continue;
+    // Mesmo intent duas vezes no mesmo dia no plano persistido: fica um
+    // (o gerado, se houver, porque ele já virou item de agenda).
+    const identity = `${slot.day}|${slot.intent}`;
+    const previousIndex = keptByDayIntent.get(identity);
+    if (previousIndex != null) {
+      if (!generated) continue;
+      kept[previousIndex] = {
+        ...slot,
+        dayOffset: dayDiff(today, slot.day),
+      };
+      continue;
+    }
+    keptByDayIntent.set(identity, kept.length);
     kept.push({
       ...slot,
       dayOffset: dayDiff(today, slot.day),
@@ -589,8 +599,8 @@ export function buildPersistentMentorPlan(input: {
   for (const candidate of input.candidates) {
     desiredByDay.set(candidate.day, (desiredByDay.get(candidate.day) ?? 0) + 1);
   }
-  // Extras de hoje não dependem do gerador semanal ter slot: se há teto,
-  // o dia-alvo merece pelo menos um slot.
+  // Extras de hoje não dependem do gerador semanal ter slot: o dia-alvo
+  // merece pelo menos um slot.
   for (const extra of input.extras ?? []) {
     const day = horizonDays[extra.targetDayOffset];
     if (day && (desiredByDay.get(day) ?? 0) === 0) desiredByDay.set(day, 1);
@@ -609,6 +619,20 @@ export function buildPersistentMentorPlan(input: {
     // Item já gerado fora do plano persistido também ocupa o dia.
     if (existingCount > daySlots().length)
       missing = Math.min(missing, desired - existingCount);
+    // Dedupe do mesmo ciclo (sem virar teto/cooldown): sem teto
+    // explícito, o dia quer cada intent uma vez — o que já está pendente
+    // na agenda ou já saiu hoje está coberto, e o plano só completa os
+    // que faltam. Amanhã o intent volta normalmente.
+    const coveredIntents = new Set<string>([
+      ...daySlots().map((slot) => slot.intent),
+      ...(existing?.intents ?? []),
+    ]);
+    if (!Number.isFinite(effectiveCap) && existing?.intents) {
+      const uncovered = input.intents.filter(
+        (intent) => !coveredIntents.has(intent),
+      ).length;
+      missing = Math.min(missing, uncovered);
+    }
     if (missing <= 0) continue;
     const dayCandidates = input.candidates
       .filter((candidate) => candidate.day === day && candidate.at > now)
@@ -619,7 +643,9 @@ export function buildPersistentMentorPlan(input: {
       if (usedAts.has(candidate.at)) continue;
       times.push({ at: candidate.at, formato: candidate.formato });
     }
-    if (times.length === 0 && windows != null) {
+    if (times.length === 0 && windows != null && windows.length > 0) {
+      // Janela registrada é preferência de horário, não portão: se nenhuma
+      // serve, cai para o horário base abaixo em vez de calar o dia.
       const dayStart = Date.parse(`${day}T00:00:00`);
       for (const window of windows) {
         const at = mentorDeliveryWindowStart(dayStart, window);
@@ -637,18 +663,50 @@ export function buildPersistentMentorPlan(input: {
           break;
         }
       }
-    } else if (times.length === 0) {
+    }
+    if (times.length === 0) {
       const base =
         day === today ? now + 5 * 60 * 1000 : Date.parse(`${day}T10:00:00`);
       if (Number.isFinite(base) && base > now)
         times.push({ at: base, formato: "relatorio" });
     }
+    // Candidatos podem trazer menos horários que os intents que faltam
+    // (agenda antiga ocupou os horários do gerador): sintetiza horários
+    // distintos dentro do dia em vez de deixar intent sem slot.
+    if (times.length > 0 && times.length < missing) {
+      const dayEnd = Date.parse(`${day}T23:59:00`);
+      const firstFree = Math.max(
+        now + 5 * 60 * 1000,
+        times[times.length - 1].at + 60 * 1000,
+      );
+      const extraCount = missing - times.length;
+      for (let index = 0; index < extraCount; index += 1) {
+        const at =
+          Number.isFinite(dayEnd) && firstFree < dayEnd
+            ? Math.round(
+                firstFree +
+                  ((dayEnd - firstFree) / Math.max(1, extraCount)) * index,
+              )
+            : firstFree + index * 60 * 1000;
+        if (!usedAts.has(at) && !times.some((time) => time.at === at))
+          times.push({ at, formato: "relatorio" });
+      }
+      times.sort((a, b) => a.at - b.at);
+    }
     for (const time of times.slice(0, missing)) {
-      const avoid = new Set(daySlots().map((slot) => slot.intent));
+      const avoid = new Set<string>([
+        ...daySlots().map((slot) => slot.intent),
+        ...(existing?.intents ?? []),
+      ]);
       const previousDay = slots
         .filter((slot) => slot.day < day)
         .sort((a, b) => b.at - a.at)[0];
-      if (previousDay && input.intents.length > 1)
+      // Rotação de ordem não pode expulsar o único intent que falta no
+      // dia (o fallback do aging escolheria um já coberto).
+      const uncoveredCount = input.intents.filter(
+        (intent) => !avoid.has(intent),
+      ).length;
+      if (previousDay && input.intents.length > 1 && uncoveredCount > 1)
         avoid.add(previousDay.intent);
       const intent = pickMentorIntentByAging({
         intents: input.intents,
@@ -670,11 +728,15 @@ export function buildPersistentMentorPlan(input: {
     }
   }
 
-  // Extras: substituem o slot comum mais fraco do dia-alvo (nunca um rico
-  // nem outro extra) ou ocupam vaga livre; teto/gap conferem depois.
+  // Extras: ocupam vaga livre do dia-alvo; só substituem o slot comum
+  // mais fraco (nunca um rico nem outro extra) se um teto explícito do
+  // aluno já estiver cheio.
   for (const extra of input.extras ?? []) {
     const day = horizonDays[extra.targetDayOffset];
     if (!day || slots.some((slot) => slot.intent === extra.intent)) continue;
+    // Extra que já está pendente/entregue no dia-alvo não duplica.
+    if (input.existingByDay?.get(day)?.intents?.includes(extra.intent))
+      continue;
     const daySlots = slots
       .filter((slot) => slot.day === day)
       .sort((a, b) => a.at - b.at);
@@ -687,7 +749,7 @@ export function buildPersistentMentorPlan(input: {
       const windowAt =
         windows == null
           ? null
-          : windows
+          : (windows
               .map((window) =>
                 mentorDeliveryWindowStart(
                   Date.parse(`${day}T00:00:00`),
@@ -702,16 +764,13 @@ export function buildPersistentMentorPlan(input: {
                       slot.at >= candidate &&
                       slot.at < candidate + MENTOR_DELIVERY_WINDOW_GRACE_MS,
                   ),
-              ) ?? null;
+              ) ?? null);
+      // Sem gap e sem janela-portão: extra encosta no último slot do dia
+      // ou sai no horário base; janela registrada só prefere o horário.
       const at =
         windowAt ??
-        (windows != null
-          ? Number.NaN
-          : lastAt != null
-            ? lastAt + MENTOR_BEAT_MIN_GAP_MS
-            : day === today
-              ? now + 5 * 60 * 1000
-              : Date.parse(`${day}T10:00:00`));
+        lastAt ??
+        (day === today ? now + 5 * 60 * 1000 : Date.parse(`${day}T10:00:00`));
       if (Number.isFinite(at) && at > now) {
         slots.push({
           day,

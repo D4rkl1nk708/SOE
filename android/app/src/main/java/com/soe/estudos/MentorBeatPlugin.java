@@ -125,8 +125,8 @@ public class MentorBeatPlugin extends Plugin {
 
     /**
      * Ledger unico de entregas/feedback (worker + agendado + JS), para o
-     * JS importar ao abrir: teto/gap/novidade e aprendizado de feedback
-     * enxergam o que o worker fez com o app fechado.
+     * JS importar ao abrir e enxergar o que o worker fez com o app
+     * fechado. Registro apenas: nao e teto, gap nem cooldown.
      */
     @PluginMethod
     public void getLedger(PluginCall call) {
@@ -327,7 +327,7 @@ public class MentorBeatPlugin extends Plugin {
                 .apply();
 
         // Abertura de recado proativo e feedback no ledger unico (o JS
-        // importa via getLedger para aprender horario/tom/teto).
+        // importa via getLedger).
         if (mentorIntent != null && !mentorIntent.isEmpty()
                 && !MentorScheduler.KIND_FOLLOWUP.equals(kind)
                 && !MentorScheduler.KIND_TEST.equals(kind)) {

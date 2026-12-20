@@ -17,7 +17,7 @@ let userId = 0;
 let topicIds: number[] = [];
 let disciplineIds: number[] = [];
 
-/** Meio-dia local: fora da janela silenciosa e com o mesmo dia dos fixtures. */
+/** Meio-dia local: mesmo dia dos fixtures (não há janela silenciosa). */
 function atNoon(): number {
   const [year, month, day] = localDayISO().split("-").map(Number);
   return new Date(year, month - 1, day, 12, 0, 0, 0).getTime();

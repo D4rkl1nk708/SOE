@@ -196,7 +196,7 @@ export default function MentorTab() {
         { type: "snoozed", intent },
         {
           onSuccess: () =>
-            toast.success("Adiado. Esse assunto volta numa próxima janela."),
+            toast.success("Adiado. Esse assunto volta depois."),
           onError: (e) => toast.error("Não consegui adiar. " + e.message),
         },
       );

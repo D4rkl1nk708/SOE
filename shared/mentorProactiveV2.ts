@@ -6,11 +6,12 @@
  * que servidor e celular já montam igual, e devolve decisão com motivo.
  * Regra de ouro continua valendo: sem dado real, sem recado.
  *
- * Novidade (v2.1): o fingerprint NÃO carrega relógio nem valor cru. Ele é
- * `intent|assunto|faixa-de-severidade`. O mesmo fato amanhã (prova um dia
- * mais perto, revisão um dia mais vencida, sequência um dia maior) continua
- * o mesmo fato e respeita o cooldown de 72h por intent+assunto. Só libera
- * antes disso mudança material: assunto novo, faixa pior ou salto de valor.
+ * Fingerprint NÃO carrega relógio nem valor cru: é
+ * `intent|assunto|faixa-de-severidade`, estável para registro, medição e
+ * dedupe de texto idêntico no mesmo ciclo. NÃO é portão: sem cooldown —
+ * o mesmo fato pode voltar a qualquer hora, quantas vezes houver ciclo
+ * novo (ordem do dono). Mudança material continua detectável para
+ * ordenação/swap, mas nada precisa "liberar" para falar.
  */
 import {
   mentorEditalSignalApplies,
@@ -25,14 +26,13 @@ import {
 } from "./mentorWeek";
 import { addLocalDays } from "./localDay";
 
-/** Cooldown do mesmo fato (intent+assunto) sem mudança material: 72h. */
-export const MENTOR_FACT_COOLDOWN_MS = 72 * 60 * 60 * 1000;
 /**
- * Compatibilidade: era a janela de novidade de 48h sobre o fingerprint com
- * relógio. Agora vale o cooldown estável de 72h; quem importava a constante
- * (snapshot nativo) herda a janela nova sem mudar código.
+ * Legado: era o cooldown de 72h do mesmo fato. Sem cooldown — zero, para
+ * quem ainda soma/compara a constante herdar "libera sempre".
  */
-export const MENTOR_NOVELTY_WINDOW_MS = MENTOR_FACT_COOLDOWN_MS;
+export const MENTOR_FACT_COOLDOWN_MS = 0;
+/** Legado: era a janela de novidade. Novidade é registro, não portão. */
+export const MENTOR_NOVELTY_WINDOW_MS = 0;
 /** Recado nativo pré-gerado expira: aparelho desligado além disso não recebe aviso vencido. */
 export const MENTOR_RECADO_VALIDITY_MS = 6 * 60 * 60 * 1000;
 /** Ignore só conta depois disto sem abertura/reação. */
@@ -51,8 +51,8 @@ export const MENTOR_DIAS_PARADO_MIN = 2;
 export const MENTOR_PROVA_PROXIMA_MAX_DAYS = 60;
 /** erro_recorrente exige repetição de verdade: pelo menos 2 erros. */
 export const MENTOR_ERRO_RECORRENTE_MIN = 2;
-/** Teto do cooldown aprendido por ignores repetidos do mesmo intent. */
-export const MENTOR_IGNORE_COOLDOWN_MAX_MS = 14 * 24 * 60 * 60 * 1000;
+/** Legado: ignore não vira mais cooldown aprendido. */
+export const MENTOR_IGNORE_COOLDOWN_MAX_MS = 0;
 /**
  * Orçamento compartilhado do caminho fechado (worker + fila agendada + JS):
  * constantes únicas daqui; snapshot nativo importa e o Java espelha os
@@ -60,10 +60,10 @@ export const MENTOR_IGNORE_COOLDOWN_MAX_MS = 14 * 24 * 60 * 60 * 1000;
  */
 /** Worker periódico acorda neste período. */
 export const MENTOR_WORKER_PERIOD_MS = 30 * 60 * 1000;
-/** Espaçamento mínimo entre notificações do worker periódico. */
-export const MENTOR_WORKER_MIN_GAP_MS = 4 * 60 * 60 * 1000;
-/** Espaçamento mínimo do recado agendado contra a última entrega. */
-export const MENTOR_SCHEDULED_MIN_GAP_MS = 30 * 60 * 1000;
+/** Sem espaçamento mínimo entre notificações do worker periódico. */
+export const MENTOR_WORKER_MIN_GAP_MS = 0;
+/** Sem espaçamento mínimo do recado agendado contra a última entrega. */
+export const MENTOR_SCHEDULED_MIN_GAP_MS = 0;
 /** Snapshot mais velho que isto não autoriza fato novo do worker. */
 export const MENTOR_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -153,7 +153,7 @@ export function mentorStableFingerprint(
   return `${intent}|${slug(subject) || "geral"}|${severityBand}`;
 }
 
-/** Chave de cooldown: o mesmo assunto do mesmo intent esfria junto. */
+/** Chave intent+assunto (registro/dedupe do ciclo; nada esfria). */
 export function mentorCooldownKey(
   intent: MentorIntent | string,
   subject: string,
@@ -173,8 +173,7 @@ const BANDS = new Set<string>(["baixa", "media", "alta", "critica"]);
 
 /**
  * Lê fingerprint novo e antigo. O formato antigo embutia dias/contagens;
- * mesmo assim dá para recuperar intent+assunto, então o histórico já
- * entregue continua contando para o cooldown depois da virada de formato.
+ * mesmo assim dá para recuperar intent+assunto para registro/medição.
  */
 export function parseMentorFingerprint(
   fingerprint: string,
@@ -300,9 +299,8 @@ export function isMentorMaterialChange(
 const DECREASING_VALUE_INTENTS = new Set(["prova_proxima", "edital_cobertura"]);
 
 /**
- * Mudança material que PIORA o fato — é esta que fura o cooldown. Faixa que
- * melhora não fura: senão um valor oscilando na fronteira da faixa geraria
- * recado novo todo dia.
+ * Mudança material que PIORA o fato (medição/ordenação/swap). Não fura
+ * nada: sem cooldown, falar nunca depende de piora.
  */
 export function isMentorMaterialWorsening(
   previous: MentorFactRef,
@@ -311,9 +309,9 @@ export function isMentorMaterialWorsening(
   const a = resolveFactRef(previous);
   const b = resolveFactRef(next);
   if (a.intent !== b.intent || a.subject !== b.subject) return true;
-  // dias_parado piora só pelo relógio: 2 -> 4 dias dentro do cooldown é a
-  // mesma ausência envelhecendo, não fato novo. Sem furo por faixa/valor;
-  // o cooldown de 72h libera sozinho quando a ausência persiste.
+  // dias_parado piora só pelo relógio: para fins de "piora material" é a
+  // mesma ausência envelhecendo. Isso é só classificação — o recado sai
+  // igual, sem esperar prazo nenhum.
   if (b.intent === "dias_parado") return false;
   if (
     a.severityBand != null &&
@@ -551,18 +549,20 @@ export function buildMentorSignalsV2(
   const dueSoon = [...(d.revisionQueue ?? [])]
     .filter((row) => (row.dueInDays ?? -1) >= 1 && (row.dueInDays ?? 99) <= 1)
     .sort((a, b) => (a.dueInDays ?? 0) - (b.dueInDays ?? 0));
-  if (dueSoon.length > 0) {
+  // A fila é cortada por cota; o total real vem de revisionDueTomorrow.
+  const dueSoonTotal = Math.max(dueSoon.length, d.revisionDueTomorrow ?? 0);
+  if (dueSoon.length > 0 && dueSoonTotal > 0) {
     const top = dueSoon[0];
     signals.push(
       signal({
         intent: "revisao_vencendo",
         subjectRaw: top.topic ?? top.discipline ?? "fila",
-        severityBand: mentorRevisaoVencendoBand(dueSoon.length),
-        value: dueSoon.length,
+        severityBand: mentorRevisaoVencendoBand(dueSoonTotal),
+        value: dueSoonTotal,
         strength: 0.5,
         fact: top.topic
-          ? `${top.topic} vence amanhã (${plural(dueSoon.length, "revisão", "revisões")} no total). Revisar hoje segura a retenção.`
-          : `${plural(dueSoon.length, "revisão vence", "revisões vencem")} amanhã.`,
+          ? `${top.topic} vence amanhã (${plural(dueSoonTotal, "revisão", "revisões")} no total). Revisar hoje segura a retenção.`
+          : `${plural(dueSoonTotal, "revisão vence", "revisões vencem")} amanhã.`,
         action: {
           route: top.topicId
             ? `/revisions?topicId=${top.topicId}`
@@ -638,7 +638,10 @@ export function buildMentorSignalsV2(
       signal({
         intent: "erro_reteste",
         subjectRaw: place ?? "caderno",
-        severityBand: mentorErroRetesteBand(retest.due, retest.overdueDays ?? 0),
+        severityBand: mentorErroRetesteBand(
+          retest.due,
+          retest.overdueDays ?? 0,
+        ),
         value: retest.due,
         strength: Math.min(
           0.9,
@@ -857,16 +860,19 @@ export type MentorCooldownReason =
 export interface MentorCooldownDecision {
   novel: boolean;
   reason: MentorCooldownReason;
-  /** Última entrega do mesmo intent+assunto, quando houve. */
+  /** Última entrega do mesmo intent+assunto, quando houve (registro). */
   lastAt?: number;
-  /** Quando o cooldown libera, quando ainda está segurando. */
+  /** Legado: nunca mais há espera; sempre ausente. */
   retryAt?: number;
 }
 
 /**
- * Cooldown por intent+assunto: o mesmo fato só volta depois de 72h (ou do
- * cooldown aprendido maior), salvo piora material — faixa pior ou salto de
- * valor. Assunto novo é fato novo e não herda o cooldown do anterior.
+ * Sem cooldown: o mesmo fato (intent+assunto) sempre pode voltar, a
+ * qualquer hora, tenha sido entregue há um minuto ou nunca. A função
+ * fica por compatibilidade e como registro: diz se houve entrega
+ * anterior do mesmo fato e se ele piorou materialmente — `novel` é
+ * sempre true e nenhum chamador deve calar por isto. `cooldownMs`
+ * gravado por versão antiga é ignorado.
  */
 export function mentorSignalCooldown(input: {
   signal: MentorFactRef & { intent: string };
@@ -874,7 +880,8 @@ export function mentorSignalCooldown(input: {
   now: number;
   cooldownMs?: number;
 }): MentorCooldownDecision {
-  const cooldownMs = input.cooldownMs ?? MENTOR_FACT_COOLDOWN_MS;
+  void input.now;
+  void input.cooldownMs;
   const target = resolveFactRef(input.signal);
   const previous = (input.history ?? [])
     .filter((row) => row && Number.isFinite(row.at))
@@ -885,17 +892,6 @@ export function mentorSignalCooldown(input: {
     )
     .sort((a, b) => b.row.at - a.row.at)[0];
   if (!previous) return { novel: true, reason: "sem_historico" };
-
-  const elapsed = input.now - previous.row.at;
-  // deliveredAt pode estar levemente no futuro (relógio do aparelho):
-  // trata como recém-entregue, não como expirado.
-  if (elapsed >= cooldownMs) {
-    return {
-      novel: true,
-      reason: "cooldown_expirado",
-      lastAt: previous.row.at,
-    };
-  }
   if (isMentorMaterialWorsening(previous.ref, target)) {
     return {
       novel: true,
@@ -903,18 +899,12 @@ export function mentorSignalCooldown(input: {
       lastAt: previous.row.at,
     };
   }
-  return {
-    novel: false,
-    reason: "cooldown",
-    lastAt: previous.row.at,
-    retryAt: previous.row.at + cooldownMs,
-  };
+  return { novel: true, reason: "cooldown_expirado", lastAt: previous.row.at };
 }
 
 /**
- * Compatibilidade da API antiga, com a semântica nova: compara
- * intent+assunto (não a string exata) dentro do cooldown de 72h, e libera
- * se a faixa piorou desde a entrega registrada.
+ * Compatibilidade da API antiga: sem janela de novidade, todo fato pode
+ * falar — sempre true. Fingerprint/histórico são registro e medição.
  */
 export function mentorFactIsNovel(
   fingerprint: string,
@@ -967,10 +957,11 @@ export interface MentorRankedSignal {
 }
 
 /**
- * Rotação com aging e cota, para quem monta o plano (mentorWeek/chamadores):
- * intent que não fala há dias ganha bônus crescente (teto +0.20) e intent
- * entregue dentro do cooldown perde 0.25 — assim revisao_vencida forte não
- * faminta tempo_materia/redacao/etc. para sempre. Determinístico.
+ * Rotação com aging, para quem monta o plano (mentorWeek/chamadores):
+ * intent que não fala há dias ganha bônus crescente (teto +0.20) na
+ * ORDEM. Ordenar não é calar: sem penalidade por entrega recente e sem
+ * cooldown — quem monta o plano inclui todos os intents com dado.
+ * Determinístico.
  */
 export function rankMentorSignalsWithAging(
   signals: MentorSignalV2[],
@@ -994,11 +985,9 @@ export function rankMentorSignalsWithAging(
         daysSinceIntent == null
           ? 0.12
           : Math.min(0.2, Math.max(0, daysSinceIntent - 2) * 0.03);
-      const quotaPenalty =
-        lastAt != null && now - lastAt < MENTOR_FACT_COOLDOWN_MS ? 0.25 : 0;
       return {
         signal: row,
-        score: row.strength + agingBonus - quotaPenalty,
+        score: row.strength + agingBonus,
         daysSinceIntent,
       };
     })
@@ -1023,7 +1012,8 @@ export type MentorFreshDecision =
 /**
  * Decisão fresca na entrega: reavalia o motivo com a fotografia de AGORA.
  * - motivo morreu (aluno já estudou/revisou) → cala, com motivo;
- * - mesmo fato em cooldown sem piora material → cala por novidade;
+ * - mesmo fato já entregue antes → entrega igual (sem cooldown/novidade
+ *   como portão);
  * - sinal bem mais forte surgiu → troca o recado pelo fato novo (margem
  *   maior quando o destino é revisao_vencida).
  * Follow-up explícito do aluno nunca passa por aqui.
@@ -1034,42 +1024,19 @@ export function revalidateMentorRecado(input: {
   data: MentorProactiveV2Data;
   history?: MentorDeliveredFact[];
   now: number;
-  /** Cooldown aprendido por intent (learnMentorPreferences), quando houver. */
+  /** Legado: cooldown aprendido gravado é ignorado (não cala). */
   cooldownMsByIntent?: Record<string, number>;
 }): MentorFreshDecision {
+  void input.history;
+  void input.now;
+  void input.cooldownMsByIntent;
+  void input.fingerprint;
   const signals = buildMentorSignalsV2(input.data);
   const current = signals.find((row) => row.intent === input.intent);
   if (!current) return { action: "skip", reason: "motivo_morto" };
 
-  const cooldownFor = (intent: string) =>
-    input.cooldownMsByIntent?.[intent] ?? MENTOR_FACT_COOLDOWN_MS;
-  const isNovel = (row: MentorSignalV2) =>
-    mentorSignalCooldown({
-      signal: row,
-      history: input.history ?? [],
-      now: input.now,
-      cooldownMs: cooldownFor(row.intent),
-    }).novel;
-
-  // Assunto mudou desde o agendamento: é fato novo, não repete o cooldown
-  // do assunto antigo. Mesmo assunto: vale o cooldown de 72h.
-  const scheduled = input.fingerprint
-    ? parseMentorFingerprint(input.fingerprint)
-    : null;
-  const sameSubject =
-    !scheduled ||
-    (scheduled.intent === current.intent &&
-      scheduled.subject === current.subject);
-  if (sameSubject && !isNovel(current)) {
-    return { action: "skip", reason: "sem_novidade_fato" };
-  }
-
   const strongest = signals[0];
-  if (
-    strongest &&
-    mentorSwapAllowed(current, strongest) &&
-    isNovel(strongest)
-  ) {
+  if (strongest && mentorSwapAllowed(current, strongest)) {
     return {
       action: "swap",
       reason: "sinal_mais_forte",
@@ -1102,7 +1069,7 @@ export interface MentorFeedbackEvent {
 }
 
 export interface MentorLearnedPreferences {
-  /** Ajuste ao teto automático: -1, 0 ou +1. Nunca zera sozinho. */
+  /** Legado: aprendizado não ajusta teto nenhum; sempre 0. */
   capDelta: number;
   /** Hora local preferida aprendida (aberturas), ou null. */
   preferredHour: number | null;
@@ -1112,8 +1079,8 @@ export interface MentorLearnedPreferences {
   /** Ignores líquidos por intent (rejeições menos boas recepções), 30 dias. */
   intentIgnoreCounts: Record<string, number>;
   /**
-   * Cooldown aprendido por intent, só quando passa do padrão de 72h.
-   * Quem decide novidade passa isto para mentorSignalCooldown/revalidate.
+   * Legado: ignore não vira cooldown; sempre vazio. Quem gravava isto no
+   * snapshot passa a gravar vazio e o worker não cala por ignore.
    */
   intentCooldownMs: Record<string, number>;
   /** Explicação auditável, em português, do que foi aprendido. */
@@ -1121,17 +1088,11 @@ export interface MentorLearnedPreferences {
 }
 
 /**
- * Cooldown de um intent conforme os ignores líquidos dele: 0-1 mantém 72h;
- * daí cresce 1,5x por ignore a mais, com teto de 14 dias. Ignore aprende
- * por intent: calar um assunto não cala os outros.
+ * Legado: ignore repetido já alongou cooldown por intent. Não alonga
+ * mais nada — sempre 0. Ignore é registro/medição (e tom), nunca prazo.
  */
-export function mentorIgnoreCooldownMs(netIgnores: number): number {
-  const net = Math.floor(netIgnores ?? 0);
-  if (net <= 1) return MENTOR_FACT_COOLDOWN_MS;
-  return Math.min(
-    MENTOR_IGNORE_COOLDOWN_MAX_MS,
-    Math.round(MENTOR_FACT_COOLDOWN_MS * Math.pow(1.5, net - 1)),
-  );
+export function mentorIgnoreCooldownMs(_netIgnores: number): number {
+  return 0;
 }
 
 const FEEDBACK_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -1160,32 +1121,18 @@ export function learnMentorPreferences(
   }
 
   const explanations: string[] = [];
-  let capDelta = 0;
-  // 1-2 ignores não mudam nada: só padrão repetido ajusta, e no máximo -1.
+  // Sem teto padrão e sem cooldown aprendido: ignore/dispensa/avaliação
+  // são registro e tom, nunca reduzem quantidade nem espaçam recado.
+  // Quem quer menos pausa a intenção ou tudo, explicitamente.
+  const capDelta = 0;
   if (counts.ignored + counts.dismissed >= 3) {
-    capDelta -= 1;
     explanations.push(
-      `${counts.ignored + counts.dismissed} recados ignorados/dispensados em 30 dias: teto diário reduzido em 1 (mínimo 1, pausa continua sua).`,
-    );
-  }
-  if (counts.thumbs_down >= 2) {
-    if (capDelta > -1) capDelta -= 1;
-    explanations.push(
-      `${counts.thumbs_down} avaliações negativas em recados: menos recados e tom mais direto.`,
-    );
-  }
-  if (
-    counts.accepted + counts.thumbs_up >= 4 &&
-    counts.ignored + counts.dismissed + counts.thumbs_down === 0
-  ) {
-    capDelta = Math.min(1, capDelta + 1);
-    explanations.push(
-      "Recados bem recebidos (abertos/aceitos/avaliação positiva) sem rejeição: teto diário +1.",
+      `${counts.ignored + counts.dismissed} recados ignorados/dispensados em 30 dias: registrado, sem reduzir nem espaçar recados (pausa continua sua).`,
     );
   }
 
-  // Ignore aprende por intent: rejeição repetida do mesmo tipo alonga só o
-  // cooldown dele; boa recepção do mesmo tipo abate a conta.
+  // Ignore por intent é só contagem (medição): rejeição repetida do mesmo
+  // tipo não alonga prazo nem cala o assunto; boa recepção abate a conta.
   const netByIntent = new Map<string, number>();
   for (const event of recent) {
     const intent = event.intent?.trim();
@@ -1210,12 +1157,9 @@ export function learnMentorPreferences(
   )) {
     if (net <= 0) continue;
     intentIgnoreCounts[intent] = net;
-    const cooldownMs = mentorIgnoreCooldownMs(net);
-    if (cooldownMs > MENTOR_FACT_COOLDOWN_MS) {
-      intentCooldownMs[intent] = cooldownMs;
-      const days = Math.round(cooldownMs / 86_400_000);
+    if (net >= 2) {
       explanations.push(
-        `Recados de ${MENTOR_INTENTS.includes(intent as MentorIntent) ? mentorIntentLabel(intent as MentorIntent) : intent} ignorados ${net} vezes em 30 dias: esse assunto só volta depois de ${plural(days, "dia", "dias")}, salvo piora material.`,
+        `Recados de ${MENTOR_INTENTS.includes(intent as MentorIntent) ? mentorIntentLabel(intent as MentorIntent) : intent} ignorados ${net} vezes em 30 dias: registrado, sem espaçar nem calar esse assunto.`,
       );
     }
   }
@@ -1234,15 +1178,10 @@ export function learnMentorPreferences(
   if (openHours.length >= 3) {
     preferredHour = openHours[Math.floor(openHours.length / 2)];
     explanations.push(
-      `Você costuma abrir os recados por volta das ${preferredHour}h: horários futuros puxam para perto disso.`,
+      `Você costuma abrir os recados por volta das ${preferredHour}h: o plano de dias futuros puxa para perto disso, sem segurar recado de agora.`,
     );
   }
-  if (counts.snoozed >= 2 && preferredHour != null) {
-    preferredHour = Math.min(21, preferredHour + 2);
-    explanations.push(
-      "Adiamentos repetidos: recados empurrados 2h para depois.",
-    );
-  }
+  // Adiamento (snooze) não empurra horário nem vira janela: é registro.
 
   const tone: MentorLearnedPreferences["tone"] =
     counts.thumbs_down >= 2
@@ -1266,13 +1205,16 @@ export function learnMentorPreferences(
   };
 }
 
-/** Teto efetivo: aprendizado ajusta, mas nunca zera (pausa é do dono). */
+/**
+ * Teto efetivo = teto que veio: aprendizado não ajusta quantidade.
+ * Sem limite (infinito/0) continua sem limite; número explícito do aluno
+ * continua valendo como ele configurou.
+ */
 export function mentorEffectiveDailyCap(
   baseCap: number,
-  learned: MentorLearnedPreferences,
+  _learned: MentorLearnedPreferences,
 ): number {
-  if (baseCap <= 0) return baseCap;
-  return Math.max(1, baseCap + learned.capDelta);
+  return baseCap;
 }
 
 /** Sanitiza eventos vindos de settings (merge/import não pode quebrar o motor). */
@@ -1354,7 +1296,14 @@ export function buildMentorRevisionQueue(input: {
       };
     })
     .sort((a, b) => (a.dueInDays ?? 0) - (b.dueInDays ?? 0));
-  return rows.slice(0, 30);
+  // Cotas separadas: cortar as 30 mais atrasadas expulsava tudo que vence
+  // amanhã quando o backlog passa de 30 (na base real, milhares) e o
+  // sinal revisao_vencendo morria. Vencidas/de hoje têm a cota delas e o
+  // amanhã tem a dele — a contagem real do amanhã vai em
+  // `revisionDueTomorrow`, porque a cota também subcontaria o total.
+  const dueOrOverdue = rows.filter((row) => (row.dueInDays ?? 0) <= 0);
+  const dueTomorrow = rows.filter((row) => row.dueInDays === 1);
+  return [...dueOrOverdue.slice(0, 30), ...dueTomorrow.slice(0, 30)];
 }
 
 /** Erros agrupados por tópico com contagem real (padrão, não lista solta). */
@@ -1437,12 +1386,12 @@ function fadeCountInWindow(
   return count;
 }
 
-const FADE_EXEMPT_INTENTS = new Set([
-  "prova_proxima",
-  "edital_cobertura",
-  "checkin_semanal",
-]);
-
+/**
+ * Fade-out acabou: rotina estabilizada não espaça recado (era intervalo
+ * mínimo de 3/7 dias por intent). As contagens de estudo continuam como
+ * medição; nível e intervalo são sempre 0, inclusive para fade gravado
+ * por versão antiga (mentorFadeAllows ignora o que vier).
+ */
 export function mentorIntentFade(input: {
   intent: string;
   studyDays: string[];
@@ -1455,18 +1404,10 @@ export function mentorIntentFade(input: {
   const yesterday = addLocalDays(input.today, -1);
   const routineBroken =
     !days.has(input.today) && !days.has(yesterday) && studiedLast7 <= 4;
-  let level: MentorFadeLevel = 0;
-  if (!FADE_EXEMPT_INTENTS.has(input.intent) && !routineBroken) {
-    if (studiedLast7 >= 6 && studiedLast14 >= 11 && studiedLast21 >= 16) {
-      level = 2;
-    } else if (studiedLast7 >= 5 && studiedLast14 >= 9) {
-      level = 1;
-    }
-  }
   return {
     intent: input.intent,
-    level,
-    minIntervalDays: level === 2 ? 7 : level === 1 ? 3 : 0,
+    level: 0,
+    minIntervalDays: 0,
     studiedLast7,
     studiedLast14,
     studiedLast21,
@@ -1475,13 +1416,11 @@ export function mentorIntentFade(input: {
 }
 
 export function mentorFadeAllows(
-  fade: MentorIntentFade | null | undefined,
-  now: number,
-  lastDeliveredAt?: number | null,
+  _fade: MentorIntentFade | null | undefined,
+  _now: number,
+  _lastDeliveredAt?: number | null,
 ): boolean {
-  if (!fade || fade.level === 0 || fade.routineBroken) return true;
-  if (lastDeliveredAt == null || lastDeliveredAt <= 0) return true;
-  return now - lastDeliveredAt >= fade.minIntervalDays * 86_400_000;
+  return true;
 }
 
 export interface MentorStudyWithoutNotificationDay {
@@ -1519,16 +1458,13 @@ export function mentorStudyWithoutNotification(input: {
     });
   }
   const studiedDays = days.filter((row) => row.studied).length;
-  const without = days.filter(
-    (row) => row.studiedWithoutNotification,
-  ).length;
+  const without = days.filter((row) => row.studiedWithoutNotification).length;
   return {
     days,
     studiedDays,
     notifiedStudyDays: studiedDays - without,
     studiedWithoutNotificationDays: without,
-    ratioWithoutNotification:
-      studiedDays > 0 ? without / studiedDays : null,
+    ratioWithoutNotification: studiedDays > 0 ? without / studiedDays : null,
   };
 }
 
@@ -1564,19 +1500,20 @@ export function mentorWhyNow(input: {
     MENTOR_INTENT_SOURCE[input.intent] ?? "dados de estudo registrados";
   const label = (() => {
     try {
-      return mentorIntentLabel(input.intent as MentorIntent) ?? input.intent.replaceAll("_", " ");
+      return (
+        mentorIntentLabel(input.intent as MentorIntent) ??
+        input.intent.replaceAll("_", " ")
+      );
     } catch {
       return input.intent.replaceAll("_", " ");
     }
   })();
-  const windowPart = input.windowLabel
-    ? ` na janela de ${input.windowLabel} que você escolheu`
-    : " nesta janela";
+  void input.windowLabel;
   const factPart = input.fact?.trim()
     ? ` O fato atual é: ${input.fact.trim()}`
     : "";
   return {
-    whyNow: `Sinal de ${label} passou no portão${windowPart}.${factPart}`,
+    whyNow: `Sinal de ${label} com dado real agora.${factPart}`,
     source,
   };
 }

@@ -36,7 +36,6 @@ import {
 } from "../shared/mentorWeek";
 import { localDayFrom, localDayISO } from "../shared/localDay";
 import {
-  MENTOR_BEAT_MIN_GAP_MS,
   buildMentorExtraSignals,
   isMentorExtraIntent,
   type MentorProgressData,
@@ -66,13 +65,13 @@ export async function dispatchMentorAgendaServer(
     policyData: MentorPolicyData;
     facts?: any[];
     timeZone?: string;
-    /** Teto efetivo do dia (com aprendizado); despacho também respeita. */
-    dailyCap?: number;
+    /**
+     * Limite diário EXPLÍCITO do aluno; null/ausente = sem limite.
+     * Cooldown, gap e teto aprendido não existem mais no despacho:
+     * o Mentor fala quando e quanto quiser (pausa explícita continua).
+     */
+    dailyCap?: number | null;
     progress?: MentorProgressData;
-    /** Cooldown por intent ignorado: intent -> epoch ms até quando cala. */
-    intentCooldownUntil?: Record<string, number>;
-    /** Cooldown aprendido do núcleo, repassado à revalidação. */
-    cooldownMsByIntent?: Record<string, number>;
   },
 ): Promise<MentorAgendaDispatchResult> {
   const now = input.now;
@@ -86,52 +85,11 @@ export async function dispatchMentorAgendaServer(
   };
   const agenda = await storage.listMentorAgenda(userId, { state: "pending" });
   const pauseReason = mentorPauseSkipReason(input.settings ?? {}, now);
-  const dailyCap = Math.max(1, Math.round(input.dailyCap ?? 3));
   const today = localDayISO(new Date(now));
-  // Carga real do dia: agenda entregue + turnos entregues (card), sem
-  // follow-up e sem contar a mesma mensagem duas vezes.
-  const deliveredAgenda = await storage.listMentorAgenda(userId, {
-    state: "delivered",
-  });
-  const turnsToday = await storage.getMentorTurnsForLocalDay(userId, today);
-  const deliveredMessageIds = new Set<number>();
-  const deliveredTimes: number[] = [];
-  for (const row of deliveredAgenda) {
-    if (row.kind === "follow_up") continue;
-    const at = Date.parse(row.deliveredAt ?? row.at);
-    if (!Number.isFinite(at) || localDayFrom(new Date(at)) !== today) continue;
-    if (row.messageId != null) deliveredMessageIds.add(Number(row.messageId));
-    deliveredTimes.push(at);
-  }
-  const pendingMessageIds = new Set(
-    agenda
-      .map((item) => item.messageId)
-      .filter((id) => id != null)
-      .map(Number),
-  );
-  for (const turn of turnsToday) {
-    if (!turn.delivered) continue;
-    // Turno de geração do próprio item pendente não é entrega anterior:
-    // contá-lo faria o gap barrar o despacho do recado que ele gerou.
-    if (turn.messageId != null && pendingMessageIds.has(Number(turn.messageId)))
-      continue;
-    if (String(turn.contextHash ?? "").startsWith("follow_up:")) continue;
-    if (
-      turn.messageId != null &&
-      deliveredMessageIds.has(Number(turn.messageId))
-    )
-      continue;
-    if (turn.messageId != null) deliveredMessageIds.add(Number(turn.messageId));
-    const at = Date.parse(turn.at);
-    if (Number.isFinite(at)) deliveredTimes.push(at);
-  }
-  let deliveredToday = deliveredTimes.length;
-  let deferredUntil: number | null = null;
   const extraSignals = buildMentorExtraSignals(input.policyData ?? {}, {
     ...(input.progress ?? {}),
     today,
   });
-
   const cancel = async (
     item: { id: number },
     reason: string,
@@ -284,38 +242,38 @@ export async function dispatchMentorAgendaServer(
       continue;
     }
 
-    // Teto, gap e cooldown valem no despacho também: item agendado por
-    // caminho antigo não fura o dia. Gap adia (fica pendente); teto e
-    // cooldown cancelam com motivo.
-    const cooldownUntil = item.intent
-      ? input.intentCooldownUntil?.[item.intent]
-      : undefined;
-    if (cooldownUntil != null && cooldownUntil > now) {
-      if (item.messageId)
-        await storage.deleteMentorMessages(userId, [item.messageId]);
-      await cancel(item, "cooldown_intent");
-      continue;
-    }
-    if (deliveredToday >= dailyCap) {
-      if (item.messageId)
-        await storage.deleteMentorMessages(userId, [item.messageId]);
-      await cancel(item, "teto_atingido");
-      continue;
-    }
-    const lastDeliveredAt = deliveredTimes.length
-      ? Math.max(...deliveredTimes)
-      : null;
-    if (
-      lastDeliveredAt != null &&
-      now - lastDeliveredAt < MENTOR_BEAT_MIN_GAP_MS
-    ) {
-      deferredUntil = lastDeliveredAt + MENTOR_BEAT_MIN_GAP_MS;
-      result.skipped.push({
-        id: item.id,
-        key: `agenda:${item.id}`,
-        reason: "intervalo_minimo",
+    // Sem cooldown, sem gap e sem teto aprendido: só o limite diário que
+    // o aluno definiu explicitamente (input.dailyCap) pode segurar aqui.
+    // A conta é refeita por item para o limite explícito valer no lote.
+    if (input.dailyCap != null) {
+      const deliveredAgenda = await storage.listMentorAgenda(userId, {
+        state: "delivered",
       });
-      continue;
+      const turnsToday = await storage.getMentorTurnsForLocalDay(userId, today);
+      const deliveredIds = new Set<number>();
+      let deliveredToday = 0;
+      for (const row of deliveredAgenda) {
+        if (row.kind === "follow_up") continue;
+        const deliveredAt = Date.parse(row.deliveredAt ?? row.at);
+        if (!Number.isFinite(deliveredAt)) continue;
+        if (localDayFrom(new Date(deliveredAt)) !== today) continue;
+        if (row.messageId != null) deliveredIds.add(Number(row.messageId));
+        deliveredToday += 1;
+      }
+      for (const turn of turnsToday) {
+        if (!turn.delivered) continue;
+        if (String(turn.contextHash ?? "").startsWith("follow_up:")) continue;
+        if (turn.messageId != null && deliveredIds.has(Number(turn.messageId)))
+          continue;
+        if (turn.messageId != null) deliveredIds.add(Number(turn.messageId));
+        deliveredToday += 1;
+      }
+      if (deliveredToday >= input.dailyCap) {
+        if (item.messageId)
+          await storage.deleteMentorMessages(userId, [item.messageId]);
+        await cancel(item, "teto_atingido");
+        continue;
+      }
     }
 
     // Recado planejado: decisão fresca com a fotografia de agora. Motivo
@@ -358,7 +316,8 @@ export async function dispatchMentorAgendaServer(
         data: input.policyData ?? {},
         history,
         now,
-        cooldownMsByIntent: input.cooldownMsByIntent,
+        // Sem cooldown de fato: 0 desliga o padrão de 72h do núcleo.
+        cooldownMsByIntent: { [item.intent]: 0 },
       });
       if (fresh.action === "skip") {
         // Motivo só morreu se o dado sumiu de verdade: intent sem sinal v2
@@ -446,7 +405,7 @@ export async function dispatchMentorAgendaServer(
       deliveredAt: iso,
       messageId: fresh.id,
     });
-    // Turno entregue: é ele que faz teto/status/eficácia enxergarem a
+    // Turno entregue: é ele que faz status/eficácia enxergarem a
     // entrega planejada. Gerado e entregue no mesmo dia já tem turno de
     // geração entregue; registrar outro duplicaria a conta do dia.
     if (localDayFrom(stored.createdAt) !== today)
@@ -457,8 +416,6 @@ export async function dispatchMentorAgendaServer(
         messageId: fresh.id,
         at: iso,
       });
-    deliveredToday += 1;
-    deliveredTimes.push(now);
     result.delivered += 1;
   }
 
@@ -469,9 +426,6 @@ export async function dispatchMentorAgendaServer(
     .map((item) => Date.parse(item.at))
     .filter((value) => Number.isFinite(value) && value > now)
     .sort((a, b) => a - b)[0];
-  result.nextAt =
-    deferredUntil != null && (next == null || deferredUntil < next)
-      ? deferredUntil
-      : (next ?? null);
+  result.nextAt = next ?? null;
   return result;
 }

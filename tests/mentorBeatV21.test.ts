@@ -116,8 +116,8 @@ describe("plano persistente com aging", () => {
   });
 });
 
-describe("teto e gap em todos os caminhos", () => {
-  test("slot que fura teto ou gap não cabe, mesmo em dia futuro", () => {
+describe("teto explícito em todos os caminhos, sem gap", () => {
+  test("slot que fura teto explícito não cabe; encosto de horário cabe", () => {
     const at = Date.parse("2026-12-25T10:00:00");
     expect(
       mentorSlotFits({
@@ -129,13 +129,22 @@ describe("teto e gap em todos os caminhos", () => {
         },
       }),
     ).toEqual({ ok: false, reason: "teto_atingido" });
+    // Sem gap (ordem do dono): 10 min depois do anterior cabe igual.
     expect(
       mentorSlotFits({
         at,
         cap: 3,
         load: { delivered: 1, times: [at - 10 * 60_000] },
       }),
-    ).toEqual({ ok: false, reason: "intervalo_minimo" });
+    ).toEqual({ ok: true });
+    // Sem teto explícito (0/infinito) qualquer quantidade no dia cabe.
+    expect(
+      mentorSlotFits({
+        at,
+        cap: 0,
+        load: { delivered: 99, times: [at - 60_000] },
+      }),
+    ).toEqual({ ok: true });
   });
 
   test("enforce corta 6 recados para o teto 3 contando os já agendados", () => {
@@ -156,43 +165,20 @@ describe("teto e gap em todos os caminhos", () => {
   });
 });
 
-describe("cooldown por intent ignorado", () => {
-  test("cresce a cada ignore, persiste pela fonte e abertura limpa", () => {
+describe("ignore por intent não vira cooldown", () => {
+  test("ignores repetidos não calam o intent (sem cooldown)", () => {
+    // Ordem do dono: ignore é registro/medição, nunca prazo. Quem quer
+    // menos pausa a intenção explicitamente.
     const now = Date.parse("2026-12-19T12:00:00");
     const events = [
-      {
-        type: "ignored" as const,
-        at: new Date(now - 3 * DAY).toISOString(),
-        intent: "simulado",
-      },
-      {
-        type: "dismissed" as const,
-        at: new Date(now - DAY).toISOString(),
-        intent: "simulado",
-      },
-      {
-        type: "ignored" as const,
-        at: new Date(now - DAY).toISOString(),
-        intent: "erro_recorrente",
-      },
+      { type: "ignored" as const, at: new Date(now - 3 * DAY).toISOString(), intent: "simulado" },
+      { type: "dismissed" as const, at: new Date(now - DAY).toISOString(), intent: "simulado" },
+      { type: "ignored" as const, at: new Date(now - DAY).toISOString(), intent: "erro_recorrente" },
     ];
     const cooldowns = mentorIntentCooldowns(events, now);
-    expect(cooldowns.get("simulado")?.cooldownDays).toBe(4);
-    expect(cooldowns.get("simulado")?.until).toBeGreaterThan(now);
-    expect(cooldowns.get("erro_recorrente")?.cooldownDays).toBe(2);
-
-    const cleared = mentorIntentCooldowns(
-      [
-        ...events,
-        {
-          type: "opened" as const,
-          at: new Date(now - HOUR).toISOString(),
-          intent: "simulado",
-        },
-      ],
-      now,
-    );
-    expect(cleared.has("simulado")).toBe(false);
+    expect(cooldowns.size).toBe(0);
+    expect(cooldowns.has("simulado")).toBe(false);
+    expect(cooldowns.has("erro_recorrente")).toBe(false);
   });
 });
 
@@ -286,7 +272,7 @@ describe("status honesto", () => {
   });
 });
 
-describe("ignição: rodízio por dia e fila sob teto/gap", () => {
+describe("ignição: rodízio por dia e fila sob teto explícito", () => {
   beforeEach(() => {
     window.localStorage.clear();
     vi.clearAllMocks();
@@ -346,7 +332,7 @@ describe("ignição: rodízio por dia e fila sob teto/gap", () => {
     expect(status.decisions.length).toBeGreaterThan(0);
   });
 
-  test("fila final corta excesso do dia e encosto de horário", async () => {
+  test("fila final corta só o excesso do teto explícito, não o encosto", async () => {
     const now = Date.now();
     const item = (id: number, offsetMin: number) => ({
       id,
@@ -379,10 +365,12 @@ describe("ignição: rodízio por dia e fila sob teto/gap", () => {
       clearFuture: vi.fn().mockResolvedValue({ cancelled: 0, messages: 0 }),
       schedule,
     } as any);
+    // Teto explícito 2 corta o excesso; sem gap, o item encostado
+    // (70 min, 10 min depois do primeiro) é dos que ficam.
     expect(schedule.mock.calls.at(-1)![0].items).toHaveLength(2);
     expect(
       status.decisions.some((row) => row.reason === "intervalo_minimo"),
-    ).toBe(true);
+    ).toBe(false);
     expect(status.decisions.some((row) => row.reason === "teto_atingido")).toBe(
       true,
     );

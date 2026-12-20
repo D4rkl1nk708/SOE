@@ -12,6 +12,7 @@ import { countableMockExams, mockExamScorePct } from "./mockExamStats";
 import { selectMentorExam } from "./mentorExam";
 import type { MentorPolicyData } from "./mentorPolicy";
 import { deriveStudyStreakFromData } from "./studyStreak";
+import { isFlashcardDue, isRevisionDuePending } from "./pendingCounts";
 
 export interface MentorContextSource {
   id: string;
@@ -144,9 +145,13 @@ export interface MentorFullContext {
     topTopics: Array<{ topic: string; count: number }>;
   };
   revisions: {
+    /** Pendentes que cobram ação: vencidas + de hoje (definição única). */
     pending: number;
+    /** Em aberto no total, incluindo as futuras. */
+    openTotal: number;
     overdue: number;
     dueToday: number;
+    /** Vencem na janela de 7 dias [hoje, hoje+6]. */
     next7d: number;
     next: Array<{ topic: string; discipline: string | null; date: string }>;
   };
@@ -593,19 +598,26 @@ export function buildMentorFullContext(
     (revision) => !revision.completed && !revision.ignored,
   );
   const revisionContext: MentorFullContext["revisions"] = {
-    pending: pendingRevisions.length,
+    // Pendente é vencida+hoje, igual a dashboard/Mentor/notificação;
+    // o total em aberto (com futuras) vai em openTotal, com rótulo próprio.
+    pending: pendingRevisions.filter((revision) =>
+      isRevisionDuePending(revision, today),
+    ).length,
+    openTotal: pendingRevisions.length,
     overdue: pendingRevisions.filter(
       (revision) => String(revision.scheduledDate) < today,
     ).length,
     dueToday: pendingRevisions.filter(
       (revision) => String(revision.scheduledDate) === today,
     ).length,
+    // Janela de 7 dias corridos [hoje, hoje+6] — antes ia até hoje+7 e
+    // cobria 8 dias com o rótulo "próximos 7 dias".
     next7d: pendingRevisions.filter((revision) => {
       const day = dayOf(revision.scheduledDate);
       return (
         day != null &&
         daysBetween(today, day) >= 0 &&
-        daysBetween(today, day) <= 7
+        daysBetween(today, day) <= 6
       );
     }).length,
     next: pendingRevisions
@@ -670,11 +682,9 @@ export function buildMentorFullContext(
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 120);
-  const dueFlashcards = flashcards.filter(
-    (card) =>
-      !card.archived &&
-      card.nextReviewDate &&
-      String(card.nextReviewDate) <= today,
+  // Definição única de flashcard vencido (igual lei seca e tela).
+  const dueFlashcards = flashcards.filter((card) =>
+    isFlashcardDue(card, today),
   );
   const flashcardContext: MentorFullContext["flashcards"] = {
     total: flashcards.length,
@@ -756,7 +766,8 @@ export function buildMentorFullContext(
     {
       id: "revisoes",
       label: "Revisões e calendário",
-      count: revisionContext.pending,
+      // A fonte conta o total em aberto; o detalhe separa vencidas/hoje.
+      count: revisionContext.openTotal,
       detail: `${revisionContext.overdue} vencidas, ${revisionContext.dueToday} para hoje, ${revisionContext.next7d} nos próximos 7 dias`,
       updatedAt: latestDate(revisions.map((row) => row.updatedAt)),
     },
@@ -998,7 +1009,7 @@ export function mentorContextPromptBlock(context: PromptInput): string {
   lines.push(
     unavailable.has("revisoes")
       ? readFailed("revisoes", "Revisões")
-      : `- Revisões: ${revisions.pending} pendentes, ${revisions.overdue} vencidas, ${revisions.dueToday} para hoje, ${revisions.next7d} nos próximos 7 dias${revisions.next.length > 0 ? `. Próximas: ${revisions.next.map((row) => `${row.topic} em ${row.date}`).join("; ")}` : ""}. [fonte: revisoes]`,
+      : `- Revisões: ${revisions.pending} pendentes (vencidas ou de hoje; ${revisions.openTotal} em aberto no total, incluindo futuras), ${revisions.overdue} vencidas, ${revisions.dueToday} para hoje, ${revisions.next7d} nos próximos 7 dias${revisions.next.length > 0 ? `. Próximas: ${revisions.next.map((row) => `${row.topic} em ${row.date}`).join("; ")}` : ""}. [fonte: revisoes]`,
   );
   const flashcards = context.flashcards;
   lines.push(

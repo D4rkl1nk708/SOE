@@ -396,6 +396,9 @@ function ClassicDashboard() {
                 / {stats?.pendingRevisions || 0}
               </span>
             </div>
+            <p className="mt-1 text-[10px] text-muted-foreground opacity-60">
+              concluídas / pendentes (vencidas ou de hoje)
+            </p>
           </div>
           <div className="mt-6 flex gap-1">
             {Array.from({ length: 12 }).map((_, i) => (

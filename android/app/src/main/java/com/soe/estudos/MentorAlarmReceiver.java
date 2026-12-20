@@ -19,10 +19,11 @@ import org.json.JSONObject;
  * Motivo morto cala com log, fato mais forte troca texto/rota, motivo vivo
  * entrega o original. Intent desconhecido, snapshot ausente ou velho fazem
  * passthrough (entrega o original): desconhecimento nunca e motivo morto.
- * Pausa, silencio noturno (padrao 22h-7h), teto, gap e novidade calam
- * mesmo no passthrough. Sem snapshot, vale o guard. Entrega so entra no
- * ledger unico se a notificacao foi postada de fato: sem permissao nao
- * registra entregue nem consome cooldown, e o log diz isso.
+ * Sem cooldown, silencio noturno, teto, gap ou janela: recado das 3h
+ * entrega. So a pausa explicita do aluno cala, mesmo no passthrough.
+ * Sem snapshot, vale o guard. Entrega so entra no ledger unico se a
+ * notificacao foi postada de fato: sem permissao nao registra entregue,
+ * e o log diz isso.
  */
 public class MentorAlarmReceiver extends BroadcastReceiver {
 
@@ -79,12 +80,6 @@ public class MentorAlarmReceiver extends BroadcastReceiver {
             } else {
                 String blockReason = MentorScheduler.guardBlockReason(
                         context, mentorIntent, kind, now);
-                if (blockReason == null
-                        && !MentorScheduler.hasGuard(context)
-                        && MentorDecision.inQuietWindow(null, now)) {
-                    // Sem snapshot e sem guard: silencio padrao ainda vale.
-                    blockReason = "silencio_noturno";
-                }
                 if (blockReason != null) return;
             }
         }

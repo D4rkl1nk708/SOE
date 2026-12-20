@@ -1,29 +1,27 @@
-import { MENTOR_DAILY_CAP_HARD, clampMentorDailyCap } from "./mentorPolicy";
+import { mentorDailyCapLimits } from "./mentorPolicy";
 
 /**
- * Planejamento dos recados proativos (6.10.1).
+ * Planejamento dos recados proativos.
  *
- * O celular já sabe entregar o recado na hora marcada; o que faltava era
- * decidir QUANDO marcar. A regra é simples e sem janela de impedimento:
- *
- *  - o teto do dia manda: quantos já foram entregues hoje + quantos já estão
- *    agendados para hoje descontam do teto (teto 4 padrão, 1 a 8);
- *  - os horários são espalhados no resto do dia, nunca todos em "agora + 60s",
- *    para o aluno não receber quatro recados seguidos;
- *  - sobrando pouco dia, o horário encosta no que resta, com espaçamento
- *    mínimo; não existe faixa proibida (3h da manhã vale se houver assunto);
- *  - sem espaço nenhum e sem teto livre, devolve lista vazia (silêncio).
+ * Sem teto padrão, sem silêncio e sem espaçamento mínimo: o Mentor fala
+ * a hora que quiser e quanto quiser. Só existe limite se o aluno
+ * configurou um número explicitamente (`dailyCap` finito e positivo) —
+ * aí entregues + agendados de hoje descontam dele. Sem limite, o plano
+ * devolve o próximo horário imediato e o ciclo seguinte planeja de novo
+ * (quantos recados saem quem decide é quem tem os assuntos, não um teto).
+ * Não existe faixa proibida: 3h da manhã vale se houver assunto.
  *
  * Função pura, mesma conta nas duas pontas (servidor e celular).
  */
 
 export const MENTOR_BEAT_LEAD_MS = 5 * 60 * 1000;
-export const MENTOR_BEAT_MIN_GAP_MS = 60 * 60 * 1000;
+/** Legado: era o espaçamento mínimo de 60 min. Sem espaçamento — zero. */
+export const MENTOR_BEAT_MIN_GAP_MS = 0;
 
 export interface MentorBeatPlanInput {
   /** Epoch ms de agora. */
   now: number;
-  /** Teto do dia (1..8). */
+  /** Teto explícito do aluno; ausente/0/infinito = sem limite. */
   dailyCap?: number | null;
   /** Recados efetivamente entregues hoje (mentorTurn delivered). */
   deliveredToday?: number | null;
@@ -34,7 +32,7 @@ export interface MentorBeatPlanInput {
 }
 
 export interface MentorBeatPlan {
-  /** Teto já ajustado para 1..8. */
+  /** Teto explícito, ou infinito quando sem limite. */
   dailyCap: number;
   deliveredToday: number;
   pendingToday: number;
@@ -57,14 +55,15 @@ export function mentorBeatDayEnd(now: number): number {
   return end.getTime();
 }
 
-/** Quantos recados ainda cabem hoje (nunca negativo). */
+/**
+ * Quantos recados ainda cabem hoje: infinito sem teto explícito; com
+ * teto que o aluno configurou, o que sobra dele (nunca negativo).
+ */
 export function mentorBeatRemaining(input: MentorBeatPlanInput): number {
-  // Aqui o teto já vem decidido (1..8): 0 significa "automático" e quem resolve
-  // isso é `mentorDailyCapForDay`, não esta conta.
-  const cap = Math.max(
-    1,
-    Math.min(MENTOR_DAILY_CAP_HARD, Math.round(input.dailyCap ?? 1)),
-  );
+  if (!mentorDailyCapLimits(input.dailyCap)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const cap = Math.round(input.dailyCap as number);
   const used =
     Math.max(0, Math.round(input.deliveredToday ?? 0)) +
     Math.max(0, Math.round(input.pendingToday ?? 0));
@@ -74,10 +73,11 @@ export function mentorBeatRemaining(input: MentorBeatPlanInput): number {
 /**
  * Horários para os recados que faltam hoje.
  *
- * Devolve no máximo `remaining` marcas, espalhadas entre agora+5min e o fim do
- * dia. Se o dia já acabou (ou sobrou menos que o espaçamento mínimo), devolve
- * uma marca só, logo à frente: sem janela de impedimento, o recado sai de
- * madrugada igual.
+ * Com teto explícito, devolve `remaining` marcas espalhadas entre
+ * agora+5min e o fim do dia, sem espaçamento mínimo (pode encostar uma
+ * na outra). Sem teto, devolve a próxima marca imediata — o ciclo
+ * seguinte planeja a próxima; quantidade quem manda é o assunto, não o
+ * relógio. Sem janela de impedimento: o recado sai de madrugada igual.
  */
 export function planMentorBeatTimes(input: MentorBeatPlanInput): number[] {
   const remaining = mentorBeatRemaining(input);
@@ -85,21 +85,19 @@ export function planMentorBeatTimes(input: MentorBeatPlanInput): number[] {
 
   const now = input.now;
   const first = now + MENTOR_BEAT_LEAD_MS;
+  if (!Number.isFinite(remaining)) return [first];
+
   const dayEnd =
     typeof input.dayEnd === "number" && input.dayEnd > now
       ? input.dayEnd
       : mentorBeatDayEnd(now);
-  const usableEnd = dayEnd - MENTOR_BEAT_LEAD_MS;
+  const usableEnd = Math.max(first, dayEnd - MENTOR_BEAT_LEAD_MS);
   const span = usableEnd - first;
-
-  if (span < MENTOR_BEAT_MIN_GAP_MS) return [first];
-
-  const slots = Math.min(
-    remaining,
-    Math.max(1, Math.floor(span / MENTOR_BEAT_MIN_GAP_MS) + 1),
-  );
-  const step = span / Math.max(1, slots - 1);
-  return Array.from({ length: slots }, (_, index) =>
+  if (remaining === 1 || span <= 0) {
+    return Array.from({ length: remaining }, () => first);
+  }
+  const step = span / Math.max(1, remaining - 1);
+  return Array.from({ length: remaining }, (_, index) =>
     Math.round(first + step * index),
   );
 }

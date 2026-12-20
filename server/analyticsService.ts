@@ -8,6 +8,7 @@
 import * as storage from "./jsonStorage";
 import type { Discipline, Topic, Revision } from "./jsonStorage";
 import { localDayFrom, localDayISO } from "../shared/localDay";
+import { countDuePendingRevisions } from "../shared/pendingCounts";
 
 // ─── Utilitários internos ──────────────────────────────────────────────────
 
@@ -72,9 +73,9 @@ export async function getDashboardStats(userId: number) {
   const settings = await storage.getUserSettings(userId);
 
   const today = localDayISO();
-  const pendingRevisions = revisions.filter(
-    (r) => !r.completed && !r.ignored && r.scheduledDate < today,
-  ).length;
+  // Pendente = vencida ou de hoje (definição única; antes o dashboard
+  // excluía as de hoje e divergia do Mentor/notificações).
+  const pendingRevisions = countDuePendingRevisions(revisions, today);
   const completedRevisions = revisions.filter((r) => r.completed).length;
 
   // Build lookup maps for O(1) access instead of O(n) filters in inner loops

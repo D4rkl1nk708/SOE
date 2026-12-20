@@ -1,8 +1,13 @@
 /**
- * Filtro do motor (F1): gates duros, score auditável e motivo por item.
+ * Filtro do motor (F1): gates de conteúdo, score auditável e motivo por item.
  *
  * Nada aqui entrega. A decisão é gravada e consultada só pelo time. Regra pura:
- * sem storage, sem rede, sem IA.
+ * sem storage, sem rede, sem IA. Sem portão de tempo/quantidade: ignore ou
+ * dispensa repetida, tópico dispensado, ritmo de push e fora da janela de
+ * estudo são medição no breakdown, nunca motivo para calar — o Mentor fala
+ * a hora que quiser e quanto quiser. Só calam validade vencida, item sem
+ * preparo, o mesmo item já resolvido pelo aluno, dia da prova e falta de
+ * evidência verificável.
  */
 import type {
   MentorOpportunityDecision,
@@ -39,6 +44,7 @@ export const MENTOR_PUSH_THRESHOLD = 0.62;
 export const MENTOR_CARD_THRESHOLD = 0.35;
 
 export const MENTOR_MIN_EVIDENCE = 2;
+/** Legado de medição: dispensa repetida não bloqueia mais tipo nenhum. */
 export const MENTOR_REPEAT_DISMISSALS = 2;
 export const MENTOR_REPEAT_WINDOW_DAYS = 30;
 export const MENTOR_REPEAT_BLOCK_DAYS = 14;
@@ -75,22 +81,21 @@ function daysAgo(iso: string | null | undefined, now: number): number | null {
   return (now - at) / DAY;
 }
 
-/** O mesmo item já foi aceito ou dispensado recentemente? */
+/**
+ * O MESMO item (mesma chave) já foi aceito ou dispensado pelo aluno?
+ * Sem janela temporal: não é cooldown, é o item já resolvido — entregar
+ * de novo seria repetir o que ele já decidiu. Item novo (outra chave),
+ * mesmo do mesmo tópico/tipo, nunca herda isto.
+ */
 function sameKeyState(
   opportunity: MentorOpportunity,
   history: MentorOpportunityRecord[],
-  now: number,
+  _now: number,
 ): "accepted" | "dismissed" | "ignored" | null {
   for (const row of history) {
     if (row.key !== opportunity.key) continue;
-    const age = daysAgo(row.reactionAt ?? row.createdAt, now);
-    if (age == null) continue;
-    if (row.state === "accepted" && age <= MENTOR_SAME_KEY_ACCEPTED_DAYS) {
-      return "accepted";
-    }
-    if (row.state === "dismissed" && age <= MENTOR_SAME_KEY_DISMISSED_DAYS) {
-      return "dismissed";
-    }
+    if (row.state === "accepted") return "accepted";
+    if (row.state === "dismissed") return "dismissed";
   }
   return null;
 }
@@ -100,7 +105,7 @@ function isDismissal(row: MentorOpportunityRecord): boolean {
   return row.state === "dismissed" || row.state === "ignored";
 }
 
-/** O tópico foi dispensado nos últimos 30 dias? (card da F2) */
+/** Medição: o tópico foi dispensado nos últimos 30 dias? Não cala. */
 export function mentorTopicDismissedRecently(
   opportunity: MentorOpportunity,
   history: MentorOpportunityRecord[],
@@ -115,7 +120,7 @@ export function mentorTopicDismissedRecently(
   });
 }
 
-/** Duas dispensas do mesmo tipo em 30 dias bloqueiam o tipo por 14 dias. */
+/** Medição: duas dispensas do mesmo tipo em 30 dias. Não bloqueia. */
 export function mentorRepeatIgnored(
   kind: MentorOpportunity["kind"],
   history: MentorOpportunityRecord[],
@@ -173,12 +178,14 @@ function scoreOpportunity(input: {
 }
 
 function scoreOf(breakdown: MentorScoreBreakdown): number {
+  // Score é conteúdo: valor, urgência e confiança. Novidade, janela de
+  // estudo (timing) e dispensa repetida (penalty) ficam no breakdown como
+  // medição — fora da janela ou fato repetido não derruba o score a ponto
+  // de calar.
   const raw =
-    0.3 * breakdown.value +
-    0.25 * breakdown.urgency +
-    0.2 * breakdown.novelty +
-    0.25 * breakdown.timing -
-    breakdown.penalty;
+    0.4 * breakdown.value +
+    0.3 * breakdown.urgency +
+    0.3 * breakdown.confidence;
   return Math.round(clamp01(raw) * 1000) / 1000;
 }
 
@@ -202,10 +209,10 @@ function decision(
 }
 
 /**
- * Decide um item. Gates duros na ordem do desenho; só quem passa pontua.
- *
- * A F1 grava a decisão de card e a de push para medir a janela e o teto, mas
- * não entrega nenhuma das duas.
+ * Decide um item. Gates de conteúdo na ordem do desenho; só quem passa pontua.
+ * Ritmo de push, teto, dispensa de tópico/tipo e janela de estudo não
+ * calam: são medição. A F1 grava a decisão de card e a de push, mas não
+ * entrega nenhuma das duas.
  */
 export function decideMentorOpportunity(input: {
   opportunity: MentorOpportunity;
@@ -227,21 +234,14 @@ export function decideMentorOpportunity(input: {
   const previous = sameKeyState(opportunity, history, now);
   if (previous === "accepted") return skip("already_handled");
   if (previous === "dismissed") return skip("already_handled");
-  // Dispensar vale 30 dias no tópico (F2), não só na chave do dia.
-  if (mentorTopicDismissedRecently(opportunity, history, now)) {
-    return skip("already_handled");
-  }
-  if (mentorRepeatIgnored(opportunity.kind, history, now)) {
-    return skip("repeat_ignored");
-  }
+  // Tópico dispensado / tipo ignorado repetido: medição no breakdown,
+  // nunca cala item novo. Ritmo de push e teto idem (sem limite padrão;
+  // teto explícito do aluno é conferido por quem entrega).
+  void rhythm;
+  void input.dailyCap;
 
   // Dia da prova: nenhum push e nenhum texto de fila, atraso ou comparação.
   if (model.daysToExam === 0) return skip("not_useful_now");
-
-  if (channel === "push") {
-    if (rhythm.pushesLeft <= 0) return skip("ritmo");
-    if (rhythm.questionToday) return skip("ritmo");
-  }
 
   if (numericEvidence(opportunity) < MENTOR_MIN_EVIDENCE) {
     return skip("low_confidence");

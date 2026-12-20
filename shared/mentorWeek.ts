@@ -1,6 +1,5 @@
 import { addLocalDays, localDayFrom, localDayISO } from "./localDay";
 import {
-  MENTOR_DAILY_CAP_HARD,
   mentorDailyCapForDay,
   mentorEditalSignalApplies,
   mentorEssaySignalApplies,
@@ -12,11 +11,7 @@ import { mentorAddressPromptBlock } from "./mentorMemory";
 import {
   MENTOR_DELIVERY_WINDOW_GRACE_MS,
   mentorDeliveryWindowStart,
-  mentorNativeHourOutsideQuiet,
-  mentorNativeInQuietWindow,
-  mentorNativeQuietEndsAt,
   sanitizeMentorDeliveryWindows,
-  sanitizeMentorNativeQuietWindow,
   type MentorDeliveryWindow,
   type MentorNativeQuietWindow,
 } from "./mentorQuiet";
@@ -34,28 +29,30 @@ import {
 } from "./mentorProactiveV2";
 
 /**
- * Plano da semana do Mentor (6.10.2).
+ * Plano da semana do Mentor.
  *
  * O furo: o recado só nascia quando o aluno abria o app, então semana sem abrir
  * era semana muda. Agora, ao abrir, o app agenda os próximos 7 dias de uma vez:
  * o Android avisa com o app fechado e o histórico do que já saiu não muda.
  *
- * Regras, todas testáveis:
- *  - 7 dias, começando hoje;
- *  - hoje respeita o que já saiu/está agendado; dias futuros respeitam o teto
- *    do dia (1 a 3 automático, escolha do perfil até 12, disjuntor 8);
- *  - rotação de intenção: o mesmo tipo de recado não cai em dias seguidos;
- *    com um só tipo disponível, o plano usa dia sim, dia não;
- *  - horário espalhado dentro do dia, no mínimo 30 min entre recados; hoje
- *    começa em agora + 5 min, futuro usa 10 h e 20 h locais — sempre fora da
- *    janela de silêncio noturno (padrão 22h–7h): abrir o app às 23h não
- *    agenda recado para a madrugada;
+ * Sem teto padrão, sem silêncio noturno e sem espaçamento mínimo: o
+ * Mentor fala a hora que quiser e quanto quiser. Regras:
+ *  - 7 dias, começando hoje, com TODOS os intents que têm dado real em
+ *    cada dia (inclusive um só tipo, todo dia — nada de dia sim, dia não);
+ *  - teto só se o aluno configurou um número no perfil; aí hoje desconta
+ *    o que já saiu/está agendado e os dias respeitam esse número;
+ *  - janelas de entrega registradas são preferência de horário, não
+ *    portão nem teto: fora delas também agenda, e cabem mais recados
+ *    que janelas;
+ *  - hoje começa em agora + 5 min (23h agenda para 23h05, madrugada
+ *    vale); dia futuro espalha pelo dia, puxando para a hora preferida
+ *    aprendida quando houver, sem segurar recado de hoje;
  *  - o plano é determinístico: mesma entrada, mesma saída (fácil de testar).
  */
 
 export const MENTOR_WEEK_DAYS = 7;
-/** Espaçamento mínimo entre recados (decisão do CTO em 6.10.2): 30 min. */
-export const MENTOR_WEEK_MIN_GAP_MS = 30 * 60 * 1000;
+/** Legado: era o espaçamento mínimo de 30 min. Sem espaçamento — zero. */
+export const MENTOR_WEEK_MIN_GAP_MS = 0;
 export const MENTOR_WEEK_LEAD_MS = 5 * 60 * 1000;
 /** Horas de entrega dos dias futuros (hora local). */
 export const MENTOR_WEEK_FUTURE_HOURS = [10, 20];
@@ -100,8 +97,8 @@ export const MENTOR_INTENTS: MentorIntent[] = [
  * entrega, com o slot gasto.
  *
  * Com `history`, a ordem é a do ranking com aging do núcleo
- * (rankMentorSignalsWithAging): intent que não fala há dias sobe, intent
- * entregue dentro do cooldown desce — revisao_vencida não faminta os ricos.
+ * (rankMentorSignalsWithAging): intent que não fala há dias sobe na
+ * ordem — ordenar não cala ninguém, todos os intents com dado entram.
  * Intent com dado mas sem sinal v2 (ex.: tempo sem acerto) fica depois, na
  * ordem de prioridade.
  */
@@ -189,7 +186,7 @@ export function planMentorFormats(
 export interface MentorWeekPlanInput {
   now: number;
   days?: number;
-  /** Escolha do perfil: 0/ausente = automático. */
+  /** Escolha do perfil: 0/ausente = sem limite; número = teto explícito. */
   dailyCapChoice?: unknown;
   deliveredToday?: number;
   pendingToday?: number;
@@ -197,7 +194,7 @@ export interface MentorWeekPlanInput {
   intents: MentorIntent[];
   /** Hora local preferida aprendida do feedback (v2); puxa dias futuros. */
   preferredHour?: number | null;
-  /** Janela de silêncio das settings; ausente = padrão 22h–7h, null = desligada. */
+  /** Legado: janela de silêncio gravada é ignorada (não há silêncio). */
   quietWindow?: MentorNativeQuietWindow | null;
   deliveryWindows?: MentorDeliveryWindow[] | null;
   occupiedAts?: number[];
@@ -219,35 +216,33 @@ export function mentorWeekDayStart(now: number, dayOffset: number): number {
 }
 
 /**
- * Horários de um dia: hoje começa em agora+5min; futuro usa 10h e 20h.
- * Nenhum horário cai na janela de silêncio: hoje à noite o último slot é
- * antes do silêncio começar (ou nenhum, se já começou), e a hora preferida
- * aprendida dentro do silêncio é empurrada para fora.
+ * Horários de um dia, sem silêncio e sem espaçamento mínimo: hoje começa
+ * em agora+5min e espalha pelo resto do dia (madrugada vale); dia futuro
+ * espalha pelo dia puxando o primeiro para a hora preferida aprendida.
+ * Janelas registradas entram primeiro como preferência de horário, mas
+ * não limitam a quantidade nem calam fora delas: faltando janela, o
+ * horário é gerado igual.
  */
 function dayTimes(
   now: number,
   dayOffset: number,
   count: number,
   preferredHour?: number | null,
-  quietWindow?: MentorNativeQuietWindow | null,
+  _quietWindow?: MentorNativeQuietWindow | null,
   deliveryWindows?: MentorDeliveryWindow[] | null,
   occupiedAts?: number[],
 ): number[] {
   if (count <= 0) return [];
-  if (deliveryWindows !== undefined && deliveryWindows !== null) {
-    const windows = sanitizeMentorDeliveryWindows(
-      deliveryWindows,
-      quietWindow,
-    );
-    const start = mentorWeekDayStart(now, dayOffset);
-    const times: number[] = [];
-    for (const window of windows) {
+  const start = mentorWeekDayStart(now, dayOffset);
+  const times: number[] = [];
+
+  if (deliveryWindows != null) {
+    for (const window of sanitizeMentorDeliveryWindows(deliveryWindows)) {
       const at = mentorDeliveryWindowStart(start, window);
       if (
         (occupiedAts ?? []).some(
           (occupied) =>
-            occupied >= at &&
-            occupied < at + MENTOR_DELIVERY_WINDOW_GRACE_MS,
+            occupied >= at && occupied < at + MENTOR_DELIVERY_WINDOW_GRACE_MS,
         )
       ) {
         continue;
@@ -260,89 +255,79 @@ function dayTimes(
       }
       if (at > now) times.push(at);
     }
-    return times
-      .filter((time) => !mentorNativeInQuietWindow(time, quietWindow))
-      .slice(0, count);
   }
-  const start = mentorWeekDayStart(now, dayOffset);
-  const end = start + 24 * 60 * 60 * 1000;
-  const quiet = sanitizeMentorNativeQuietWindow(quietWindow);
 
-  if (dayOffset === 0) {
-    // Nunca no passado: no fim do dia `last` já venceu (`end - 5min`), e o plano
-    // devolvia 23:55 às 23:56. O piso é sempre agora + 5 min.
-    let floor = now + MENTOR_WEEK_LEAD_MS;
-    let last = Math.max(floor, end - MENTOR_WEEK_LEAD_MS);
-    if (quiet) {
-      if (mentorNativeInQuietWindow(floor, quiet)) {
-        // Já é madrugada/noite de silêncio: hoje não agenda nada; o próximo
-        // slot é amanhã de manhã (dayOffset 1), não às 3h.
-        const quietEnd = mentorNativeQuietEndsAt(floor, quiet);
-        if (quietEnd == null || quietEnd >= end) return [];
-        floor = quietEnd;
+  // Completa até `count` sem depender de janela: hoje a partir de agora,
+  // futuro espalhado pelo dia (primeiro na hora preferida, se houver).
+  if (times.length < count) {
+    const missing = count - times.length;
+    if (dayOffset === 0) {
+      const first = now + MENTOR_WEEK_LEAD_MS;
+      const last = Math.max(
+        first,
+        start + 24 * 60 * 60 * 1000 - MENTOR_WEEK_LEAD_MS,
+      );
+      const span = last - first;
+      for (let index = 0; index < missing; index += 1) {
+        times.push(
+          missing === 1 || span <= 0
+            ? first
+            : Math.round(first + (span / Math.max(1, missing - 1)) * index),
+        );
       }
-      // Último slot antes do silêncio começar hoje (se ele começa hoje).
-      if (quiet.startHour > quiet.endHour || quiet.startHour >= 12) {
-        const quietStart = start + quiet.startHour * 60 * 60 * 1000;
-        if (quietStart > floor)
-          last = Math.min(last, quietStart - MENTOR_WEEK_LEAD_MS);
+    } else {
+      const preferred =
+        preferredHour != null &&
+        Number.isFinite(preferredHour) &&
+        preferredHour >= 0 &&
+        preferredHour <= 23
+          ? Math.round(preferredHour) % 24
+          : null;
+      const firstHour = preferred ?? MENTOR_WEEK_FUTURE_HOURS[0];
+      for (let index = 0; index < missing; index += 1) {
+        // Primeiro na hora preferida/10h; os demais espalham 8h–22h.
+        const hour =
+          index === 0
+            ? firstHour
+            : missing <= 2
+              ? MENTOR_WEEK_FUTURE_HOURS[1]
+              : 8 + (14 / Math.max(1, missing - 1)) * index;
+        times.push(
+          Math.max(
+            start + Math.round(hour * 60 * 60 * 1000),
+            now + MENTOR_WEEK_LEAD_MS,
+          ),
+        );
       }
-      if (floor > last) return [];
     }
-    const first = floor;
-    const span = last - first;
-    if (count === 1 || span < MENTOR_WEEK_MIN_GAP_MS) return [first];
-    const usable = Math.min(
-      count,
-      Math.max(1, Math.floor(span / MENTOR_WEEK_MIN_GAP_MS) + 1),
-    );
-    const step = span / Math.max(1, usable - 1);
-    return Array.from({ length: usable }, (_, index) =>
-      Math.round(first + step * index),
-    ).filter((time) => !mentorNativeInQuietWindow(time, quiet));
   }
 
-  // Um recado no dia futuro sai de manhã; dois, manhã e noite. Com horário
-  // preferido aprendido (feedback v2), o primeiro slot puxa para ele — mas
-  // hora preferida na madrugada (abertura às 3h) não vira entrega às 3h.
-  const preferred = mentorNativeHourOutsideQuiet(preferredHour, quiet);
-  const baseHours =
-    preferred != null
-      ? [preferred, preferred < 14 ? 20 : 10]
-      : MENTOR_WEEK_FUTURE_HOURS;
-  const hours = Array.from(
-    new Set(
-      baseHours
-        .map((hour) => mentorNativeHourOutsideQuiet(hour, quiet))
-        .filter((hour): hour is number => hour != null),
-    ),
-  ).slice(0, Math.min(count, 2));
-  return hours
-    .map((hour) => start + hour * 60 * 60 * 1000)
-    .filter((time) => time > now)
-    .map((time) => Math.max(time, now + MENTOR_WEEK_LEAD_MS))
-    .filter((time) => !mentorNativeInQuietWindow(time, quiet));
+  return times.sort((a, b) => a - b).slice(0, count);
 }
 
-/** Escolhe as intenções do dia, sem repetir a do dia anterior. */
+/**
+ * Intenções do dia em rotação de ordem: repetir o intent de ontem é
+ * permitido (sem cooldown de rotação); a rotação só muda quem vem
+ * primeiro. Com count maior que os intents, cicla — quantidade quem
+ * manda é o teto explícito do aluno, se houver.
+ */
 function dayIntents(
   intents: MentorIntent[],
   dayOffset: number,
   count: number,
-  previous: MentorIntent | null,
+  _previous: MentorIntent | null,
 ): MentorIntent[] {
   if (count <= 0 || intents.length === 0) return [];
-  const ordered = intents.filter((intent) => intent !== previous);
-  const pool = ordered.length > 0 ? ordered : intents;
   return Array.from(
-    { length: Math.min(count, pool.length) },
-    (_, index) => pool[(dayOffset + index) % pool.length],
+    { length: count },
+    (_, index) => intents[(dayOffset + index) % intents.length],
   );
 }
 
 /**
- * Plano dos próximos dias. Sem intenção com dado (`intents` vazio), devolve
- * lista vazia: sem dado real não existe recado, por mais teto que sobre.
+ * Plano dos próximos dias: todos os intents com dado, todo dia, sem teto
+ * padrão. Sem intenção com dado (`intents` vazio), devolve lista vazia:
+ * sem dado real não existe recado.
  */
 export function planMentorWeek(input: MentorWeekPlanInput): MentorWeekSlot[] {
   const days = Math.max(
@@ -351,8 +336,8 @@ export function planMentorWeek(input: MentorWeekPlanInput): MentorWeekSlot[] {
   );
   let intents = Array.from(new Set(input.intents ?? []));
   if (intents.length === 0) return [];
-  // Aging do núcleo: quem não fala há dias entra antes na rotação, e quem
-  // acabou de falar desce — sem isso revisao_vencida ocupava todo slot.
+  // Aging do núcleo só ordena a rotação (quem não fala há dias primeiro);
+  // ninguém desce a ponto de ficar fora do plano.
   if (input.signals?.length) {
     const ranked = rankMentorSignalsWithAging(
       input.signals,
@@ -365,44 +350,26 @@ export function planMentorWeek(input: MentorWeekPlanInput): MentorWeekSlot[] {
     intents = [...ranked, ...intents.filter((intent) => !seen.has(intent))];
   }
 
-  const windowCap =
-    input.deliveryWindows === undefined || input.deliveryWindows === null
-      ? MENTOR_DAILY_CAP_HARD
-      : sanitizeMentorDeliveryWindows(
-          input.deliveryWindows,
-          input.quietWindow,
-        ).length;
-  if (windowCap === 0) return [];
-  const cap = Math.min(
-    MENTOR_DAILY_CAP_HARD,
-    windowCap,
-    mentorDailyCapForDay(input.dailyCapChoice, intents.length),
-  );
+  // Janela registrada não é teto; cap é só a escolha explícita do aluno
+  // (infinito no automático).
+  const cap = mentorDailyCapForDay(input.dailyCapChoice, intents.length);
   const slots: MentorWeekSlot[] = [];
   let previous: MentorIntent | null = null;
 
   for (let dayOffset = 0; dayOffset < days; dayOffset += 1) {
-    // Com um tipo só, dia sim dia não: repetir em dias seguidos é o que o
-    // dono não quer ler.
-    if (intents.length === 1 && dayOffset % 2 === 1) continue;
-
-    const today =
-      dayOffset === 0
+    // Sem teto explícito: todos os intents com dado, todo dia — inclusive
+    // hoje já tendo saído recado (sem cooldown, pode voltar). Com teto
+    // explícito: hoje desconta entregues/agendados, futuro respeita o número.
+    const count = Number.isFinite(cap)
+      ? dayOffset === 0
         ? Math.max(
             0,
             cap -
               Math.max(0, input.deliveredToday ?? 0) -
               Math.max(0, input.pendingToday ?? 0),
           )
-        : 0;
-    const count =
-      dayOffset === 0
-        ? Math.min(cap, today)
-        : input.deliveryWindows != null
-          ? cap
-          : intents.length >= 3
-            ? Math.min(cap, 2)
-            : Math.min(cap, 1);
+        : cap
+      : intents.length;
     if (count <= 0) continue;
 
     const chosen = dayIntents(intents, dayOffset, count, previous);
@@ -430,7 +397,7 @@ export function planMentorWeek(input: MentorWeekPlanInput): MentorWeekSlot[] {
   }
 
   // A reserva de conversa só muda o formato de um slot existente: não cria
-  // recado novo, então o espaçamento de 30 min e o teto continuam valendo.
+  // nem apaga recado.
   const formats = planMentorFormats(slots);
   return slots.map((slot, index) => ({
     ...slot,
@@ -732,7 +699,8 @@ export function mentorIntentPrompt(input: {
   );
   if (dueSoon.length > 0)
     lines.push(
-      `- Revisões vencendo amanhã: ${dueSoon.length}${dueSoon[0]?.topic ? ` (${dueSoon[0].topic})` : ""}`,
+      // Total real, não o tamanho da cota da fila.
+      `- Revisões vencendo amanhã: ${Math.max(dueSoon.length, data.revisionDueTomorrow ?? 0)}${dueSoon[0]?.topic ? ` (${dueSoon[0].topic})` : ""}`,
     );
   if (data.streak && data.streak.current > 0)
     lines.push(
@@ -910,6 +878,10 @@ export function mentorIntentFallback(
       (row) => (row.dueInDays ?? -1) >= 1 && (row.dueInDays ?? 99) <= 1,
     );
     if (dueSoon.length === 0) return null;
+    const dueSoonTotal = Math.max(
+      dueSoon.length,
+      d.revisionDueTomorrow ?? 0,
+    );
     const top = dueSoon[0];
     if (conversa) {
       return top.topic
@@ -917,8 +889,8 @@ export function mentorIntentFallback(
         : null;
     }
     return top.topic
-      ? `${top.topic} vence amanhã (${plural(dueSoon.length, "revisão", "revisões")} no total). Revisar hoje segura a retenção. Comece por ela.`
-      : `${plural(dueSoon.length, "revisão vence", "revisões vencem")} amanhã. Revisar hoje segura a retenção.`;
+      ? `${top.topic} vence amanhã (${plural(dueSoonTotal, "revisão", "revisões")} no total). Revisar hoje segura a retenção. Comece por ela.`
+      : `${plural(dueSoonTotal, "revisão vence", "revisões vencem")} amanhã. Revisar hoje segura a retenção.`;
   }
 
   if (intent === "simulado" && mentorMockSignalApplies(d)) {

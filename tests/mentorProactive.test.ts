@@ -3,8 +3,8 @@
  * Turno proativo do Mentor (6.10.0, item 4).
  *
  * Prova: guard antes de entregar, mensagem gravada ANTES do alarme, nada sai
- * sem dado real do aluno, repetição no mesmo contexto vira silêncio auditado,
- * e o chat grava a conversa no storage.
+ * sem dado real do aluno, repetição no mesmo contexto entrega de novo (sem
+ * cooldown/novidade), e o chat grava a conversa no storage.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
@@ -132,7 +132,7 @@ describe("mentor.proactiveTurn", () => {
     expect(turns.some((turn) => turn.delivered)).toBe(true);
   });
 
-  it("mesma fotografia do aluno vira silêncio auditado, sem mensagem nova", async () => {
+  it("mesma fotografia do aluno entrega de novo, sem esperar novidade", async () => {
     const first = await caller().mentor.proactiveTurn({
       apiKey: "chave-teste",
     });
@@ -141,21 +141,21 @@ describe("mentor.proactiveTurn", () => {
     const second = await caller().mentor.proactiveTurn({
       apiKey: "chave-teste",
     });
-    expect(second.delivered).toBe(false);
-    expect(second.skipReason).toBe("sem_novidade");
+    // Sem cooldown/novidade-portão (ordem do dono): o mesmo fato volta.
+    expect(second.delivered).toBe(true);
+    expect(second.skipReason ?? null).toBeNull();
 
     const thread = await storage.getOrCreateMentorThread(userId);
     const messages = await storage.listMentorMessages(userId, thread.id, 20);
-    expect(messages).toHaveLength(1);
+    expect(messages).toHaveLength(2);
     const agenda = await storage.listMentorAgenda(userId);
-    expect(agenda).toHaveLength(1);
+    expect(agenda).toHaveLength(2);
 
     const turns = await storage.getMentorTurnsForLocalDay(
       userId,
       localDayISO(),
     );
-    const silencioso = turns.find((turn) => !turn.delivered);
-    expect(silencioso?.skipReason).toBe("sem_novidade");
+    expect(turns.filter((turn) => turn.delivered)).toHaveLength(2);
   });
 
   it("sem dado nenhum do aluno não sai recado (nem template)", async () => {
@@ -202,9 +202,9 @@ describe("mentor.chat persiste a conversa", () => {
     // Nada entregue, nada agendado: o plano cobre os próximos 7 dias.
     const empty = await caller().mentor.beatPlan();
     expect(empty.today).toBe(localDayISO());
-    expect(empty.dailyCap).toBeGreaterThanOrEqual(1);
-    expect(empty.dailyCap).toBeLessThanOrEqual(8);
-    expect(empty.remaining).toBe(empty.dailyCap);
+    // Sem teto padrão (ordem do dono): null = sem limite.
+    expect(empty.dailyCap).toBeNull();
+    expect(empty.remaining).toBeNull();
     expect(empty.slots.length).toBeGreaterThanOrEqual(1);
     expect(Array.from(new Set(empty.slots.map((s) => s.dayOffset)))).toEqual([
       0, 1, 2, 3, 4, 5, 6,
@@ -215,25 +215,23 @@ describe("mentor.chat persiste a conversa", () => {
     await caller().mentor.proactiveTurn({ apiKey: undefined });
     const after = await caller().mentor.beatPlan();
     expect(after.deliveredToday).toBeGreaterThan(0);
-    expect(after.remaining).toBe(
-      Math.max(0, after.dailyCap - after.deliveredToday - after.pendingToday),
-    );
+    expect(after.dailyCap).toBeNull();
+    expect(after.remaining).toBeNull();
   });
 
-  it("beatPlan usa a escolha do perfil limitada às janelas", async () => {
+  it("beatPlan usa a escolha explícita do perfil, sem limitar às janelas", async () => {
     await storage.updateUserSettings(userId, { mentorDailyCap: 2 } as any);
     const plan = await caller().mentor.beatPlan();
     expect(plan.dailyCap).toBe(2);
     expect(plan.remaining).toBeLessThanOrEqual(2);
 
-    // Ciência 6.10.23: teto é limitado pelas até 3 janelas escolhidas;
-    // pedir 12 não preenche cota nem fura as janelas.
+    // Janela não limita quantidade (ordem do dono): pedir 12 vale 12.
     await storage.updateUserSettings(userId, { mentorDailyCap: 12 } as any);
     const capped = await caller().mentor.beatPlan();
-    expect(capped.dailyCap).toBe(3);
+    expect(capped.dailyCap).toBe(12);
   });
 
-  it("recado de dia futuro não consome o teto de hoje e não duplica", async () => {
+  it("recado de dia futuro não conta como entregue hoje e não duplica no mesmo horário", async () => {
     const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
     tomorrow.setHours(10, 0, 0, 0);
 
@@ -245,7 +243,7 @@ describe("mentor.chat persiste a conversa", () => {
     expect(first.delivered).toBe(true);
     expect(first.planDay).toBe(1);
 
-    // O turno tem o carimbo do dia futuro: hoje continua com o teto intacto.
+    // O turno tem o carimbo do dia futuro: hoje continua sem entrega.
     const plan = await caller().mentor.beatPlan();
     expect(plan.deliveredToday).toBe(0);
 
@@ -357,10 +355,13 @@ describe("mentor.chat persiste a conversa", () => {
     expect(ids).toContain(replaced.messageId);
   });
 
-  it("disjuntor de 24 em 24 h: cala e registra o motivo no log", async () => {
+  it("sem disjuntor: 30 entregas no dia e o próximo recado sai igual", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      for (let index = 0; index < MENTOR_DAILY_CAP_HARD; index += 1) {
+      // Antes 24 entregas batiam o disjuntor; a constante legada é
+      // infinita e quantidade não cala (ordem do dono).
+      expect(MENTOR_DAILY_CAP_HARD).toBe(Number.POSITIVE_INFINITY);
+      for (let index = 0; index < 30; index += 1) {
         await storage.recordMentorTurn(userId, {
           kind: "proactive",
           contextHash: `hash-${index}`,
@@ -373,17 +374,14 @@ describe("mentor.chat persiste a conversa", () => {
         planDay: 1,
         at: atNoon() + 24 * 60 * 60 * 1000,
       });
-      // Dia futuro não consome o teto de hoje, então ainda entrega.
       expect(beat.delivered).toBe(true);
 
       const todayBeat = await caller().mentor.proactiveTurn({ at: atNoon() });
-      expect(todayBeat.delivered).toBe(false);
-      expect(todayBeat.skipReason).toBe("teto_atingido");
+      expect(todayBeat.delivered).toBe(true);
+      expect(todayBeat.skipReason ?? null).toBeNull();
 
       const logged = warn.mock.calls.map((call) => String(call[0])).join("\n");
-      expect(logged).toContain("disjuntor de 24 recados no dia local atingido");
-      // A frase diz o dia local, que é a conta de verdade.
-      expect(logged).toContain("dia local: ");
+      expect(logged).not.toContain("disjuntor");
     } finally {
       warn.mockRestore();
     }
@@ -551,7 +549,7 @@ describe("mentor.proactiveTurn: recado conversacional", () => {
     expect((delivered as any)?.kind).toBe("conversa");
   });
 
-  it("cadência negada rebaixa para relatório em vez de silenciar", async () => {
+  it("sem cadência de conversa: formato pedido sai mesmo com conversa hoje", async () => {
     const thread = await storage.getOrCreateMentorThread(userId);
     await storage.appendMentorMessage(userId, {
       threadId: thread.id,
@@ -570,7 +568,7 @@ describe("mentor.proactiveTurn: recado conversacional", () => {
     });
 
     expect(result.delivered).toBe(true);
-    expect(result.formato).toBe("relatorio");
+    expect(result.formato).toBe("conversa");
   });
 
   it("agenda guarda corpo curto e a conversa guarda o texto inteiro", async () => {
@@ -631,9 +629,9 @@ describe("mentor.proactiveTurn: recado conversacional", () => {
   });
 });
 
-// A cadência conta o dia do slot agendado, não o de criação da mensagem:
+// Sem cadência de conversa (ordem do dono): formato pedido sai no slot.
 // o plano da semana gera 7 dias de uma vez, todos "agora".
-describe("mentor.proactiveTurn: cadência usa o dia do slot", () => {
+describe("mentor.proactiveTurn: conversa sem cadência", () => {
   it("conversa de ontem não bloqueia a conversa de amanhã", async () => {
     const thread = await storage.getOrCreateMentorThread(userId);
     const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -685,7 +683,7 @@ describe("mentor.proactiveTurn: cadência usa o dia do slot", () => {
   });
 });
 
-// ─── Segunda rodada: formato no prompt, pergunta/dia e futuro escondido ─────
+// ─── Segunda rodada: formato no prompt e futuro escondido ─────
 
 describe("mentor.proactiveTurn: segunda rodada do QA", () => {
   it("o prompt ensina o formato, com e sem intent (B2)", async () => {
@@ -788,7 +786,7 @@ describe("mentor.proactiveTurn: segunda rodada do QA", () => {
     ).toBe("vou começar pela regra");
   });
 
-  it("semana de 7 dias: conversas e relatórios com check-in semanal e 1 pergunta por dia (B5)", async () => {
+  it("semana de 7 dias: conversas e relatórios do plano saem como planejados (B5)", async () => {
     await storage.updateUserSettings(userId, { mentorDailyCap: 1 } as any);
     const relatorios = [
       "Faltam 5 dias para a prova. Comece por Atos administrativos.",

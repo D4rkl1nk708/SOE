@@ -1365,6 +1365,18 @@ Erros: ${errors}
                     <p>{dataHealth.duplicateTopics} tópicos duplicados</p>
                     <p>{dataHealth.orphanTopics} tópicos sem disciplina</p>
                     <p>{dataHealth.orphanRevisions} revisões sem tópico</p>
+                    <p>
+                      {(dataHealth.orphanNotes || 0) +
+                        (dataHealth.orphanFlashcards || 0) +
+                        (dataHealth.orphanEssays || 0) +
+                        (dataHealth.orphanSnapshotTopics || 0)}{" "}
+                      notas/flashcards/discursivas/snapshots sem disciplina
+                    </p>
+                    <p>
+                      {(dataHealth.fuzzyDuplicateDisciplines || 0) +
+                        (dataHealth.fuzzyDuplicateTopics || 0)}{" "}
+                      disciplinas/tópicos com nome parecido com outro
+                    </p>
                   </>
                 )}
               </div>

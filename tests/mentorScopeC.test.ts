@@ -418,7 +418,7 @@ describe("decisão fresca em background (simulação do worker)", () => {
     expect(weakScheduled.intent).toBe("sequencia_risco");
   });
 
-  it("pausa, teto, novidade, espaçamento e snapshot velho calam com motivo", () => {
+  it("pausa, teto explícito e snapshot velho calam; novidade/espaçamento não", () => {
     const base = snapshotFixture();
     expect(
       decideMentorNative({
@@ -427,6 +427,7 @@ describe("decisão fresca em background (simulação do worker)", () => {
         mode: "periodic",
       }).reason,
     ).toBe("pausado");
+    // Teto explícito do snapshot (2) continua valendo...
     expect(
       decideMentorNative({
         snapshot: { ...base, deliveredToday: 2 },
@@ -434,6 +435,14 @@ describe("decisão fresca em background (simulação do worker)", () => {
         mode: "periodic",
       }).reason,
     ).toBe("teto_atingido");
+    // ...sem teto (0), muitos entregues hoje não calam.
+    expect(
+      decideMentorNative({
+        snapshot: { ...base, dailyCap: 0, deliveredToday: 30 },
+        now: NOW,
+        mode: "periodic",
+      }).action,
+    ).toBe("notify");
     const first = decideMentorNative({
       snapshot: base,
       now: NOW,
@@ -451,14 +460,15 @@ describe("decisão fresca em background (simulação do worker)", () => {
         now: NOW + 5 * 3600_000,
         mode: "periodic",
       }).action,
-    ).toBe("notify"); // outro sinal novo ainda pode falar
-    expect(
-      decideMentorNative({
-        snapshot: { ...base, lastNotifyAt: NOW - 60_000 },
-        now: NOW,
-        mode: "periodic",
-      }).reason,
-    ).toBe("espacamento");
+    ).toBe("notify"); // sem cooldown, sinal já entregue também pode voltar
+    // Sem espaçamento mínimo: 1 min depois do último aviso fala de novo.
+    const encostado = decideMentorNative({
+      snapshot: { ...base, lastNotifyAt: NOW - 60_000 },
+      now: NOW,
+      mode: "periodic",
+    });
+    expect(encostado.action).toBe("notify");
+    expect(encostado.reason).toBe("fato_novo");
     expect(
       decideMentorNative({
         snapshot: base,
@@ -466,6 +476,7 @@ describe("decisão fresca em background (simulação do worker)", () => {
         mode: "periodic",
       }).reason,
     ).toBe("snapshot_velho");
+    // Recado agendado iminente não segura o worker (sem reserva/gap).
     expect(
       decideMentorNative({
         snapshot: {
@@ -474,8 +485,8 @@ describe("decisão fresca em background (simulação do worker)", () => {
         },
         now: NOW,
         mode: "periodic",
-      }).reason,
-    ).toBe("recado_agendado_iminente");
+      }).action,
+    ).toBe("notify");
   });
 
   it("relógio avança sobre o snapshot: revisão de amanhã vira vencida", () => {

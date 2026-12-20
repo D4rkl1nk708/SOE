@@ -1605,10 +1605,16 @@ ${input.text.substring(0, 8000)}`;
             .optional(),
           dailyReviewCap: z.number().min(0).max(500).optional(),
           /**
-           * 6.10.2: 0 = automático (1 a 3 conforme a novidade), 1..12 = escolha
-           * do aluno. A trava técnica de 8 por dia vale sempre.
+           * Limite diário EXPLÍCITO do aluno. Ausente/0/null = sem limite
+           * (sem teto automático nem aprendido).
            */
-          mentorDailyCap: z.number().int().min(0).max(12).optional(),
+          mentorDailyCap: z
+            .number()
+            .int()
+            .min(0)
+            .max(1000)
+            .nullable()
+            .optional(),
           /**
            * F2: sugestões do Mentor dentro da conversa (chat). Padrão ligado.
            * Sem esta linha o zod descarta a chave em silêncio e o interruptor
@@ -1636,7 +1642,10 @@ ${input.text.substring(0, 8000)}`;
            * "pausar" mentiria, como já aconteceu com o interruptor antigo.
            */
           mentorPausedUntil: z.string().nullable().optional(),
-          /** Silêncio noturno do Mentor; null desliga, ausente = 22h–7h. */
+          /**
+           * Silêncio noturno só se o aluno salvar um explicitamente;
+           * ausente/null = sem silêncio (fala a qualquer hora).
+           */
           mentorQuietWindow: z
             .object({
               startHour: z.number().int().min(0).max(23),
@@ -1644,6 +1653,10 @@ ${input.text.substring(0, 8000)}`;
             })
             .nullable()
             .optional(),
+          /**
+           * Janelas só se o aluno salvar alguma; ausente/vazio = qualquer
+           * hora, sem janela padrão.
+           */
           mentorDeliveryWindows: z
             .array(
               z.object({

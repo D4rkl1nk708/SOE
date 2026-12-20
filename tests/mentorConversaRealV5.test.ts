@@ -1,7 +1,8 @@
 /** @vitest-environment node */
 /**
- * Conversa real v5 (leva ciência 6.10.23): janela escolhida com por que
- * agora e fonte, fade-out por rotina, erro seguro na frente do reteste
+ * Conversa real v5 (leva ciência 6.10.23, sem cooldown/silêncio): por que
+ * agora é o fato (não a janela), rotina não espaça lembrete, erro seguro
+ * na frente do reteste
  * variante, acerto sem IA separado e streak reparável sem zero punitivo.
  * REAL: funções compartilhadas que plano, worker, caderno e UI consomem.
  * Sem IA e sem relógio de parede: datas fixas.
@@ -16,22 +17,24 @@ import { summarizeAssistance } from "@shared/tutorPolicy";
 import { deriveStudyStreak } from "@shared/studyStreak";
 
 describe("conversa real v5 — ciência aplicada", () => {
-  it("recado na janela explica por que agora, com fonte", () => {
+  it("recado às 3h explica por que agora pelo fato, com fonte", () => {
     const why = mentorWhyNow({
       intent: "simulado",
       fact: "último simulado em 52%, abaixo da meta de 65%",
-      windowLabel: "08:00",
+      windowLabel: "03:00",
     });
     console.log(
-      `[08:00] Mentor: Último simulado em 52%, abaixo da meta de 65%. Comece por Português.\n` +
+      `[03:00] Mentor: Último simulado em 52%, abaixo da meta de 65%. Comece por Português.\n` +
         `  por que agora: ${why.whyNow} (fonte: ${why.source})\n` +
         `  ações: fazer / adiar / menos disso / pausar intenção`,
     );
-    expect(why.whyNow).toContain("08:00");
+    // Sem janela-portão: o por que agora é o fato, não o horário.
+    expect(why.whyNow).toContain("52%");
+    expect(why.whyNow).not.toContain("03:00");
     expect(why.source.length).toBeGreaterThan(0);
   });
 
-  it("rotina estabilizada espaça o lembrete em vez de insistir", () => {
+  it("rotina estabilizada não espaça o lembrete (sem fade-out)", () => {
     const studyDays = Array.from({ length: 14 }, (_, i) =>
       new Date(Date.UTC(2026, 11, 19 - i)).toISOString().slice(0, 10),
     );
@@ -41,10 +44,11 @@ describe("conversa real v5 — ciência aplicada", () => {
       today: "2026-12-19",
     });
     console.log(
-      `  [rotina 14/14 dias] fade nível ${fade.level}: lembrete no mínimo a cada ${fade.minIntervalDays} dias`,
+      `  [rotina 14/14 dias] fade nível ${fade.level}: sem intervalo mínimo imposto`,
     );
-    expect(fade.level).toBeGreaterThan(0);
-    expect(fade.minIntervalDays).toBeGreaterThanOrEqual(3);
+    expect(fade.level).toBe(0);
+    expect(fade.minIntervalDays).toBe(0);
+    expect(fade.studiedLast7).toBe(7);
   });
 
   it("erro seguro vem primeiro no reteste variante e acerto sem IA é separado", () => {

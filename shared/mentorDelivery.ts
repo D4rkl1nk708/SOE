@@ -13,7 +13,10 @@ import { mentorValidityExpired } from "./mentorPolicy";
 /** Mesma mensagem, mesmo kind: a tela usa isso para o balão especial. */
 export const MENTOR_OPPORTUNITY_KIND = "oportunidade";
 
-/** Depois de 24 h sem reação, o item mostrado vira `ignored` (conta dispensa). */
+/**
+ * Depois de 24 h sem reação, o item mostrado vira `ignored`: registro e
+ * medição (tom/contagem). Ignore não vira cooldown nem cala o próximo.
+ */
 export const MENTOR_OFFERED_IGNORE_MS = 24 * 60 * 60 * 1000;
 
 export type MentorOpportunityMessage = NonNullable<
@@ -229,7 +232,9 @@ export function mentorOfferedToIgnore(
 }
 
 /**
- * Freios rechecados na hora de mostrar (o item pode ter sido preparado ontem).
+ * Rechecagem na hora de mostrar (o item pode ter sido preparado ontem):
+ * só preferência/pausa explícita, validade, item já mostrado/resolvido e
+ * dia da prova calam. Sem cooldown, janela ou quantidade aqui.
  * Devolve o motivo do silêncio, ou null quando pode aparecer.
  */
 export function mentorDeliverySkipReason(input: {

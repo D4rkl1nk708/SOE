@@ -124,15 +124,17 @@ describe("MentorProactivityStatus", () => {
   });
 
   test("mostra o aprendizado do feedback vindo do beatPlan", async () => {
+    // Aprendizado é só tom (ordem do dono): campos legados de teto/hora
+    // preferida no plano são ignorados pela tela.
     h.plan = {
+      dailyCap: null,
       feedback: {
         capDelta: -1,
         preferredHour: 19,
         tone: "direto",
         counts: { ignored: 3, thumbs_down: 2 },
         explanations: [
-          "3 recados ignorados/dispensados em 30 dias: teto diário reduzido em 1 (mínimo 1, pausa continua sua).",
-          "Você costuma abrir os recados por volta das 19h: horários futuros puxam para perto disso.",
+          "3 recados ignorados/dispensados em 30 dias: registrado, sem reduzir nem espaçar recados (pausa continua sua).",
         ],
       },
     };
@@ -148,10 +150,12 @@ describe("MentorProactivityStatus", () => {
     expect(
       await screen.findByText("O que ele aprendeu com suas reações"),
     ).toBeTruthy();
-    expect(screen.getByText("por volta das 19h")).toBeTruthy();
     expect(screen.getByText("mais direto")).toBeTruthy();
-    expect(screen.getByText("−1 recado/dia")).toBeTruthy();
-    expect(screen.getByText(/teto diário reduzido em 1/)).toBeTruthy();
+    expect(screen.getByText(/sem reduzir nem espaçar recados/)).toBeTruthy();
+    expect(screen.queryByText("por volta das 19h")).toBeNull();
+    expect(screen.queryByText("−1 recado/dia")).toBeNull();
+    expect(screen.getByText("Limite diário")).toBeTruthy();
+    expect(screen.getByText("sem limite")).toBeTruthy();
   });
 
   test("mostra a eficácia dos recados vinda de mentor.efficacy", async () => {

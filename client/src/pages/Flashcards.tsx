@@ -4,6 +4,7 @@ import { PageShell } from "@/components/layout/PageShell";
 import { SegmentedControl } from "@/components/apple";
 import { LeiSecaBoard } from "@/components/apple/LeiSecaBoard";
 import { formatDateForDb } from "@shared/scheduling";
+import { isFlashcardDue } from "@shared/pendingCounts";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { useState, useMemo } from "react";
@@ -570,8 +571,10 @@ export default function Flashcards() {
   );
 
   const today = formatDateForDb(new Date());
+  // Vencido = definição única (arquivado não conta; sem data conta para
+  // não ficar invisível) — igual ao contexto do Mentor e à lei seca.
   const dueCards = useMemo(
-    () => (cards as any[]).filter((c: any) => c.nextReviewDate <= today),
+    () => (cards as any[]).filter((c: any) => isFlashcardDue(c, today)),
     [cards, today],
   );
 
@@ -838,7 +841,7 @@ export default function Flashcards() {
             const disc = disciplines.find(
               (d: any) => d.id === card.disciplineId,
             );
-            const isDue = card.nextReviewDate <= today;
+            const isDue = isFlashcardDue(card, today);
             return (
               <div
                 key={card.id}

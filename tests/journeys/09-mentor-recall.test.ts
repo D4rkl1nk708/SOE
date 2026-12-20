@@ -62,7 +62,7 @@ describe("jornada: recado do mentor com dado real", () => {
     expect(verdict.citations.length).toBeGreaterThan(0);
   });
 
-  it("mesma fotografia do aluno: silêncio", () => {
+  it("mesma fotografia do aluno: fala de novo (ordem do dono: sem cooldown/novidade calando)", () => {
     const ctx: MentorPolicyContext = { data: studentData };
     const first = decideMentorDelivery(null, ctx);
     expect(first.action).toBe("deliver");
@@ -71,8 +71,7 @@ describe("jornada: recado do mentor com dado real", () => {
       data: studentData,
       lastDeliveredContextHash: first.contextHash,
     });
-    expect(again.action).toBe("silence");
-    expect(again.skipReason).toBe("sem_novidade");
+    expect(again.action).toBe("deliver");
 
     // Mudou uma revisão pendente: volta a falar.
     const changed = decideMentorDelivery(null, {

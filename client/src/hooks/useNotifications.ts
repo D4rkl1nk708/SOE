@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { formatDateForDb } from "@shared/scheduling";
 import { localDayISO, localDaysBetween } from "@shared/localDay";
 import { Capacitor } from "@capacitor/core";
+import { isRevisionDuePending } from "@shared/pendingCounts";
 import { trpc } from "@/lib/trpc";
 
 const isAndroid = Capacitor.isNativePlatform();
@@ -52,11 +53,11 @@ async function scheduleRevisionNotifications(
     let id = 1000;
 
     // 1. Pending revisions today notification (at 8am)
+    // Revisão não tem campo `status`: concluída/ignorada são os booleanos
+    // `completed`/`ignored`. Filtrar por status contava também as já
+    // feitas — a definição única mora em shared/pendingCounts.
     const pendingRevisions = Array.isArray(revisions)
-      ? revisions.filter((r: any) => {
-          if (r.status === "completed" || r.status === "ignored") return false;
-          return r.scheduledDate <= todayStr;
-        })
+      ? revisions.filter((r: any) => isRevisionDuePending(r, todayStr))
       : [];
 
     if (pendingRevisions.length > 0) {
@@ -178,12 +179,7 @@ async function scheduleRevisionNotifications(
       if (localStorage.getItem(key)) return;
 
       const pendingCount = Array.isArray(revisions)
-        ? revisions.filter(
-            (r: any) =>
-              r.status !== "completed" &&
-              r.status !== "ignored" &&
-              r.scheduledDate <= todayStr,
-          ).length
+        ? revisions.filter((r: any) => isRevisionDuePending(r, todayStr)).length
         : 0;
 
       if (pendingCount > 0) {

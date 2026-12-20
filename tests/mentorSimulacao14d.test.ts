@@ -7,22 +7,22 @@
  *
  * Depois (simulado aqui, com núcleo e plano REAIS — buildMentorSignalsV2,
  * mentorIntentsWithData com aging, planMentorWeek, buildPersistentMentorPlan
- * e revalidateMentorRecado na entrega): teto diário respeitado, ricos
- * presentes quando há dado, zero repetição do mesmo intent+assunto em <72h
- * sem piora material, nenhuma entrega entre 22h e 7h.
+ * e revalidateMentorRecado na entrega): ricos presentes quando há dado e,
+ * sem cooldown/silêncio/teto padrão (ordem do dono), o mesmo fato volta
+ * em <72h e há entrega de madrugada. O CAP=3 aqui é teto EXPLÍCITO
+ * configurado na simulação, e só ele limita a quantidade por dia.
  *
  * Cada dia o aluno abre o app às 9h (o plano é refeito/retomado), os slots
  * de hoje são entregues nos horários planejados passando pela revalidação
  * fresca, e o histórico alimenta o dia seguinte — igual ao caminho real.
- * A hora preferida "aprendida" é 3h de propósito: ela não pode virar
- * entrega de madrugada.
+ * A hora preferida "aprendida" é 3h de propósito: sem silêncio noturno,
+ * ela pode virar entrega de madrugada — o aluno lê de manhã.
  */
 import { describe, expect, it } from "vitest";
 import { addLocalDays, localDayISO } from "@shared/localDay";
 import type { MentorPolicyData } from "@shared/mentorPolicy";
 import {
   buildMentorSignalsV2,
-  isMentorMaterialWorsening,
   revalidateMentorRecado,
   type MentorDeliveredFact,
 } from "@shared/mentorProactiveV2";
@@ -77,8 +77,7 @@ function simulate(input: {
       deliveredToday: 0,
       pendingToday: 0,
       intents,
-      // Hora "aprendida" de madrugada: tem de ser empurrada para fora do
-      // silêncio, nunca virar entrega às 3h.
+      // Hora "aprendida" de madrugada: sem silêncio, fica como veio.
       preferredHour: 3,
       signals: buildMentorSignalsV2(data),
       history,
@@ -123,14 +122,8 @@ function simulate(input: {
     for (const slot of todaySlots) {
       const extra = extraSignals.find((row) => row.intent === slot.intent);
       if (extra) {
-        // Extra de hoje (véspera/dia da prova etc.): fato do próprio sinal,
-        // cooldown de 72h pelo fingerprint estável.
-        const repeated = deliveries.some(
-          (row) =>
-            row.fingerprint === extra.fingerprint &&
-            slot.at - row.at < 72 * 60 * 60 * 1000,
-        );
-        if (repeated) continue;
+        // Extra de hoje (véspera/dia da prova etc.): fato do próprio
+        // sinal, sem cooldown — repetido em <72h entrega igual.
         deliveries.push({
           fingerprint: extra.fingerprint,
           at: slot.at,
@@ -177,36 +170,37 @@ function assertAcceptance(
   deliveries: Delivery[],
   options: { richExpected: boolean },
 ) {
-  // Teto diário respeitado.
+  // Teto EXPLÍCITO da simulação respeitado (sem ele, sem limite).
   const byDay = new Map<string, number>();
   for (const row of deliveries)
     byDay.set(row.day, (byDay.get(row.day) ?? 0) + 1);
   for (const [day, count] of byDay)
     expect(count, `teto estourado em ${day}`).toBeLessThanOrEqual(CAP);
 
-  // Nenhuma entrega entre 22h e 7h.
-  for (const row of deliveries) {
-    const hour = new Date(row.at).getHours();
-    expect(
-      hour >= 22 || hour < 7,
-      `entrega de madrugada: ${row.intent} às ${hour}h`,
-    ).toBe(false);
-  }
+  // Sem silêncio noturno: há entrega de madrugada (22h–7h) na simulação.
+  expect(
+    deliveries.some((row) => {
+      const hour = new Date(row.at).getHours();
+      return hour >= 22 || hour < 7;
+    }),
+    "nenhuma entrega de madrugada em 14 dias",
+  ).toBe(true);
 
-  // Zero repetição do mesmo intent+assunto em <72h sem piora material.
+  // Sem cooldown: o mesmo intent+assunto volta em <72h sem precisar de
+  // piora material.
   const sorted = [...deliveries].sort((a, b) => a.at - b.at);
+  let repeatedWithin72h = false;
   for (let i = 0; i < sorted.length; i += 1) {
     for (let j = i + 1; j < sorted.length; j += 1) {
       const a = sorted[i];
       const b = sorted[j];
       if (b.at - a.at >= 72 * 60 * 60 * 1000) break;
-      if (a.intent !== b.intent || a.subject !== b.subject) continue;
-      expect(
-        isMentorMaterialWorsening(a, b),
-        `repetição <72h sem piora: ${a.intent}|${a.subject}`,
-      ).toBe(true);
+      if (a.intent === b.intent && a.subject === b.subject) {
+        repeatedWithin72h = true;
+      }
     }
   }
+  expect(repeatedWithin72h, "nenhuma repetição <72h em 14 dias").toBe(true);
 
   if (options.richExpected) {
     for (const rich of ["simulado", "discursiva", "edital_cobertura"]) {
@@ -219,7 +213,7 @@ function assertAcceptance(
 }
 
 describe("simulação de aceitação — 14 dias de proatividade", () => {
-  it("ativo com simulado fraco + discursiva + edital: ricos falam, teto e silêncio valem", () => {
+  it("ativo com simulado fraco + discursiva + edital: ricos falam, madrugada e repetição valem", () => {
     const { deliveries, table } = simulate({
       dataForDay: (dayOffset) => ({
         pendingRevisions: 14,
@@ -287,7 +281,7 @@ describe("simulação de aceitação — 14 dias de proatividade", () => {
     assertAcceptance(deliveries, { richExpected: true });
   });
 
-  it("parado: dias_parado fala sem virar spam diário", () => {
+  it("parado: dias_parado fala todo dia, sem cooldown", () => {
     const { deliveries, table } = simulate({
       dataForDay: (dayOffset) => ({
         pendingRevisions: 30,
@@ -314,7 +308,7 @@ describe("simulação de aceitação — 14 dias de proatividade", () => {
     assertAcceptance(deliveries, { richExpected: false });
   });
 
-  it("véspera e dia da prova: extras entram sem furar teto nem madrugada", () => {
+  it("véspera e dia da prova: extras entram, inclusive de madrugada", () => {
     // Prova no dia 10 da simulação: véspera (dia 9) e dia da prova (dia 10)
     // são extras de alvo curto; depois dela o plano volta ao normal.
     const { deliveries, table } = simulate({

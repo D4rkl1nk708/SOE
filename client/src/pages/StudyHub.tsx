@@ -22,6 +22,7 @@ import { BrowserCadernoImport } from "@/components/BrowserCadernoImport";
 import { QueryError } from "@/components/QueryState";
 import { trpc } from "@/lib/trpc";
 import { openBrowser } from "@/lib/openBrowser";
+import { countDuePendingRevisions } from "@shared/pendingCounts";
 
 function HubTile({
   to,
@@ -101,10 +102,10 @@ export default function StudyHub() {
   const today = format(new Date(), "yyyy-MM-dd");
   // Contagem desconhecida (carregando ou erro sem cache) não é zero: os
   // selos mostram "—" em vez de "em dia"/"nenhuma" inventados.
+  // Pendente = vencida ou de hoje, sem concluídas (definição única;
+  // antes concluída de hoje também contava como "vencida").
   const revisionCount = revisions
-    ? revisions.filter(
-        (revision: any) => !revision.ignored && revision.scheduledDate <= today,
-      ).length
+    ? countDuePendingRevisions(revisions as any[], today)
     : null;
   const errorCount = errorsPage
     ? ((errorsPage as any)?.total ?? errorsPage?.items?.length ?? 0)
@@ -223,7 +224,7 @@ export default function StudyHub() {
               revisionCount === null
                 ? "—"
                 : revisionCount
-                  ? `${revisionCount.toLocaleString("pt-BR")} vencidas`
+                  ? `${revisionCount.toLocaleString("pt-BR")} pendentes`
                   : "em dia"
             }
           />
