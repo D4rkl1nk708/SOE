@@ -276,7 +276,6 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     loadDb().then((db) => db.localMentorProactiveTurn(i as any)),
   "mentor.turnList": (i) =>
     loadDb().then((db) => db.localMentorTurnList(i as any)),
-  // F1 do motor: o ciclo roda no aparelho, sem rede e sem IA.
   "mentor.proactiveCycle": (i) =>
     import("./mentorProactiveLocal").then((m) =>
       m.runMentorProactiveLocalCycle(i as any),
@@ -565,7 +564,6 @@ export function createLocalLink(): TRPCLink<AppRouter> {
               observer.next({ result: transformed.result });
               observer.complete();
             } catch {
-              // Fallback: pass raw data without transformation
               observer.next({ result: { type: "data", data } } as any);
               observer.complete();
             }

@@ -65,7 +65,6 @@ export default function CienciaDosEstudos() {
     for (const q of queries) void q.refetch();
   };
 
-  // F10 peak hours chart data
   const peakData = useMemo(() => {
     const all24 = Array.from({ length: 24 }, (_, h) => {
       const entry = peakHours.find(p => p.hour === h);
@@ -76,7 +75,6 @@ export default function CienciaDosEstudos() {
 
   const bestHour = [...peakHours].sort((a, b) => b.avgAccuracy - a.avgAccuracy)[0];
 
-  // F12/F13 illusion of knowledge: disciplines where self-rating is high but accuracy is low
   const illusionCases = useMemo(() => {
     return rebalance
       .filter(d => d.questionsResolved >= 10)
@@ -92,7 +90,6 @@ export default function CienciaDosEstudos() {
       .sort((a, b) => b!.gap - a!.gap) as any[];
   }, [rebalance, forgetting]);
 
-  // F17 rebalance: time vs accuracy scatter
   const rebalanceData = useMemo(() => {
     return rebalance
       .filter(d => d.questionsResolved > 0 || d.studyTimeHours > 0)
@@ -121,7 +118,6 @@ export default function CienciaDosEstudos() {
       .slice(0, 3);
   }, [rebalance]);
 
-  // F19 forgetting velocity
   const volatileDisc = forgetting.filter(f => f.volatility === "high" && f.revisionCount >= 2);
   const stableDisc = forgetting.filter(f => f.volatility === "low" && f.revisionCount >= 2);
 
@@ -162,7 +158,6 @@ export default function CienciaDosEstudos() {
         </Card>
       )}
 
-      {/* F09 - Log emotion */}
       <Section title="Estado Emocional de Hoje" icon={<Zap className="h-4 w-4" />}>
         <Card>
           <p className="text-sm mb-3" style={{ color: "var(--muted-text)" }}>
@@ -190,7 +185,6 @@ export default function CienciaDosEstudos() {
         </Card>
       </Section>
 
-      {/* F10 - Peak Hours */}
       {peakData.length > 0 && (
         <Section title="Seu Horário de Pico (F10)" icon={<Clock className="h-4 w-4" />}>
           <Card>
@@ -220,7 +214,6 @@ export default function CienciaDosEstudos() {
         </Section>
       )}
 
-      {/* F12/F13 - Illusion of Knowledge */}
       {illusionCases.length > 0 && (
         <Section title="Ilusão de Conhecimento (F12/F13)" icon={<AlertTriangle className="h-4 w-4" />}>
           <Card>
@@ -252,7 +245,6 @@ export default function CienciaDosEstudos() {
         </Section>
       )}
 
-      {/* F17 - Rebalance Report */}
       {rebalanceData.length > 0 && (
         <Section title="Rebalanceamento de Disciplinas (F17)" icon={<BarChart2 className="h-4 w-4" />}>
           {overinvested.length > 0 && (
@@ -302,7 +294,6 @@ export default function CienciaDosEstudos() {
         </Section>
       )}
 
-      {/* F19 - Forgetting Velocity */}
       {forgetting.filter(f => f.revisionCount >= 2).length > 0 && (
         <Section title="Velocidade de Esquecimento (F19)" icon={<TrendingDown className="h-4 w-4" />}>
           <Card>

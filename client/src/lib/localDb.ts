@@ -1256,7 +1256,6 @@ export async function localTopicCreate(input: {
     updatedAt: now(),
   });
   const activities = buildSchedule(new Date(studyDate), params);
-  // Batch revision inserts in a single transaction for performance
   await db.transaction("rw", db.revisions, db.counters, async () => {
     for (const act of activities) {
       const rid = await incCounter("revisions");
@@ -1403,7 +1402,6 @@ export async function localTopicReorder(input: {
   disciplineId: number;
   orderedIds: number[];
 }): Promise<{ success: boolean }> {
-  // Batch all updates in a single transaction for performance
   await db.transaction("rw", db.topics, async () => {
     await Promise.all(
       input.orderedIds.map((id, i) =>
@@ -2063,7 +2061,6 @@ export async function localCalendarGetActivities(input: {
       !r.ignored,
   );
 
-  // Join with topics and disciplines to get names and colors
   const activities = filteredRevisions.map((r) => {
     const topic = topics.find((t) => t.id === r.topicId);
     const discipline = topic
@@ -2713,6 +2710,20 @@ export async function localDashboardGetStats(): Promise<
       topics,
     }),
     exams: (u.settings as any)?.exams,
+  }, Date.now(), {
+    // Rótulos de timing do aluno voltam para a ordenação (nunca suprimem).
+    timingHistory: (() => {
+      try {
+        const raw =
+          typeof localStorage !== "undefined"
+            ? localStorage.getItem("soe_mentor_timing_labels_v1")
+            : null;
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    })(),
   });
 
   return {
@@ -2982,7 +2993,6 @@ export async function localStudyOverview(input?: { minutes?: number }) {
   const resolvedOf = (topic: any) =>
     Number(topic.performance?.questionsResolved) || 0;
 
-  // ── cobertura por disciplina ───────────────────────────────────────────
   const disciplineRows = disciplines.map((discipline) => {
     const own = topics.filter((topic) => topic.disciplineId === discipline.id);
     const studied = own.filter((topic) => resolvedOf(topic) > 0);
@@ -3032,7 +3042,6 @@ export async function localStudyOverview(input?: { minutes?: number }) {
       weightSum,
   );
 
-  // ── domínio por tópico ─────────────────────────────────────────────────
   const masteryTopics = topics.map((topic) => {
     const discipline = disciplines.find(
       (item) => item.id === topic.disciplineId,
@@ -3084,7 +3093,6 @@ export async function localStudyOverview(input?: { minutes?: number }) {
     .sort((a, b) => a.readiness - b.readiness)
     .slice(0, 8);
 
-  // ── plano do dia ───────────────────────────────────────────────────────
   // v6.9.8 (item 1.1): a MESMA regra do servidor (shared/planRules) — tópico
   // com revisão concluída hoje não volta para o plano do dia.
   const completedToday = topicsCompletedOnLocalDay(revisions as any, today);
@@ -3635,7 +3643,6 @@ export async function localMockExamDelete(input: {
   return { success: true };
 }
 
-// ============ PROVA OFICIAL (caderno + gabarito) ============
 // Mesmo núcleo compartilhado do servidor (`@shared/officialExamImport`);
 // no aparelho a extração do PDF roda no WebView e a classificação de
 // disciplina usa o matcher local, sem IA.
@@ -3949,7 +3956,6 @@ export async function localDashboardGetWeeklyStats(): Promise<
   };
 }
 
-// ============ QUESTION ERRORS ============
 export async function localSaveQuestionError(input: {
   topicId: number;
   disciplineId: number;
@@ -4027,7 +4033,6 @@ export async function localDeleteQuestionError(input: {
   return { success: true };
 }
 
-// ─── Subjective Answers ──────────────────────────────────────────────────────
 export async function localSaveSubjectiveAnswer(input: {
   revisionId: number;
   topicId: number;
@@ -4070,7 +4075,6 @@ export async function localDeleteSubjectiveAnswer(id: number): Promise<void> {
   await db.subjectiveAnswers.delete(id);
 }
 
-// ============ FLASHCARDS ============
 export async function localFlashcardList(): Promise<Flashcard[]> {
   return db.flashcards.where("userId").equals(LOCAL_USER_ID).toArray();
 }
@@ -4176,7 +4180,6 @@ export async function localFlashcardReview(input: {
   return updated;
 }
 
-// ============ MENTOR / AI ============
 export async function localGetBrowserRegressions(input: {
   thresholdPp: number;
 }): Promise<{
@@ -4932,7 +4935,6 @@ export async function localSaveConceptConfusion(
   return { success: true };
 }
 
-// ============ ESSAY (REDAÇÕES) LOCAL PROCEDURES ============
 export async function localEssayList(
   disciplineId?: number,
 ): Promise<(Essay & { id: number })[]> {
@@ -4991,8 +4993,6 @@ export async function localEssayDelete(
   await db.essays.delete(id);
   return { success: true };
 }
-
-// ============ v6.9.4 — paridade offline ============
 
 /** Tendência por disciplina (últimos 7 dias vs 30 dias anteriores). */
 export async function localStudyAttemptTrends(): Promise<{
@@ -5218,7 +5218,6 @@ export async function localEditalLinkRow(input: {
   return { success: true, changed };
 }
 
-// ─── v6.9.5: paridade offline da captura do Browser ──────────────────────────────
 // O Android grava as tentativas em `settings.questionAttempts` do IndexedDB.
 // Estas funções espelham o formato do servidor (browser.liveActivity,
 // browser.addManualAnswer, browser.undoLastAnswer) para a Sessão Guiada funcionar sem
@@ -5444,7 +5443,6 @@ export async function localBrowserResolvePending(_input?: unknown): Promise<{
   };
 }
 
-// ============ CADERNO VIVO (APK) ============
 /**
  * Paridade offline do Caderno Vivo.
  *
@@ -5576,7 +5574,6 @@ export async function localLearningImportPdf(input: {
   return meta;
 }
 
-// ============ SESSÃO E DOMÍNIO (v6.9.10) ============
 /**
  * Registra a sessão do SOE no aparelho.
  *
@@ -5874,7 +5871,6 @@ export function localCancelGeneration(): never {
   );
 }
 
-// ─── v6.9.7: paridade offline (calibração, lei seca e consolidação) ──────────
 // As mesmas funções puras de `shared/` rodam sobre o IndexedDB: o APK não pode
 // mostrar um número diferente do desktop para o mesmo dado.
 
@@ -6088,9 +6084,7 @@ export function localConsolidateDisciplines(): never {
   );
 }
 
-// ============================================================================
 // v6.9.11 — paridade offline (A1, A2, B1, B4, B6, B7, C4)
-// ============================================================================
 
 /** Paridade offline do guard de espaçamento (backup = export local do usuário). */
 export async function localApplySpacingGuard(input?: {
@@ -6546,7 +6540,6 @@ export async function localGetErrorCauses(): Promise<{ rows: any[] }> {
   return { rows };
 }
 
-// ============ MENTOR MEMORY (6.10.0, IndexedDB) ============
 // Mesma forma do servidor: thread, mensagem, fato, agenda e turno. O celular
 // não tem Node, então esta é a camada de storage dele (nunca localStorage).
 
@@ -8872,7 +8865,6 @@ export async function localMentorMessageAppendProc(input: {
   return { message };
 }
 
-// ============ MOTOR DE PROATIVIDADE (F1) ============
 //
 // Auditoria silenciosa no aparelho: item, evidência e decisão. Sem texto de
 // mensagem, sem enunciado, sem chamada de IA ou rede no ciclo.

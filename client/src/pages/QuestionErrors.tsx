@@ -236,7 +236,6 @@ export default function QuestionErrors() {
   });
   const errors = errorsPage?.items ?? [];
 
-  // Extract keys from DB
   const aiSettings = (stats?.settings as any) || {};
   const dbApiKey = aiSettings.aiApiKey || "";
   const dbProvider = aiSettings.aiProvider || "gemini";

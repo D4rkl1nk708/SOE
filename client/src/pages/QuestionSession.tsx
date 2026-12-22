@@ -97,8 +97,14 @@ import {
   assignVariant,
   variantDefaultFeedbackMode,
 } from "@shared/experiment";
+import {
+  buildElaboratedFeedback,
+  buildGraduatedHint,
+  postErrorActions,
+  type HintLevel,
+  type PostErrorActionId,
+} from "@shared/tutorFeedback";
 
-// Tipos
 type ErrorOrigin = "attention" | "forgetting" | "theory" | "trap" | null;
 type Phase = "setup" | "session" | "summary";
 
@@ -120,6 +126,12 @@ interface QuestionResult {
   chosenAnswer?: string | null;
   variantAfterHelp?: boolean;
   studyMode?: StudyMode;
+  /** Texto colado da questão, quando houver: permite guardar no caderno. */
+  statement?: string;
+  questionId?: string;
+  banca?: string;
+  year?: number;
+  contest?: string;
 }
 
 interface ParsedQuestion {
@@ -342,6 +354,15 @@ export default function QuestionSession() {
   const [confidenceError, setConfidenceError] = useState(false);
   const [immediateFeedback, setImmediateFeedback] = useState<string | null>(
     null,
+  );
+  // Correção do bloco: ação pós-erro por questão (dica graduada aberta,
+  // questão já guardada no caderno, aviso honesto quando falta dado).
+  const [postErrorHint, setPostErrorHint] = useState<
+    Record<number, HintLevel>
+  >({});
+  const [postErrorSaved, setPostErrorSaved] = useState<number[]>([]);
+  const [postErrorNote, setPostErrorNote] = useState<Record<number, string>>(
+    {},
   );
 
   const [showPasteArea, setShowPasteArea] = useState(false);
@@ -741,6 +762,9 @@ export default function QuestionSession() {
     setInterventionsCurrent([]);
     setCurrentIsVariant(false);
     setImmediateFeedback(null);
+    setPostErrorHint({});
+    setPostErrorSaved([]);
+    setPostErrorNote({});
     sessionStorage.removeItem("qs_prefill");
     if (totalQ >= 5 && selectedTopic) {
       savePrediction.mutate(
@@ -758,6 +782,15 @@ export default function QuestionSession() {
       );
     }
   };
+
+  /** Dados reais da questão colada, para a correção e o caderno reusarem. */
+  const parsedQuestionFields = () => ({
+    statement: parsed?.statement,
+    questionId: parsed?.questionId,
+    banca: parsed?.banca,
+    year: parsed?.year,
+    contest: parsed?.contest,
+  });
 
   const handleAnswer = (correct: boolean) => {
     // Confiança pré-gabarito em 1 toque faz parte da tentativa registrada.
@@ -779,6 +812,7 @@ export default function QuestionSession() {
           correctAnswer: parsed?.correctAnswer,
           userAnswer: chosenAnswer ?? parsed?.userAnswer,
           alternatives: parsed?.alternatives,
+          ...parsedQuestionFields(),
           assisted: assistedCurrent,
           tutorInterventions: interventionsCurrent.map((item) => item.kind),
           chosenAnswer: chosenAnswer ?? parsed?.userAnswer ?? null,
@@ -828,6 +862,7 @@ export default function QuestionSession() {
         correctAnswer: parsed?.correctAnswer,
         userAnswer: chosenAnswer ?? parsed?.userAnswer,
         alternatives: parsed?.alternatives,
+        ...parsedQuestionFields(),
         errorExplanation: text,
         assisted: assistedCurrent,
         tutorInterventions: interventionsCurrent.map((item) => item.kind),
@@ -852,6 +887,10 @@ export default function QuestionSession() {
         errorOrigin: null,
         confidence,
         sawResult,
+        correctAnswer: parsed?.correctAnswer,
+        userAnswer: chosenAnswer ?? parsed?.userAnswer,
+        alternatives: parsed?.alternatives,
+        ...parsedQuestionFields(),
         assisted: assistedCurrent,
         tutorInterventions: interventionsCurrent.map((item) => item.kind),
         chosenAnswer: chosenAnswer ?? parsed?.userAnswer ?? null,
@@ -876,6 +915,12 @@ export default function QuestionSession() {
         correctAnswer: parsed.correctAnswer,
         userAnswer: parsed.userAnswer,
         alternatives: parsed.alternatives,
+        statement: parsed.statement,
+        questionId: parsed.questionId,
+        banca: parsed.banca,
+        year: parsed.year,
+        contest: parsed.contest,
+        savedQuestion: true,
       };
       return next;
     });
@@ -902,6 +947,115 @@ export default function QuestionSession() {
       chosenDistractor: chosenAnswer ?? parsed.userAnswer ?? null,
       errorInterventions: interventionsCurrent,
     } as any);
+  };
+
+  /**
+   * Correção do bloco (E3/E7): feedback elaborado e ação primária pós-erro
+   * a partir dos dados reais registrados da questão. Sem explicação do
+   * gabarito nem racional do distrator no registro, o feedback declara a
+   * lacuna — a auto-explicação do aluno não é disfarçada de gabarito.
+   */
+  const elaboratedFeedbackFor = (result: QuestionResult) => {
+    const marcadaLetra = result.chosenAnswer ?? result.userAnswer;
+    const corretaLetra = result.correctAnswer;
+    if (!marcadaLetra || !corretaLetra || marcadaLetra === corretaLetra)
+      return null;
+    const textoDe = (letra: string) =>
+      result.alternatives?.find((alt) => alt.letter === letra)?.text?.trim() ||
+      "texto não registrado";
+    return {
+      marcada: { letra: marcadaLetra, texto: textoDe(marcadaLetra) },
+      correta: { letra: corretaLetra, texto: textoDe(corretaLetra) },
+      feedback: buildElaboratedFeedback({
+        enunciado: result.statement ?? null,
+        marcada: { letra: marcadaLetra, texto: textoDe(marcadaLetra) },
+        correta: { letra: corretaLetra, texto: textoDe(corretaLetra) },
+        // O registro da sessão não guarda explicação do gabarito nem
+        // racional do distrator: lacuna declarada, nada inventado.
+        explicacaoGabarito: null,
+        atracaoDistrator: null,
+        topico: selectedTopicName,
+        podeRevelarResposta: true,
+      }),
+    };
+  };
+
+  /** Ação pós-erro da correção: todo botão faz algo real, nenhum é morto. */
+  const handlePostErrorAction = (
+    result: QuestionResult,
+    action: PostErrorActionId,
+  ) => {
+    if (action === "tentar_de_novo") {
+      // Nova sessão do mesmo tópico, pelo mesmo caminho do INICIAR.
+      if (selectedTopic && selectedDisc) beginSession();
+      else
+        setPostErrorNote((prev) => ({
+          ...prev,
+          [result.index]:
+            "Sem tópico selecionado nesta tela: escolha disciplina e tema para tentar de novo.",
+        }));
+      return;
+    }
+    if (action === "dica") {
+      // Dica graduada local (sobe de nível a cada clique, sem entregar).
+      setPostErrorHint((prev) => {
+        const atual = prev[result.index] ?? 0;
+        const proximo = (atual >= 3 ? 3 : atual + 1) as HintLevel;
+        return { ...prev, [result.index]: proximo };
+      });
+      return;
+    }
+    // caderno: já guardada abre o caderno; com texto colado, guarda de
+    // verdade; sem texto, abre o caderno e diz por que não guardou sozinho.
+    const jaGuardada =
+      result.savedQuestion || postErrorSaved.includes(result.index);
+    if (jaGuardada) {
+      setActiveTab("errors");
+      setPhase("setup");
+      return;
+    }
+    if (result.statement && selectedTopic && selectedDisc) {
+      saveQuestionError.mutate(
+        {
+          topicId: selectedTopic,
+          disciplineId: selectedDisc,
+          questionId: result.questionId,
+          banca: result.banca,
+          year: result.year,
+          contest: result.contest,
+          statement: result.statement,
+          alternatives: result.alternatives ?? [],
+          userAnswer: result.chosenAnswer ?? result.userAnswer,
+          correctAnswer: result.correctAnswer,
+          errorOrigin: result.errorOrigin ?? undefined,
+          explanation: result.errorExplanation,
+          confidence: result.confidence ?? null,
+          confidencePhase: result.confidence
+            ? result.sawResult
+              ? "after_result"
+              : "before_result"
+            : null,
+          chosenDistractor: result.chosenAnswer ?? result.userAnswer ?? null,
+        } as any,
+        {
+          onSuccess: () =>
+            setPostErrorSaved((prev) =>
+              prev.includes(result.index) ? prev : [...prev, result.index],
+            ),
+        },
+      );
+      return;
+    }
+    if (postErrorNote[result.index]) {
+      setActiveTab("errors");
+      setPhase("setup");
+      return;
+    }
+    setPostErrorNote((prev) => ({
+      ...prev,
+      [result.index]:
+        "Sem o texto colado desta questão não dá para guardar automaticamente. Clique de novo para abrir o caderno de erros.",
+    }));
   };
 
   /**
@@ -1067,7 +1221,6 @@ export default function QuestionSession() {
     </div>
   );
 
-  // ── RENDER SETUP ───────────────────────────────────────────────────
   if (phase === "setup") {
     return (
       <div className="mx-auto w-full max-w-[1160px] space-y-6 pb-12">
@@ -1702,7 +1855,6 @@ export default function QuestionSession() {
     );
   }
 
-  // ── RENDER SESSION ─────────────────────────────────────────────────
   if (phase === "session") {
     const topicName = topics.find((t: any) => t.id === selectedTopic)?.name;
     const discName = (disciplines as any[])?.find(
@@ -2168,7 +2320,6 @@ export default function QuestionSession() {
     );
   }
 
-  // ── RENDER SUMMARY ─────────────────────────────────────────────────
   const totalWrong = results.filter((r) => !r.correct);
   const calibratedResults = results.filter((r) => r.confidence && !r.sawResult);
   const overconfidence = calibratedResults.filter(
@@ -2358,20 +2509,128 @@ export default function QuestionSession() {
                     “{result.errorExplanation}”
                   </p>
                 )}
-                {!result.correct && (
-                  <p className="mt-1 text-[11px] leading-5 opacity-60">
-                    {result.correctAnswer
-                      ? `Gabarito: ${result.correctAnswer}.`
-                      : "Gabarito não informado nesta questão."}
-                    {result.alternatives && result.alternatives.length > 0
-                      ? ` Alternativas: ${result.alternatives
-                          .map((alt) => alt.letter)
-                          .join(
-                            ", ",
-                          )} — só a correta responde ao comando; confira o porquê de cada distrator no caderno de erros.`
-                      : " Salve a questão no caderno de erros para receber o porquê de cada alternativa."}
-                  </p>
-                )}
+                {!result.correct &&
+                  (() => {
+                    const elaborated = elaboratedFeedbackFor(result);
+                    const hintLevel = postErrorHint[result.index];
+                    const jaNoCaderno =
+                      Boolean(result.savedQuestion) ||
+                      postErrorSaved.includes(result.index);
+                    const actions = postErrorActions({
+                      tentativas: result.assisted ? 2 : 1,
+                      jaNoCaderno,
+                    });
+                    return (
+                      <div className="mt-2 space-y-2">
+                        {elaborated ? (
+                          <div
+                            data-testid={`elaborated-feedback-${result.index}`}
+                            className="space-y-1.5"
+                          >
+                            {elaborated.feedback.secoes.map((secao) => (
+                              <p
+                                key={secao.kind}
+                                className="text-[11px] leading-5 opacity-80"
+                              >
+                                <span className="font-black uppercase tracking-wider opacity-60">
+                                  {secao.kind === "por_que_certa"
+                                    ? "Por que a certa é certa: "
+                                    : secao.kind === "por_que_marcada_atrai"
+                                      ? "Por que a marcada atrai: "
+                                      : secao.kind === "conceito"
+                                        ? "Conceito: "
+                                        : "Próximo passo: "}
+                                </span>
+                                {secao.texto}
+                              </p>
+                            ))}
+                            {elaborated.feedback.lacunas.length > 0 && (
+                              <p className="text-[10px] leading-4 opacity-50">
+                                Lacuna declarada:{" "}
+                                {elaborated.feedback.lacunas
+                                  .map((lacuna) =>
+                                    lacuna === "explicacao_gabarito_ausente"
+                                      ? "explicação do gabarito não registrada"
+                                      : lacuna ===
+                                          "atracao_distrator_ausente"
+                                        ? "racional do distrator não registrado"
+                                        : lacuna,
+                                  )
+                                  .join(" · ")}
+                                . Nada foi inventado para preencher.
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] leading-5 opacity-60">
+                            {result.correctAnswer
+                              ? `Gabarito: ${result.correctAnswer}.`
+                              : "Gabarito não informado nesta questão."}{" "}
+                            Sem alternativa marcada e gabarito registrados
+                            juntos, não dá para montar o porquê da certa e da
+                            marcada — lacuna declarada, sem inventar.
+                          </p>
+                        )}
+                        {hintLevel && elaborated && (
+                          <p
+                            data-testid={`post-error-hint-${result.index}`}
+                            className="rounded-lg border border-border bg-secondary/20 p-2.5 text-[11px] leading-5 opacity-80"
+                          >
+                            <span className="font-black uppercase tracking-wider text-[var(--primary)]">
+                              Dica nível {hintLevel}:{" "}
+                            </span>
+                            {
+                              buildGraduatedHint(
+                                {
+                                  enunciado: result.statement ?? null,
+                                  marcada: elaborated.marcada,
+                                  correta: elaborated.correta,
+                                  topico: selectedTopicName,
+                                  podeRevelarResposta: false,
+                                },
+                                hintLevel,
+                              ).texto
+                            }
+                          </p>
+                        )}
+                        {hintLevel && !elaborated && (
+                          <p className="rounded-lg border border-border bg-secondary/20 p-2.5 text-[11px] leading-5 opacity-80">
+                            Dica: releia o enunciado e sublinhe o trecho que
+                            decide a questão; sem gabarito registrado aqui, a
+                            dica não pode apontar a alternativa.
+                          </p>
+                        )}
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {actions.map((action) => (
+                            <button
+                              key={action.id}
+                              type="button"
+                              data-testid={`post-error-${action.id}-${result.index}`}
+                              onClick={() =>
+                                handlePostErrorAction(result, action.id)
+                              }
+                              disabled={
+                                action.id === "caderno" &&
+                                saveQuestionError.isPending
+                              }
+                              className={
+                                action.primaria
+                                  ? "rounded-full bg-[var(--primary)] px-4 py-2 text-[11px] font-black uppercase tracking-wider text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:opacity-40"
+                                  : "rounded-full border border-border px-3 py-2 text-[10px] font-bold text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+                              }
+                            >
+                              {action.label}
+                            </button>
+                          ))}
+                        </div>
+                        {postErrorNote[result.index] && (
+                          <p className="text-[10px] leading-4 text-amber-600 dark:text-amber-400">
+                            {postErrorNote[result.index]}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
               </div>
             ))}
           </div>
@@ -2406,7 +2665,6 @@ export default function QuestionSession() {
               })}
             </div>
 
-            {/* NEW: IA Mnemonic SOS */}
             <div className="pt-4 border-t border-rose-500/10">
               <MnemonicSos topicId={selectedTopic} />
             </div>

@@ -28,7 +28,6 @@ export function formatPlainTextHtml(value: unknown): string {
     .replace(/\r?\n/g, "<br/>");
 }
 
-// ── HTML rico das Notas ─────────────────────────────────────────────────────
 // A nota é HTML de verdade (negrito, listas, imagem colada), então escapar
 // tudo destruiria a formatação. Em vez disso, allowlist: só as tags que o
 // editor gera sobrevivem, sem atributo de evento, sem URL executável e com

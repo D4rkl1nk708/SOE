@@ -218,7 +218,6 @@ export default function Calendar() {
 
   const isAndroid = Capacitor.isNativePlatform();
 
-  // Fetch all activities for the month without limit
   const {
     data: activitiesData,
     isLoading: activitiesLoading,
@@ -508,7 +507,6 @@ export default function Calendar() {
 
   return (
     <div className="space-y-5" style={{ maxWidth: "100%" }}>
-      {/* Header - Adaptive for Mobile */}
       <header className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
         <div className="min-w-0">
           <h1 className="apple-title text-foreground">
@@ -655,7 +653,6 @@ export default function Calendar() {
                     </div>
 
                     <div className="flex min-h-0 flex-1 flex-col gap-[3px] overflow-hidden">
-                      {/* Mobile: pontos compactos */}
                       <div className="flex items-center gap-1 md:hidden">
                         {dayActivities.slice(0, 3).map((a) => (
                           <span
@@ -673,7 +670,6 @@ export default function Calendar() {
                           </span>
                         )}
                       </div>
-                      {/* Desktop: chips */}
                       <div className="hidden md:flex md:min-h-0 md:flex-col md:gap-[3px] md:overflow-hidden">
                         {dayActivities.slice(0, 2).map((a) => (
                           <div
@@ -848,7 +844,6 @@ export default function Calendar() {
         </Dialog>
       </div>
 
-      {/* Day Detail Modal — Command Center Redesign */}
       <Dialog open={isDayDetailOpen} onOpenChange={setIsDayDetailOpen}>
         <DialogContent className="!bg-card !border-border !w-[95vw] !max-w-6xl rounded-[2.5rem] p-0 overflow-hidden shadow-[0_0_80px_rgba(0,0,0,0.9)] border-[0.5px] [&>button]:hidden">
           {selectedDay && (
@@ -984,7 +979,6 @@ export default function Calendar() {
                                 }
                               `}
                             >
-                              {/* Timeline Node Indicator — Interactive */}
                               <button
                                 onClick={() =>
                                   toggleCompleted(activity.id, isCompleted)
@@ -1037,7 +1031,6 @@ export default function Calendar() {
                                   </h4>
                                 </div>
 
-                                {/* Actions — Horizontal & Compact */}
                                 <div className="flex items-center gap-2">
                                   <button
                                     onClick={() =>
@@ -1108,7 +1101,6 @@ export default function Calendar() {
                                 </div>
                               </div>
 
-                              {/* Link Editor — Integrated Overlay */}
                               {expandedLinkId === activity.id && (
                                 <div className="absolute left-0 right-0 top-full mt-2 z-20 p-5 rounded-2xl bg-black border border-border shadow-2xl animate-in fade-in zoom-in-95">
                                   <div className="flex gap-3">

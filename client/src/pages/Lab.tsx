@@ -399,7 +399,6 @@ export default function Lab() {
         />
       )}
 
-      {/* Tab Navigation (Linear) */}
       <div className="flex items-center gap-8 border-b border-border">
         {tabs.map((tab) => {
           const Icon = tab.icon;

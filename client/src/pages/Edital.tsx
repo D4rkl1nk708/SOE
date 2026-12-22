@@ -97,7 +97,6 @@ function getCycleKeys(config: CycleConfig): string[] {
   });
 }
 
-// ─── Types for rich programmatic content ─────────────────────────────────────
 type EditalTopico = {
   id: string;
   discipline: string;
@@ -234,7 +233,6 @@ function parseXlsxRows(wb: any, XLSX: any): EditalTopico[] {
   return rows;
 }
 
-// ─── Edital Tab ─────────────────────────────────────────────────────────────
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1574,7 +1572,6 @@ function EditalTab({
   );
 }
 
-// ─── Cycle Components ────────────────────────────────────────────────────────
 function AssignDropdown({
   unassigned,
   onAssign,
