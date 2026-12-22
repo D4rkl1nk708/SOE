@@ -5,8 +5,10 @@ import { Link } from "wouter";
 import { format } from "date-fns";
 import {
   DEFAULT_DAILY_REVIEW_CAP,
+  examPriorityFromSettings,
   prioritizeReviews,
 } from "@shared/reviewQueue";
+import { localDayFrom } from "@shared/localDay";
 
 export function DailyGoalWidget() {
   const { data: todayData } = trpc.dashboard.getTodayMinutes.useQuery();
@@ -130,8 +132,11 @@ export function DailyGoalWidget() {
 
 export function TodayRevisions() {
   const { data: stats } = trpc.dashboard.getStats.useQuery();
-  const { data: revisions } = trpc.revision.list.useQuery({ completed: false });
-  const todayStr = format(new Date(), "yyyy-MM-dd");
+  // Mesma leitura da tela de Revisões: lista completa, sem filtro. As
+  // concluídas com `recallRating` são a retenção medida (F3) e o histórico
+  // do tipo de conhecimento (F1); só as vencidas, a dose nunca ajustava
+  // aqui. `prioritizeReviews` separa vencidas/concluídas/futuras sozinho.
+  const { data: revisions } = trpc.revision.list.useQuery();
 
   const topicMap = new Map<
     number,
@@ -153,29 +158,53 @@ export function TodayRevisions() {
   const cap = Number.isFinite(capSetting)
     ? capSetting
     : DEFAULT_DAILY_REVIEW_CAP;
+  // Nome real de tópico/disciplina (já vem no stats): sem ele o tipo de
+  // conhecimento (F1/F4) caía sempre em factual e a lane da sessão era um
+  // id, divergindo da fila da tela de Revisões.
   const trackedTopics = (stats?.disciplineStats ?? []).flatMap(
     (discipline: any) =>
       (discipline.topics ?? []).map((topic: any) => ({
         id: topic.id,
         disciplineId: discipline.disciplineId ?? discipline.id,
+        name: topic.name,
         performance: topic.performance,
       })),
   );
+  // Peso real da disciplina (vem no disciplineStats): fixo em 1, a fila do
+  // widget ordenava diferente da tela de Revisões para o mesmo aluno.
   const trackedDisciplines = (stats?.disciplineStats ?? []).map(
     (discipline: any) => ({
       id: discipline.disciplineId ?? discipline.id,
-      weight: 1,
+      name: discipline.name,
+      weight: discipline.weight,
     }),
   );
+  // Mesma prioridade de prova da tela de Revisões: proximidade da prova e
+  // peso no edital do concurso ativo, do mesmo helper compartilhado.
+  const examPriority = examPriorityFromSettings((stats as any)?.settings);
+
+  // Igual Revisões: tópico já revisado hoje sai da fila do dia (segue em
+  // espera) — com a lista completa dá para saber, sem esconder nada.
+  const todayKey = format(new Date(), "yyyy-MM-dd");
+  const topicsDoneToday = new Set<number>();
+  for (const revision of (revisions ?? []) as any[]) {
+    if (!revision?.completed) continue;
+    if (localDayFrom(revision.completedAt) === todayKey) {
+      topicsDoneToday.add(revision.topicId);
+    }
+  }
 
   const queue = prioritizeReviews(
-    (revisions ?? []).filter(
-      (r) => !r.ignored && r.scheduledDate <= todayStr,
-    ) as any,
+    (revisions ?? []) as any,
     trackedTopics as any,
     trackedDisciplines as any,
     new Date(),
     cap,
+    {
+      topicsDoneToday,
+      daysUntilExam: examPriority.daysUntilExam,
+      editalWeightByTopic: examPriority.editalWeightByTopic,
+    },
   );
 
   const todayRevisions = queue.queue

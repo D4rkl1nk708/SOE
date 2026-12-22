@@ -55,7 +55,9 @@ var SOE_BROWSER_CORE = (() => {
     elementText: () => elementText,
     extractAlternatives: () => extractAlternatives,
     extractAnswerResult: () => extractAnswerResult,
+    extractDistractorRationale: () => extractDistractorRationale,
     extractQuestionId: () => extractQuestionId,
+    extractResolutionText: () => extractResolutionText,
     extractStatement: () => extractStatement,
     installBrowserCapture: () => installBrowserCapture,
     isGenericLabel: () => isGenericLabel,
@@ -202,6 +204,178 @@ var SOE_BROWSER_CORE = (() => {
   ]);
   function normalizeNewlines(value) {
     return String(value != null ? value : "").replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  function stripAccentsLower(value) {
+    return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  }
+  function headingLine(line) {
+    return stripAccentsLower(line).replace(/^[#>*\-\u2022\s]+/, "");
+  }
+  function isCommunityHeading(line) {
+    return /^(comentarios da comunidade|forum|comunidade)\b/.test(
+      headingLine(line)
+    );
+  }
+  function resolutionHeadingRest(line) {
+    const norm = headingLine(line);
+    const match = norm.match(
+      /^(?:resolucao do professor|resolucao da professora|resolucao|comentario do professor|comentario da professora|gabarito comentado|explicacao do gabarito|comentario)(?:\s*:\s*(.*)|\s*)$/
+    );
+    if (!match) return null;
+    if (match[1] == null) return "";
+    const colon = line.indexOf(":");
+    return colon >= 0 ? line.slice(colon + 1).trim() : "";
+  }
+  function distractorHeading(line) {
+    const norm = headingLine(line);
+    const specific = norm.match(
+      /^por ?que a alternativa ([a-e])\b[^:]*\b(?:errada|incorreta|atrai|tentadora|pegadinha)\b[^:]*(?:\s*:\s*(.*)|\s*)$/
+    );
+    if (specific) {
+      const colon2 = line.indexOf(":");
+      return {
+        letter: specific[1].toUpperCase(),
+        rest: specific[2] != null && colon2 >= 0 ? line.slice(colon2 + 1).trim() : ""
+      };
+    }
+    const generic = /^(?:por ?que as (?:outras|demais)(?: alternativas)? (?:estao|estariam|sao) erradas?|por ?que nao as (?:outras|demais)(?: alternativas)?|erro (?:das|nas) (?:outras|demais) alternativas?|(?:analise|comentarios?|explicacao) (?:das|por|de cada) alternativas?|alternativas comentadas|(?:os )?distratores)(?:\s*:\s*(.*)|\s*)$/.test(
+      norm
+    );
+    if (!generic) return null;
+    const colon = line.indexOf(":");
+    const hasInline = /:\s*\S/.test(line) && colon >= 0;
+    return { letter: null, rest: hasInline ? line.slice(colon + 1).trim() : "" };
+  }
+  var ANSWER_META_LINE = /^\s*(?:voce selecionou|voce marcou|sua resposta|gabarito|a correta e)\s*:/;
+  function cleanSectionBody(lines) {
+    return lines.filter((line) => !ANSWER_META_LINE.test(stripAccentsLower(line))).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  function extractResolutionText(text) {
+    const lines = normalizeNewlines(text).split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      if (isCommunityHeading(lines[i])) break;
+      const rest = resolutionHeadingRest(lines[i]);
+      if (rest === null) continue;
+      const body = rest ? [rest] : [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (isCommunityHeading(lines[j]) || distractorHeading(lines[j])) break;
+        body.push(lines[j]);
+      }
+      const cleaned = cleanSectionBody(body);
+      if (cleaned) return cleaned.slice(0, 6e3);
+    }
+    return "";
+  }
+  var WRONG_MARK = /\b(?:errada|errado|incorreta|incorreto|nao e a correta|atrai|tentadora|pegadinha)\b/;
+  var CORRECT_MARK = /\b(?:correta|correto|gabarito)\b/;
+  function alternativeComments(lines) {
+    const comments = [];
+    let current = null;
+    const flush = () => {
+      if (!current) return;
+      const text = cleanSectionBody(current.lines);
+      if (text) {
+        const norm = stripAccentsLower(text);
+        comments.push({
+          letter: current.letter,
+          text,
+          markedWrong: WRONG_MARK.test(norm),
+          markedCorrect: CORRECT_MARK.test(norm) && !WRONG_MARK.test(norm)
+        });
+      }
+      current = null;
+    };
+    for (const line of lines) {
+      if (isCommunityHeading(line)) break;
+      const entry = line.match(
+        /^\s*(?:alternativa\s+)?\(?([A-E])(?:\)\s+|\s*[-–—:.]\s+|:\s*)(.+)$/
+      );
+      const explicit = line.match(
+        /^\s*alternativa\s+([A-E])\b\s*(?:[-–—:.]\s*)?(.+)$/i
+      );
+      const found = explicit ? { letter: explicit[1].toUpperCase(), rest: explicit[2] } : entry ? { letter: entry[1].toUpperCase(), rest: entry[2] } : null;
+      if (found && found.rest.trim().length >= 8) {
+        flush();
+        current = { letter: found.letter, lines: [line.trim()] };
+      } else if (current) {
+        current.lines.push(line);
+      }
+    }
+    flush();
+    return comments;
+  }
+  function pickAlternativeComment(comments, userAnswer, correctAnswer) {
+    const usable = comments.filter(
+      (comment) => !correctAnswer || comment.letter !== correctAnswer
+    );
+    if (userAnswer) {
+      const mine = usable.find((comment) => comment.letter === userAnswer);
+      if (mine && (mine.markedWrong || correctAnswer)) return mine.text;
+      if (mine && !mine.markedCorrect) return mine.text;
+      return "";
+    }
+    const wrong = usable.filter((comment) => comment.markedWrong);
+    if (wrong.length > 0) return wrong.map((c) => c.text).join("\n");
+    if (correctAnswer) {
+      const others = usable.filter((comment) => !comment.markedCorrect);
+      if (others.length > 0) return others.map((c) => c.text).join("\n");
+    }
+    return "";
+  }
+  function extractDistractorRationale(text, options) {
+    var _a, _b;
+    const userAnswer = String((_a = options == null ? void 0 : options.userAnswer) != null ? _a : "").trim().toUpperCase().charAt(0);
+    const correctAnswer = String((_b = options == null ? void 0 : options.correctAnswer) != null ? _b : "").trim().toUpperCase().charAt(0);
+    const lines = normalizeNewlines(text).split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      if (isCommunityHeading(lines[i])) break;
+      const heading = distractorHeading(lines[i]);
+      if (!heading) continue;
+      if (heading.letter && userAnswer && heading.letter !== userAnswer) continue;
+      if (heading.letter && correctAnswer && heading.letter === correctAnswer)
+        continue;
+      const body = heading.rest ? [heading.rest] : [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (isCommunityHeading(lines[j]) || resolutionHeadingRest(lines[j]) !== null)
+          break;
+        body.push(lines[j]);
+      }
+      const fromComments = pickAlternativeComment(
+        alternativeComments(body),
+        userAnswer,
+        correctAnswer
+      );
+      const cleaned = fromComments || cleanSectionBody(body);
+      if (cleaned) return cleaned.slice(0, 2e3);
+    }
+    for (let i = 0; i < lines.length; i += 1) {
+      if (isCommunityHeading(lines[i])) break;
+      if (resolutionHeadingRest(lines[i]) === null) continue;
+      const body = [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (isCommunityHeading(lines[j])) break;
+        body.push(lines[j]);
+      }
+      const picked = pickAlternativeComment(
+        alternativeComments(body),
+        userAnswer,
+        correctAnswer
+      );
+      if (picked) return picked.slice(0, 2e3);
+    }
+    const explicitLines = lines.filter((line) => {
+      const norm = stripAccentsLower(line);
+      return /^(?:alternativa\s+[a-e]\b|\(?[a-e](?:\)|\s*[-–—:.]))/.test(norm) && WRONG_MARK.test(norm) && /\b(?:porque|pois|ja que)\b/.test(norm);
+    });
+    if (explicitLines.length > 0) {
+      const picked = pickAlternativeComment(
+        alternativeComments(explicitLines),
+        userAnswer,
+        correctAnswer
+      );
+      if (picked) return picked.slice(0, 2e3);
+    }
+    return "";
   }
   function elementText(el) {
     var _a;
@@ -509,7 +683,11 @@ var SOE_BROWSER_CORE = (() => {
       if (result.length >= 2) break;
     }
     if (result.length < 2) {
-      const text = normalizeNewlines(bodyText != null ? bodyText : "");
+      const lines = normalizeNewlines(bodyText != null ? bodyText : "").split("\n");
+      const cut = lines.findIndex(
+        (line) => isCommunityHeading(line) || resolutionHeadingRest(line) !== null || distractorHeading(line) !== null
+      );
+      const text = (cut >= 0 ? lines.slice(0, cut) : lines).join("\n");
       const regex = /(?:^|\n)\s*\(?([A-E])\)?\s*[).:\-–]\s+([^\n]+)/g;
       let match;
       while ((match = regex.exec(text)) !== null) {
@@ -666,6 +844,7 @@ var SOE_BROWSER_CORE = (() => {
         correctAnswer: meta.correctAnswer,
         userAnswer: meta.userAnswer,
         resolution: meta.resolution,
+        distractorRationale: meta.distractorRationale,
         banca: meta.banca,
         year: meta.year,
         contest: meta.contest,
@@ -711,7 +890,20 @@ var SOE_BROWSER_CORE = (() => {
     if (escolha) {
       userAnswer = /^certo$/i.test(escolha[1]) ? "C" : /^errado$/i.test(escolha[1]) ? "E" : escolha[1].toUpperCase().charAt(0);
     }
-    return { banca, year, contest, correctAnswer, userAnswer, resolution: "" };
+    const resolution = extractResolutionText(text);
+    const distractorRationale = extractDistractorRationale(text, {
+      userAnswer,
+      correctAnswer
+    });
+    return {
+      banca,
+      year,
+      contest,
+      correctAnswer,
+      userAnswer,
+      resolution,
+      distractorRationale
+    };
   }
   function scrapeWrongQuestion(input) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
@@ -758,7 +950,16 @@ var SOE_BROWSER_CORE = (() => {
         '.resolucao-professor, .resolucao, [class*="resolution"], [class*="resolucao"], .feedback-prof'
       );
       if (resolutionEl) {
-        meta.resolution = normalizeNewlines(elementText(resolutionEl)).replace(/\s+/g, " ").trim();
+        const resolutionText = normalizeNewlines(elementText(resolutionEl));
+        if (!meta.resolution) {
+          meta.resolution = resolutionText.replace(/\s+/g, " ").trim();
+        }
+        if (!meta.distractorRationale) {
+          meta.distractorRationale = extractDistractorRationale(resolutionText, {
+            userAnswer,
+            correctAnswer
+          });
+        }
       }
     }
     const payload = {
@@ -771,6 +972,7 @@ var SOE_BROWSER_CORE = (() => {
       correctAnswer,
       userAnswer,
       resolution: meta.resolution,
+      distractorRationale: meta.distractorRationale,
       disciplina: (_j = input.disciplina) != null ? _j : "",
       assunto: (_k = input.assunto) != null ? _k : ""
     };
