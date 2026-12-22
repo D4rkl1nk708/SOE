@@ -82,8 +82,6 @@ function clampContext(value: string | undefined, limit = 600): string {
   return text.length > limit ? text.slice(0, limit) : text;
 }
 
-// ── Prompts ────────────────────────────────────────────────────────────────
-
 function questionsPrompt(section: {
   title: string;
   startPage: number;
@@ -211,8 +209,6 @@ function lessonPrompt(input: {
     .join("\n");
 }
 
-// ── Parsers ────────────────────────────────────────────────────────────────
-
 type SectionLike = {
   title: string;
   startPage: number;
@@ -298,8 +294,6 @@ function parseLesson(raw: string, input: LessonRequestInput) {
     ...result.lesson,
   };
 }
-
-// ── Geração como job ───────────────────────────────────────────────────────
 
 type LessonRequestInput = {
   kind: GenerationKind;
@@ -481,8 +475,6 @@ export const learningRouter = router({
       return store.saveMicroWorld(ctx.user.id, input);
     }),
 
-  // ── Aula interativa ──────────────────────────────────────────────────────
-
   /** Aulas salvas: a primeira do tópico é a atual, até 5 versões por tópico. */
   lessonsFor: protectedProcedure
     .input(z.object({ topicName: z.string().optional() }).optional())
@@ -573,8 +565,6 @@ export const learningRouter = router({
         input.topicId,
       );
     }),
-
-  // ── Geração com progresso ────────────────────────────────────────────────
 
   startGeneration: protectedProcedure
     .input(startGenerationSchema)

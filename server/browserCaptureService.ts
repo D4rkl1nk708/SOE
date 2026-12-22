@@ -250,7 +250,7 @@ export async function handleBrowserAnswer(
     }
   }
 
-  // ─── Calendário: concluir no máximo UMA revisão de teste por bloco de N ────
+  // Calendário: concluir no máximo UMA revisão de teste por bloco de N
   const threshold = autoCompleteThreshold(settings);
   let autoCompleted: BrowserAutoCompleted | null = null;
   let theorySuggestion: BrowserTheorySuggestion | null = null;
@@ -324,8 +324,6 @@ export async function handleBrowserAnswer(
     theorySuggestion,
   };
 }
-
-// ─── Contador ao vivo da sessão ──────────────────────────────────────────────
 
 export type BrowserLiveItem = {
   id: string;
@@ -510,8 +508,6 @@ export async function buildBrowserLiveActivity(
   };
 }
 
-// ─── Correção manual (+Acertei / +Errei / desfazer) ──────────────────────────
-
 export async function addManualAnswer(
   userId: number,
   input: {
@@ -586,8 +582,6 @@ export async function undoLastAnswer(
     },
   };
 }
-
-// ─── Pendências de classificação ─────────────────────────────────────────────
 
 export type PendingClassificationGroup = {
   browserLabel: string;

@@ -50,7 +50,7 @@ function escapeHtmlText(value: unknown): string {
 
 const router = Router();
 
-// ── Headers de segurança que DEVEM ser removidos para o proxy funcionar ──────
+// Headers de segurança que DEVEM ser removidos para o proxy funcionar
 // O Browser envia esses headers que impedem a exibição em iframe e bloqueiam scripts.
 const BLOCKED_RESPONSE_HEADERS = [
   "content-security-policy",
@@ -67,7 +67,6 @@ const BLOCKED_RESPONSE_HEADERS = [
   "nel",
 ];
 
-// ── Cache do script de rastreio para performance ──────────────────────────────
 let cachedScript: string | null = null;
 const getBrowserScript = (): string => {
   if (cachedScript) return cachedScript;
@@ -112,7 +111,6 @@ const getBrowserScript = (): string => {
   }
 };
 
-// ── Sanitiza cookies recebidos do Browser para funcionar no contexto do proxy ─────
 // Remove flags Secure/SameSite que bloqueiam cookies via HTTP local
 const sanitizeCookies = (cookies: string[]): string[] => {
   return cookies.map(
@@ -124,7 +122,7 @@ const sanitizeCookies = (cookies: string[]): string[] => {
   );
 };
 
-// ── CORS só para origens conhecidas (WebView/Mobile, desktop local) ─────────
+// CORS só para origens conhecidas (WebView/Mobile, desktop local)
 // Antes era "*" com Allow-Credentials: qualquer site lia respostas do proxy
 // com as credenciais que ele mesmo fornecesse. A navegação em iframe do
 // MobileBrowser não usa CORS; quem usa é o health check do app.
@@ -148,7 +146,6 @@ router.use((req: any, res: any, next: any) => {
   next();
 });
 
-// ── Endpoint rápido de saúde para verificar conectividade do proxy ────────────
 router.get("/health", (req: any, res: any) => {
   res.json({ ok: true, proxy: "browser", timestamp: Date.now() });
 });
@@ -156,7 +153,6 @@ router.get("/health", (req: any, res: any) => {
 router.all("*", async (req: any, res: any) => {
   let targetUrl = req.query.url as string;
 
-  // ── Resolução da URL de destino ────────────────────────────────────────────
   // Se não há ?url=, trata o path como caminho relativo no Browser
   if (!targetUrl) {
     const relativePath = req.path;
@@ -193,8 +189,6 @@ router.all("*", async (req: any, res: any) => {
     return res.status(403).json({ error: "Destino não autorizado." });
   }
   targetUrl = validatedTarget.href;
-
-  // console.log(`[Browser Proxy] [${req.method}] -> ${targetUrl}`);
 
   try {
     const clientCookies = req.headers.cookie || "";
@@ -239,7 +233,6 @@ router.all("*", async (req: any, res: any) => {
 
     const response = await axios(axiosConfig);
 
-    // ── Remove headers que bloqueiam iframe/scripts ────────────────────────
     for (const h of BLOCKED_RESPONSE_HEADERS) {
       res.removeHeader(h);
     }
@@ -247,7 +240,6 @@ router.all("*", async (req: any, res: any) => {
     response.headers["content-security-policy"] = undefined;
     response.headers["x-frame-options"] = undefined;
 
-    // ── Tratamento da Resposta ──────────────────────────────────────────────
     res.status(response.status);
 
     // Repassamos cabeçalhos permitidos
@@ -266,7 +258,6 @@ router.all("*", async (req: any, res: any) => {
     }
     res.removeHeader("Access-Control-Allow-Credentials");
 
-    // ── Tratamento de Cookies ──────────────────────────────────────────────
     let browserCookies = response.headers["set-cookie"];
     if (browserCookies) {
       if (typeof browserCookies === "string") browserCookies = [browserCookies];
@@ -279,7 +270,6 @@ router.all("*", async (req: any, res: any) => {
       res.setHeader("set-cookie", modifiedCookies);
     }
 
-    // ── Redirecionamento ────────────────────────────────────────────────────
     if (
       response.status >= 300 &&
       response.status < 400 &&
@@ -315,7 +305,6 @@ router.all("*", async (req: any, res: any) => {
       response.headers["content-type"] || "",
     ).toLowerCase();
 
-    // ── Injeção e Reescrita (HTML e CSS) ───────────────────────────────────
     if (contentType.includes("text/html")) {
       let html = body.toString("utf8");
 

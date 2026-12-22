@@ -17,8 +17,6 @@ import {
 import fs from "fs";
 import path from "path";
 
-// ─── helpers ──────────────────────────────────────────────────────────────────
-
 import { callAiProvider } from "./aiProviders";
 import {
   decideMentorDelivery,
@@ -487,8 +485,6 @@ export function extractJSON(text: string): unknown {
     throw new Error("Não foi possível recuperar o JSON da resposta truncada.");
   }
 }
-
-// ─── router ───────────────────────────────────────────────────────────────────
 
 /** Dias corridos desde um dia local (YYYY-MM-DD) até hoje, no fuso do aluno. */
 /**
@@ -1274,7 +1270,6 @@ Responda APENAS o JSON válido.`;
         0,
       );
 
-      // ── Contexto Browser fresco ──────────────────────────────────────────────
       const latestSnap = snapshots[0];
       const previousSnap = snapshots[1];
 
@@ -1597,7 +1592,6 @@ Considere "duplicateIndices" vazio se não houver quase duplicatas.`;
         };
       }
 
-      // Generate with AI
       const diffLabel =
         input.difficulty === "easy"
           ? "básica (conceito direto)"
@@ -3692,10 +3686,8 @@ Retorne um JSON:
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      // 1. Pegar questões do Browser JSON
       const browserQuestions = await storage.getRandomBrowserJsonQuestions(4);
 
-      // 2. Pegar questões do Lab (Mined)
       const minedCounts = await storage.getMinedQuestionsCountByTopic();
       const minedExamsDir = path.join(process.cwd(), "data", "mined_exams");
       let labQuestions: any[] = [];
@@ -3764,7 +3756,6 @@ Retorne um JSON:
       };
     }),
 
-  // ─── Memória durável e recado proativo (6.10.0) ──────────────────────────
   //
   // Tudo aqui passa pela camada de storage. O cliente não manda histórico, não
   // guarda thread e não decide entrega: ele só mostra o que foi persistido.

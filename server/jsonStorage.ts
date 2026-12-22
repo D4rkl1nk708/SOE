@@ -97,7 +97,6 @@ import {
   undoReviewCoalesce,
 } from "../shared/reviewCoalesce";
 
-// ── Core Storage Engine delegated to server/storage (SQLite ou JSON) ──────────
 import {
   readDatabase,
   writeDatabase,
@@ -129,7 +128,6 @@ export {
   closeDatabase,
 };
 
-// ============ STUDY EVENT LEDGER ============
 /**
  * Upsert de um evento no ledger. Mantém no máximo 5.000 eventos por usuário.
  * A projeção em studyLedger.ts ainda cobre dados antigos que não passaram por aqui.
@@ -170,8 +168,6 @@ function eventContext(
     disciplineId: resolvedDisciplineId,
   };
 }
-
-// ============ USER OPERATIONS ============
 
 export async function upsertUser(
   userData: Partial<User> & { openId: string },
@@ -740,8 +736,6 @@ export async function getAllQuestionAttempts(
   );
 }
 
-// ============ DISCIPLINE OPERATIONS ============
-
 export async function getDisciplinesByUser(
   userId: number,
 ): Promise<Discipline[]> {
@@ -1062,8 +1056,6 @@ export async function deleteDiscipline(
   }
   writeDatabase(db);
 }
-
-// ============ TOPIC OPERATIONS ============
 
 export interface TopicFilters {
   disciplineId?: number;
@@ -1505,8 +1497,6 @@ export async function mergeTopics(
   return { success: true, movedRevisions };
 }
 
-// ============ REVISION OPERATIONS ============
-
 export interface RevisionFilters {
   topicId?: number;
   completed?: boolean;
@@ -1636,7 +1626,7 @@ export async function createRevisions(
       },
     );
   }
-  writeDatabase(db); // single write for all revisions
+  writeDatabase(db);
 }
 
 export async function markRevisionCompleted(
@@ -1975,8 +1965,6 @@ export async function updateRevisionLink(
   }
 }
 
-// ============ MOCK EXAM OPERATIONS ============
-
 export async function getMockExamsByUser(userId: number): Promise<MockExam[]> {
   const db = readDatabase();
   return db.mockExams
@@ -2024,8 +2012,6 @@ export async function deleteMockExam(
   );
   writeDatabase(db);
 }
-
-// ============ NOTE OPERATIONS ============
 
 export async function getNotesByUser(userId: number): Promise<StudyNote[]> {
   const db = readDatabase();
@@ -2114,8 +2100,6 @@ export async function deleteNote(id: number, userId: number): Promise<void> {
   db.notes = db.notes.filter((n) => n.id !== id || n.userId !== userId);
   writeDatabase(db);
 }
-
-// ============ BACKUP OPERATIONS ============
 
 export async function exportDatabaseForUser(userId: number): Promise<string> {
   const db = readDatabase();
@@ -2328,15 +2312,12 @@ export async function addSyncHistory(
       date: new Date().toISOString(),
     });
 
-    // Keep only last 20 entries (10 of each type roughly, but let's just keep 20 total)
     user.settings.syncHistory = user.settings.syncHistory.slice(0, 20);
     // Faltava persistir: o histórico de sync era mutado só na memória e
     // reaparecia vazio após reiniciar o app.
     writeDatabase(db);
   });
 }
-
-// ============ CALENDAR & DASHBOARD DATA ============
 
 export async function getCalendarData(
   userId: number,
@@ -2839,7 +2820,6 @@ export async function getWeeklyStats(userId: number): Promise<{
   };
 }
 
-// ── Comparativo de períodos ───────────────────────────────────────────────
 export async function getPeriodComparison(
   userId: number,
   days: number = 7,
@@ -2955,7 +2935,6 @@ export async function getPeriodComparison(
   };
 }
 
-// ── Disciplinas negligenciadas (notificações) ─────────────────────────────
 export async function getNeglectedDisciplines(
   userId: number,
   thresholdDays: number = 7,
@@ -2998,7 +2977,6 @@ export async function getNeglectedDisciplines(
     .sort((a, b) => b.daysSinceStudy - a.daysSinceStudy);
 }
 
-// ============ STUDY HEATMAP ============
 export async function getStudyHeatmap(
   userId: number,
   months: number,
@@ -3012,7 +2990,6 @@ export async function getStudyHeatmap(
   const db = readDatabase();
   const topics = db.topics.filter((t) => t.userId === userId);
 
-  // Build cutoff date
   const cutoff = new Date();
   cutoff.setMonth(cutoff.getMonth() - months);
   cutoff.setHours(0, 0, 0, 0);
@@ -3038,7 +3015,6 @@ export async function getStudyHeatmap(
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-// ============ FLASHCARD OPERATIONS (SM-2 spaced repetition) ============
 export async function getFlashcardsByUser(
   userId: number,
 ): Promise<Flashcard[]> {
@@ -3165,7 +3141,6 @@ export async function reviewFlashcard(
   return card;
 }
 
-// Get today's study time in minutes (from topics updated today)
 export async function getTodayStudyMinutes(userId: number): Promise<number> {
   const db = readDatabase();
   const today = localDayISO();
@@ -3176,8 +3151,6 @@ export async function getTodayStudyMinutes(userId: number): Promise<number> {
     topics.reduce((s, t) => s + (t.studyTimeSeconds || 0), 0) / 60,
   );
 }
-
-// ============ QUESTION ERRORS ============
 
 /**
  * Analisa o padrão da alternativa errada para classificar o viés cognitivo
@@ -3417,7 +3390,6 @@ export async function integrateMinedQuestions(
 ): Promise<void> {
   return await runInTransaction((db) => {
     for (const q of questions) {
-      // 1. Get or Create Discipline
       const subjectName = q.subject || "Geral";
       const normSubject = normalizeString(subjectName);
       let disc = db.disciplines.find(
@@ -3446,7 +3418,6 @@ export async function integrateMinedQuestions(
         db.disciplines.push(disc);
       }
 
-      // 2. Get or Create Topic
       const topicName = q.topic || "Geral";
       let top = db.topics.find(
         (t) =>
@@ -3471,7 +3442,6 @@ export async function integrateMinedQuestions(
         db.topics.push(top);
       }
 
-      // 3. Save Question
       db.counters.questionErrors++;
       const alternatives = Array.isArray(q.alternatives)
         ? q.alternatives.map((alt: any) => ({
@@ -3577,8 +3547,6 @@ export async function deleteQuestionError(
   writeDatabase(db);
 }
 
-// ============ ESSAYS ============
-
 export async function saveEssay(
   data: Omit<Essay, "id" | "createdAt" | "updatedAt">,
 ): Promise<Essay> {
@@ -3655,9 +3623,6 @@ export async function deleteEssay(id: number, userId: number): Promise<void> {
   writeDatabase(db);
 }
 
-// ============ V10 NEW FEATURE STORAGE FUNCTIONS ============
-
-/** F04 - Save recall rating when user completes a revision */
 export async function saveRevisionRecallRating(
   id: number,
   userId: number,
@@ -3675,7 +3640,6 @@ export async function saveRevisionRecallRating(
   }
 }
 
-/** F03 - Check if a topic was revised too recently (less than minDays ago) */
 export async function getLastRevisionDate(
   topicId: number,
   userId: number,
@@ -3693,7 +3657,6 @@ export async function getLastRevisionDate(
   return localDayFrom(completed[0]?.completedAt || null);
 }
 
-/** F09 - Log emotion before study session */
 export async function logEmotion(
   userId: number,
   mood: 1 | 2 | 3 | 4 | 5,
@@ -3713,7 +3676,6 @@ export async function logEmotion(
   writeDatabase(db);
 }
 
-/** F10 - Log study session for peak-hour analysis */
 export async function logStudySession(
   userId: number,
   hourStart: number,
@@ -3750,7 +3712,6 @@ export async function logStudySession(
   writeDatabase(db);
 }
 
-/** F10 - Get peak hour analysis */
 export async function getPeakHoursAnalysis(
   userId: number,
 ): Promise<Array<{ hour: number; avgAccuracy: number; sessions: number }>> {
@@ -3774,7 +3735,6 @@ export async function getPeakHoursAnalysis(
     .sort((a, b) => b.avgAccuracy - a.avgAccuracy);
 }
 
-/** F15 - Log end of study time for sleep warning analysis */
 export async function logStudyEndTime(
   userId: number,
   endHour: number,
@@ -3804,7 +3764,6 @@ export async function logStudyEndTime(
   writeDatabase(db);
 }
 
-/** F17 - Get discipline rebalance report: time invested vs accuracy vs edital weight */
 export async function getDisciplineRebalanceReport(userId: number): Promise<
   Array<{
     disciplineId: number;
@@ -3857,7 +3816,6 @@ export async function getDisciplineRebalanceReport(userId: number): Promise<
   });
 }
 
-/** F19 - Forgetting velocity: compare recall ratings across revision numbers for each topic */
 export async function getForgettingVelocityByDiscipline(
   userId: number,
 ): Promise<
@@ -3908,8 +3866,6 @@ export async function getForgettingVelocityByDiscipline(
   });
 }
 
-// ============ Browser SNAPSHOTS — histórico de importações ============
-
 /** Salva um snapshot completo após importação Browser (XLSX ou scraping) */
 export async function saveBrowserSnapshot(
   userId: number,
@@ -3935,7 +3891,6 @@ export async function saveBrowserSnapshot(
   };
   if (!db.browserSnapshots) db.browserSnapshots = [];
   db.browserSnapshots.push(snapshot);
-  // Keep max 60 snapshots per user
   const userSnaps = db.browserSnapshots.filter((s) => s.userId === userId);
   if (userSnaps.length > 60) {
     const oldest = userSnaps
@@ -4036,8 +3991,6 @@ export async function getWeakTopicsFromSnapshot(
     .sort((a: any, b: any) => a.accuracy - b.accuracy);
 }
 
-// ============ CADERNOS Browser (tempo real via userscript) ============
-
 export async function saveCadernoBrowser(
   userId: number,
   caderno: CadernoBrowser,
@@ -4130,7 +4083,6 @@ export async function revokePushToken(userId: number): Promise<void> {
     writeDatabase(db);
   }
 }
-// ============ MENTOR OBSERVATIONS ============
 
 export async function getMentorObservations(userId: number): Promise<string[]> {
   const db = readDatabase();
@@ -4160,7 +4112,6 @@ export async function addMentorObservation(
   }
 }
 
-// ============ MENTOR MEMORY (6.10.0) ============
 //
 // Memória durável do Mentor: thread (conversa), mensagem (o que foi dito),
 // fato (o que ele sabe do aluno), agenda (alarme) e turno (por que falou ou
@@ -4898,7 +4849,6 @@ export async function recordMentorTurn(
   return row;
 }
 
-// ============ MOTOR DE PROATIVIDADE (F1) ============
 //
 // Uma linha por item preparado, com evidência e decisão. Sem texto de
 // mensagem, sem enunciado, sem conteúdo de questão. Retenção de 30 dias e
@@ -5181,8 +5131,6 @@ export async function recordTutorTurn(
   writeDatabase(db);
 }
 
-// ============ FLASHCARD ARCHIVING ============
-
 export async function archiveFlashcard(
   id: number,
   userId: number,
@@ -5198,8 +5146,6 @@ export async function archiveFlashcard(
     writeDatabase(db);
   }
 }
-
-// ============ CONCEPT CONFUSIONS ============
 
 export async function getConceptConfusions(userId: number) {
   const db = readDatabase();
@@ -5226,7 +5172,7 @@ export async function addConceptConfusion(
 
     if (existing) {
       existing.occurrences++;
-      existing.explanation = data.explanation; // update with latest insight
+      existing.explanation = data.explanation;
       existing.detectedAt = new Date().toISOString();
     } else {
       user.settings.conceptConfusions.push({
@@ -5262,8 +5208,6 @@ export async function checkExamIntegrated(
       q.userId === userId && q.contest?.toLowerCase() === contest.toLowerCase(),
   );
 }
-
-// ============ FUSION FEATURES (RAG & DEEP MAPPING) ============
 
 const LIBRARY_TEXT_DIR = path.join(process.cwd(), "data", "library_text");
 const MINED_EXAMS_DIR = path.join(process.cwd(), "data", "mined_exams");
@@ -5442,8 +5386,6 @@ export async function getRecentStudySessions(
   return [...log].reverse().slice(0, Math.max(1, limit));
 }
 
-// ============ EDITAL POR CONCURSO (v6.9.4, item 5) ============
-
 export interface ExamEditalItem {
   id: string;
   name: string;
@@ -5600,8 +5542,6 @@ export async function patchEditalRowLinks(
   return changed;
 }
 
-// ============ FLASHCARDS A PARTIR DO CADERNO DE ERROS (item 7) ============
-
 function shortText(value: string | undefined, max = 400): string {
   const text = String(value || "")
     .replace(/\s+/g, " ")
@@ -5712,7 +5652,6 @@ export async function generateFlashcardsFromErrors(
   return { created, skipped, total: errors.length };
 }
 
-// ============ LEI SECA (v6.9.7, item 3) ============
 /**
  * Monta o deck "Lei seca" a partir do material do próprio aluno.
  *
@@ -5847,7 +5786,6 @@ export async function getLeiSecaToday(userId: number): Promise<{
   };
 }
 
-// ============ CONSOLIDAÇÃO DE DISCIPLINAS DUPLICADAS (v6.9.7, item 7) ============
 export interface DisciplineConsolidationPreview {
   groups: Array<{
     key: string;
@@ -5985,9 +5923,7 @@ export async function consolidateDuplicateDisciplines(userId: number): Promise<{
   };
 }
 
-// ============================================================================
 // v6.9.11 — SOE implacável (A1, A2, B1, B4)
-// ============================================================================
 
 type TopicMasteryRecord = NonNullable<UserSettings["topicMastery"]>[string];
 
@@ -6379,9 +6315,7 @@ export async function applySpacingGuard(
   return { moved: fixes.length, minGapDays, backup, fixes };
 }
 
-// ============================================================================
 // v6.9.11 — causas do erro (B6) e micro-recuperações do leitor (B7)
-// ============================================================================
 
 export type ErrorCause =
   | "conceito"

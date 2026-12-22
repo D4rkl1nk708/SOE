@@ -216,7 +216,6 @@ export function findBestDisciplineMatch(
 
   const normIncoming = normalizeDisciplineKey(cleanIncoming);
 
-  // 1. Check user aliases
   if (
     aliases &&
     (aliases[normIncoming] || aliases[normalizeString(cleanIncoming)])
