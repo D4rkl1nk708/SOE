@@ -41,7 +41,6 @@ import { toast } from "sonner";
 import { callAiProvider, extractJSON } from "@/lib/aiHelpers";
 import { trpc } from "@/lib/trpc";
 
-// ─── Bancas ──────────────────────────────────────────────────────────────────
 export const BANCAS = [
   { id: "CESPE/CEBRASPE", label: "CESPE / CEBRASPE" },
   { id: "FGV", label: "FGV" },
@@ -164,7 +163,6 @@ ${text}
 **IMPORTANTE:** Comece o JSON obrigatoriamente pela nota, parecer e deduções. Deixe as análises extensas para o final. Se o texto for muito longo, a IA pode ser cortada, então garanta que o início seja completo. Responda APENAS com o JSON, sem markdown.`;
 }
 
-// ─── Crop canvas ─────────────────────────────────────────────────────────────
 interface CropState {
   x: number;
   y: number;
@@ -376,7 +374,6 @@ function CropCanvas({
   );
 }
 
-// ─── Main Modal ──────────────────────────────────────────────────────────────
 type Step =
   | "capture"
   | "crop"
@@ -457,7 +454,6 @@ export default function SubjectiveEssayModal({
     localStorage.getItem("soe_ai_provider") ||
     "gemini";
 
-  // Reset on open
   useEffect(() => {
     if (open) {
       setStep(initialTranscription ? "review" : "capture");
@@ -731,7 +727,6 @@ export default function SubjectiveEssayModal({
           )}
         </div>
 
-        {/* ── STEP: CAPTURE ── */}
         {step === "capture" && (
           <div className="flex flex-col gap-3 py-2">
             <p className="text-sm" style={{ color: "var(--muted-text)" }}>
@@ -792,7 +787,6 @@ export default function SubjectiveEssayModal({
           </div>
         )}
 
-        {/* ── STEP: CROP ── */}
         {step === "crop" && rawImage && (
           <div className="flex flex-col gap-3 py-2">
             <p className="text-sm" style={{ color: "var(--muted-text)" }}>
@@ -812,7 +806,6 @@ export default function SubjectiveEssayModal({
           </div>
         )}
 
-        {/* ── STEP: TRANSCRIBING ── */}
         {step === "transcribing" && (
           <div className="flex flex-col items-center gap-4 py-10">
             <Loader2
@@ -835,7 +828,6 @@ export default function SubjectiveEssayModal({
           </div>
         )}
 
-        {/* ── STEP: REVIEW ── */}
         {step === "review" && (
           <div className="flex flex-col gap-4 py-2">
             <div className="flex items-center justify-between">
@@ -909,7 +901,6 @@ export default function SubjectiveEssayModal({
           </div>
         )}
 
-        {/* ── STEP: BANCA ── */}
         {step === "banca" && (
           <div className="flex flex-col gap-4 py-2">
             <div>
@@ -991,7 +982,6 @@ export default function SubjectiveEssayModal({
           </div>
         )}
 
-        {/* ── STEP: CORRECTING ── */}
         {step === "correcting" && (
           <div className="flex flex-col items-center gap-4 py-10">
             <Loader2
@@ -1013,7 +1003,6 @@ export default function SubjectiveEssayModal({
           </div>
         )}
 
-        {/* ── STEP: RESULT ── */}
         {step === "result" && result && (
           <div className="flex flex-col gap-4 py-2">
             <div

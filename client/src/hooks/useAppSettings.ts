@@ -14,7 +14,6 @@ export interface AppSettings {
 
 const SETTINGS_CHANGE_EVENT = "soe_settings_change";
 
-// Canonical and fallback keys
 const KEYS = {
   AI_API_KEY: "soe_mentor_api_key",
   AI_PROVIDER: "soe_mentor_provider",
@@ -80,7 +79,6 @@ function getStoredSettings(): AppSettings {
 export function useAppSettings() {
   const [settings, setSettings] = useState<AppSettings>(getStoredSettings);
 
-  // Also sync with server user settings if available
   const { data: serverStats } = trpc.dashboard.getStats.useQuery(undefined, {
     staleTime: 60_000,
   });

@@ -32,7 +32,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
     "modern",
   );
 
-  // ── helpers ────────────────────────────────────────────────────────
   function roundRect(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -78,7 +77,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
     ctx.stroke();
   }
 
-  // ── main generator ──────────────────────────────────────────────────
   const generateImage = async () => {
     if (!stats || !canvasRef.current) return;
     setGenerating(true);
@@ -115,7 +113,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
     const subColor = isDark ? "#94a3b8" : "#64748b";
 
     if (template === "modern") {
-      // ── MODERN TEMPLATE ──────────────────────────────────────────────
       const bg = ctx.createLinearGradient(0, 0, W, H);
       bg.addColorStop(0, isDark ? "#0a0f1d" : "#f8faff");
       bg.addColorStop(1, isDark ? "#02040a" : "#f1f5f9");
@@ -254,7 +251,6 @@ export function ShareProgress({ onClose }: ShareProgressProps) {
       });
 
     } else if (template === "minimal") {
-      // ── MINIMAL TEMPLATE ─────────────────────────────────────────────
       ctx.fillStyle = isDark ? "#0f172a" : "#ffffff";
       ctx.fillRect(0, 0, W, H);
 

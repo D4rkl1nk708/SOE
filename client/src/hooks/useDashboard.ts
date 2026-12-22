@@ -9,8 +9,6 @@ import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { isValidRevisionSecondPhaseDays } from "@shared/scheduling";
 
-// ─── Tipos ────────────────────────────────────────────────────────────────────
-
 export type ErrorOrigin = "attention" | "forgetting" | "theory" | "trap";
 
 export interface TopicForQ {
@@ -42,7 +40,7 @@ export interface DisciplineStat {
   topics: TopicForQ[];
 }
 
-// ─── Utilitários puros (sem side effects) ────────────────────────────────────
+// Utilitários puros (sem side effects)
 
 export function moveItem<T>(arr: T[], from: number, to: number): T[] {
   const copy = [...arr];
@@ -56,8 +54,6 @@ export function formatStudyTime(seconds: number): string {
   const m = Math.floor((seconds % 3600) / 60);
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
-
-// ─── Hook: Exames ─────────────────────────────────────────────────────────────
 
 export function useExams() {
   const utils = trpc.useUtils();
@@ -149,8 +145,6 @@ export function useExams() {
   };
 }
 
-// ─── Hook: Configurações de Cronograma ───────────────────────────────────────
-
 export function useScheduleSettings(onSuccess?: () => void) {
   const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
   const [testIntervalInput, setTestIntervalInput] = useState("");
@@ -219,8 +213,6 @@ export function useScheduleSettings(onSuccess?: () => void) {
     isSaving: updateSettings.isPending,
   };
 }
-
-// ─── Hook: Importação Browser ─────────────────────────────────────────────────────
 
 export function useBrowserImport() {
   const utils = trpc.useUtils();
@@ -298,8 +290,6 @@ export function useBrowserImport() {
     setCurrentOrigin,
   };
 }
-
-// ─── Hook: Registro de Questões ───────────────────────────────────────────────
 
 export function useQuestionsDialog() {
   const utils = trpc.useUtils();
@@ -385,8 +375,6 @@ export function useQuestionsDialog() {
   };
 }
 
-// ─── Hook: Reordenação de Disciplinas e Tópicos ───────────────────────────────
-
 export function useDragReorder(initialStats: DisciplineStat[]) {
   const [orderedStats, setOrderedStats] =
     useState<DisciplineStat[]>(initialStats);
@@ -402,7 +390,6 @@ export function useDragReorder(initialStats: DisciplineStat[]) {
   const reorderTopics = trpc.topic.reorder.useMutation();
 
   useEffect(() => {
-    // Only update if the content has actually changed or the length is different
     // This prevents infinite loops if the parent passes a new array reference with same data
     if (JSON.stringify(initialStats) !== JSON.stringify(orderedStats)) {
       setOrderedStats(initialStats);
@@ -465,8 +452,6 @@ export function useDragReorder(initialStats: DisciplineStat[]) {
   };
 }
 
-// ─── Hook: Widgets personalizados ─────────────────────────────────────────────
-
 export function useDashboardWidgets(
   settings: Record<string, unknown> | null | undefined,
 ) {
@@ -480,7 +465,6 @@ export function useDashboardWidgets(
     if (cfg?.extraWidgets) {
       setExtraWidgets(cfg.extraWidgets);
     } else {
-      // Default set for new users or legacy configs
       setExtraWidgets([
         "recommendation",
         "mentorBriefing",
@@ -519,8 +503,6 @@ export function useDashboardWidgets(
 
   return { extraWidgets, saveExtraWidgets, toggleExtra, showExtra };
 }
-
-// ─── Hook: Edição de tempo de estudo ─────────────────────────────────────────
 
 export function useTimeEdit() {
   const utils = trpc.useUtils();

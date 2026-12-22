@@ -54,7 +54,6 @@ async function fetchDOUResults(
   const directURL = `https://www.in.gov.br/consulta/-/buscar/dou?q=${encodeURIComponent(`"${name}"`)}&s=todos&exactDate=all&sortType=0&delta=100`;
 
   if (canFetchDirect) {
-    // ── Electron / Android: fetch direto, sem CORS ─────────────────────────
     const response = await fetch(directURL, {
       headers: {
         "User-Agent":
@@ -70,7 +69,6 @@ async function fetchDOUResults(
     return parseDOUHtml(html, directURL);
   }
 
-  // ── Browser web: usa proxy do servidor Express ──────────────────────────
   const proxyURL = `/api/dou-search?name=${encodeURIComponent(name)}`;
   const response = await fetch(proxyURL, {
     signal: AbortSignal.timeout(30000),
@@ -368,7 +366,6 @@ export async function checkDOUNow(): Promise<{
   };
 }
 
-// ── API usada pela UI do Perfil ───────────────────────────────────────────────
 export async function douGetConfig() {
   return {
     name: getDOUName(),

@@ -237,7 +237,6 @@ export function MobileBrowser({ pushToken }: { pushToken: string }) {
         </div>
       )}
 
-      {/* Painel de Configuração do Servidor */}
       {showConfig && (
         <div className="bg-card text-foreground/95 border-b border-border p-4 text-white text-xs space-y-3 animate-in slide-in-from-top duration-200">
           <div className="flex items-center justify-between">
@@ -334,7 +333,6 @@ export function MobileBrowser({ pushToken }: { pushToken: string }) {
         </div>
       )}
 
-      {/* Frame Principal do Browser */}
       <div className="flex-1 bg-white relative">
         <iframe
           key={iframeKey}

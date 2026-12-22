@@ -11,6 +11,39 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.11.0",
+    date: "22/12/2026",
+    title: "Big release: Mentor que mede, aprende e não domina",
+    categories: [
+      {
+        title: "Proatividade",
+        type: "feature",
+        items: [
+          "Estado do aluno fora do modelo e auditável no contexto do Mentor: ele verbaliza a partir do estado estruturado e abstém-se de fato sem dado.",
+          "Cada intervenção classificada por necessidade e intensidade, com rotulagem cedo/na janela/tarde no status — rotular ordena e formata, nunca cala o Mentor.",
+          "Presença e preview no painel O que o Mentor vê: em que ele presta atenção, ação proposta, custo sugerido e benefício só quando há base medida.",
+          "Snapshot do contexto versionado por hash e biblioteca de reflexão votada por evidência com testes (ligação ao wake em andamento, sem anunciar como pronta).",
+        ],
+      },
+      {
+        title: "Ensino e revisões",
+        type: "feature",
+        items: [
+          "Correção do bloco com feedback elaborado ancorado no gabarito (lacuna declarada quando falta dado), ação primária pós-erro e dica graduada sem entregar a resposta.",
+          "Fila de revisões intercalada entre disciplinas com dose por tipo de conhecimento: backlog de uma matéria não monopoliza o dia.",
+          "Calibração estimativa × resultado × previsão com faixa e base no contexto do Mentor.",
+        ],
+      },
+      {
+        title: "Correções",
+        type: "fix",
+        items: [
+          "Teste da semana do Mentor corrigido de forma geral (regra de formato, sem depender do dia em que roda) e limpeza de comentários do código.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.10.25",
     date: "20/12/2026",
     title: "Mentor variado, sem repetir o mesmo recado",
