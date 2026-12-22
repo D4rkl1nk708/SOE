@@ -87,7 +87,6 @@ for (const s of snapshots) {
       }
     }
   }
-  // Recompute totalQuestions, totalCorrect, totalErrors, overallAccuracy
   s.totalQuestions = s.topics.reduce((sum, t) => sum + (t.questionsResolved || 0), 0);
   s.totalCorrect = s.topics.reduce((sum, t) => sum + (t.correctCount || 0), 0);
   s.totalErrors = s.topics.reduce((sum, t) => sum + (t.errorCount || 0), 0);

@@ -109,11 +109,9 @@ export async function configureApp(): Promise<{
   app.use(express.urlencoded({ limit: "128mb", extended: true }));
   app.use(express.text({ limit: "128mb" }));
 
-  // ── CORS restrito para /api/sync/* e /api/backup/* ────────────────────
   app.use("/api/sync", syncCors);
   app.use("/api/backup", syncCors);
 
-  // ── Guarda de acesso remoto ───────────────────────────────────────────
   // Loopback livre, rede só com push token (ver lanSecurity.ts). Vale para
   // sync, backup, browser e tRPC: o contexto tRPC é sempre o admin local,
   // então sem o guarda qualquer dispositivo no Wi-Fi lia o banco inteiro,
@@ -184,8 +182,7 @@ export async function configureApp(): Promise<{
   });
 
   // OAuth callback under /api/oauth/callback
-  // ── Proxy Diário Oficial da União (evita CORS no browser) ─────────────────
-  // Route for capturing debug logs from the Browser content script
+  // Proxy Diário Oficial da União (evita CORS no browser)
   app.post("/api/_debug_log", (req: any, res: any) => {
     // Log opcional (SOE_DEBUG_BROWSER=1). Sem isso, não grava nada em disco.
     if (process.env.SOE_DEBUG_BROWSER === "1") {
@@ -275,10 +272,8 @@ export async function configureApp(): Promise<{
     }
   });
 
-  // ── Proxy Browser para Mobile (Navegador Integrado) ───────────────────────────
   app.use("/api/browser-proxy", browserProxy);
 
-  // ── Proxy DOU via API de pesquisa JSON ─────────────────────────────────────
   // O portal in.gov.br usa uma API REST interna. Este endpoint a chama
   // diretamente e devolve JSON estruturado pro cliente.
   app.get("/api/dou-search", async (req: any, res: any) => {
@@ -574,7 +569,6 @@ export async function configureApp(): Promise<{
         // only captures topic/discipline names, not per-topic stats)
         if ((row.acertos || 0) + (row.erros || 0) === 0) continue;
 
-        // Match or create discipline with intelligence
         const userSettings = await storage.getUserSettings(user.id);
         const discMatch = findBestDisciplineMatch(
           disciplines,
@@ -604,7 +598,6 @@ export async function configureApp(): Promise<{
               ) || null;
           }
 
-          // Only create new discipline if AI explicitly says it should be created
           if (!disc && aiAnalysis.shouldCreateNew) {
             console.log(
               `[Browser Push] Creating new discipline: "${discName}" (AI explicitly approved)`,
@@ -621,11 +614,10 @@ export async function configureApp(): Promise<{
             console.log(
               `[Browser Push] Skipping discipline creation for "${discName}" - AI did not approve new discipline creation`,
             );
-            continue; // Skip this row if we can't match and can't create
+            continue;
           }
         }
 
-        // Match or create topic with intelligence
         const topicMatch = findBestTopicMatch(topics, assuntoName, disc!.id);
         let topic = topicMatch.topic;
 
@@ -883,7 +875,6 @@ export async function configureApp(): Promise<{
           }
           let times = topicsMap.get(alertTopicId) || [];
           const now = Date.now();
-          // Keep only errors from the last 3 minutes
           times = times.filter((t) => now - t < 3 * 60 * 1000);
           times.push(now);
           topicsMap.set(alertTopicId, times);
@@ -971,7 +962,6 @@ export async function configureApp(): Promise<{
         let discId = disciplines[0]?.id; // fallback
         let topId: number | undefined = undefined;
 
-        // Match or create discipline and topic based on the names provided by the extension
         if (disciplinaName) {
           const userSettings = await storage.getUserSettings(user.id);
           let topics = await storage.getTopicsByUser(user.id);
@@ -1556,7 +1546,6 @@ ${questionText}`;
         bancaDominante,
       } as Parameters<typeof storage.setTopicPerformance>[2]);
 
-      // Update bancaStats in user settings too (global banca affinity)
       const settings = await storage.getUserSettings(user.id);
       const globalBanca = settings?.bancaStats || {};
       const gb = globalBanca[banca] || { correct: 0, wrong: 0 };
@@ -1601,7 +1590,6 @@ ${questionText}`;
     }
   });
 
-  // ── iCal export (/api/ical/:userId) ───────────────────────────────────────
   // Gera um arquivo .ics compatível com Google Calendar, Apple Calendar e Outlook.
   // Autenticado via pushToken (mesmo mecanismo do userscript Browser).
   app.get("/api/ical/:token", async (req: any, res: any) => {
@@ -1701,7 +1689,6 @@ ${questionText}`;
   );
   // development mode uses Vite, production mode uses static files
 
-  // ── Sync/export route ──────────────────────────────────────────────────
   app.get("/api/sync/info", (_req, res) => {
     const ifaces = os.networkInterfaces();
     interface Candidate {
@@ -1831,8 +1818,6 @@ ${questionText}`;
     }
   });
 
-  // ── Receive from Android (Android → PC) ───────────────────────────────
-  // SSE clients waiting for a push from Android
   const receiveSSEClients = new Set<any>();
 
   app.get("/api/sync/receive-listen", (req, res) => {
@@ -1856,7 +1841,6 @@ ${questionText}`;
           ? payload
           : JSON.stringify(payload, null, 2);
       const syncResult = storage.syncReceiveDatabase(jsonStr);
-      // Notify all SSE listeners that data arrived
       for (const client of receiveSSEClients) {
         try {
           client.write("data: received\n\n");
@@ -1978,7 +1962,7 @@ ${questionText}`;
     }, 500);
   });
 
-  // ── Error handler: payload too large (> 128 MB) ──
+  // Error handler: payload too large (> 128 MB)
   app.use((err: any, _req: any, res: any, next: any) => {
     if (err.type === "entity.too.large" || err.status === 413) {
       return res.status(413).json({

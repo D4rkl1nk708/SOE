@@ -68,8 +68,6 @@ export async function makeRequest<T = unknown>(
   return (await response.json()) as T;
 }
 
-// Type Definitions
-
 export type TravelMode = "driving" | "walking" | "bicycling" | "transit";
 export type MapType = "roadmap" | "satellite" | "terrain" | "hybrid";
 export type SpeedUnit = "KPH" | "MPH";

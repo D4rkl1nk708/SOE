@@ -78,7 +78,6 @@ export default [
     },
   },
   {
-    // ── Guarda de "hoje é dia LOCAL" (v6.9.8, item 2.2) ──────────────────────
     // `toISOString()` é UTC: depois das 21h em Brasília (UTC-3) o app achava
     // que já era amanhã, a revisão de amanhã aparecia vencida e a sessão caía
     // no dia errado. Quem precisa do dia do aluno usa `localDayISO()`.

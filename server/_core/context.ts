@@ -9,7 +9,6 @@ function isLocalMode(): boolean {
   return true;
 }
 
-// Ensure local user exists in DB (only called once)
 let localUserEnsured = false;
 async function ensureLocalUser() {
   if (localUserEnsured) return;

@@ -29,8 +29,6 @@ import { formatPlainTextHtml } from "@/lib/sanitize";
 import { QueryError, QueryLoading } from "@/components/QueryState";
 import { motion, AnimatePresence } from "framer-motion";
 
-// ─── Utilitários ──────────────────────────────────────────────────────────────
-
 function daysSince(d?: string): number {
   if (!d) return 9999;
   try {
@@ -50,8 +48,6 @@ function accColor(a: number | null): string {
       ? "var(--accent-amber)"
       : "var(--accent-red, #dc2626)";
 }
-
-// ─── Tipos ────────────────────────────────────────────────────────────────────
 
 interface ET {
   id: number;
@@ -77,8 +73,6 @@ interface ET {
   bancaDominante: string | null;
   dificuldade: number | null;
 }
-
-// ─── Insight generators (pure functions) ─────────────────────────────────────
 
 /** Paradoxo do Conforto: muito tempo, baixo acerto → abordagem errada, não falta de tempo */
 function comfortParadox(topics: ET[]) {
@@ -440,8 +434,6 @@ function computeBancaAffinity(
     .slice(0, 6);
 }
 
-// ─── Sub-componentes ──────────────────────────────────────────────────────────
-
 function SH({
   icon: Icon,
   title,
@@ -536,8 +528,6 @@ export {
   revisionGap,
 };
 // stray duplicated code removed
-
-// ─── Componente principal ─────────────────────────────────────────────────────
 
 export default function SOEAnalytics() {
   const {
@@ -1281,7 +1271,6 @@ export default function SOEAnalytics() {
         </div>
       )}
 
-      {/* ── Nota Projetada ── */}
       {gradeProj.projectedGrade > 0 && (
         <div className="soe-card p-5">
           <SH
@@ -1384,7 +1373,6 @@ export default function SOEAnalytics() {
         </div>
       )}
 
-      {/* ── Ranking de Risco de Reprovação ── */}
       {riskScores.length > 0 && (
         <div className="soe-card p-5">
           <SH
@@ -1469,7 +1457,6 @@ export default function SOEAnalytics() {
         </div>
       )}
 
-      {/* ── Afinidade de Banca ── */}
       {bancaAffinity.length > 0 && (
         <div className="soe-card p-5">
           <SH

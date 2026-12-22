@@ -39,7 +39,6 @@ import { trpc } from "@/lib/trpc";
 const isAndroid = Capacitor.isNativePlatform();
 const isDesktop = !isAndroid;
 
-// ── QR Code generator (Fast, 100% offline via local qrcode library) ───────────
 async function getQRDataURL(text: string): Promise<string> {
   try {
     return await QRCode.toDataURL(text, {
@@ -96,7 +95,6 @@ function buildQR(
   }
 }
 
-// ── Native barcode scanner ───────────────────────────────────────────────────
 async function scanQRNative(): Promise<string | null> {
   try {
     const { BarcodeScanner, BarcodeFormat } =
@@ -948,7 +946,6 @@ Erros: ${errors}
           {subtitle}
         </p>
 
-        {/* Action Button & Instructions Footer */}
         <div className="w-full space-y-2 mt-2">
           {footerAction}
           <p className="text-[9px] text-center uppercase tracking-widest opacity-40 font-black">
@@ -1091,7 +1088,6 @@ Erros: ${errors}
       <DataHealthCard className="mx-2" />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 px-2">
-        {/* Left Column: QR & Sync */}
         <div className="lg:col-span-8 space-y-8">
           <div className="soe-card p-8 relative overflow-hidden">
             <Smartphone className="absolute -right-8 -bottom-8 w-48 h-48 opacity-[0.02] -rotate-12 pointer-events-none" />
@@ -1473,7 +1469,6 @@ Erros: ${errors}
           )}
         </div>
 
-        {/* Right Column: Files & Automation */}
         <div className="lg:col-span-4 space-y-8">
           <div className="soe-card p-6">
             <div className="flex items-center gap-3 mb-6">
@@ -1516,7 +1511,6 @@ Erros: ${errors}
             </div>
           </div>
 
-          {/* Automated Backups List (PC) */}
           {isDesktop && (
             <div className="soe-card p-6 flex flex-col h-full max-h-[500px]">
               <div className="flex items-center justify-between mb-6">

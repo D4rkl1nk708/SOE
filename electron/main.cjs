@@ -11,7 +11,6 @@ if (process.platform === "linux") {
 const path = require("path");
 const { fork } = require("child_process");
 
-// ── FIX: Handle EPIPE error ──────────────────────────────────────────────────
 // On Linux, if stdout is closed, console.log throws EPIPE. We must ignore it.
 process.stdout.on("error", (err) => { if (err.code === "EPIPE") return; });
 process.stderr.on("error", (err) => { if (err.code === "EPIPE") return; });
@@ -23,7 +22,6 @@ let mainWindow = null;
 let tray = null;
 let minimizeToTray = false;
 
-// ── Single Instance Lock ──────────────────────────────────────────────────────
 const gotTheLock = app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
@@ -346,7 +344,6 @@ function trayImage() {
     });
   }
 
-  // ── Browser Interno ──────────────────────────────────────────────────────
   global.SOE_PUSH_TOKEN = null;
   let browserWindow = null;
   let webRequestHooked = false;
@@ -522,7 +519,6 @@ function trayImage() {
     }
   });
 
-  // ── Server ────────────────────────────────────────────────────────────────────
   function resolveServerEntrypoint() {
     if (app.isPackaged) return path.join(process.resourcesPath, "app.asar.unpacked", "dist", "index.cjs");
     return path.join(__dirname, "..", "dist", "index.cjs");
@@ -565,7 +561,6 @@ function trayImage() {
     });
   }
 
-  // ── App lifecycle ─────────────────────────────────────────────────────────────
   app.whenReady().then(async () => {
     if (process.env.ELECTRON_START_URL) {
       createWindow(process.env.ELECTRON_START_URL);
