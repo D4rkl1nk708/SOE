@@ -497,8 +497,6 @@ export function mentorQuestionsOnDay(input: {
   ).length;
 }
 
-// ─── Histórico curto no prompt ──────────────────────────────────────────────
-
 export const MENTOR_HISTORY_MAX_CHARS = 600;
 export const MENTOR_HISTORY_MAX_STUDENT_TURNS = 2;
 export const MENTOR_HISTORY_MAX_TURN_CHARS = 200;

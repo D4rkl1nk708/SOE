@@ -191,16 +191,15 @@ export function isBlankSubmission(input: {
   return answeredCount(input) === 0;
 }
 
-/* ─────────────────────────────────────────────────────────────────────────
+/**
  * Simulado de baixo risco com fidelidade crescente e sono protegido.
- *
  * Prática frequente, privada e refazível reduz a ansiedade de prova; a
  * fidelidade (tamanho, cronômetro, régua da banca) sobe conforme o aluno
  * acumula simulados concluídos, em vez de começar sempre em condições
  * plenas. A correção é no mesmo dia, enquanto o raciocínio ainda está
  * acessível. Nada aqui é prescrição clínica: sono é autorrelato opcional
  * e só ajusta a carga sugerida do dia.
- * ───────────────────────────────────────────────────────────────────────── */
+ */
 
 export type MockExamFidelity = "leve" | "intermediario" | "fiel";
 

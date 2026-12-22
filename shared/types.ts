@@ -46,7 +46,6 @@ export interface Topic {
     // R04 - Inferência por Tempo de Resposta (agregado)
     fastErrors?: number;
     slowErrors?: number;
-    // History snapshots for R07/R09
     history?: Array<{
       date: string;
       accuracy: number;
@@ -82,9 +81,7 @@ export interface Revision {
   createdAt: string;
   updatedAt: string;
   link?: string; // Link opcional para caderno de questões (Browser, etc.)
-  // F04 - Índice de Dificuldade de Evocação
   recallRating?: 1 | 2 | 3 | 4 | 5; // 1=não lembrei nada, 5=lembrei fácil
-  // F01 - Free Recall Mode
   freeRecallText?: string; // O que o usuário escreveu no free recall
   // Coalescência da dívida antiga (6.10.25): arquivada com carimbo de
   // lote, reversível pelo Desfazer. null/ausente = nunca coalescida.
@@ -585,13 +582,11 @@ export interface UserSettings {
   >;
   /** v6.9.11 (A1/4.2): último dia em que o guard de espaçamento rodou. */
   spacingGuardDay?: string;
-  /** F09 - Registro de estado emocional antes de estudar */
   emotionLog?: Array<{
     date: string; // ISO datetime
     mood: 1 | 2 | 3 | 4 | 5; // 1=muito mal, 5=ótimo
     hourOfDay: number;
   }>;
-  /** F10 - Horário de pico registrado (horas com melhor desempenho) */
   peakHours?: Array<{ hour: number; avgAccuracy: number; sessions: number }>;
   /** Configurações de sincronização inteligente do Browser */
   browserSmartDisciplineMatching?: boolean;
@@ -623,13 +618,11 @@ export interface UserSettings {
     suggestedDisciplineId?: number;
     suggestedDisciplineName?: string;
   }>;
-  /** F15 - Registro de horário de encerramento de estudo (sono) */
   sleepLog?: Array<{
     date: string;
     endStudyHour: number;
     alertIssued: boolean;
   }>;
-  /** Sync History - F20 */
   syncHistory?: Array<{
     type: "upload" | "download";
     date: string;
@@ -637,13 +630,9 @@ export interface UserSettings {
     status: "success" | "failure";
     message?: string;
   }>;
-  /** F07 - Timer intercalação: tempo máximo contínuo na mesma disciplina (min) */
   attentionAlertMinutes?: number; // padrão 45
-  /** F08 - Feedback postergado: mostrar gabarito só no final do bloco */
   delayedFeedback?: boolean;
-  /** F16 - Modo pré-prova ativado automaticamente X dias antes */
   preExamDays?: number; // padrão 7
-  /** F10 - Score de horário por sessão de estudo */
   studySessionLog?: Array<{
     date: string;
     hourStart: number;
@@ -689,7 +678,6 @@ export interface UserSettings {
   minimizeToTray?: boolean;
   /** Layout do Início: v2 (guiado) ou classic (dashboard antigo) */
   layoutMode?: "v2" | "classic";
-  /** F30 - Memória estratégica do Mentor (observações de longo prazo sobre o aluno) */
   mentorObservations?: string[];
   /** Nomes normalizados de disciplinas excluídas: impede que importação/sync
    *  as recriem. Recriar manualmente remove o bloqueio. */
@@ -704,7 +692,6 @@ export interface UserSettings {
   scheduler?: "classic" | "fsrs";
   /** Modo de captura do Browser: manual é o padrão seguro */
   browserCaptureMode?: "manual" | "assisted" | "import";
-  /** F31 - Matriz de Confusão Conceitual (Tópicos que o aluno confunde entre si) */
   conceptConfusions?: Array<{
     id: string;
     conceptA: string;
@@ -763,7 +750,6 @@ export interface QuestionError {
   userId: number;
   topicId: number;
   disciplineId: number;
-  // Parsed from Browser paste
   questionId?: string; // e.g. "#3872741"
   banca?: string; // e.g. "CEBRASPE (CESPE)"
   year?: number;
@@ -783,13 +769,10 @@ export interface QuestionError {
   // AI analysis saved per question
   aiAnalysis?: string;
   aiAnalyzedAt?: string;
-  // AI revision tip
   aiRevisionTip?: string;
   aiRevisionTipAt?: string;
-  // AI similar questions
   aiSimilarQuestions?: string;
   aiSimilarQuestionsAt?: string;
-  // AI flashcard generated
   aiFlashcardGenerated?: boolean;
   resolution?: string; // NOVO: comentário da resolução importado do Browser
   supportText?: string; // NOVO: texto de apoio da questão
@@ -850,7 +833,6 @@ export interface Essay {
   updatedAt: string;
 }
 
-// ============ Browser SNAPSHOT — histórico de performance por importação ============
 export interface BrowserTopicSnapshot {
   topicName: string;
   disciplineName: string;

@@ -152,8 +152,6 @@ export function buildSessionReport({
   };
 }
 
-// ─── v6.9.5: relatório a partir das tentativas (fonte da verdade) ───────────
-
 export type SessionAttemptLite = {
   id: string;
   topicId: number | null;

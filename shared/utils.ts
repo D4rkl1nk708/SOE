@@ -1,6 +1,3 @@
-/**
- * Shared utility functions for SOE
- */
 
 /**
  * Normalizes a string for comparison by:
@@ -32,7 +29,6 @@ export const isFuzzyMatch = (s1: string, s2: string): boolean => {
   if (!n1 || !n2) return false;
   if (n1 === n2) return true;
 
-  // If one is a significant part of the other
   if (n1.length > 5 && n2.includes(n1)) return true;
   if (n2.length > 5 && n1.includes(n2)) return true;
 

@@ -2,12 +2,10 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, test, expect, vi, beforeEach } from "vitest";
 import { AIAnalysis } from "@/components/AIAnalysis";
 
-// Mock JSDOM missing functions
 if (typeof window !== "undefined") {
   window.HTMLElement.prototype.scrollTo = vi.fn();
 }
 
-// Mock trpc
 const mockListDisciplines = vi.fn();
 const mockListTopics = vi.fn();
 const mockListQuestionErrors = vi.fn();
@@ -26,7 +24,6 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-// Mock lucide-react (to avoid icon issues in JSDOM)
 vi.mock("lucide-react", () => ({
   Brain: () => <div data-testid="icon-brain" />,
   X: () => <div data-testid="icon-x" />,
