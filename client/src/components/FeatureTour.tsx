@@ -23,8 +23,6 @@ const ICON_MAP: Record<string, any> = {
   ListChecks, Upload,
 };
 
-// ─── Steps ───────────────────────────────────────────────────────────────────
-
 const TOUR_STEPS = [
   {
     id: "welcome",
@@ -236,7 +234,7 @@ const TOUR_STEPS = [
   },
 ];
 
-// ─── Posicionamento seguro (nunca sai da viewport) ───────────────────────────
+// Posicionamento seguro (nunca sai da viewport)
 
 const TOOLTIP_W = 520;
 const TOOLTIP_MAX_H = 480;
@@ -301,8 +299,6 @@ function computeTooltipStyle(
   };
 }
 
-// ─── Main FeatureTour ────────────────────────────────────────────────────────
-
 interface FeatureTourProps {
   running: boolean;
   onClose: () => void;
@@ -333,7 +329,6 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
   useEffect(() => {
     if (!running) return;
     setVisible(false);
-    // Small delay for animation reset then re-measure
     const t = setTimeout(() => {
       measureTarget();
       setVisible(true);
@@ -398,7 +393,6 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
 
   return (
     <>
-      {/* Dark backdrop (no spotlight target) */}
       {!rect && (
         <div
           onClick={onClose}
@@ -542,8 +536,6 @@ export function FeatureTour({ running, onClose }: FeatureTourProps) {
     </>
   );
 }
-
-// ─── HelpButton — integrated inside sidebar (not floating) ──────────────────
 
 interface HelpButtonProps {
   onStart: () => void;

@@ -12,7 +12,6 @@
 const DEBOUNCE_MS = 5000; // ignora envios duplicados em menos de 5s por caderno
 const lastSent = {}; // { cadernoId: timestamp }
 
-// ── Lê configuração salva ──────────────────────────────────────────────────
 async function getConfig() {
   const data = await chrome.storage.sync.get(['soeUrl', 'soeToken']);
   return {
@@ -21,13 +20,11 @@ async function getConfig() {
   };
 }
 
-// ── Atualiza badge do ícone ────────────────────────────────────────────────
 function setBadge(text, color) {
   chrome.action.setBadgeText({ text: text || '' });
   if (color) chrome.action.setBadgeBackgroundColor({ color });
 }
 
-// ── Envia dados para o SOE ─────────────────────────────────────────────────
 async function syncToSOE(payload, tabId) {
   const { soeUrl, soeToken } = await getConfig();
 
@@ -68,7 +65,6 @@ async function syncToSOE(payload, tabId) {
       // Limpa badge após 4s
       setTimeout(() => setBadge('', ''), 4000);
 
-      // Notificação
       chrome.notifications.create({
         type:    'basic',
         iconUrl: '../icons/icon48.png',
@@ -91,7 +87,6 @@ async function syncToSOE(payload, tabId) {
   }
 }
 
-// ── Listener único: mensagens do content script e do popup ────────────────
 // IMPORTANTE: No Manifest V3 deve existir apenas UM onMessage.addListener.
 // Múltiplos listeners causam "Timeout calling extension background" porque
 // o segundo listener recebe a mensagem mas nunca retorna `true`, fazendo o

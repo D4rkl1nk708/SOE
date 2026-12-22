@@ -298,7 +298,7 @@ final class MentorScheduler {
         return guardBlockReason(context, intent, kind, now) != null;
     }
 
-    // ─── Ledger unico (espelho de mergeMentorNativeLedger no TS) ───
+    // Ledger unico (espelho de mergeMentorNativeLedger no TS)
 
     private static JSONObject emptyLedger() {
         JSONObject ledger = new JSONObject();

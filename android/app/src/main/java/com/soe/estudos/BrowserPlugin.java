@@ -85,7 +85,6 @@ public class BrowserPlugin extends Plugin {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 ));
 
-                // ── Header Bar Slim & Sutil ──────────────────────────────────
                 LinearLayout header = new LinearLayout(context);
                 header.setOrientation(LinearLayout.HORIZONTAL);
                 header.setGravity(Gravity.CENTER_VERTICAL);
@@ -141,7 +140,6 @@ public class BrowserPlugin extends Plugin {
 
                 root.addView(header);
 
-                // ── Progress Bar ──────────────────────────────────────────────
                 progressBar = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
                 progressBar.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -151,7 +149,6 @@ public class BrowserPlugin extends Plugin {
                 progressBar.setProgress(0);
                 root.addView(progressBar);
 
-                // ── WebView ───────────────────────────────────────────────────
                 webView = new WebView(context);
                 LinearLayout.LayoutParams webViewLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,

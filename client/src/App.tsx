@@ -10,7 +10,6 @@ import { ThemeProvider } from "./contexts/ThemeContext";
 import { Layout } from "./components/Layout";
 import { SimuladoGenerationProvider } from "./contexts/SimuladoGenerationContext";
 
-// ── Lazy-loaded pages (code-split per route) ──────────────────────────────────
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 const StudyHub = lazy(() => import("@/pages/StudyHub"));
 import { BrowserConfidencePrompt } from "@/components/BrowserConfidencePrompt";
@@ -119,7 +118,6 @@ function Router() {
   );
 }
 
-// ── Splash Screen ─────────────────────────────────────────────────────────────
 function SplashScreen({ onDone }: { onDone: () => void }) {
   const [phase, setPhase] = useState<"in" | "hold" | "out">("in");
 

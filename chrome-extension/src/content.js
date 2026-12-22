@@ -14,7 +14,7 @@
   if (window.__SOE_INJECTED_V2__) return;
   window.__SOE_INJECTED_V2__ = true;
 
-  // ─── Núcleo canônico de captura (gerado de shared/browserCaptureCore.ts) ─────
+  // Núcleo canônico de captura (gerado de shared/browserCaptureCore.ts)
   // >>> SOE_BROWSER_CORE (gerado de shared/browserCaptureCore.ts — não editar à mão)
 "use strict";
 var SOE_BROWSER_CORE = (() => {
@@ -1007,8 +1007,6 @@ var SOE_BROWSER_CORE = (() => {
 
   const CADERNO_ID = location.pathname.match(/\/cadernos\/(\d+)/)?.[1] || null;
 
-  // ─── Captura de incidência e metadados enriquecidos ───────────────────────
-
   function parseBrowserResponse(data) {
     const rows = [];
     let disciplinaAtual = '';
@@ -1040,7 +1038,6 @@ var SOE_BROWSER_CORE = (() => {
 
       if (!nome || (acertos + erros) === 0) continue;
 
-      // ── Campos enriquecidos (novidade v2) ──
       const totalQuestoesBanca =
         item.total || item.total_questoes || item.qtd_questoes ||
         item.quantidade || item.count || item.questoes_disponiveis || undefined;
@@ -1074,8 +1071,6 @@ var SOE_BROWSER_CORE = (() => {
     return rows;
   }
 
-  // ─── Detecção de lista de cadernos ───────────────────────────────────────
-
   function parseCadernosList(data) {
     const candidates = [
       data?.cadernos, data?.items, data?.data, data?.results,
@@ -1098,7 +1093,6 @@ var SOE_BROWSER_CORE = (() => {
 
   function scrapeCadernosFromDOM() {
     const cadernos = [];
-    // Browser renders cadernos in cards/list items
     const cards = document.querySelectorAll(
       '[class*="caderno-item"], [class*="CadernoItem"], [class*="caderno_card"], ' +
       '[data-caderno-id], a[href*="/cadernos/"]'
@@ -1118,8 +1112,6 @@ var SOE_BROWSER_CORE = (() => {
     }
   }
 
-  // ─── Captura de banca nos filtros ativos ─────────────────────────────────
-
   function getActiveBanca() {
     const text = document.body?.innerText || '';
     // Browser shows active filters as chips: "CEBRASPE (CESPE)" etc.
@@ -1128,12 +1120,9 @@ var SOE_BROWSER_CORE = (() => {
       const bancaChip = filterArea.querySelector('[class*="banca"], [class*="organizadora"]');
       if (bancaChip) return bancaChip.textContent?.trim() || null;
     }
-    // Fallback: extract from URL
     const urlParams = new URLSearchParams(location.search);
     return urlParams.get('banca') || urlParams.get('organizadora') || null;
   }
-
-  // ─── URL relevance ────────────────────────────────────────────────────────
 
   function isRelevantUrl(url) {
     if (!url) return false;
@@ -1149,8 +1138,6 @@ var SOE_BROWSER_CORE = (() => {
   function isCadernosListUrl(url) {
     return url.toString().match(/\/cadernos($|\?|\/\?|\/list|\/all)/i) !== null;
   }
-
-  // ─── DOM scraping ─────────────────────────────────────────────────────────
 
   function scrapeQuestionHeader() {
     const text = document.body?.innerText || '';
@@ -1220,7 +1207,6 @@ var SOE_BROWSER_CORE = (() => {
     return [];
   }
 
-  // ─── Núcleo canônico de captura (shared/browserCaptureCore.ts) ───────────────
   // Identidade, detecção do banner e tempo vivem no núcleo compartilhado
   // (bloco SOE_BROWSER_CORE acima, gerado por scripts/sync-browser-core.mjs).
   // 100% passivo: lê o DOM; nunca faz requisição, clique, scroll ou navegação.
@@ -1306,8 +1292,6 @@ var SOE_BROWSER_CORE = (() => {
     }, '*');
   }
 
-  // ─── Intercept fetch ──────────────────────────────────────────────────────
-
   const _fetch = window.fetch;
   window.fetch = async function (...args) {
     const response = await _fetch.apply(this, args);
@@ -1344,8 +1328,6 @@ var SOE_BROWSER_CORE = (() => {
     return response;
   };
 
-  // ─── Intercept XHR ───────────────────────────────────────────────────────
-
   const _XHROpen = XMLHttpRequest.prototype.open;
   const _XHRSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
@@ -1376,8 +1358,6 @@ var SOE_BROWSER_CORE = (() => {
     });
     return _XHRSend.apply(this, args);
   };
-
-  // ─── HTML table fallback + DOM init ──────────────────────────────────────
 
   function scrapeHtmlTable() {
     const rows = [];
@@ -1429,8 +1409,6 @@ var SOE_BROWSER_CORE = (() => {
     });
   });
 
-  // ─── sendBgMessage helper ────────────────────────────────────────────────
-
   function sendBgMessage(type, payload) {
     return new Promise((resolve, reject) => {
       const messageId = 'soe_' + Date.now() + '_' + Math.random().toString(36).substring(7);
@@ -1451,8 +1429,6 @@ var SOE_BROWSER_CORE = (() => {
       }, 60000);
     });
   }
-
-  // ─── HUD do Mentor ────────────────────────────────────────────────────────
 
   function injectSOEHud() {
     if (document.getElementById('soe-hud')) return;

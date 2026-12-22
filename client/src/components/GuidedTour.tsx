@@ -220,7 +220,6 @@ export function GuidedTour() {
 
   return (
     <div className="fixed inset-0 z-[99999] pointer-events-none select-none">
-      {/* Dark Overlay - Only show if not in fatal error and not searching */}
       <AnimatePresence>
         {isActive && !isSearching && (
           <motion.div
