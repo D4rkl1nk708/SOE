@@ -4,6 +4,13 @@
  * `shared/types.ts` é a fonte de verdade para os modelos e entidades
  * compartilhados entre cliente e servidor.
  */
+// Só tipos (apagados em runtime): nenhum ciclo de import nasce daqui, mesmo
+// com mentorCycle/mentorDecision importando deste arquivo.
+// Alias: neste arquivo `MentorAgendaState` já é o estado de um item da
+// agenda de disparos; o da agenda negociável entra com outro nome.
+import type { MentorAgendaState as MentorNegotiableAgendaState } from "./mentorContext";
+import type { MentorDecisionAudit } from "./mentorCycle";
+import type { MentorInterventionRecord } from "./mentorIntervention";
 
 export interface Discipline {
   id: number;
@@ -434,6 +441,23 @@ export interface UserSettings {
   } | null;
   /** Plano persistente do beat v2.1 (âncora + slots + aging), opaco aqui. */
   mentorBeatPlanV21?: unknown;
+  /**
+   * Agenda negociável (A4/E2): premissas corrigidas, histórico e última
+   * decisão sobre proposta. O painel grava via `updateV10Settings` e
+   * `buildMentorFullContext` lê daqui; null/ausente = nenhuma correção.
+   */
+  mentorAgendaState?: MentorNegotiableAgendaState | null;
+  /**
+   * Rótulos de timing B1 (cedo/na_janela/tarde/nao_precisava) sincronizados
+   * do aparelho: o ciclo do servidor lê para a prematuridade histórica só
+   * reordenar — rótulo nunca cala o Mentor.
+   */
+  mentorTimingLabels?: MentorInterventionRecord[];
+  /**
+   * Trilha da decisão em duas etapas (A6/A8): últimas auditorias do ciclo
+   * do servidor, espelho da chave do aparelho. Registro, nunca portão.
+   */
+  mentorDecisionAudits?: MentorDecisionAudit[];
   /**
    * F2: entrega do item do motor dentro da conversa. Ligada por padrão;
    * desligar volta ao mudo do 6.10.5, sem migração e sem perder dado.
