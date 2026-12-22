@@ -3,10 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ReviewLike } from "../shared/reviewQueue";
-import {
-  inferKnowledgeType,
-  prioritizeReviews,
-} from "../shared/reviewQueue";
+import { inferKnowledgeType, prioritizeReviews } from "../shared/reviewQueue";
 
 const today = new Date(2026, 10, 18);
 
@@ -73,9 +70,7 @@ describe("prioritizeReviews intercala disciplinas (P11/F1–F4 no caminho real)"
 
   it("ordem intercala: sem três seguidas da mesma disciplina havendo alternativa", () => {
     const result = prioritizeReviews(revisions, topics, disciplines, today, 12);
-    const seq = result.queue.map((item) =>
-      disciplineOf(item.revision.topicId),
-    );
+    const seq = result.queue.map((item) => disciplineOf(item.revision.topicId));
     for (let i = 2; i < seq.length; i++) {
       expect(seq[i] === seq[i - 1] && seq[i] === seq[i - 2]).toBe(false);
     }
@@ -108,12 +103,12 @@ describe("prioritizeReviews intercala disciplinas (P11/F1–F4 no caminho real)"
       topicsDoneToday: [200],
     });
     expect(result.dueTotal).toBe(29);
-    expect(
-      result.queue.some((item) => item.revision.topicId === 200),
-    ).toBe(false);
-    expect(
-      result.waiting.some((item) => item.revision.topicId === 200),
-    ).toBe(true);
+    expect(result.queue.some((item) => item.revision.topicId === 200)).toBe(
+      false,
+    );
+    expect(result.waiting.some((item) => item.revision.topicId === 200)).toBe(
+      true,
+    );
     const ids = [...result.queue, ...result.waiting].map(
       (item) => item.revision.id,
     );
@@ -216,9 +211,13 @@ describe("QuestionSession — correção com ação pós-erro e feedback elabora
     expect(source).toContain('setActiveTab("errors")');
   });
 
-  it("lacuna declarada em vez de justificativa inventada", () => {
-    expect(source).toContain("explicacaoGabarito: null");
-    expect(source).toContain("atracaoDistrator: null");
+  it("dado real da questão alimenta o E3; sem dado, lacuna declarada", () => {
+    // Resolução/comentário que a questão carrega (colado ou salvo no
+    // caderno) entra via extractQuestionExplanation — nada de null fixo
+    // quando há dado, e nada inventado quando não há.
+    expect(source).toContain("extractQuestionExplanation(");
+    expect(source).not.toContain("explicacaoGabarito: null");
+    expect(source).not.toContain("atracaoDistrator: null");
     expect(source).toContain("Lacuna declarada");
   });
 });
