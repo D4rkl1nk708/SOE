@@ -10,21 +10,30 @@
  * (saturado) × peso no edital × proximidade da prova. Os dois últimos só
  * entram quando o chamador informa; sem eles o comportamento é o de antes.
  *
- * A fila do dia é INTERCALADA entre disciplinas (P11/F1–F4, reviewDose):
- * `buildReviewSession` faz round-robin entre matérias para o backlog gigante
- * de uma disciplina só não monopolizar o cap do dia. Intercalar muda ordem e
- * seleção dentro do cap — nunca remove ninguém: quem não entra na sessão
+ * A fila do dia é INTERCALADA entre lanes disciplina+tipo (P11/F1–F4,
+ * reviewDose): `buildReviewSession` faz round-robin para o backlog gigante
+ * de uma disciplina só — nem o backlog factual dela — monopolizar o cap do
+ * dia. O tipo de conhecimento vem de disciplina/formato/histórico do tópico
+ * (F1/F4) e a dose de cada item é ajustada pela retenção medida nas
+ * revisões concluídas com nota de evocação (F3); dose ajustada ordena a
+ * sessão (retenção baixa puxa para a frente), nunca suprime: quem não entra
  * continua em `waiting`, e `dueTotal`/`cap` seguem os mesmos.
  */
 
 import {
+  adjustDoseByRetention,
   buildReviewSession,
   doseForType,
+  exportDoseRationale,
+  RETENTION_MIN_SAMPLE,
   type KnowledgeType,
+  type MeasuredRetention,
+  type ReviewActivity,
   type ReviewDose,
 } from "./reviewDose";
+import { localDayFrom } from "./localDay";
 
-export type { KnowledgeType, ReviewDose };
+export type { KnowledgeType, MeasuredRetention, ReviewActivity, ReviewDose };
 
 export interface ReviewLike {
   id: number;
@@ -34,11 +43,15 @@ export interface ReviewLike {
   revisionNumber?: number;
   completed: boolean;
   ignored: boolean;
+  /** 1=não lembrei nada … 5=lembrei fácil, nas revisões concluídas (F3). */
+  recallRating?: number | null;
 }
 
 export interface QueueTopicLike {
   id: number;
   disciplineId: number;
+  /** Nome do tópico, quando o chamador tem: formato/histórico inferem o tipo. */
+  name?: string | null;
   performance?: {
     accuracy?: number;
     correctCount?: number;
@@ -70,10 +83,20 @@ export interface PrioritizedReview<T extends ReviewLike = ReviewLike> {
   priorityReason?: string;
   /** Outras revisões pendentes do MESMO tópico (o tópico é um cartão só). */
   sameTopicPending?: number;
-  /** Tipo de conhecimento inferido da disciplina (F4); padrão factual. */
+  /** Tipo de conhecimento derivado de disciplina/formato/histórico (F1/F4). */
   knowledgeType?: KnowledgeType;
-  /** Dose de revisão do tipo (F1/F2/F4): atividades e espaçamento. */
+  /** De onde o tipo veio, composto do dado real que o decidiu. */
+  knowledgeTypeSource?: string;
+  /** Dose do tipo já ajustada pela retenção medida (F1/F2/F3/F4). */
   dose?: ReviewDose;
+  /** A retenção medida moveu a dose? (F3; amostra pequena não move.) */
+  doseAdjusted?: boolean;
+  /** Por que a dose ajustou (ou não), composto dos números medidos. */
+  doseReason?: string;
+  /** Texto da dose com a base medida, sem promessa de retenção (F3). */
+  doseRationale?: string;
+  /** Retenção medida que sustentou a dose, quando existe alguma. */
+  retention?: MeasuredRetention | null;
 }
 
 export interface ReviewQueueResult<T extends ReviewLike = ReviewLike> {
@@ -95,6 +118,18 @@ export interface ReviewQueueResult<T extends ReviewLike = ReviewLike> {
     maxSubjectShare: number;
     remainingBacklog: number;
     totalBacklog: number;
+    /**
+     * Composição da sessão pela dose (F1/F4): quantos itens de cada tipo e
+     * de cada atividade entraram, o custo em minutos da dose e quantas
+     * doses a retenção medida ajustou (F3). É leitura da fila montada —
+     * quem ficou fora segue em `waiting`.
+     */
+    doseComposition: {
+      byType: Record<KnowledgeType, number>;
+      byActivity: Partial<Record<ReviewActivity, number>>;
+      totalMinutes: number;
+      adjustedCount: number;
+    };
   };
 }
 
@@ -128,6 +163,155 @@ export function inferKnowledgeType(
       name,
     );
   return procedural ? "procedural" : "factual";
+}
+
+export interface TopicKnowledgeInput {
+  disciplineName?: string | null;
+  topicName?: string | null;
+  performance?: QueueTopicLike["performance"];
+  /** Revisões já concluídas deste tópico (histórico real). */
+  completedReviews?: number;
+}
+
+/**
+ * F1 — tipo de conhecimento do TÓPICO, de dado real, em ordem:
+ * 1. formato de transferência no nome da disciplina/tópico (redação,
+ *    discursiva, estudo de caso, peça prática, interpretação de texto):
+ *    reler não prova transferência, a dose é questão nova + discursiva;
+ * 2. histórico consolidado (≥3 revisões concluídas, ≥20 questões, ≥80% de
+ *    acerto): a recuperação já foi provada, a próxima dose prova
+ *    transferência em questão nova em vez de repetir recuperação;
+ * 3. procedural pelo nome da disciplina ou do tópico (F4);
+ * 4. factual, o padrão seguro.
+ * A fonte devolvida é composta dos números/nomes que decidiram — nada de
+ * rótulo inventado sem base no dado.
+ */
+export function inferTopicKnowledgeType(input: TopicKnowledgeInput): {
+  type: KnowledgeType;
+  source: string;
+} {
+  const discipline = input.disciplineName?.trim() || "";
+  const topic = input.topicName?.trim() || "";
+  const names = normalizeDisciplineName(`${discipline} ${topic}`);
+  if (
+    /\b(redacao|discursiva|producao textual|estudo de caso|casos? praticos?|peca pratica|interpretacao de texto|interpretacao textual|aplicacao pratica)\b/.test(
+      names,
+    )
+  ) {
+    return {
+      type: "transferencia",
+      source: `formato de transferência em "${topic || discipline}"`,
+    };
+  }
+  const perf = input.performance || {};
+  const correct = Number(perf.correctCount) || 0;
+  const error = Number(perf.errorCount) || 0;
+  const questions = Math.max(
+    Number(perf.questionsResolved) || 0,
+    correct + error,
+  );
+  const accuracy =
+    correct + error > 0
+      ? correct / (correct + error)
+      : typeof perf.accuracy === "number" && Number.isFinite(perf.accuracy)
+        ? perf.accuracy > 1
+          ? perf.accuracy / 100
+          : perf.accuracy
+        : null;
+  const completed = Math.max(
+    0,
+    Math.floor(Number(input.completedReviews) || 0),
+  );
+  if (
+    completed >= 3 &&
+    questions >= 20 &&
+    accuracy !== null &&
+    accuracy >= 0.8
+  ) {
+    return {
+      type: "transferencia",
+      source: `histórico consolidado: ${completed} revisões concluídas e ${Math.round(accuracy * 100)}% de acerto em ${questions} questões — dose prova transferência`,
+    };
+  }
+  const byDiscipline = inferKnowledgeType(discipline || null);
+  if (byDiscipline === "procedural") {
+    return {
+      type: "procedural",
+      source: `disciplina procedural: ${discipline}`,
+    };
+  }
+  if (topic && inferKnowledgeType(topic) === "procedural") {
+    return { type: "procedural", source: `tópico procedural: ${topic}` };
+  }
+  return {
+    type: "factual",
+    source: discipline
+      ? `disciplina factual: ${discipline}`
+      : "sem nome de disciplina: factual por padrão",
+  };
+}
+
+/**
+ * F3 — retenção MEDIDA nas revisões concluídas com nota de evocação
+ * (`recallRating` 1–5; reteve quem marcou ≥3), por disciplina+tipo e, como
+ * reserva de amostra, pela disciplina inteira (nunca emprestando a medida
+ * de outra matéria). Sem nota não há medida inventada:
+ * revisão concluída sem `recallRating` não entra nem no numerador nem no
+ * denominador.
+ */
+export function measureRetention<T extends ReviewLike>(
+  revisions: T[],
+  typeByTopic: Map<number, KnowledgeType>,
+  disciplineIdByTopic: Map<number, number>,
+  subjectOfDiscipline: (disciplineId: number) => string,
+): {
+  byLane: Map<string, MeasuredRetention>;
+  byDiscipline: Map<number, MeasuredRetention>;
+} {
+  const lane = new Map<string, { retained: number; sample: number }>();
+  const byDisciplineCount = new Map<
+    number,
+    { retained: number; sample: number }
+  >();
+  for (const revision of revisions || []) {
+    if (!revision?.completed) continue;
+    const rating = Number(revision.recallRating);
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) continue;
+    const type = typeByTopic.get(revision.topicId) ?? "factual";
+    const disciplineId = disciplineIdByTopic.get(revision.topicId);
+    const retained = rating >= 3 ? 1 : 0;
+    if (disciplineId == null) continue;
+    const key = `${disciplineId}:${type}`;
+    const acc = lane.get(key) ?? { retained: 0, sample: 0 };
+    acc.retained += retained;
+    acc.sample += 1;
+    lane.set(key, acc);
+    const accDiscipline = byDisciplineCount.get(disciplineId) ?? {
+      retained: 0,
+      sample: 0,
+    };
+    accDiscipline.retained += retained;
+    accDiscipline.sample += 1;
+    byDisciplineCount.set(disciplineId, accDiscipline);
+  }
+  const byLane = new Map<string, MeasuredRetention>();
+  for (const [key, acc] of lane) {
+    const disciplineId = Number(key.split(":")[0]);
+    byLane.set(key, {
+      subject: subjectOfDiscipline(disciplineId),
+      retentionPct: acc.sample > 0 ? (acc.retained / acc.sample) * 100 : 0,
+      sampleSize: acc.sample,
+    });
+  }
+  const byDiscipline = new Map<number, MeasuredRetention>();
+  for (const [disciplineId, acc] of byDisciplineCount) {
+    byDiscipline.set(disciplineId, {
+      subject: subjectOfDiscipline(disciplineId),
+      retentionPct: acc.sample > 0 ? (acc.retained / acc.sample) * 100 : 0,
+      sampleSize: acc.sample,
+    });
+  }
+  return { byLane, byDiscipline };
 }
 
 export const DEFAULT_DAILY_REVIEW_CAP = 25;
@@ -294,6 +478,68 @@ export function scoreReview<T extends ReviewLike>(
   };
 }
 
+export interface ExamPriority {
+  daysUntilExam: number | null;
+  editalWeightByTopic: Map<number, number>;
+}
+
+/**
+ * Prioridade de prova da fila a partir das settings do concurso ativo —
+ * fonte única para a tela de Revisões e o widget do dashboard (antes cada
+ * superfície montava a sua e o widget simplesmente não passava nada).
+ *
+ * Dois formatos reais de settings: no aparelho, `exams[].editalRows` vem
+ * inteiro; no servidor, o payload do dashboard tira o edital de cada
+ * concurso e entrega só o do ativo em `settings.editalRows`. Ler só o
+ * primeiro formato fazia o peso no edital sumir na fila via servidor.
+ * Sem concurso/data/edital, os fatores valem 1 (daysUntilExam null, mapa
+ * vazio) — nada é inventado.
+ */
+export function examPriorityFromSettings(
+  settings: unknown,
+  now: Date = new Date(),
+): ExamPriority {
+  const raw =
+    settings && typeof settings === "object"
+      ? (settings as Record<string, any>)
+      : {};
+  const exams = Array.isArray(raw.exams) ? raw.exams : [];
+  const exam =
+    exams.find((item: any) => item?.id === raw.activeExamId) ||
+    exams[0] ||
+    null;
+  let daysUntilExam: number | null = null;
+  if (exam?.date) {
+    const examDay = localDayFrom(exam.date);
+    const todayDay = localDayFrom(now);
+    if (examDay && todayDay) {
+      const diff = Math.round(
+        (Date.parse(`${examDay}T12:00:00`) -
+          Date.parse(`${todayDay}T12:00:00`)) /
+          86400000,
+      );
+      if (Number.isFinite(diff) && diff >= 0) daysUntilExam = diff;
+    }
+  }
+  const rows = Array.isArray(exam?.editalRows)
+    ? exam.editalRows
+    : Array.isArray(raw.editalRows)
+      ? raw.editalRows
+      : [];
+  const editalWeightByTopic = new Map<number, number>();
+  for (const row of rows) {
+    const incidencia = Number(row?.incidencia);
+    if (!Number.isFinite(incidencia) || incidencia <= 0) continue;
+    for (const rawTopicId of row?.topicIds || []) {
+      const topicId = Number(rawTopicId);
+      if (!Number.isFinite(topicId) || topicId <= 0) continue;
+      const current = editalWeightByTopic.get(topicId) || 0;
+      editalWeightByTopic.set(topicId, current + incidencia);
+    }
+  }
+  return { daysUntilExam, editalWeightByTopic };
+}
+
 export interface PrioritizeOptions {
   /**
    * Tópicos que já tiveram revisão concluída HOJE. Eles saem da fila do dia
@@ -402,9 +648,13 @@ export function prioritizeReviews<T extends ReviewLike>(
     : DEFAULT_DAILY_REVIEW_CAP;
   const effectiveCap = numericCap <= 0 ? 0 : Math.floor(numericCap);
 
-  // Dose por item (F1/F2/F4): tipo inferido do nome da disciplina quando o
-  // chamador o fornece; sem nome, factual. A dose viaja no item para a tela
-  // mostrar atividade/espaçamento sem recalcular nada.
+  // Dose por item (F1/F2/F3/F4) no caminho real:
+  // - tipo derivado de disciplina + formato do tópico + histórico
+  //   consolidado (inferTopicKnowledgeType);
+  // - retenção medida nas revisões concluídas com nota de evocação, por
+  //   disciplina+tipo (reserva: disciplina inteira), ajustando a dose via
+  //   adjustDoseByRetention — amostra < RETENTION_MIN_SAMPLE não move nada
+  //   e a incerteza vai declarada no doseReason/doseRationale.
   const subjectOf = (item: PrioritizedReview<T>): string => {
     const topic = topicById.get(item.revision.topicId);
     const discipline = topic
@@ -415,28 +665,107 @@ export function prioritizeReviews<T extends ReviewLike>(
       (topic ? `disciplina-${topic.disciplineId}` : "sem-disciplina")
     );
   };
+  const completedByTopic = new Map<number, number>();
+  for (const revision of revisions || []) {
+    if (revision?.completed) {
+      completedByTopic.set(
+        revision.topicId,
+        (completedByTopic.get(revision.topicId) ?? 0) + 1,
+      );
+    }
+  }
+  const typeByTopic = new Map<number, KnowledgeType>();
+  const sourceByTopic = new Map<number, string>();
+  const disciplineIdByTopic = new Map<number, number>();
+  for (const topic of topics || []) {
+    disciplineIdByTopic.set(topic.id, topic.disciplineId);
+    const discipline = disciplineById.get(topic.disciplineId);
+    const inferred = inferTopicKnowledgeType({
+      disciplineName: discipline?.name,
+      topicName: topic.name,
+      performance: topic.performance,
+      completedReviews: completedByTopic.get(topic.id) ?? 0,
+    });
+    typeByTopic.set(topic.id, inferred.type);
+    sourceByTopic.set(topic.id, inferred.source);
+  }
+  const retention = measureRetention(
+    revisions || [],
+    typeByTopic,
+    disciplineIdByTopic,
+    (disciplineId) =>
+      disciplineById.get(disciplineId)?.name?.trim() ||
+      `disciplina-${disciplineId}`,
+  );
+  // Fator da dose ajustada sobre a ordem: retenção baixa soma reexposição
+  // (fator > 1, puxa para a frente/para dentro da sessão); retenção alta
+  // tira (fator < 1, vai depois). Dose ORDENA e compõe — não suprime:
+  // cap, waiting e dueTotal são os mesmos de antes.
+  const doseFactorByItem = new Map<PrioritizedReview<T>, number>();
   for (const item of [...grouped, ...rest, ...doneTodayItems]) {
     const topic = topicById.get(item.revision.topicId);
     const discipline = topic
       ? disciplineById.get(topic.disciplineId)
       : undefined;
-    item.knowledgeType = inferKnowledgeType(discipline?.name);
-    item.dose = doseForType(item.knowledgeType);
+    const inferred = topic
+      ? {
+          type: typeByTopic.get(topic.id) ?? ("factual" as KnowledgeType),
+          source: sourceByTopic.get(topic.id) ?? "",
+        }
+      : inferTopicKnowledgeType({ disciplineName: discipline?.name });
+    item.knowledgeType = inferred.type;
+    item.knowledgeTypeSource = inferred.source;
+    const laneKey = topic ? `${topic.disciplineId}:${inferred.type}` : null;
+    const laneRetention = laneKey ? retention.byLane.get(laneKey) : undefined;
+    const disciplineRetention = topic
+      ? retention.byDiscipline.get(topic.disciplineId)
+      : undefined;
+    const measured =
+      laneRetention && laneRetention.sampleSize >= RETENTION_MIN_SAMPLE
+        ? laneRetention
+        : disciplineRetention &&
+            disciplineRetention.sampleSize >= RETENTION_MIN_SAMPLE
+          ? disciplineRetention
+          : (laneRetention ?? disciplineRetention ?? null);
+    item.retention = measured;
+    const baseDose = doseForType(inferred.type);
+    if (measured) {
+      const adjusted = adjustDoseByRetention(baseDose, measured);
+      item.dose = adjusted.dose;
+      item.doseAdjusted = adjusted.adjusted;
+      item.doseReason = adjusted.reason;
+    } else {
+      item.dose = baseDose;
+      item.doseAdjusted = false;
+      item.doseReason = undefined;
+    }
+    item.doseRationale = exportDoseRationale(item.dose, measured);
+    doseFactorByItem.set(
+      item,
+      baseDose.reexposures > 0
+        ? item.dose.reexposures / baseDose.reexposures
+        : 1,
+    );
   }
 
-  // Anti-dominância no caminho real: a sessão do dia intercala disciplinas
-  // (round-robin de buildReviewSession) em vez de cortar o topo do score —
-  // senão o backlog de uma matéria só ocupava o cap inteiro e as outras
-  // nunca apareciam. Dentro da disciplina vale atraso, depois score.
+  // Anti-dominância + composição por dose no caminho real: a sessão do dia
+  // intercala LANES disciplina+tipo (round-robin de buildReviewSession) em
+  // vez de cortar o topo do score — senão o backlog factual de uma matéria
+  // ocupava o cap inteiro e os itens procedurais/de transferência da mesma
+  // matéria (dose diferente, F4) nunca apareciam. Dentro da lane vale
+  // atraso ponderado pelo fator da dose ajustada, depois score ponderado.
   // Quem não entra na sessão continua em espera, na ordem de prioridade.
   const session = buildReviewSession(
-    grouped.map((item, index) => ({
-      id: String(index),
-      subject: subjectOf(item),
-      type: item.knowledgeType ?? "factual",
-      overdueDays: item.daysLate,
-      priority: item.score,
-    })),
+    grouped.map((item, index) => {
+      const factor = doseFactorByItem.get(item) ?? 1;
+      return {
+        id: String(index),
+        subject: `${subjectOf(item)} · ${item.knowledgeType ?? "factual"}`,
+        type: item.knowledgeType ?? "factual",
+        overdueDays: item.daysLate * factor,
+        priority: item.score * factor,
+      };
+    }),
     effectiveCap === 0 ? grouped.length : effectiveCap,
   );
   const chosenIndexes = new Set(session.queue.map((item) => Number(item.id)));
@@ -444,16 +773,40 @@ export function prioritizeReviews<T extends ReviewLike>(
   const notChosen = grouped.filter((_, index) => !chosenIndexes.has(index));
   const waiting = [...notChosen, ...rest, ...doneTodayItems];
 
+  // Distribuição continua por DISCIPLINA (a lane é detalhe da montagem) e a
+  // composição da dose descreve a sessão que de fato foi montada.
+  const distributionBySubject: Record<string, number> = {};
+  const doseComposition: ReviewQueueResult<T>["session"]["doseComposition"] = {
+    byType: { factual: 0, procedural: 0, transferencia: 0 },
+    byActivity: {},
+    totalMinutes: 0,
+    adjustedCount: 0,
+  };
+  for (const item of queue) {
+    const subject = subjectOf(item);
+    distributionBySubject[subject] = (distributionBySubject[subject] ?? 0) + 1;
+    const type = item.knowledgeType ?? "factual";
+    doseComposition.byType[type] += 1;
+    for (const activity of item.dose?.activities ?? []) {
+      doseComposition.byActivity[activity] =
+        (doseComposition.byActivity[activity] ?? 0) + 1;
+    }
+    doseComposition.totalMinutes += item.dose?.minutesPerReexposure ?? 0;
+    if (item.doseAdjusted) doseComposition.adjustedCount += 1;
+  }
+  const maxSubjectCount = Math.max(0, ...Object.values(distributionBySubject));
+
   return {
     queue,
     waiting,
     dueTotal: due.length,
     cap: effectiveCap,
     session: {
-      distributionBySubject: session.distributionBySubject,
-      maxSubjectShare: session.maxSubjectShare,
+      distributionBySubject,
+      maxSubjectShare: queue.length === 0 ? 0 : maxSubjectCount / queue.length,
       remainingBacklog: session.remainingBacklog,
       totalBacklog: session.totalBacklog,
+      doseComposition,
     },
   };
 }
