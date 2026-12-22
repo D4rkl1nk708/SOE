@@ -40,6 +40,13 @@ import {
   topicsCompletedOnLocalDay,
 } from "@shared/planRules";
 import { callAiProvider, extractJSON, AiProvider } from "./aiHelpers";
+import {
+  createExtraCollectionsReflectionAdapter,
+  markReflectionThoughtsDelivered,
+  recordReflectionContextAccess,
+  syncMentorReflection,
+  type MentorReflectionSyncResult,
+} from "./mentorReflectionStore";
 import { computeDisciplineTrends } from "@shared/attemptTrends";
 import { buildMentorSignals } from "@shared/mentorSignals";
 import {
@@ -117,6 +124,7 @@ import {
   parseModelFacts,
   stripInventedVocative,
   upsertFact,
+  type ReflectionRealData,
 } from "@shared/mentorMemory";
 import {
   aiKeyFingerprint,
@@ -421,7 +429,10 @@ interface QuestionError {
   chosenDistractor?: string | null;
   errorInterventions?: ErrorInterventionUse[];
   statementPending?: boolean;
+  /** E3: resolução/comentário da fonte, importado na captura/paste. */
   resolution?: string;
+  /** E3: racional do distrator da fonte; ausente = lacuna declarada. */
+  distractorRationale?: string;
   aiAnalysis?: string;
   aiRevisionTip?: string;
   aiSimilarQuestions?: string;
@@ -2663,6 +2674,9 @@ export async function localDashboardGetStats(): Promise<
       disciplineId: d.id,
       name: d.name,
       color: d.color,
+      // Peso real: a fila de revisões do dashboard ordena por ele, igual
+      // à tela de Revisões; sem este campo caía sempre no fator 1.
+      weight: d.weight,
       topicCount: discTopics.length,
       performance: agg,
       studyTimeSeconds: studyTime,
@@ -3974,6 +3988,10 @@ export async function localSaveQuestionError(input: {
   confidencePhase?: "before_result" | "after_result" | null;
   chosenDistractor?: string | null;
   errorInterventions?: ErrorInterventionUse[];
+  /** E3: resolução da fonte (captura Browser/paste) guardada no caderno. */
+  resolution?: string;
+  /** E3: racional do distrator da fonte, quando ela o traz. */
+  distractorRationale?: string;
 }): Promise<QuestionError> {
   const id = await incCounter("questionErrors");
   const createdAt = now();
@@ -6334,6 +6352,8 @@ export async function localTutorTurn(input: {
   intervention?: "dica" | "exemplo" | "por_que_errei" | null;
   questionId?: string | number;
   question?: Record<string, unknown>;
+  /** D2: mesmo campo do servidor; offline ele é registrado, não usado em IA. */
+  explicitContext?: Record<string, unknown> | null;
 }): Promise<Record<string, unknown>> {
   const user = await ensureLocalUser();
   const settings = (user.settings || {}) as Record<string, any>;
@@ -6365,6 +6385,10 @@ export async function localTutorTurn(input: {
         mayRevealAnswer: move.mayRevealAnswer,
         questionId,
         intervention: input?.intervention ?? null,
+        explicitContextTopic:
+          typeof input?.explicitContext?.topic === "string"
+            ? input.explicitContext.topic
+            : null,
         createdAt: now(),
       },
     ].slice(-200),
@@ -6373,6 +6397,9 @@ export async function localTutorTurn(input: {
     move,
     reply: localTutorFallbackReply(move.kind),
     questionId,
+    explicitContextAudit: input?.explicitContext
+      ? { received: true, offline: true }
+      : null,
   };
 }
 
@@ -7333,8 +7360,287 @@ async function readContextSource<T>(
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Reflexão do Mentor ligada ao contexto real (A10, C2–C7, C10)        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Tabela existente onde o estado da reflexão mora (`mentorReflectionV1`),
+ * exportada para quem liga boot/backfill sem reabrir o Dexie.
+ */
+export const localExtraCollections = db.extraCollections;
+
+/**
+ * Estado da última sincronização da reflexão, lido pela tela de status
+ * (`MentorProactivityStatus`): sucesso com contagens ou o erro registrado.
+ * Falha aqui nunca derruba boot/contexto — mas também nunca some em
+ * silêncio: fica gravada nesta chave e na fonte "reflexao" do contexto.
+ */
+export const MENTOR_REFLECTION_STATUS_KEY =
+  "soe_mentor_reflection_status_v1";
+
+export interface MentorReflectionSyncStatus {
+  at: number;
+  ok: boolean;
+  error: string | null;
+  ingested: number;
+  notes: number;
+  activeInsights: number;
+  pendingThoughts: number;
+  cacheHit: boolean;
+}
+
+export function readMentorReflectionSyncStatus(
+  storage?: { getItem(key: string): string | null } | null,
+): MentorReflectionSyncStatus | null {
+  try {
+    const store =
+      storage ??
+      (typeof window !== "undefined" ? window.localStorage : null);
+    const raw = store?.getItem(MENTOR_REFLECTION_STATUS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as MentorReflectionSyncStatus;
+    return parsed && typeof parsed.at === "number" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeMentorReflectionSyncStatus(
+  status: MentorReflectionSyncStatus,
+): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(
+        MENTOR_REFLECTION_STATUS_KEY,
+        JSON.stringify(status),
+      );
+    }
+  } catch {
+    // Sem storage, o erro continua na fonte do contexto e no retorno.
+  }
+}
+
+export function localMentorReflectionAdapter() {
+  return createExtraCollectionsReflectionAdapter(db.extraCollections);
+}
+
+/**
+ * Coleções reais completas que alimentam a reflexão: caderno de erros,
+ * tentativas (settings + extraCollections, deduplicadas por id), revisões
+ * (com a nota de evocação real), simulados, tópicos e disciplinas.
+ */
+export async function localMentorReflectionRealData(): Promise<ReflectionRealData> {
+  const [questionErrors, revisions, mockExams, topics, disciplines, user, extraAttempts] =
+    await Promise.all([
+      db.questionErrors.where("userId").equals(LOCAL_USER_ID).toArray(),
+      db.revisions.where("userId").equals(LOCAL_USER_ID).toArray(),
+      db.mockExams.where("userId").equals(LOCAL_USER_ID).toArray(),
+      db.topics.where("userId").equals(LOCAL_USER_ID).toArray(),
+      db.disciplines.where("userId").equals(LOCAL_USER_ID).toArray(),
+      db.users.get(LOCAL_USER_ID),
+      db.extraCollections.get("questionAttempts"),
+    ]);
+  const attemptById = new Map<string, any>();
+  const collectAttempts = (rows: unknown) => {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const attempt = row as any;
+      const key = String(
+        attempt.id ?? `${attempt.questionId ?? ""}:${attempt.createdAt ?? ""}`,
+      );
+      if (!attemptById.has(key)) attemptById.set(key, attempt);
+    }
+  };
+  collectAttempts((user?.settings as any)?.questionAttempts);
+  collectAttempts(extraAttempts?.data);
+  return {
+    questionErrors: questionErrors.map((row) => ({
+      id: row.id,
+      topicId: row.topicId,
+      disciplineId: row.disciplineId,
+      questionId: row.questionId ?? null,
+      cause: row.cause ?? null,
+      errorOrigin: row.errorOrigin ?? null,
+      statement: row.statement ?? null,
+      reviewState: row.reviewState ?? null,
+      lastRetestAt: row.lastRetestAt ?? null,
+      lastRetestResult: row.lastRetestResult ?? null,
+      createdAt: row.createdAt,
+    })),
+    questionAttempts: [...attemptById.values()].map((row) => ({
+      id: row.id ?? `${row.questionId ?? "tentativa"}:${row.createdAt ?? ""}`,
+      topicId: row.topicId ?? null,
+      disciplineId: row.disciplineId ?? null,
+      questionId: row.questionId ?? null,
+      correct: typeof row.correct === "boolean" ? row.correct : null,
+      answered: typeof row.answered === "boolean" ? row.answered : null,
+      browserLabel: row.browserLabel ?? null,
+      browserDiscipline: row.browserDiscipline ?? null,
+      createdAt: row.createdAt ?? null,
+    })),
+    revisions: revisions.map((row) => ({
+      id: row.id,
+      topicId: row.topicId,
+      scheduledDate: row.scheduledDate,
+      completed: row.completed,
+      ignored: row.ignored,
+      recallRating: (row as any).recallRating ?? null,
+      completedAt: row.completedAt,
+      createdAt: row.createdAt,
+    })),
+    mockExams: mockExams.map((row) => ({
+      id: row.id,
+      name: row.name,
+      date: row.date,
+      correct: row.correct,
+      wrong: row.wrong,
+      totalQuestions: row.totalQuestions,
+      createdAt: row.createdAt,
+    })),
+    topics: topics.map((row) => ({
+      id: row.id,
+      name: row.name,
+      disciplineId: row.disciplineId,
+    })),
+    disciplines: disciplines.map((row) => ({ id: row.id, name: row.name })),
+  };
+}
+
+let mentorReflectionSyncInFlight: Promise<MentorReflectionSyncResult> | null =
+  null;
+
+/**
+ * Sincronização real da reflexão neste aparelho: ingere os dados atuais
+ * (idempotente por id de evento), persiste em `extraCollections` e grava
+ * o estado no status. Chamadas concorrentes compartilham a mesma rodada.
+ * Lança em falha (quem chama no caminho de contexto trata e registra);
+ * o erro também fica gravado no status antes de lançar.
+ */
+export async function localMentorReflectionSync(
+  now: number = Date.now(),
+): Promise<MentorReflectionSyncResult> {
+  if (mentorReflectionSyncInFlight) return mentorReflectionSyncInFlight;
+  mentorReflectionSyncInFlight = (async () => {
+    try {
+      const result = await syncMentorReflection(
+        localMentorReflectionAdapter(),
+        await localMentorReflectionRealData(),
+        now,
+      );
+      writeMentorReflectionSyncStatus({
+        at: now,
+        ok: true,
+        error: null,
+        ingested: result.ingested,
+        notes: result.context.digest.counts.notes,
+        activeInsights: result.context.digest.counts.activeInsights,
+        pendingThoughts: result.context.digest.counts.thoughtsPending,
+        cacheHit: result.cacheHit,
+      });
+      return result;
+    } catch (error) {
+      writeMentorReflectionSyncStatus({
+        at: now,
+        ok: false,
+        error:
+          error instanceof Error ? error.message : String(error ?? "erro"),
+        ingested: 0,
+        notes: 0,
+        activeInsights: 0,
+        pendingThoughts: 0,
+        cacheHit: false,
+      });
+      throw error;
+    } finally {
+      mentorReflectionSyncInFlight = null;
+    }
+  })();
+  return mentorReflectionSyncInFlight;
+}
+
+export interface LocalMentorReflectionContext {
+  /** Linhas que entram no bloco de contexto/prompt do Mentor. */
+  lines: string[];
+  topNoteIds: string[];
+  topThoughtIds: string[];
+  rankedThoughts: MentorReflectionSyncResult["context"]["rankedThoughts"];
+  counts: MentorReflectionSyncResult["context"]["digest"]["counts"];
+  ingested: number;
+  cacheHit: boolean;
+  /** Erro da sincronização, quando houve (contexto segue sem as linhas). */
+  error: string | null;
+}
+
+/**
+ * Reflexão para o caminho de contexto/recado: sincroniza e devolve as
+ * linhas; falha vira `error` registrado (status + retorno), nunca trava
+ * quem chamou nem finge ausência de dado.
+ */
+export async function localMentorReflectionContext(
+  now: number = Date.now(),
+): Promise<LocalMentorReflectionContext> {
+  try {
+    const result = await localMentorReflectionSync(now);
+    return {
+      lines: result.context.lines,
+      topNoteIds: result.context.digest.topNoteIds,
+      topThoughtIds: result.context.digest.topThoughtIds,
+      rankedThoughts: result.context.rankedThoughts,
+      counts: result.context.digest.counts,
+      ingested: result.ingested,
+      cacheHit: result.cacheHit,
+      error: null,
+    };
+  } catch (error) {
+    return {
+      lines: [],
+      topNoteIds: [],
+      topThoughtIds: [],
+      rankedThoughts: [],
+      counts: { notes: 0, insights: 0, activeInsights: 0, thoughtsPending: 0 },
+      ingested: 0,
+      cacheHit: false,
+      error: error instanceof Error ? error.message : String(error ?? "erro"),
+    };
+  }
+}
+
+/**
+ * Pensamentos pendentes que um recado de fato usou: os que estavam nas
+ * linhas do contexto (topo da fila) e cujo tópico é o assunto do recado
+ * (sinal ou texto entregue). Só esses são marcados entregues — o resto
+ * continua pendente, sem expiração nem freio.
+ */
+export function reflectionThoughtsUsedInRecado(
+  rankedThoughts: LocalMentorReflectionContext["rankedThoughts"],
+  topThoughtIds: string[],
+  recado: { topic?: string | null; discipline?: string | null; text?: string | null },
+): string[] {
+  const inContext = new Set(topThoughtIds);
+  const subjects = [recado.topic, recado.discipline].filter(
+    (value): value is string => Boolean(value?.trim()),
+  );
+  return rankedThoughts
+    .map((row) => row.thought)
+    .filter((thought) => inContext.has(thought.id) && thought.topic)
+    .filter(
+      (thought) =>
+        subjects.includes(thought.topic!) ||
+        Boolean(recado.text?.includes(thought.topic!)),
+    )
+    .map((thought) => thought.id);
+}
+
 /** Contexto completo do Mentor a partir do Dexie (mesma conta do servidor). */
-export async function localMentorFullContext(): Promise<MentorFullContext> {
+export async function localMentorFullContext(options?: {
+  /**
+   * Registrar acesso às notas que entraram nas linhas (C4/heat). O painel
+   * "o que o Mentor vê" passa false: olhar o painel não é o Mentor ler.
+   */
+  recordReflectionAccess?: boolean;
+}): Promise<MentorFullContext> {
   const unavailableSources: string[] = [];
   const read = <T,>(id: string, fn: () => Promise<T>, fallback: T) =>
     readContextSource(unavailableSources, id, fn, fallback);
@@ -7367,7 +7673,7 @@ export async function localMentorFullContext(): Promise<MentorFullContext> {
     read("flashcards", () => localFlashcardList(), [] as any[]),
     read("anotacoes", () => localNoteList(), [] as any[]),
   ]);
-  return buildMentorFullContext({
+  const context = buildMentorFullContext({
     settings: (user?.settings as any) ?? {},
     disciplines: catalog.disciplines ?? [],
     topics: catalog.topics ?? [],
@@ -7381,11 +7687,82 @@ export async function localMentorFullContext(): Promise<MentorFullContext> {
     notes,
     unavailableSources,
   });
+  // Reflexão (A10/C2–C10) no mesmo contexto que o Mentor lê: sincroniza
+  // dos dados reais completos e as linhas entram no promptBlock. Falha
+  // não derruba o contexto: vira fonte com status de erro + status
+  // gravado, nunca silêncio nem ausência fingida.
+  const reflection = await localMentorReflectionContext();
+  if (reflection.error) {
+    context.sources.push({
+      id: "reflexao",
+      label: "Reflexão (episódios e padrões)",
+      count: 0,
+      detail: `sincronização falhou: ${reflection.error}`,
+      updatedAt: null,
+      status: "error",
+    });
+  } else {
+    context.sources.push({
+      id: "reflexao",
+      label: "Reflexão (episódios e padrões)",
+      count: reflection.counts.notes,
+      detail:
+        `${reflection.counts.notes} episódio(s), ` +
+        `${reflection.counts.activeInsights} padrão(ões) ativo(s), ` +
+        `${reflection.counts.thoughtsPending} pensamento(s) pendente(s)`,
+      updatedAt: new Date().toISOString(),
+      status: "ok",
+    });
+    if (reflection.lines.length > 0) {
+      context.promptBlock =
+        `${context.promptBlock}\n` +
+        `REFLEXÃO DO MENTOR (episódios, padrões e pensamentos derivados ` +
+        `dos seus registros; hipótese não validada não é fato):\n` +
+        reflection.lines.join("\n");
+      // As notas entraram de fato no contexto entregue: registra o
+      // acesso (heat C4). Falha do registro não derruba o contexto,
+      // mas fica no status em vez de sumir.
+      if (
+        options?.recordReflectionAccess !== false &&
+        reflection.topNoteIds.length > 0
+      ) {
+        try {
+          await recordReflectionContextAccess(
+            localMentorReflectionAdapter(),
+            reflection.topNoteIds,
+          );
+        } catch (error) {
+          writeMentorReflectionSyncStatus({
+            at: Date.now(),
+            ok: false,
+            error: `registro de acesso à reflexão falhou: ${
+              error instanceof Error ? error.message : String(error ?? "erro")
+            }`,
+            ingested: reflection.ingested,
+            notes: reflection.counts.notes,
+            activeInsights: reflection.counts.activeInsights,
+            pendingThoughts: reflection.counts.thoughtsPending,
+            cacheHit: reflection.cacheHit,
+          });
+        }
+      }
+    }
+  }
+  (context as any).reflection = {
+    lines: reflection.lines,
+    counts: reflection.counts,
+    ingested: reflection.ingested,
+    cacheHit: reflection.cacheHit,
+    error: reflection.error,
+  };
+  return context;
 }
 
 /** Painel "O que o Mentor vê" no celular. */
 export async function localMentorContextOverview() {
-  const context = await localMentorFullContext();
+  const context = await localMentorFullContext({
+    recordReflectionAccess: false,
+  });
   const { promptBlock: _promptBlock, ...overview } = context;
   return overview;
 }
@@ -8598,6 +8975,15 @@ export async function localMentorProactiveTurn(input: {
     if (!slotFits.ok) return skipTurn(slotFits.reason);
   }
 
+  // Reflexão no recado: sincroniza dos dados reais e as linhas entram no
+  // prompt; na entrega, o pensamento do assunto é marcado entregue e o
+  // acesso às notas é registrado. Falha aqui não cala o recado: o erro
+  // já ficou gravado no status pela sincronização.
+  const reflection = await localMentorReflectionContext();
+  const reflectionBlock =
+    reflection.lines.length > 0
+      ? `\nREFLEXÃO DO MENTOR (episódios, padrões e pensamentos dos registros do aluno; hipótese não validada não é fato):\n${reflection.lines.join("\n")}`
+      : "";
   let candidate: string | null = null;
   if (input.apiKey && !extraSignal) {
     const historico = mentorHistoryBlock(recentMessages);
@@ -8632,7 +9018,7 @@ DADOS:
         await callAiProvider(
           input.provider ?? "gemini",
           input.apiKey,
-          prompt + toneLine,
+          prompt + reflectionBlock + toneLine,
           400,
         )
       )
@@ -8719,6 +9105,50 @@ DADOS:
     messageId: message.id,
     at: futureDay ? at.toISOString() : undefined,
   });
+
+  // Recado entregue usando pensamento da reflexão: marca só o(s)
+  // pensamento(s) do assunto que estavam nas linhas do contexto e
+  // registra o acesso às notas que entraram. Recado futuro (agenda)
+  // ainda não foi entregue ao aluno: nada é marcado agora. Falha do
+  // registro não desfaz a entrega, mas fica gravada no status.
+  if (!futureDay && reflection.lines.length > 0) {
+    try {
+      const usedThoughtIds = reflectionThoughtsUsedInRecado(
+        reflection.rankedThoughts,
+        reflection.topThoughtIds,
+        {
+          topic: (signal as any)?.topic ?? null,
+          discipline: (signal as any)?.discipline ?? null,
+          text: verdict.text ?? null,
+        },
+      );
+      if (usedThoughtIds.length > 0) {
+        await markReflectionThoughtsDelivered(
+          localMentorReflectionAdapter(),
+          usedThoughtIds,
+        );
+      }
+      if (reflection.topNoteIds.length > 0) {
+        await recordReflectionContextAccess(
+          localMentorReflectionAdapter(),
+          reflection.topNoteIds,
+        );
+      }
+    } catch (error) {
+      writeMentorReflectionSyncStatus({
+        at: Date.now(),
+        ok: false,
+        error: `registro da entrega da reflexão falhou: ${
+          error instanceof Error ? error.message : String(error ?? "erro")
+        }`,
+        ingested: reflection.ingested,
+        notes: reflection.counts.notes,
+        activeInsights: reflection.counts.activeInsights,
+        pendingThoughts: reflection.counts.thoughtsPending,
+        cacheHit: reflection.cacheHit,
+      });
+    }
+  }
 
   return {
     delivered: true,

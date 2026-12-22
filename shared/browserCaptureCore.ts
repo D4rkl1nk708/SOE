@@ -72,6 +72,8 @@ export interface CaptureEvent {
   correctAnswer: string;
   userAnswer: string;
   resolution: string;
+  /** E3: racional do distrator presente na fonte capturada ("" = lacuna). */
+  distractorRationale: string;
   banca: string;
   year: number;
   contest: string;
@@ -104,6 +106,8 @@ export interface WrongQuestionPayload {
   correctAnswer: string;
   userAnswer: string;
   resolution: string;
+  /** E3: racional do distrator presente na fonte capturada ("" = lacuna). */
+  distractorRationale: string;
   disciplina: string;
   assunto: string;
   timeSpentSeconds?: number;
@@ -187,6 +191,283 @@ function normalizeNewlines(value: unknown): string {
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/* ------------------------------------------------------------------ */
+/* E3: resolução e racional do distrator a partir da FONTE            */
+/* (paste ou captura). Determinístico, zero LLM: só devolve texto     */
+/* que a própria questão já carrega em seção reconhecível —           */
+/* "Resolução do Professor", "Por que as outras estão erradas",       */
+/* "Análise das alternativas", comentário por alternativa. Sem essa   */
+/* seção devolve "" e quem chama declara a lacuna; nada é inventado   */
+/* a partir do enunciado, das alternativas ou da frase do aluno.      */
+/* Comunidade/fórum nunca são fonte.                                  */
+/* ------------------------------------------------------------------ */
+
+function stripAccentsLower(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+/** Linha normalizada para reconhecer cabeçalho (sem marcadores de lista). */
+function headingLine(line: string): string {
+  return stripAccentsLower(line).replace(/^[#>*\-\u2022\s]+/, "");
+}
+
+function isCommunityHeading(line: string): boolean {
+  return /^(comentarios da comunidade|forum|comunidade)\b/.test(
+    headingLine(line),
+  );
+}
+
+/**
+ * Cabeçalho de resolução/comentário do professor. Devolve o texto que
+ * vem depois dos dois-pontos na mesma linha ("" se o corpo está abaixo)
+ * ou null se a linha não é esse cabeçalho.
+ */
+function resolutionHeadingRest(line: string): string | null {
+  const norm = headingLine(line);
+  const match = norm.match(
+    /^(?:resolucao do professor|resolucao da professora|resolucao|comentario do professor|comentario da professora|gabarito comentado|explicacao do gabarito|comentario)(?:\s*:\s*(.*)|\s*)$/,
+  );
+  if (!match) return null;
+  if (match[1] == null) return "";
+  // Corpo inline: recupera do texto original, depois do primeiro ":".
+  const colon = line.indexOf(":");
+  return colon >= 0 ? line.slice(colon + 1).trim() : "";
+}
+
+interface DistractorHeading {
+  /** Letra específica do cabeçalho ("por que a alternativa A..."), se houver. */
+  letter: string | null;
+  /** Texto depois dos dois-pontos na mesma linha. */
+  rest: string;
+}
+
+function distractorHeading(line: string): DistractorHeading | null {
+  const norm = headingLine(line);
+  const specific = norm.match(
+    /^por ?que a alternativa ([a-e])\b[^:]*\b(?:errada|incorreta|atrai|tentadora|pegadinha)\b[^:]*(?:\s*:\s*(.*)|\s*)$/,
+  );
+  if (specific) {
+    const colon = line.indexOf(":");
+    return {
+      letter: specific[1].toUpperCase(),
+      rest:
+        specific[2] != null && colon >= 0 ? line.slice(colon + 1).trim() : "",
+    };
+  }
+  const generic =
+    /^(?:por ?que as (?:outras|demais)(?: alternativas)? (?:estao|estariam|sao) erradas?|por ?que nao as (?:outras|demais)(?: alternativas)?|erro (?:das|nas) (?:outras|demais) alternativas?|(?:analise|comentarios?|explicacao) (?:das|por|de cada) alternativas?|alternativas comentadas|(?:os )?distratores)(?:\s*:\s*(.*)|\s*)$/.test(
+      norm,
+    );
+  if (!generic) return null;
+  const colon = line.indexOf(":");
+  const hasInline = /:\s*\S/.test(line) && colon >= 0;
+  return { letter: null, rest: hasInline ? line.slice(colon + 1).trim() : "" };
+}
+
+const ANSWER_META_LINE =
+  /^\s*(?:voce selecionou|voce marcou|sua resposta|gabarito|a correta e)\s*:/;
+
+function cleanSectionBody(lines: string[]): string {
+  return lines
+    .filter((line) => !ANSWER_META_LINE.test(stripAccentsLower(line)))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * E3: seção de resolução/comentário presente no texto (paste/captura).
+ * Para na comunidade/fórum e na seção do distrator (que tem campo
+ * próprio). Sem seção, "" — lacuna declarada por quem chama.
+ */
+export function extractResolutionText(text: string): string {
+  const lines = normalizeNewlines(text).split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    if (isCommunityHeading(lines[i])) break;
+    const rest = resolutionHeadingRest(lines[i]);
+    if (rest === null) continue;
+    const body: string[] = rest ? [rest] : [];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (isCommunityHeading(lines[j]) || distractorHeading(lines[j])) break;
+      body.push(lines[j]);
+    }
+    const cleaned = cleanSectionBody(body);
+    if (cleaned) return cleaned.slice(0, 6000);
+  }
+  return "";
+}
+
+interface AlternativeComment {
+  letter: string;
+  text: string;
+  /** A própria fonte marca a alternativa como errada/incorreta/atrai. */
+  markedWrong: boolean;
+  markedCorrect: boolean;
+}
+
+const WRONG_MARK =
+  /\b(?:errada|errado|incorreta|incorreto|nao e a correta|atrai|tentadora|pegadinha)\b/;
+const CORRECT_MARK = /\b(?:correta|correto|gabarito)\b/;
+
+/**
+ * Comentários por alternativa dentro de um trecho: linhas
+ * "A) ...", "Alternativa A: ...", "A – errada porque..." com as
+ * continuações até a próxima alternativa/cabeçalho.
+ */
+function alternativeComments(lines: string[]): AlternativeComment[] {
+  const comments: AlternativeComment[] = [];
+  let current: { letter: string; lines: string[] } | null = null;
+  const flush = () => {
+    if (!current) return;
+    const text = cleanSectionBody(current.lines);
+    if (text) {
+      const norm = stripAccentsLower(text);
+      comments.push({
+        letter: current.letter,
+        text,
+        markedWrong: WRONG_MARK.test(norm),
+        markedCorrect: CORRECT_MARK.test(norm) && !WRONG_MARK.test(norm),
+      });
+    }
+    current = null;
+  };
+  for (const line of lines) {
+    if (isCommunityHeading(line)) break;
+    const entry = line.match(
+      /^\s*(?:alternativa\s+)?\(?([A-E])(?:\)\s+|\s*[-–—:.]\s+|:\s*)(.+)$/,
+    );
+    const explicit = line.match(
+      /^\s*alternativa\s+([A-E])\b\s*(?:[-–—:.]\s*)?(.+)$/i,
+    );
+    const found = explicit
+      ? { letter: explicit[1].toUpperCase(), rest: explicit[2] }
+      : entry
+        ? { letter: entry[1].toUpperCase(), rest: entry[2] }
+        : null;
+    if (found && found.rest.trim().length >= 8) {
+      flush();
+      current = { letter: found.letter, lines: [line.trim()] };
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  flush();
+  return comments;
+}
+
+function pickAlternativeComment(
+  comments: AlternativeComment[],
+  userAnswer: string,
+  correctAnswer: string,
+): string {
+  const usable = comments.filter(
+    (comment) => !correctAnswer || comment.letter !== correctAnswer,
+  );
+  if (userAnswer) {
+    const mine = usable.find((comment) => comment.letter === userAnswer);
+    if (mine && (mine.markedWrong || correctAnswer)) return mine.text;
+    if (mine && !mine.markedCorrect) return mine.text;
+    return "";
+  }
+  const wrong = usable.filter((comment) => comment.markedWrong);
+  if (wrong.length > 0) return wrong.map((c) => c.text).join("\n");
+  // Sem marcada conhecida, comentário sem marca só entra se o gabarito
+  // permite excluir a correta — senão seria chute sobre qual é distrator.
+  if (correctAnswer) {
+    const others = usable.filter((comment) => !comment.markedCorrect);
+    if (others.length > 0) return others.map((c) => c.text).join("\n");
+  }
+  return "";
+}
+
+/**
+ * E3: racional do distrator presente na fonte — seção "por que as
+ * outras estão erradas"/"análise das alternativas" ou comentário por
+ * alternativa dentro da resolução. Com a marcada conhecida, prefere o
+ * comentário da letra marcada. Sem fonte, "" (lacuna declarada).
+ */
+export function extractDistractorRationale(
+  text: string,
+  options?: { userAnswer?: string; correctAnswer?: string },
+): string {
+  const userAnswer = String(options?.userAnswer ?? "")
+    .trim()
+    .toUpperCase()
+    .charAt(0);
+  const correctAnswer = String(options?.correctAnswer ?? "")
+    .trim()
+    .toUpperCase()
+    .charAt(0);
+  const lines = normalizeNewlines(text).split("\n");
+
+  // 1) Seção própria do distrator.
+  for (let i = 0; i < lines.length; i += 1) {
+    if (isCommunityHeading(lines[i])) break;
+    const heading = distractorHeading(lines[i]);
+    if (!heading) continue;
+    // Cabeçalho de outra letra não explica a marcada desta questão.
+    if (heading.letter && userAnswer && heading.letter !== userAnswer) continue;
+    if (heading.letter && correctAnswer && heading.letter === correctAnswer)
+      continue;
+    const body: string[] = heading.rest ? [heading.rest] : [];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (
+        isCommunityHeading(lines[j]) ||
+        resolutionHeadingRest(lines[j]) !== null
+      )
+        break;
+      body.push(lines[j]);
+    }
+    const fromComments = pickAlternativeComment(
+      alternativeComments(body),
+      userAnswer,
+      correctAnswer,
+    );
+    const cleaned = fromComments || cleanSectionBody(body);
+    if (cleaned) return cleaned.slice(0, 2000);
+  }
+
+  // 2) Comentário por alternativa dentro da resolução/comentário.
+  for (let i = 0; i < lines.length; i += 1) {
+    if (isCommunityHeading(lines[i])) break;
+    if (resolutionHeadingRest(lines[i]) === null) continue;
+    const body: string[] = [];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (isCommunityHeading(lines[j])) break;
+      body.push(lines[j]);
+    }
+    const picked = pickAlternativeComment(
+      alternativeComments(body),
+      userAnswer,
+      correctAnswer,
+    );
+    if (picked) return picked.slice(0, 2000);
+  }
+
+  // 3) Linha explícita solta: "Alternativa A está errada porque...".
+  const explicitLines = lines.filter((line) => {
+    const norm = stripAccentsLower(line);
+    return (
+      /^(?:alternativa\s+[a-e]\b|\(?[a-e](?:\)|\s*[-–—:.]))/.test(norm) &&
+      WRONG_MARK.test(norm) &&
+      /\b(?:porque|pois|ja que)\b/.test(norm)
+    );
+  });
+  if (explicitLines.length > 0) {
+    const picked = pickAlternativeComment(
+      alternativeComments(explicitLines),
+      userAnswer,
+      correctAnswer,
+    );
+    if (picked) return picked.slice(0, 2000);
+  }
+  return "";
 }
 
 type TextNodeLike = {
@@ -600,7 +881,16 @@ export function extractAlternatives(
   }
 
   if (result.length < 2) {
-    const text = normalizeNewlines(bodyText ?? "");
+    // E3: comentário por alternativa na resolução/distrator não é
+    // alternativa da questão — o texto útil para antes dessas seções.
+    const lines = normalizeNewlines(bodyText ?? "").split("\n");
+    const cut = lines.findIndex(
+      (line) =>
+        isCommunityHeading(line) ||
+        resolutionHeadingRest(line) !== null ||
+        distractorHeading(line) !== null,
+    );
+    const text = (cut >= 0 ? lines.slice(0, cut) : lines).join("\n");
     const regex = /(?:^|\n)\s*\(?([A-E])\)?\s*[).:\-–]\s+([^\n]+)/g;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {
@@ -855,6 +1145,7 @@ export function createCaptureEngine(options: CaptureEngineOptions = {}) {
       correctAnswer: meta.correctAnswer,
       userAnswer: meta.userAnswer,
       resolution: meta.resolution,
+      distractorRationale: meta.distractorRationale,
       banca: meta.banca,
       year: meta.year,
       contest: meta.contest,
@@ -885,6 +1176,7 @@ function extractQuestionMeta(bodyText: string): {
   correctAnswer: string;
   userAnswer: string;
   resolution: string;
+  distractorRationale: string;
 } {
   const text = normalizeNewlines(bodyText);
   const currentYear = new Date().getFullYear();
@@ -919,7 +1211,22 @@ function extractQuestionMeta(bodyText: string): {
         : escolha[1].toUpperCase().charAt(0);
   }
 
-  return { banca, year, contest, correctAnswer, userAnswer, resolution: "" };
+  // E3: resolução e racional do distrator só se a fonte os trouxer em
+  // seção reconhecível no texto capturado; ausentes, "" (lacuna).
+  const resolution = extractResolutionText(text);
+  const distractorRationale = extractDistractorRationale(text, {
+    userAnswer,
+    correctAnswer,
+  });
+  return {
+    banca,
+    year,
+    contest,
+    correctAnswer,
+    userAnswer,
+    resolution,
+    distractorRationale,
+  };
 }
 
 /**
@@ -985,9 +1292,18 @@ export function scrapeWrongQuestion(
       '.resolucao-professor, .resolucao, [class*="resolution"], [class*="resolucao"], .feedback-prof',
     );
     if (resolutionEl) {
-      meta.resolution = normalizeNewlines(elementText(resolutionEl))
-        .replace(/\s+/g, " ")
-        .trim();
+      const resolutionText = normalizeNewlines(elementText(resolutionEl));
+      if (!meta.resolution) {
+        meta.resolution = resolutionText.replace(/\s+/g, " ").trim();
+      }
+      // E3: o comentário por alternativa pode viver só dentro do bloco
+      // de resolução renderizado — mesma fonte, mesmo parser.
+      if (!meta.distractorRationale) {
+        meta.distractorRationale = extractDistractorRationale(resolutionText, {
+          userAnswer,
+          correctAnswer,
+        });
+      }
     }
   }
 
@@ -1001,6 +1317,7 @@ export function scrapeWrongQuestion(
     correctAnswer,
     userAnswer,
     resolution: meta.resolution,
+    distractorRationale: meta.distractorRationale,
     disciplina: input.disciplina ?? "",
     assunto: input.assunto ?? "",
   };

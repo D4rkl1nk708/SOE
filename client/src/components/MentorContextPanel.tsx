@@ -13,6 +13,7 @@ import {
   type BoundaryContext,
   type PresenceSignal,
 } from "@shared/mentorPresence";
+import { MentorAgendaPanel } from "@/components/MentorAgendaPanel";
 
 /**
  * Minutos sugeridos a partir da prioridade (score 0..100): bloco de estudo
@@ -298,13 +299,17 @@ export function MentorContextPanel() {
     );
   }
   return (
-    <MentorContextSources
-      sources={overview.data.sources}
-      weeklyPriorities={overview.data.plan.weeklyPriorities}
-      exam={overview.data.exam}
-      totalConcursos={exams.data?.length}
-      onOpenConcursos={() => navigate("/plan#concursos")}
-      onOpenPlan={() => navigate("/plan")}
-    />
+    <div className="space-y-2">
+      <MentorContextSources
+        sources={overview.data.sources}
+        weeklyPriorities={overview.data.plan.weeklyPriorities}
+        exam={overview.data.exam}
+        totalConcursos={exams.data?.length}
+        onOpenConcursos={() => navigate("/plan#concursos")}
+        onOpenPlan={() => navigate("/plan")}
+      />
+      {/* Agenda negociável + plano/propostas/decisão SRL + provocação. */}
+      <MentorAgendaPanel />
+    </div>
   );
 }

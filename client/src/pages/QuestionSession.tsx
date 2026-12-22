@@ -3,6 +3,13 @@ import { QueryError, QueryLoading } from "@/components/QueryState";
 import { readBrowserStorage } from "@/lib/browserStorage";
 import { formatDateForDb } from "@shared/scheduling";
 import { EssaysTab } from "@/components/question-session/EssaysTab";
+import {
+  onEssayItemsChanged,
+  readEssayItemDecisions,
+  readEssayRewrites,
+  updateEssayItemDecision,
+  updateEssayRewrite,
+} from "@/lib/essayItemStore";
 import { AiPostMortem } from "@/components/question-session/AiPostMortem";
 import { MnemonicSos } from "@/components/question-session/MnemonicSos";
 
@@ -100,10 +107,48 @@ import {
 import {
   buildElaboratedFeedback,
   buildGraduatedHint,
+  buildMicroSession,
+  buildVariantSpec,
+  CANDIDATE_SELECTION_COST,
+  closeFeedback,
+  contestFeedback,
+  nextHintLevel,
+  planHelpDepth,
   postErrorActions,
+  selectFeedbackCandidate,
+  type ElaboratedFeedback,
+  type HelpDepth,
   type HintLevel,
+  type MicroSession,
   type PostErrorActionId,
 } from "@shared/tutorFeedback";
+import {
+  buildEssayActionItems,
+  decideEssayItem,
+  decideTeachingEntry,
+  exportEvidenceWithCost,
+  extractChatEvidence,
+  measureRewrite,
+  reviewChatEvidence,
+  type ChatEvidence,
+  type EssayActionItem,
+  type TeachingEntryDecision,
+  type TopicBase,
+} from "@shared/mentorEvidence";
+import {
+  ablateAllContextFields,
+  buildExplicitContext,
+  buildLearnerState,
+  contextCompleteness,
+  decideFromContext,
+  EXPLICIT_CONTEXT_FIELDS,
+  learnerStateForTopic,
+} from "@shared/mentorLearnerState";
+import { RUBRIC_DIMENSIONS } from "@shared/mentorRubric";
+import {
+  extractDistractorRationale,
+  extractResolutionText,
+} from "@shared/browserCaptureCore";
 
 type ErrorOrigin = "attention" | "forgetting" | "theory" | "trap" | null;
 type Phase = "setup" | "session" | "summary";
@@ -132,6 +177,16 @@ interface QuestionResult {
   banca?: string;
   year?: number;
   contest?: string;
+  /**
+   * E3: explicação/comentário que a questão já carrega (resolução do
+   * professor colada junto ou importada no caderno). É a fonte do
+   * `explicacaoGabarito` — nunca a auto-explicação do aluno.
+   */
+  resolution?: string;
+  officialExplanation?: string;
+  comment?: string;
+  /** E3: racional do distrator, quando a fonte da questão o traz. */
+  distractorRationale?: string;
 }
 
 interface ParsedQuestion {
@@ -143,6 +198,1255 @@ interface ParsedQuestion {
   alternatives: { letter: string; text: string }[];
   userAnswer?: string;
   correctAnswer?: string;
+  /** E3: seção de resolução/comentário presente no texto colado. */
+  resolution?: string;
+  /** E3: racional do distrator presente no texto colado, se houver. */
+  distractorRationale?: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Ligar-48 (B4 D2 D3 D4 D8 D9 E3 E5 E6): helpers puros da sessão.    */
+/* Tudo determinístico e local: zero chamada de LLM nova neste        */
+/* caminho; o texto é composto dos dados reais da questão/erro.       */
+/* ------------------------------------------------------------------ */
+
+export function confidenceValue(
+  confidence: "chute" | "acho" | "certeza" | null | undefined,
+): number | null {
+  return confidence === "certeza"
+    ? 0.95
+    : confidence === "acho"
+      ? 0.66
+      : confidence === "chute"
+        ? 0.33
+        : null;
+}
+
+/** E5: base medida do tópico a partir da performance registrada. */
+export function topicBaseFromPerformance(performance: any): TopicBase | null {
+  const correct = Number(performance?.correctCount) || 0;
+  const errors = Number(performance?.errorCount) || 0;
+  const attempts = correct + errors;
+  if (attempts <= 0) return null;
+  return { attempts, accuracyPct: (correct / attempts) * 100 };
+}
+
+/**
+ * E3: explicação do gabarito e atração do distrator a partir do dado real
+ * que a questão já carrega — resolução do professor colada na sessão
+ * (`resolution`), explicação oficial/comentário da fonte
+ * (`officialExplanation`/`comment`/`comentario`/`gabaritoComentado`) ou o
+ * registro salvo no caderno (mesmos campos, importados na captura).
+ * A auto-explicação do aluno (`errorExplanation`, e o `explanation` do
+ * caderno, que também é frase do aluno) NÃO entra aqui: disfarçar a frase
+ * dele de gabarito seria inventar fonte. Sem dado, null → lacuna declarada.
+ */
+export interface QuestionExplanationFields {
+  explicacaoGabarito: string | null;
+  atracaoDistrator: string | null;
+}
+
+export function extractQuestionExplanation(
+  ...sources: Array<Record<string, unknown> | null | undefined>
+): QuestionExplanationFields {
+  const pick = (keys: string[]): string | null => {
+    for (const source of sources) {
+      if (!source) continue;
+      for (const key of keys) {
+        const value = source[key];
+        if (typeof value === "string" && value.trim()) return value.trim();
+      }
+    }
+    return null;
+  };
+  return {
+    explicacaoGabarito: pick([
+      "explicacaoGabarito",
+      "officialExplanation",
+      "resolution",
+      "gabaritoComentado",
+      "comentario",
+      "comment",
+    ]),
+    atracaoDistrator: pick([
+      "atracaoDistrator",
+      "distractorRationale",
+      "racionalDistrator",
+    ]),
+  };
+}
+
+/**
+ * B4: a profundidade DECIDE o que é oferecido de imediato na correção —
+ * não é só um rótulo. `dica`: só a dica graduada (+ ação primária, sempre
+ * visível fora deste mapa); o feedback completo e o candidato ficam atrás
+ * de "ver explicação completa". `dica_e_variante`: soma a variante.
+ * `variante_guiada`: completo + contraste abertos. Sem freio: `expanded`
+ * (um toque do aluno) abre tudo em qualquer profundidade.
+ */
+export interface HelpDepthVisibility {
+  mostraDica: boolean;
+  mostraVariante: boolean;
+  mostraCompleto: boolean;
+  mostraContraste: boolean;
+  mostraCandidato: boolean;
+}
+
+export function helpDepthVisibility(
+  profundidade: HelpDepth,
+  expanded: boolean,
+): HelpDepthVisibility {
+  if (expanded || profundidade === "variante_guiada") {
+    return {
+      mostraDica: true,
+      mostraVariante: true,
+      mostraCompleto: true,
+      mostraContraste: true,
+      mostraCandidato: true,
+    };
+  }
+  if (profundidade === "dica_e_variante") {
+    return {
+      mostraDica: true,
+      mostraVariante: true,
+      mostraCompleto: false,
+      mostraContraste: false,
+      mostraCandidato: false,
+    };
+  }
+  return {
+    mostraDica: true,
+    mostraVariante: false,
+    mostraCompleto: false,
+    mostraContraste: false,
+    mostraCandidato: false,
+  };
+}
+
+/**
+ * D9/B4 conteúdo real: questão respondível reaproveitada do bloco ou do
+ * caderno do tópico (banco local existente). `correctAnswer` é interno —
+ * a UI só revela o gabarito DEPOIS de o aluno responder. Sem questão real
+ * utilizável (enunciado + alternativas + gabarito entre elas), null:
+ * lacuna declarada, nada inventado, zero LLM.
+ */
+export interface PracticeQuestion {
+  id: string;
+  statement: string;
+  alternatives: { letter: string; text: string }[];
+  /** Gabarito interno; nunca renderizado antes da resposta. */
+  correctAnswer: string;
+  source: "sessao" | "caderno" | "reordenada";
+}
+
+function normalizePracticeQuestion(
+  raw: Record<string, unknown> | null | undefined,
+  source: PracticeQuestion["source"],
+  fallbackId: string,
+): PracticeQuestion | null {
+  if (!raw) return null;
+  const statement =
+    typeof raw.statement === "string" ? raw.statement.trim() : "";
+  const correctAnswer =
+    typeof raw.correctAnswer === "string"
+      ? raw.correctAnswer.trim().toUpperCase()
+      : "";
+  const alternatives = (Array.isArray(raw.alternatives)
+    ? raw.alternatives
+    : []
+  )
+    .map((alt: any) => ({
+      letter: String(alt?.letter ?? "").trim().toUpperCase(),
+      text: String(alt?.text ?? "").trim(),
+    }))
+    .filter((alt) => alt.letter && alt.text);
+  if (
+    !statement ||
+    alternatives.length < 2 ||
+    !alternatives.some((alt) => alt.letter === correctAnswer)
+  )
+    return null;
+  const questionId = String(raw.questionId ?? raw.id ?? "").trim();
+  return {
+    id: questionId || fallbackId,
+    statement,
+    alternatives,
+    correctAnswer,
+    source,
+  };
+}
+
+/**
+ * Mesma questão real com alternativas reordenadas (rotação determinística)
+ * e letras remapeadas: o gabarito muda de letra e continua oculto até a
+ * resposta. É o fallback da variante quando não há outra questão do tópico.
+ */
+export function reorderPracticeQuestion(
+  question: PracticeQuestion,
+  rotateBy = 1,
+): PracticeQuestion {
+  const n = question.alternatives.length;
+  const shift = ((rotateBy % n) + n) % n || 1;
+  const rotated = [
+    ...question.alternatives.slice(shift),
+    ...question.alternatives.slice(0, shift),
+  ];
+  const alternatives = rotated.map((alt, index) => ({
+    letter: String.fromCharCode(65 + index),
+    text: alt.text,
+  }));
+  const correctIndex = rotated.findIndex(
+    (alt) => alt.letter === question.correctAnswer,
+  );
+  return {
+    ...question,
+    id: `${question.id}-reordenada-${shift}`,
+    alternatives,
+    correctAnswer: alternatives[correctIndex].letter,
+    source: "reordenada",
+  };
+}
+
+export interface MicroSessionQuestions {
+  /** Passo "questão do tópico com dica graduada". */
+  questaoTopico: PracticeQuestion | null;
+  /** Passo variante (e variante B4): outra questão real, ou reordenada. */
+  variante: PracticeQuestion | null;
+}
+
+/**
+ * Escolhe as questões reais dos passos executáveis da micro-sessão:
+ * a variante tem prioridade sobre outra questão real do mesmo tópico
+ * (bloco da sessão primeiro, depois caderno); o passo da dica usa uma
+ * segunda outra questão quando existe, senão a própria questão do erro
+ * reordenada. Sem outra questão, a variante é a mesma reordenada
+ * (rotação diferente da do passo da dica).
+ */
+export function buildMicroSessionQuestions(input: {
+  result: QuestionResult;
+  results: QuestionResult[];
+  /** Questões do caderno do tópico já carregadas (banco local). */
+  savedQuestions?: Array<Record<string, unknown>> | null;
+}): MicroSessionQuestions {
+  const atual = normalizePracticeQuestion(
+    input.result as unknown as Record<string, unknown>,
+    "sessao",
+    `sessao-q${input.result.index + 1}`,
+  );
+  const norm = (value: string) =>
+    value.replace(/^#/, "").trim().toLowerCase();
+  const mesmaQuestao = (candidate: PracticeQuestion) =>
+    (atual != null && norm(candidate.id) === norm(atual.id)) ||
+    (atual != null &&
+      norm(candidate.statement) === norm(atual.statement)) ||
+    (Boolean(String(input.result.statement ?? "").trim()) &&
+      norm(candidate.statement) ===
+        norm(String(input.result.statement ?? ""))) ||
+    (Boolean(input.result.questionId) &&
+      norm(candidate.id) === norm(String(input.result.questionId)));
+  const vistas = new Set<string>();
+  const outras: PracticeQuestion[] = [];
+  const pool: Array<[Record<string, unknown>, PracticeQuestion["source"], string]> =
+    [
+      ...input.results
+        .filter((item) => item.index !== input.result.index)
+        .map(
+          (item) =>
+            [
+              item as unknown as Record<string, unknown>,
+              "sessao",
+              `sessao-q${item.index + 1}`,
+            ] as [Record<string, unknown>, PracticeQuestion["source"], string],
+        ),
+      ...(input.savedQuestions ?? []).map(
+        (item, index) =>
+          [item, "caderno", `caderno-${index}`] as [
+            Record<string, unknown>,
+            PracticeQuestion["source"],
+            string,
+          ],
+      ),
+    ];
+  for (const [raw, source, fallbackId] of pool) {
+    const candidate = normalizePracticeQuestion(raw, source, fallbackId);
+    if (!candidate || mesmaQuestao(candidate)) continue;
+    const key = norm(candidate.statement);
+    if (vistas.has(key)) continue;
+    vistas.add(key);
+    outras.push(candidate);
+  }
+  const variante =
+    outras[0] ?? (atual ? reorderPracticeQuestion(atual, 2) : null);
+  const questaoTopico =
+    outras[1] ??
+    (atual
+      ? reorderPracticeQuestion(atual, 1)
+      : outras[0]
+        ? reorderPracticeQuestion(outras[0], 1)
+        : null);
+  return { questaoTopico, variante };
+}
+
+export interface SessionFeedbackBundle {
+  marcada: { letra: string; texto: string };
+  correta: { letra: string; texto: string };
+  /** E3: feedback elaborado completo, ancorado no gabarito. */
+  feedback: ElaboratedFeedback;
+  /** E3: dado real usado (ou null = lacuna declarada, nada inventado). */
+  explicacaoGabarito: string | null;
+  atracaoDistrator: string | null;
+  /** B4: profundidade da ajuda decidida por tentativas/erros/domínio. */
+  helpDepth: ReturnType<typeof planHelpDepth>;
+  /** B4: o que a profundidade oferece de imediato (antes do expandir). */
+  visibility: HelpDepthVisibility;
+  variantSpec: ReturnType<typeof buildVariantSpec>;
+  /** B4: variante como questão real respondível (não lista de critérios). */
+  variantQuestion: PracticeQuestion | null;
+  /** D9: micro-sessão de recuperação do tópico. */
+  microSession: ReturnType<typeof buildMicroSession>;
+  /** D9: questões reais dos passos "questão do tópico" e "variante". */
+  microQuestions: MicroSessionQuestions;
+  /** D4: candidato escolhido pela rubrica P10 entre templates locais. */
+  candidateSelection: ReturnType<typeof selectFeedbackCandidate>;
+  candidateTexts: string[];
+  altoValor: boolean;
+  /** D2: contexto explícito de 14 campos + ablation de todos eles. */
+  explicitContext: ReturnType<typeof buildExplicitContext>;
+  contextCompleteness: ReturnType<typeof contextCompleteness>;
+  contextDecision: ReturnType<typeof decideFromContext>;
+  ablation: ReturnType<typeof ablateAllContextFields>;
+}
+
+/**
+ * Monta, para um erro real da sessão, o pacote completo de feedback:
+ * E3 (elaborado) + B4 (profundidade) + D9 (micro-sessão/variante) +
+ * D4 (candidatos locais pontuados pela rubrica, teto do aluno) +
+ * D2 (contexto explícito de 14 campos com ablation registrada).
+ * Sem gabarito+marcada registrados devolve null (lacuna, nada inventado).
+ */
+export function buildSessionFeedbackBundle(input: {
+  result: QuestionResult;
+  results: QuestionResult[];
+  topicName: string | null;
+  subjectName?: string | null;
+  topicBase: TopicBase | null;
+  /** Teto de candidatos extras configurado pelo aluno (D4). */
+  candidateCap: number;
+  /**
+   * E3: registro da mesma questão já salvo no caderno (captura importou a
+   * resolução do professor). Só preenche o que o resultado da sessão não
+   * carrega; sem ele e sem dado na questão, a lacuna continua declarada.
+   */
+  savedQuestion?: Record<string, unknown> | null;
+  /** D9/B4: caderno do tópico já carregado, fonte de questão real. */
+  savedQuestions?: Array<Record<string, unknown>> | null;
+  now?: number;
+}): SessionFeedbackBundle | null {
+  const { result } = input;
+  const marcadaLetra = result.chosenAnswer ?? result.userAnswer;
+  const corretaLetra = result.correctAnswer;
+  if (!marcadaLetra || !corretaLetra || marcadaLetra === corretaLetra)
+    return null;
+  const textoDe = (letra: string) =>
+    result.alternatives?.find((alt) => alt.letter === letra)?.text?.trim() ||
+    "texto não registrado";
+  const marcada = { letra: marcadaLetra, texto: textoDe(marcadaLetra) };
+  const correta = { letra: corretaLetra, texto: textoDe(corretaLetra) };
+  const topicName = input.topicName?.trim() || "tópico não selecionado";
+
+  // E3: dado real da questão (resolução/comentário colado ou salvo no
+  // caderno) alimenta o feedback; ausente, vira lacuna declarada.
+  const { explicacaoGabarito, atracaoDistrator } = extractQuestionExplanation(
+    result as unknown as Record<string, unknown>,
+    input.savedQuestion,
+  );
+  const feedback = buildElaboratedFeedback({
+    enunciado: result.statement ?? null,
+    marcada,
+    correta,
+    explicacaoGabarito,
+    atracaoDistrator,
+    conceito: input.topicName,
+    topico: input.topicName,
+    podeRevelarResposta: true,
+  });
+
+  // B4: tentativas reais (resposta + intervenções do tutor nesta questão),
+  // erros seguidos reais até aqui e domínio medido (base do tópico).
+  const tentativas =
+    1 + (result.tutorInterventions?.length ?? 0) + (result.assisted ? 1 : 0);
+  let errosSeguidos = 0;
+  for (const item of input.results) {
+    if (item.index > result.index) break;
+    errosSeguidos = item.correct ? 0 : errosSeguidos + 1;
+  }
+  const dominioTopico = input.topicBase
+    ? input.topicBase.accuracyPct / 100
+    : null;
+  const helpDepth = planHelpDepth({
+    tentativas,
+    errosSeguidosNoTopico: errosSeguidos,
+    dominioTopico,
+  });
+  const variantSpec = buildVariantSpec({
+    topico: topicName,
+    conceito: input.topicName,
+    marcadaTexto: marcada.texto,
+  });
+  const microSession = buildMicroSession({
+    topico: topicName,
+    conceito: input.topicName,
+  });
+  // D9/B4 conteúdo real: passos e variante apresentam questão de verdade
+  // (bloco/caderno; sem outra, a mesma reordenada, gabarito oculto).
+  const microQuestions = buildMicroSessionQuestions({
+    result,
+    results: input.results,
+    savedQuestions: input.savedQuestions,
+  });
+
+  // D4: três candidatos compostos localmente dos dados (templates sobre
+  // marcada/gabarito/tópico/erro), sem LLM. Alto valor = ajuda profunda,
+  // erro com certeza declarada ou erro repetido; fora disso fica o 1º.
+  const hint1 = buildGraduatedHint(
+    {
+      enunciado: result.statement ?? null,
+      marcada,
+      correta,
+      explicacaoGabarito,
+      atracaoDistrator,
+      topico: input.topicName,
+      podeRevelarResposta: false,
+    },
+    1,
+  );
+  const candidateTexts = [
+    `${feedback.secoes.map((secao) => secao.texto).join(" ")} ` +
+      `Qual critério do enunciado separa "${marcada.texto}" de "${correta.texto}"?`,
+    `${hint1.texto} Compare com o que você marcou ("${marcada.texto}") ` +
+      `em ${topicName}: onde ela deixa de atender ao enunciado? ` +
+      `Próximo passo: responder a variante de verificação sem ajuda.`,
+    `Em ${topicName} você marcou ${marcada.letra} ("${marcada.texto}") e o ` +
+      `gabarito é ${correta.letra} ("${correta.texto}").` +
+      (result.errorExplanation
+        ? ` Seu registro do erro: "${result.errorExplanation}".`
+        : "") +
+      ` Refaça o critério antes da variante.`,
+  ];
+  const altoValor =
+    helpDepth.profundidade !== "dica" ||
+    result.confidence === "certeza" ||
+    errosSeguidos >= 2;
+  const candidateSelection = selectFeedbackCandidate(
+    candidateTexts,
+    {
+      erro: result.errorExplanation ?? marcada.texto,
+      gabarito: `${correta.letra} ${correta.texto}`,
+      alternativaMarcada: `${marcada.letra} ${marcada.texto}`,
+      enunciado: result.statement ?? null,
+      explicacaoGabarito,
+      topico: input.topicName,
+      podeRevelarResposta: true,
+    },
+    { altoValor, tetoChamadasExtras: input.candidateCap },
+  );
+
+  // D2: estado do aluno a partir das respostas reais desta sessão; os 14
+  // campos explícitos saem daí + marcada/gabarito/causa/histórico reais.
+  const now = input.now ?? Date.now();
+  const learnerState = buildLearnerState(
+    input.results.map((item) => ({
+      topic: topicName,
+      correct: item.correct,
+      at: now - Math.max(0, result.index - item.index) * 60_000,
+      confidence: confidenceValue(item.confidence) ?? undefined,
+    })),
+    { now, topics: [topicName] },
+  );
+  const topicState = learnerStateForTopic(learnerState, topicName);
+  const explicitContext = buildExplicitContext({
+    state: topicState ?? {
+      topic: topicName,
+      attempts: 0,
+      correct: 0,
+      accuracy: null,
+      emaAccuracy: null,
+      recencyWeightedAccuracy: null,
+      mastery: null,
+      freshness: 0,
+      difficultyMean: null,
+      confidenceMean: null,
+      calibrationGap: null,
+      confidentErrors: 0,
+      lastAttemptAt: null,
+      daysSinceLastAttempt: null,
+      audit: [],
+    },
+    editalTopic: input.topicName,
+    markedAlternative: `${marcada.letra} ${marcada.texto}`,
+    correctAlternative: `${correta.letra} ${correta.texto}`,
+    errorCause: result.errorOrigin ?? result.errorExplanation ?? null,
+    history: input.results.map(
+      (item) =>
+        `questão ${item.index + 1}: ${item.correct ? "acerto" : "erro"}` +
+        (item.chosenAnswer ? ` marcou ${item.chosenAnswer}` : "") +
+        (item.correctAnswer ? ` gabarito ${item.correctAnswer}` : ""),
+    ),
+  });
+
+  return {
+    marcada,
+    correta,
+    feedback,
+    explicacaoGabarito,
+    atracaoDistrator,
+    helpDepth,
+    visibility: helpDepthVisibility(helpDepth.profundidade, false),
+    variantSpec,
+    variantQuestion: microQuestions.variante,
+    microSession,
+    microQuestions,
+    candidateSelection,
+    candidateTexts,
+    altoValor,
+    explicitContext,
+    contextCompleteness: contextCompleteness(explicitContext),
+    contextDecision: decideFromContext(explicitContext),
+    ablation: ablateAllContextFields(explicitContext),
+  };
+}
+
+/**
+ * D2 cliente: o `explicitContext` que viaja no payload do `tutorTurn` é o
+ * mesmo contexto explícito do pacote de feedback da sessão (14 campos,
+ * marcada/gabarito/causa/histórico reais). Sem marcada+gabarito de erro
+ * registrados devolve null e o campo não é inventado no payload.
+ */
+export function tutorTurnExplicitContext(input: {
+  result: QuestionResult;
+  results: QuestionResult[];
+  topicName: string | null;
+  subjectName?: string | null;
+  topicBase: TopicBase | null;
+  candidateCap: number;
+  savedQuestion?: Record<string, unknown> | null;
+  now?: number;
+}): SessionFeedbackBundle["explicitContext"] | null {
+  const explicitContext =
+    buildSessionFeedbackBundle(input)?.explicitContext ?? null;
+  if (!explicitContext) return null;
+  // Tetos do contrato do servidor (zod do tutorTurn): sessão longa não
+  // pode derrubar a chamada inteira por history comprido demais.
+  const cap = (value: string | null, max: number) =>
+    value == null ? null : value.slice(0, max);
+  return {
+    ...explicitContext,
+    topic: cap(explicitContext.topic, 500),
+    editalTopic: cap(explicitContext.editalTopic, 500),
+    markedAlternative: cap(explicitContext.markedAlternative, 2000),
+    correctAlternative: cap(explicitContext.correctAlternative, 2000),
+    errorCause: cap(explicitContext.errorCause, 2000),
+    history: explicitContext.history
+      ? explicitContext.history.slice(-50).map((line) => line.slice(0, 500))
+      : null,
+  };
+}
+
+/**
+ * D3: cada resposta real da sessão (turno-resposta à questão) vira
+ * evidência contestável. Classificação determinística local a partir do
+ * registro (acerto/erro, origem declarada, confiança): 0 chamadas de LLM.
+ */
+export function buildSessionEvidence(input: {
+  results: QuestionResult[];
+  topicName: string | null;
+  subjectName?: string | null;
+  topicId?: number | null;
+  createdAtIso: string;
+  reviewed?: Record<string, ChatEvidence>;
+}): ChatEvidence[] {
+  const topicName = input.topicName?.trim() || "tópico não selecionado";
+  const evidence: ChatEvidence[] = [];
+  for (const result of input.results) {
+    const id =
+      `sessao-${input.topicId ?? "sem-topico"}-q${result.index + 1}-` +
+      `${result.chosenAnswer ?? result.userAnswer ?? "sem-marcada"}-` +
+      `${result.correctAnswer ?? "sem-gabarito"}`;
+    const extracted = extractChatEvidence({
+      id,
+      turnKind: "resposta_a_pergunta",
+      classification: {
+        topic: topicName,
+        subject: input.subjectName ?? undefined,
+        correct: result.correct,
+        errorType: result.correct
+          ? undefined
+          : (result.errorOrigin ?? "não classificado"),
+        confidence: confidenceValue(result.confidence) ?? 0.5,
+      },
+      createdAtIso: input.createdAtIso,
+      llmCalls: 0,
+    });
+    if (!extracted.evidence) continue;
+    // Revisão anterior do aluno (persistida) vence a hipótese nova.
+    evidence.push(input.reviewed?.[id] ?? extracted.evidence);
+  }
+  return evidence;
+}
+
+/**
+ * E6: itens acionáveis a partir da correção real da discursiva
+ * (desvios/erros com trecho e sugestão; plano de melhoria como item).
+ */
+export function buildEssayItemsFromCorrection(essay: any): EssayActionItem[] {
+  if (!essay?.correction) return [];
+  const desvios: any[] =
+    essay.correction.desvios || essay.correction.errors || [];
+  const items: Omit<EssayActionItem, "status">[] = desvios.map(
+    (err: any, index: number) => ({
+      id: `essay-${essay.id}-desvio-${index}`,
+      excerpt: String(
+        err.trecho_original || err.trecho || essay.title || "trecho",
+      ),
+      issue: String(
+        err.description || err.explicacao || err.type || err.tipo || "desvio",
+      ),
+      suggestedAction: String(
+        err.suggestion ||
+          err.sugestao ||
+          "reescrever o trecho corrigindo o desvio apontado",
+      ),
+    }),
+  );
+  const plano: any[] = essay.correction.improvementPlan || [];
+  plano.forEach((step: any, index: number) => {
+    items.push({
+      id: `essay-${essay.id}-plano-${index}`,
+      excerpt: String(essay.title || "redação"),
+      issue: "plano de melhoria da correção",
+      suggestedAction: String(step),
+    });
+  });
+  return buildEssayActionItems(items);
+}
+
+function loadLocalJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveLocalJson(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Persistência local é best-effort; a sessão continua sem ela.
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* D9: micro-sessão EXECUTÁVEL na correção — iniciar, passos com       */
+/* timer/contagem, concluir registra (persistência local), cancelar.  */
+/* O timer é contagem, não freio: o aluno avança quando quiser, mesmo */
+/* antes ou depois do tempo do passo.                                 */
+/* ------------------------------------------------------------------ */
+
+export type MicroSessionRunStatus = "em_andamento" | "concluida" | "cancelada";
+
+/** Resposta registrada de uma questão real (acerto/erro contra o gabarito). */
+export interface PracticeAnswer {
+  questionId: string;
+  source: PracticeQuestion["source"];
+  escolhida: string;
+  gabarito: string;
+  acertou: boolean;
+}
+
+export interface MicroSessionStepAnswer extends PracticeAnswer {
+  passo: number;
+  kind: MicroSession["passos"][number]["kind"];
+}
+
+export function answerPracticeQuestion(
+  question: PracticeQuestion,
+  escolhida: string,
+): PracticeAnswer {
+  return {
+    questionId: question.id,
+    source: question.source,
+    escolhida,
+    gabarito: question.correctAnswer,
+    acertou: escolhida === question.correctAnswer,
+  };
+}
+
+export interface MicroSessionRunState {
+  status: MicroSessionRunStatus;
+  /** Índice do passo atual (0-based). */
+  passoAtual: number;
+  /** Segundos reais gastos em cada passo já concluído. */
+  segundosPorPasso: number[];
+  /** Respostas reais dos passos com questão (dica graduada e variante). */
+  respostas: MicroSessionStepAnswer[];
+  iniciadoEm: number;
+  passoIniciadoEm: number;
+  concluidaEm?: number;
+  canceladaEm?: number;
+}
+
+export function startMicroSessionRun(now: number): MicroSessionRunState {
+  return {
+    status: "em_andamento",
+    passoAtual: 0,
+    segundosPorPasso: [],
+    respostas: [],
+    iniciadoEm: now,
+    passoIniciadoEm: now,
+  };
+}
+
+/** Conclui o passo atual; no último, conclui a micro-sessão inteira. */
+export function advanceMicroSessionRun(
+  state: MicroSessionRunState,
+  session: MicroSession,
+  now: number,
+  answer?: PracticeAnswer | null,
+): MicroSessionRunState {
+  if (state.status !== "em_andamento") return state;
+  const segundos = Math.max(
+    0,
+    Math.round((now - state.passoIniciadoEm) / 1000),
+  );
+  const segundosPorPasso = [...state.segundosPorPasso, segundos];
+  const respostas = answer
+    ? [
+        ...(state.respostas ?? []),
+        {
+          ...answer,
+          passo: state.passoAtual,
+          kind: session.passos[state.passoAtual]?.kind ?? "variante",
+        },
+      ]
+    : (state.respostas ?? []);
+  if (state.passoAtual >= session.passos.length - 1) {
+    return {
+      ...state,
+      status: "concluida",
+      segundosPorPasso,
+      respostas,
+      concluidaEm: now,
+    };
+  }
+  return {
+    ...state,
+    passoAtual: state.passoAtual + 1,
+    segundosPorPasso,
+    respostas,
+    passoIniciadoEm: now,
+  };
+}
+
+export function cancelMicroSessionRun(
+  state: MicroSessionRunState,
+  now: number,
+): MicroSessionRunState {
+  if (state.status !== "em_andamento") return state;
+  return { ...state, status: "cancelada", canceladaEm: now };
+}
+
+/** Segundos restantes do passo atual (negativo = passou do tempo, sem travar). */
+export function microSessionStepRemainingSeconds(
+  session: MicroSession,
+  state: MicroSessionRunState,
+  now: number,
+): number {
+  const passo = session.passos[state.passoAtual];
+  if (!passo) return 0;
+  const decorridos = Math.floor((now - state.passoIniciadoEm) / 1000);
+  return passo.minutos * 60 - decorridos;
+}
+
+export const MICRO_SESSION_COMPLETIONS_KEY = "soe_micro_session_completions_v1";
+
+export interface MicroSessionCompletion {
+  concluidaEm: string;
+  topico: string;
+  passos: number;
+  minutosTotal: number;
+  segundosTotal: number;
+  /** Acerto/erro de cada passo com questão real, persistido na conclusão. */
+  respostas?: MicroSessionStepAnswer[];
+  acertos?: number;
+  erros?: number;
+}
+
+type MicroSessionStorage = Pick<Storage, "getItem" | "setItem">;
+
+function microSessionStorage(
+  storage?: MicroSessionStorage | null,
+): MicroSessionStorage | null {
+  if (storage !== undefined) return storage;
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readMicroSessionCompletions(
+  storage?: MicroSessionStorage | null,
+): Record<string, MicroSessionCompletion> {
+  try {
+    const raw = microSessionStorage(storage)?.getItem(
+      MICRO_SESSION_COMPLETIONS_KEY,
+    );
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return {};
+    return parsed as Record<string, MicroSessionCompletion>;
+  } catch {
+    return {};
+  }
+}
+
+/** Registra a conclusão de UMA micro-sessão sem apagar as demais. */
+export function recordMicroSessionCompletion(
+  key: string,
+  completion: MicroSessionCompletion,
+  storage?: MicroSessionStorage | null,
+): Record<string, MicroSessionCompletion> {
+  const merged = { ...readMicroSessionCompletions(storage), [key]: completion };
+  try {
+    microSessionStorage(storage)?.setItem(
+      MICRO_SESSION_COMPLETIONS_KEY,
+      JSON.stringify(merged),
+    );
+  } catch {
+    // Persistência local é best-effort; a conclusão segue visível na tela.
+  }
+  return merged;
+}
+
+function formatClock(totalSeconds: number): string {
+  const abs = Math.abs(totalSeconds);
+  return `${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
+}
+
+const PRACTICE_SOURCE_LABEL: Record<PracticeQuestion["source"], string> = {
+  sessao: "questão real do bloco",
+  caderno: "questão real do caderno do tópico",
+  reordenada: "mesma questão real, alternativas reordenadas",
+};
+
+/**
+ * Questão real respondível (D9/B4): enunciado + alternativas, gabarito
+ * oculto até responder; depois da resposta, acerto/erro e gabarito
+ * aparecem e a resposta é entregue ao chamador para registrar.
+ */
+export function PracticeQuestionCard({
+  question,
+  testId,
+  onAnswer,
+}: {
+  question: PracticeQuestion;
+  testId: string;
+  onAnswer?: (answer: PracticeAnswer) => void;
+}) {
+  const [escolhida, setEscolhida] = useState<string | null>(null);
+  const [answer, setAnswer] = useState<PracticeAnswer | null>(null);
+  const responder = () => {
+    if (!escolhida || answer) return;
+    const registrada = answerPracticeQuestion(question, escolhida);
+    setAnswer(registrada);
+    onAnswer?.(registrada);
+  };
+  return (
+    <div
+      data-testid={testId}
+      className="mt-1.5 rounded-lg border border-border bg-background/40 p-2.5"
+    >
+      <p className="text-[10px] font-bold uppercase tracking-wider opacity-60">
+        {PRACTICE_SOURCE_LABEL[question.source]} — responda para conferir
+      </p>
+      <p data-testid={`${testId}-statement`} className="mt-1 font-bold">
+        {question.statement}
+      </p>
+      <div className="mt-1.5 space-y-1">
+        {question.alternatives.map((alt) => (
+          <button
+            key={alt.letter}
+            type="button"
+            data-testid={`${testId}-alt-${alt.letter}`}
+            aria-pressed={escolhida === alt.letter}
+            disabled={answer != null}
+            onClick={() => setEscolhida(alt.letter)}
+            className={`block w-full rounded-lg border px-2.5 py-1.5 text-left ${
+              escolhida === alt.letter
+                ? "border-[var(--primary)] font-bold"
+                : "border-border"
+            }`}
+          >
+            {alt.letter}) {alt.text}
+          </button>
+        ))}
+      </div>
+      {!answer && (
+        <button
+          type="button"
+          data-testid={`${testId}-answer`}
+          disabled={!escolhida}
+          onClick={responder}
+          className="mt-1.5 rounded-full bg-[var(--primary)] px-3 py-1 text-[10px] font-black uppercase tracking-wider text-[var(--primary-foreground)] disabled:opacity-40"
+        >
+          Responder
+        </button>
+      )}
+      {answer && (
+        <p
+          data-testid={`${testId}-result`}
+          className={`mt-1.5 font-bold ${answer.acertou ? "text-emerald-500" : "text-rose-500"}`}
+        >
+          {answer.acertou ? "Acertou" : "Errou"} — você marcou{" "}
+          {answer.escolhida}; gabarito {answer.gabarito} (
+          {
+            question.alternatives.find((alt) => alt.letter === answer.gabarito)
+              ?.text
+          }
+          ). Resposta registrada.
+        </p>
+      )}
+    </div>
+  );
+}
+
+export const VARIANT_ANSWERS_KEY = "soe_variant_answers_v1";
+
+export interface VariantAnswerRecord extends PracticeAnswer {
+  respondidaEm: string;
+}
+
+export function readVariantAnswers(
+  storage?: MicroSessionStorage | null,
+): Record<string, VariantAnswerRecord> {
+  try {
+    const raw = microSessionStorage(storage)?.getItem(VARIANT_ANSWERS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return {};
+    return parsed as Record<string, VariantAnswerRecord>;
+  } catch {
+    return {};
+  }
+}
+
+export function recordVariantAnswer(
+  key: string,
+  record: VariantAnswerRecord,
+  storage?: MicroSessionStorage | null,
+): Record<string, VariantAnswerRecord> {
+  const merged = { ...readVariantAnswers(storage), [key]: record };
+  try {
+    microSessionStorage(storage)?.setItem(
+      VARIANT_ANSWERS_KEY,
+      JSON.stringify(merged),
+    );
+  } catch {
+    // Persistência local é best-effort; o resultado segue visível na tela.
+  }
+  return merged;
+}
+
+/**
+ * B4: a variante oferecida é a questão real respondível (a mesma da
+ * micro-sessão), não uma lista de critérios. Resposta registrada local;
+ * gabarito só depois de responder. Sem questão real, lacuna declarada.
+ */
+export function VariantQuestionRunner({
+  question,
+  answerKey,
+  testId,
+}: {
+  question: PracticeQuestion | null;
+  answerKey: string;
+  testId: string;
+}) {
+  const [saved, setSaved] = useState<VariantAnswerRecord | null>(
+    () => readVariantAnswers()[answerKey] ?? null,
+  );
+  const [refazendo, setRefazendo] = useState(false);
+  if (!question) {
+    return (
+      <p data-testid={testId}>
+        Variante de verificação: nenhuma questão real do tópico disponível
+        no bloco ou no caderno para apresentar agora — nada foi inventado.
+      </p>
+    );
+  }
+  return (
+    <div data-testid={testId}>
+      <p>
+        <span className="font-black uppercase tracking-wider text-[var(--primary)]">
+          Variante de verificação
+        </span>{" "}
+        — {PRACTICE_SOURCE_LABEL[question.source]}, sem ajuda.
+      </p>
+      {saved && !refazendo ? (
+        <p data-testid={`${testId}-saved`} className="mt-1 font-bold">
+          {saved.acertou ? "Acertou" : "Errou"} a variante — você marcou{" "}
+          {saved.escolhida}; gabarito {saved.gabarito}.{" "}
+          <button
+            type="button"
+            data-testid={`${testId}-retry`}
+            onClick={() => setRefazendo(true)}
+            className="rounded-full border border-border px-2.5 py-0.5 text-[10px] font-bold"
+          >
+            Responder de novo
+          </button>
+        </p>
+      ) : (
+        <PracticeQuestionCard
+          key={`${question.id}-${refazendo ? "retry" : "first"}`}
+          question={question}
+          testId={`${testId}-question`}
+          onAnswer={(answer) => {
+            const record: VariantAnswerRecord = {
+              ...answer,
+              respondidaEm: new Date().toISOString(),
+            };
+            recordVariantAnswer(answerKey, record);
+            setSaved(record);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * D9 visível e executável na correção: iniciar → passos com contagem →
+ * concluir (registra local) ou cancelar. Conclusão anterior persistida
+ * aparece ao abrir a correção de novo; refazer é um toque.
+ */
+export function MicroSessionRunner({
+  session,
+  questions,
+  completionKey,
+  testId,
+}: {
+  session: MicroSession;
+  /** Questões reais dos passos executáveis (questão do tópico/variante). */
+  questions?: MicroSessionQuestions | null;
+  completionKey: string;
+  testId: string;
+}) {
+  const [run, setRun] = useState<MicroSessionRunState | null>(null);
+  const [stepAnswers, setStepAnswers] = useState<
+    Record<number, PracticeAnswer>
+  >({});
+  const [now, setNow] = useState(() => Date.now());
+  const [completion, setCompletion] = useState<MicroSessionCompletion | null>(
+    () => readMicroSessionCompletions()[completionKey] ?? null,
+  );
+  const running = run?.status === "em_andamento";
+
+  useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const iv = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(iv);
+  }, [running, run?.passoAtual]);
+
+  const passoAtualKind = run
+    ? session.passos[run.passoAtual]?.kind
+    : undefined;
+  const questaoDoPasso =
+    passoAtualKind === "dica_graduada"
+      ? (questions?.questaoTopico ?? null)
+      : passoAtualKind === "variante"
+        ? (questions?.variante ?? null)
+        : null;
+  const passoComQuestao =
+    passoAtualKind === "dica_graduada" || passoAtualKind === "variante";
+  const respostaDoPasso = run ? stepAnswers[run.passoAtual] : undefined;
+  // Passo com questão real só conclui depois de responder (acerto/erro
+  // registrado); sem questão real disponível, a lacuna é declarada e o
+  // passo não trava o aluno.
+  const aguardandoResposta = Boolean(
+    running && passoComQuestao && questaoDoPasso && !respostaDoPasso,
+  );
+
+  const concluirPasso = () => {
+    if (!run || aguardandoResposta) return;
+    const next = advanceMicroSessionRun(
+      run,
+      session,
+      Date.now(),
+      respostaDoPasso ?? null,
+    );
+    setRun(next);
+    if (next.status === "concluida" && next.concluidaEm) {
+      const record: MicroSessionCompletion = {
+        concluidaEm: new Date(next.concluidaEm).toISOString(),
+        topico: session.topico,
+        passos: session.passos.length,
+        minutosTotal: session.minutosTotal,
+        segundosTotal: next.segundosPorPasso.reduce(
+          (sum, segundos) => sum + segundos,
+          0,
+        ),
+        respostas: next.respostas,
+        acertos: next.respostas.filter((resposta) => resposta.acertou)
+          .length,
+        erros: next.respostas.filter((resposta) => !resposta.acertou).length,
+      };
+      recordMicroSessionCompletion(completionKey, record);
+      setCompletion(record);
+    }
+  };
+
+  const restantes = run
+    ? microSessionStepRemainingSeconds(session, run, now)
+    : null;
+
+  return (
+    <div
+      data-testid={testId}
+      className="rounded-lg border border-border bg-secondary/20 p-2.5 text-[11px] leading-5 opacity-90"
+    >
+      <p>
+        <span className="font-black uppercase tracking-wider text-[var(--primary)]">
+          Micro-sessão de {session.minutosTotal} min — {session.topico}
+        </span>
+        {completion && run?.status !== "em_andamento" && (
+          <span data-testid={`${testId}-completion`}>
+            {" "}
+            · concluída em{" "}
+            {new Date(completion.concluidaEm).toLocaleString("pt-BR")} (
+            {completion.passos} passos, {formatClock(completion.segundosTotal)}{" "}
+            no total
+            {completion.respostas && completion.respostas.length > 0
+              ? `; ${completion.respostas
+                  .map(
+                    (resposta) =>
+                      `${resposta.kind === "variante" ? "variante" : "questão do tópico"}: ${resposta.acertou ? "acertou" : "errou"} (marcou ${resposta.escolhida}, gabarito ${resposta.gabarito})`,
+                  )
+                  .join("; ")}`
+              : ""}
+            )
+          </span>
+        )}
+      </p>
+      <ol className="mt-1 space-y-0.5">
+        {session.passos.map((passo, index) => {
+          const feito =
+            run != null &&
+            (index < run.segundosPorPasso.length || run.status === "concluida");
+          const atual = running && run.passoAtual === index;
+          return (
+            <li
+              key={passo.kind}
+              data-testid={`${testId}-step-${index}`}
+              className={atual ? "font-bold" : feito ? "opacity-60" : ""}
+            >
+              {feito ? "✓" : atual ? "▶" : "·"} Passo {index + 1} de{" "}
+              {session.passos.length}: {passo.descricao} ({passo.minutos} min)
+              {feito && run.segundosPorPasso[index] != null
+                ? ` — feito em ${formatClock(run.segundosPorPasso[index])}`
+                : ""}
+              {(() => {
+                const registrada = run?.respostas?.find(
+                  (resposta) => resposta.passo === index,
+                );
+                return registrada
+                  ? ` — ${registrada.acertou ? "acertou" : "errou"} (marcou ${registrada.escolhida}, gabarito ${registrada.gabarito})`
+                  : "";
+              })()}
+            </li>
+          );
+        })}
+      </ol>
+      {running && run && restantes !== null && (
+        <p data-testid={`${testId}-timer`} className="mt-1 font-bold">
+          Passo {run.passoAtual + 1} de {session.passos.length} ·{" "}
+          {restantes >= 0
+            ? `${formatClock(restantes)} restantes neste passo`
+            : `${formatClock(restantes)} além do tempo deste passo (avance quando quiser)`}
+        </p>
+      )}
+      {running && run && passoComQuestao && questaoDoPasso && (
+        <PracticeQuestionCard
+          key={`${run.iniciadoEm}-${run.passoAtual}-${questaoDoPasso.id}`}
+          question={questaoDoPasso}
+          testId={`${testId}-question-${run.passoAtual}`}
+          onAnswer={(answer) =>
+            setStepAnswers((prev) => ({ ...prev, [run.passoAtual]: answer }))
+          }
+        />
+      )}
+      {running && passoComQuestao && !questaoDoPasso && questions && (
+        <p data-testid={`${testId}-question-missing`} className="mt-1 opacity-70">
+          Nenhuma questão real do tópico disponível no bloco ou no caderno
+          para este passo — nada foi inventado; conclua o passo quando
+          quiser.
+        </p>
+      )}
+      {aguardandoResposta && (
+        <p data-testid={`${testId}-awaiting-answer`} className="mt-1 opacity-70">
+          Responda a questão deste passo para concluir o passo — o acerto ou
+          erro fica registrado na conclusão.
+        </p>
+      )}
+      {run?.status === "cancelada" && (
+        <p data-testid={`${testId}-cancelled`} className="mt-1 opacity-70">
+          Micro-sessão cancelada no passo {run.passoAtual + 1} — nada foi
+          registrado como concluído.
+        </p>
+      )}
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        {!running && (
+          <button
+            type="button"
+            data-testid={`${testId}-start`}
+            onClick={() => {
+              setStepAnswers({});
+              setRun(startMicroSessionRun(Date.now()));
+            }}
+            className="rounded-full bg-[var(--primary)] px-3 py-1 text-[10px] font-black uppercase tracking-wider text-[var(--primary-foreground)]"
+          >
+            {completion || run
+              ? "Refazer micro-sessão"
+              : "Iniciar micro-sessão"}
+          </button>
+        )}
+        {running && run && (
+          <>
+            <button
+              type="button"
+              data-testid={`${testId}-advance`}
+              disabled={aguardandoResposta}
+              onClick={concluirPasso}
+              className="rounded-full bg-[var(--primary)] px-3 py-1 text-[10px] font-black uppercase tracking-wider text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {run.passoAtual >= session.passos.length - 1
+                ? "Concluir micro-sessão"
+                : "Concluir passo"}
+            </button>
+            <button
+              type="button"
+              data-testid={`${testId}-cancel`}
+              onClick={() => setRun(cancelMicroSessionRun(run, Date.now()))}
+              className="rounded-full border border-border px-3 py-1 text-[10px] font-bold"
+            >
+              Cancelar
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** v6.9.15 (C1): o movimento do tutor em uma palavra (dica → princípio → explicação). */
@@ -186,7 +1490,7 @@ const ERROR_ORIGINS = [
 ];
 
 // Parser Browser
-function parseBrowser(
+export function parseBrowser(
   raw: string,
 ): { ok: true; q: ParsedQuestion } | { ok: false; error: string } {
   const text = raw.trim();
@@ -213,7 +1517,8 @@ function parseBrowser(
     .trim();
 
   const alternatives: { letter: string; text: string }[] = [];
-  const altRegex = /\n([A-E])\n([\s\S]*?)(?=\n[A-E]\n|Você selecionou|$)/g;
+  const altRegex =
+    /\n([A-E])\n([\s\S]*?)(?=\n[A-E]\n|Você selecionou|Resolução do Professor|Comentário do professor|Gabarito comentado|Explicação do gabarito|Por que as outras|Por que as demais|Análise das alternativas|Alternativas comentadas|$)/g;
   let m: RegExpExecArray | null;
   while ((m = altRegex.exec("\n" + withoutHeader)) !== null) {
     alternatives.push({ letter: m[1], text: m[2].trim() });
@@ -221,6 +1526,17 @@ function parseBrowser(
 
   const userAnswer = text.match(/Você selecionou:\s*([A-E])/i)?.[1];
   const correctAnswer = text.match(/(?:Gabarito|a correta é):\s*([A-E])/i)?.[1];
+
+  // E3: resolução/comentário do professor e racional do distrator,
+  // quando colados junto, são dado real da questão — alimentam o
+  // explicacaoGabarito/atracaoDistrator da correção em vez de serem
+  // descartados pelo parser. Mesmo extrator determinístico da captura
+  // Browser (zero LLM); comunidade/fórum não são fonte, e sem seção na
+  // fonte os campos ficam ausentes (lacuna declarada na correção).
+  const resolution = extractResolutionText(text) || undefined;
+  const distractorRationale =
+    extractDistractorRationale(text, { userAnswer, correctAnswer }) ||
+    undefined;
 
   if (!statement)
     return {
@@ -239,6 +1555,8 @@ function parseBrowser(
       alternatives,
       userAnswer,
       correctAnswer,
+      ...(resolution ? { resolution } : {}),
+      ...(distractorRationale ? { distractorRationale } : {}),
     },
   };
 }
@@ -357,13 +1675,61 @@ export default function QuestionSession() {
   );
   // Correção do bloco: ação pós-erro por questão (dica graduada aberta,
   // questão já guardada no caderno, aviso honesto quando falta dado).
-  const [postErrorHint, setPostErrorHint] = useState<
-    Record<number, HintLevel>
-  >({});
+  const [postErrorHint, setPostErrorHint] = useState<Record<number, HintLevel>>(
+    {},
+  );
   const [postErrorSaved, setPostErrorSaved] = useState<number[]>([]);
   const [postErrorNote, setPostErrorNote] = useState<Record<number, string>>(
     {},
   );
+  // B4: "ver explicação completa" por questão — um toque abre tudo,
+  // qualquer que seja a profundidade oferecida de imediato (sem freio).
+  const [expandedFeedback, setExpandedFeedback] = useState<
+    Record<number, boolean>
+  >({});
+  // Ligar-48: teto D4 configurável, estado D8, revisões D3 e itens E6,
+  // persistidos localmente (sessão/settings do aluno, sem servidor novo).
+  const [candidateCap, setCandidateCap] = useState<number>(() =>
+    loadLocalJson("soe_feedback_candidate_cap", 2),
+  );
+  const [feedbackStates, setFeedbackStates] = useState<
+    Record<string, { estado: string; motivo?: string }>
+  >(() => loadLocalJson("soe_feedback_state_v1", {}));
+  const [contestMotivo, setContestMotivo] = useState<Record<number, string>>(
+    {},
+  );
+  const [evidenceReviews, setEvidenceReviews] = useState<
+    Record<string, ChatEvidence>
+  >(() => loadLocalJson("soe_session_evidence_v1", {}));
+  // E6: mesmas chaves do detalhe da redação (EssaysTab). Gravação só pelo
+  // store compartilhado, leitura-modificação-escrita por item — nunca o
+  // objeto inteiro deste estado, que pode estar antigo em relação à aba.
+  const [essayDecisions, setEssayDecisions] = useState<
+    Record<string, "aprovado" | "contestado">
+  >(() => readEssayItemDecisions());
+  const [essayRewrites, setEssayRewrites] = useState<Record<string, string>>(
+    () => readEssayRewrites(),
+  );
+  useEffect(
+    () =>
+      onEssayItemsChanged(() => {
+        setEssayDecisions(readEssayItemDecisions());
+        setEssayRewrites(readEssayRewrites());
+      }),
+    [],
+  );
+  // E5: entrada decidida no início da sessão (questão × mini-explicação).
+  const [teachingEntryUsed, setTeachingEntryUsed] =
+    useState<TeachingEntryDecision | null>(null);
+  useEffect(() => {
+    saveLocalJson("soe_feedback_candidate_cap", candidateCap);
+  }, [candidateCap]);
+  useEffect(() => {
+    saveLocalJson("soe_feedback_state_v1", feedbackStates);
+  }, [feedbackStates]);
+  useEffect(() => {
+    saveLocalJson("soe_session_evidence_v1", evidenceReviews);
+  }, [evidenceReviews]);
 
   const [showPasteArea, setShowPasteArea] = useState(false);
   const [pasteText, setPasteText] = useState("");
@@ -528,7 +1894,11 @@ export default function QuestionSession() {
   const assistanceLevel: AssistanceLevel = (() => {
     const masteryLevel = Number(selectedTopicMastery?.level ?? 0);
     const base: AssistanceLevel =
-      masteryLevel >= 3 ? "sozinho" : masteryLevel === 2 ? "lacunas" : "exemplo";
+      masteryLevel >= 3
+        ? "sozinho"
+        : masteryLevel === 2
+          ? "lacunas"
+          : "exemplo";
     const unaidedSession = results.filter(
       (result) => result.assisted === false,
     );
@@ -546,9 +1916,59 @@ export default function QuestionSession() {
     }
     return base;
   })();
+  // E5/B4: base medida real do tópico selecionado (performance registrada)
+  // decide a entrada e alimenta a profundidade da ajuda pós-erro.
+  const selectedTopicPerformance =
+    selectedTopic == null
+      ? null
+      : ((topics.find((t: any) => t.id === selectedTopic) as any)
+          ?.performance ?? null);
+  const selectedTopicBase = topicBaseFromPerformance(selectedTopicPerformance);
+  const selectedSubjectName =
+    selectedDisc == null
+      ? null
+      : (((disciplines as any[]) ?? []).find((d: any) => d.id === selectedDisc)
+          ?.name ?? null);
+  const teachingEntry: TeachingEntryDecision | null =
+    selectedTopic && selectedTopicName
+      ? decideTeachingEntry({
+          topic: selectedTopicName,
+          base: selectedTopicBase,
+        })
+      : null;
+  // E6: mesma query real da aba de redações, para expor itens/reescrita
+  // nesta página sem editar o componente da aba.
+  const essaysQuery = trpc.essay.list.useQuery(undefined, {
+    enabled: activeTab === "essays",
+  });
+  // E3: na correção, o caderno do tópico pode já ter a mesma questão com a
+  // resolução do professor importada na captura — é dado real da questão,
+  // reusado como explicação do gabarito em vez de lacuna.
+  const savedErrorsQuery = trpc.questionError.list.useQuery(
+    { topicId: selectedTopic ?? undefined, limit: 200 },
+    { enabled: phase === "summary" && !!selectedTopic },
+  );
+  const savedQuestionFor = (
+    result: QuestionResult,
+  ): Record<string, unknown> | null => {
+    if (!result.questionId) return null;
+    const norm = (value: unknown) =>
+      String(value ?? "")
+        .replace(/^#/, "")
+        .trim();
+    const items = ((savedErrorsQuery.data as any)?.items ?? []) as any[];
+    return (
+      items.find(
+        (item) =>
+          norm(item?.questionId) === norm(result.questionId) &&
+          (item?.resolution ||
+            item?.officialExplanation ||
+            item?.distractorRationale),
+      ) ?? null
+    );
+  };
   const modePolicy = studyModePolicy(studyMode);
-  const tutorAllowedNow =
-    modePolicy.tutorHelpDuring && !currentIsVariant;
+  const tutorAllowedNow = modePolicy.tutorHelpDuring && !currentIsVariant;
   const savePrediction = trpc.study.savePrediction.useMutation();
   // v6.9.15 (C1): ajuda do tutor (coleira no servidor: sem gabarito no prompt).
   const tutorTurn = trpc.mentor.tutorTurn.useMutation();
@@ -696,6 +2116,46 @@ export default function QuestionSession() {
       ...previous,
       { kind: intervention, at: new Date().toISOString() },
     ]);
+    // D2: contexto explícito da questão atual no payload do tutorTurn,
+    // montado pelo mesmo pacote da correção (buildSessionFeedbackBundle).
+    // O erro atual pode ainda não estar em `results` (aguardando a
+    // auto-explicação): entra como resultado corrente, sem duplicar.
+    const currentResult: QuestionResult = {
+      index: currentIndex,
+      correct: false,
+      errorOrigin: null,
+      confidence,
+      sawResult,
+      correctAnswer: parsed?.correctAnswer,
+      userAnswer: chosenAnswer ?? parsed?.userAnswer,
+      alternatives: parsed?.alternatives,
+      statement: parsed?.statement,
+      questionId: parsed?.questionId,
+      banca: parsed?.banca,
+      year: parsed?.year,
+      contest: parsed?.contest,
+      resolution: parsed?.resolution,
+      distractorRationale: parsed?.distractorRationale,
+      errorExplanation: explanation.trim() || undefined,
+      assisted: true,
+      tutorInterventions: [
+        ...interventionsCurrent.map((item) => item.kind),
+        intervention,
+      ],
+      chosenAnswer: chosenAnswer ?? parsed?.userAnswer ?? null,
+      variantAfterHelp: currentIsVariant,
+      studyMode,
+    };
+    const explicitContext = tutorTurnExplicitContext({
+      result: currentResult,
+      results: results.some((item) => item.index === currentIndex)
+        ? results
+        : [...results, currentResult],
+      topicName: selectedTopicName,
+      subjectName: selectedSubjectName,
+      topicBase: selectedTopicBase,
+      candidateCap,
+    });
     tutorTurn.mutate(
       {
         text: errorInterventionRequest(intervention),
@@ -707,12 +2167,18 @@ export default function QuestionSession() {
         studyMode,
         assistanceLevel,
         intervention,
+        // Campo exato do contrato do servidor; ausente quando ainda não
+        // há erro com marcada+gabarito registrados nesta questão.
+        ...(explicitContext ? { explicitContext } : {}),
         question: parsed
           ? {
               id: parsed.questionId,
               statement: parsed.statement,
               alternatives: parsed.alternatives,
               correctAnswer: parsed.correctAnswer,
+              // E3: resolução real da questão; a guarda do tutor a omite
+              // do prompt enquanto a resposta não estiver liberada.
+              explanation: parsed.resolution,
               topicName: topics.find((t: any) => t.id === selectedTopic)?.name,
             }
           : undefined,
@@ -765,6 +2231,9 @@ export default function QuestionSession() {
     setPostErrorHint({});
     setPostErrorSaved([]);
     setPostErrorNote({});
+    setExpandedFeedback({});
+    // E5: a sessão obedece à entrada decidida pela base medida do tópico.
+    setTeachingEntryUsed(teachingEntry);
     sessionStorage.removeItem("qs_prefill");
     if (totalQ >= 5 && selectedTopic) {
       savePrediction.mutate(
@@ -790,6 +2259,9 @@ export default function QuestionSession() {
     banca: parsed?.banca,
     year: parsed?.year,
     contest: parsed?.contest,
+    // E3: resolução/racional colados viajam com o resultado até a correção.
+    resolution: parsed?.resolution,
+    distractorRationale: parsed?.distractorRationale,
   });
 
   const handleAnswer = (correct: boolean) => {
@@ -920,6 +2392,8 @@ export default function QuestionSession() {
         banca: parsed.banca,
         year: parsed.year,
         contest: parsed.contest,
+        resolution: parsed.resolution,
+        distractorRationale: parsed.distractorRationale,
         savedQuestion: true,
       };
       return next;
@@ -939,46 +2413,44 @@ export default function QuestionSession() {
       errorOrigin: lastResult?.errorOrigin ?? undefined,
       explanation: lastResult?.errorExplanation,
       confidence: lastResult?.confidence ?? confidence,
-      confidencePhase: (lastResult?.confidence ?? confidence)
-        ? lastResult?.sawResult
-          ? "after_result"
-          : "before_result"
-        : null,
+      confidencePhase:
+        (lastResult?.confidence ?? confidence)
+          ? lastResult?.sawResult
+            ? "after_result"
+            : "before_result"
+          : null,
       chosenDistractor: chosenAnswer ?? parsed.userAnswer ?? null,
       errorInterventions: interventionsCurrent,
+      // E3: resolução/racional colados vão junto para o caderno (o
+      // caminho local os guarda; correções futuras os reusam).
+      resolution: parsed.resolution,
+      distractorRationale: parsed.distractorRationale,
     } as any);
   };
 
   /**
    * Correção do bloco (E3/E7): feedback elaborado e ação primária pós-erro
-   * a partir dos dados reais registrados da questão. Sem explicação do
-   * gabarito nem racional do distrator no registro, o feedback declara a
-   * lacuna — a auto-explicação do aluno não é disfarçada de gabarito.
+   * a partir dos dados reais registrados da questão. A explicação do
+   * gabarito vem da resolução/comentário que a questão carrega (colada na
+   * sessão ou já salva no caderno para o mesmo #id); sem esse dado, o
+   * feedback declara a lacuna — a auto-explicação do aluno não é
+   * disfarçada de gabarito.
    */
-  const elaboratedFeedbackFor = (result: QuestionResult) => {
-    const marcadaLetra = result.chosenAnswer ?? result.userAnswer;
-    const corretaLetra = result.correctAnswer;
-    if (!marcadaLetra || !corretaLetra || marcadaLetra === corretaLetra)
-      return null;
-    const textoDe = (letra: string) =>
-      result.alternatives?.find((alt) => alt.letter === letra)?.text?.trim() ||
-      "texto não registrado";
-    return {
-      marcada: { letra: marcadaLetra, texto: textoDe(marcadaLetra) },
-      correta: { letra: corretaLetra, texto: textoDe(corretaLetra) },
-      feedback: buildElaboratedFeedback({
-        enunciado: result.statement ?? null,
-        marcada: { letra: marcadaLetra, texto: textoDe(marcadaLetra) },
-        correta: { letra: corretaLetra, texto: textoDe(corretaLetra) },
-        // O registro da sessão não guarda explicação do gabarito nem
-        // racional do distrator: lacuna declarada, nada inventado.
-        explicacaoGabarito: null,
-        atracaoDistrator: null,
-        topico: selectedTopicName,
-        podeRevelarResposta: true,
-      }),
-    };
-  };
+  const elaboratedFeedbackFor = (result: QuestionResult) =>
+    buildSessionFeedbackBundle({
+      result,
+      results,
+      topicName: selectedTopicName,
+      subjectName: selectedSubjectName,
+      topicBase: selectedTopicBase,
+      candidateCap,
+      savedQuestion: savedQuestionFor(result),
+      // D9/B4: caderno do tópico já carregado é a fonte local de outra
+      // questão real para a variante/passos da micro-sessão.
+      savedQuestions: ((savedErrorsQuery.data as any)?.items ?? []) as Array<
+        Record<string, unknown>
+      >,
+    });
 
   /** Ação pós-erro da correção: todo botão faz algo real, nenhum é morto. */
   const handlePostErrorAction = (
@@ -1000,8 +2472,8 @@ export default function QuestionSession() {
       // Dica graduada local (sobe de nível a cada clique, sem entregar).
       setPostErrorHint((prev) => {
         const atual = prev[result.index] ?? 0;
-        const proximo = (atual >= 3 ? 3 : atual + 1) as HintLevel;
-        return { ...prev, [result.index]: proximo };
+        const proximo = nextHintLevel(atual, false);
+        return proximo === 0 ? prev : { ...prev, [result.index]: proximo };
       });
       return;
     }
@@ -1036,6 +2508,10 @@ export default function QuestionSession() {
               : "before_result"
             : null,
           chosenDistractor: result.chosenAnswer ?? result.userAnswer ?? null,
+          // E3: o que a questão já carregava vai para o caderno também
+          // neste caminho — sem isto a próxima correção via só a lacuna.
+          resolution: result.resolution,
+          distractorRationale: result.distractorRationale,
         } as any,
         {
           onSuccess: () =>
@@ -1277,9 +2753,7 @@ export default function QuestionSession() {
 
         <div
           className={
-            dashboardStats
-              ? "grid grid-cols-2 gap-3 lg:grid-cols-4"
-              : "hidden"
+            dashboardStats ? "grid grid-cols-2 gap-3 lg:grid-cols-4" : "hidden"
           }
         >
           {[
@@ -1611,6 +3085,45 @@ export default function QuestionSession() {
                       />
                     )}
 
+                  {teachingEntry && (
+                    <div
+                      data-testid="teaching-entry"
+                      className="space-y-2 rounded-2xl border border-border bg-secondary/20 p-4"
+                    >
+                      <p className="text-[10px] font-black uppercase tracking-widest opacity-50">
+                        Entrada do tópico:{" "}
+                        {teachingEntry.entry === "mini_explicacao_primeiro"
+                          ? "mini-explicação primeiro"
+                          : "questão primeiro"}
+                      </p>
+                      <p className="text-[11px] leading-5 opacity-80">
+                        {teachingEntry.reason}.
+                      </p>
+                      {teachingEntry.entry === "mini_explicacao_primeiro" && (
+                        <p
+                          data-testid="mini-explicacao"
+                          className="text-[11px] leading-5 opacity-80"
+                        >
+                          Mini-explicação de {selectedTopicName}
+                          {selectedSubjectName
+                            ? ` (${selectedSubjectName})`
+                            : ""}
+                          :{" "}
+                          {selectedTopicBase
+                            ? `sua base medida é de ${selectedTopicBase.attempts} questões com ${selectedTopicBase.accuracyPct.toFixed(0)}% de acerto`
+                            : "ainda não há questão medida neste tópico"}
+                          {selectedTopicPerformance
+                            ? `; erros registrados por origem — atenção ${Number(selectedTopicPerformance.errorByAttention) || 0}, esquecimento ${Number(selectedTopicPerformance.errorByForgetting) || 0}, teoria ${Number(selectedTopicPerformance.errorByTheory) || 0}, pegadinha ${Number(selectedTopicPerformance.errorByTrap) || 0}`
+                            : ""}
+                          . Antes da primeira questão, fixe o critério do tópico
+                          e só então responda; sem teoria registrada aqui, não
+                          invento conteúdo — a explicação completa sai do seu
+                          erro na correção.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     className="w-full h-14 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-black text-xs uppercase tracking-widest shadow-xl shadow-[var(--primary-shadow)] active:scale-[0.98] transition-all flex items-center justify-center gap-2 disabled:opacity-20 disabled:grayscale"
                     ref={iniciarRef}
@@ -1684,7 +3197,8 @@ export default function QuestionSession() {
                       onClick={() => void openBrowser(pushTokenRef.current)}
                       className="h-9 flex-shrink-0 text-[10px]"
                     >
-                      <ExternalLink className="mr-2 h-3.5 w-3.5" /> Abrir Browser
+                      <ExternalLink className="mr-2 h-3.5 w-3.5" /> Abrir
+                      Browser
                     </Button>
                   </div>
                   <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3 text-[9px] text-muted-foreground">
@@ -1850,7 +3364,126 @@ export default function QuestionSession() {
 
         {activeTab === "errors" && <QuestionErrors />}
         {activeTab === "subjetivas" && <SubjectiveAnswersTab />}
-        {activeTab === "essays" && <EssaysTab />}
+        {activeTab === "essays" && (
+          <>
+            <EssaysTab />
+            {(() => {
+              const essays = ((essaysQuery.data as any[]) ?? []).filter(
+                (essay: any) => essay?.correction,
+              );
+              const latest = essays[essays.length - 1];
+              if (!latest) return null;
+              const items = buildEssayItemsFromCorrection(latest).map((item) =>
+                essayDecisions[item.id]
+                  ? decideEssayItem(item, essayDecisions[item.id])
+                  : item,
+              );
+              return (
+                <div
+                  data-testid="essay-action-items"
+                  className="soe-card mt-6 space-y-3 p-6"
+                >
+                  <h3 className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
+                    Itens acionáveis da correção — {latest.title}
+                  </h3>
+                  <p className="text-[11px] leading-5 opacity-70">
+                    Aprove ou conteste item a item; reescreva o trecho e a
+                    mudança é medida contra a ação sugerida, sem nota inventada.
+                  </p>
+                  {items.length === 0 && (
+                    <p className="text-[11px] opacity-60">
+                      A correção registrada não traz desvios nem plano de
+                      melhoria para virar item.
+                    </p>
+                  )}
+                  {items.map((item) => {
+                    const rewrite = essayRewrites[item.id] ?? "";
+                    const measurement = rewrite
+                      ? measureRewrite({
+                          item,
+                          before: item.excerpt,
+                          after: rewrite,
+                        })
+                      : null;
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid={`essay-item-${item.id}`}
+                        className="space-y-2 rounded-lg border border-border/60 bg-secondary/10 p-3"
+                      >
+                        <p className="text-[11px] leading-5">
+                          <span className="font-black uppercase tracking-wider opacity-60">
+                            Trecho:{" "}
+                          </span>
+                          “{item.excerpt}”
+                        </p>
+                        <p className="text-[11px] leading-5 opacity-80">
+                          {item.issue} → {item.suggestedAction}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-black uppercase tracking-wider opacity-60">
+                            {item.status}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`essay-approve-${item.id}`}
+                            onClick={() =>
+                              setEssayDecisions(
+                                updateEssayItemDecision(
+                                  item.id,
+                                  decideEssayItem(item, "aprovado")
+                                    .status as "aprovado",
+                                ),
+                              )
+                            }
+                            className="rounded-full border border-border px-3 py-1 text-[10px] font-bold"
+                          >
+                            Aprovar item
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`essay-contest-${item.id}`}
+                            onClick={() =>
+                              setEssayDecisions(
+                                updateEssayItemDecision(
+                                  item.id,
+                                  decideEssayItem(item, "contestado")
+                                    .status as "contestado",
+                                ),
+                              )
+                            }
+                            className="rounded-full border border-border px-3 py-1 text-[10px] font-bold"
+                          >
+                            Contestar item
+                          </button>
+                        </div>
+                        <textarea
+                          data-testid={`essay-rewrite-${item.id}`}
+                          value={rewrite}
+                          onChange={(event) =>
+                            setEssayRewrites(
+                              updateEssayRewrite(item.id, event.target.value),
+                            )
+                          }
+                          placeholder="Reescreva o trecho aqui"
+                          className="w-full rounded-xl border border-border bg-secondary/40 px-3 py-2 text-[11px]"
+                        />
+                        {measurement && (
+                          <p
+                            data-testid={`essay-rewrite-measure-${item.id}`}
+                            className="text-[11px] leading-5 opacity-80"
+                          >
+                            Reescrita medida: {measurement.text}.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </>
+        )}
       </div>
     );
   }
@@ -1896,6 +3529,18 @@ export default function QuestionSession() {
             style={{ width: `${progress}%` }}
           />
         </div>
+
+        {teachingEntryUsed?.entry === "mini_explicacao_primeiro" &&
+          currentIndex === 0 && (
+            <div
+              data-testid="teaching-entry-session"
+              className="rounded-2xl border border-border bg-secondary/20 p-4 text-[11px] leading-5 opacity-80"
+            >
+              Mini-explicação primeiro em {teachingEntryUsed.topic}:{" "}
+              {teachingEntryUsed.reason}. Fixe o critério do tópico antes de
+              responder esta primeira questão.
+            </div>
+          )}
 
         <div className="grid grid-cols-3 gap-4">
           {[
@@ -2247,7 +3892,8 @@ export default function QuestionSession() {
             {!parsed ? (
               <div className="space-y-4">
                 <p className="text-xs opacity-50 leading-relaxed">
-                  Cole o texto da questão do Browser para análise posterior da IA.
+                  Cole o texto da questão do Browser para análise posterior da
+                  IA.
                 </p>
                 <textarea
                   rows={5}
@@ -2477,6 +4123,23 @@ export default function QuestionSession() {
             <h3 className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
               Correção do bloco
             </h3>
+            <label className="flex items-center gap-1.5 text-[10px] font-bold text-muted-foreground">
+              Teto de candidatos extras
+              <select
+                data-testid="candidate-cap"
+                value={candidateCap}
+                onChange={(event) =>
+                  setCandidateCap(Number(event.target.value))
+                }
+                className="rounded-full border border-border bg-secondary/40 px-2 py-1 text-[10px] font-bold"
+              >
+                {[0, 1, 2].map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </select>
+            </label>
             {predictionId && (
               <span className="text-[10px] font-bold text-muted-foreground">
                 previsto {predictedAccuracy}% × obtido {finalAccuracy}%{" · "}
@@ -2520,6 +4183,25 @@ export default function QuestionSession() {
                       tentativas: result.assisted ? 2 : 1,
                       jaNoCaderno,
                     });
+                    const feedbackKey = `${selectedTopic ?? "sem-topico"}-${result.index}-${result.chosenAnswer ?? result.userAnswer ?? "sem-marcada"}-${result.correctAnswer ?? "sem-gabarito"}`;
+                    // B4 governa a oferta: dica = dica graduada + ação
+                    // primária; dica_e_variante soma a variante;
+                    // variante_guiada abre completo + contraste. Expandir
+                    // (um toque) abre tudo em qualquer profundidade.
+                    const expanded = Boolean(expandedFeedback[result.index]);
+                    const vis = elaborated
+                      ? helpDepthVisibility(
+                          elaborated.helpDepth.profundidade,
+                          expanded,
+                        )
+                      : null;
+                    const hintNivel: HintLevel = hintLevel ?? 1;
+                    const mostraDica =
+                      Boolean(elaborated && vis?.mostraDica) &&
+                      (elaborated?.helpDepth.profundidade !==
+                        "variante_guiada" ||
+                        Boolean(hintLevel) ||
+                        expanded);
                     return (
                       <div className="mt-2 space-y-2">
                         {elaborated ? (
@@ -2527,38 +4209,289 @@ export default function QuestionSession() {
                             data-testid={`elaborated-feedback-${result.index}`}
                             className="space-y-1.5"
                           >
-                            {elaborated.feedback.secoes.map((secao) => (
+                            <div
+                              data-testid={`help-depth-${result.index}`}
+                              className="rounded-lg border border-border bg-secondary/20 p-2.5 text-[11px] leading-5 opacity-90"
+                            >
+                              <p>
+                                <span className="font-black uppercase tracking-wider text-[var(--primary)]">
+                                  Profundidade da ajuda:{" "}
+                                  {elaborated.helpDepth.profundidade.replaceAll(
+                                    "_",
+                                    " ",
+                                  )}
+                                </span>{" "}
+                                — {elaborated.helpDepth.motivo}. Ações:{" "}
+                                {elaborated.helpDepth.acoes.join(", ")}.
+                              </p>
+                              {vis?.mostraContraste && (
+                                <p>
+                                  Contraste: marcada {elaborated.marcada.letra}{" "}
+                                  (“{elaborated.marcada.texto}”) × gabarito{" "}
+                                  {elaborated.correta.letra} (“
+                                  {elaborated.correta.texto}”).
+                                </p>
+                              )}
+                              {vis?.mostraVariante && (
+                                <VariantQuestionRunner
+                                  question={elaborated.variantQuestion}
+                                  answerKey={feedbackKey}
+                                  testId={`variant-question-${result.index}`}
+                                />
+                              )}
+                            </div>
+                            {mostraDica && (
                               <p
-                                key={secao.kind}
-                                className="text-[11px] leading-5 opacity-80"
+                                data-testid={`post-error-hint-${result.index}`}
+                                className="rounded-lg border border-border bg-secondary/20 p-2.5 text-[11px] leading-5 opacity-80"
                               >
-                                <span className="font-black uppercase tracking-wider opacity-60">
-                                  {secao.kind === "por_que_certa"
-                                    ? "Por que a certa é certa: "
-                                    : secao.kind === "por_que_marcada_atrai"
-                                      ? "Por que a marcada atrai: "
-                                      : secao.kind === "conceito"
-                                        ? "Conceito: "
-                                        : "Próximo passo: "}
+                                <span className="font-black uppercase tracking-wider text-[var(--primary)]">
+                                  Dica nível {hintNivel}:{" "}
                                 </span>
-                                {secao.texto}
-                              </p>
-                            ))}
-                            {elaborated.feedback.lacunas.length > 0 && (
-                              <p className="text-[10px] leading-4 opacity-50">
-                                Lacuna declarada:{" "}
-                                {elaborated.feedback.lacunas
-                                  .map((lacuna) =>
-                                    lacuna === "explicacao_gabarito_ausente"
-                                      ? "explicação do gabarito não registrada"
-                                      : lacuna ===
-                                          "atracao_distrator_ausente"
-                                        ? "racional do distrator não registrado"
-                                        : lacuna,
+                                {
+                                  buildGraduatedHint(
+                                    {
+                                      enunciado: result.statement ?? null,
+                                      marcada: elaborated.marcada,
+                                      correta: elaborated.correta,
+                                      explicacaoGabarito:
+                                        elaborated.explicacaoGabarito,
+                                      atracaoDistrator:
+                                        elaborated.atracaoDistrator,
+                                      topico: selectedTopicName,
+                                      podeRevelarResposta: false,
+                                    },
+                                    hintNivel,
+                                  ).texto
+                                }{" "}
+                                <span className="opacity-60">
+                                  (dica graduada não entrega a resposta
+                                  {hintNivel < 3
+                                    ? `; próximo clique em Pedir dica sobe ao nível ${hintNivel + 1}`
+                                    : "; nível máximo da dica"}
                                   )
-                                  .join(" · ")}
-                                . Nada foi inventado para preencher.
+                                </span>
                               </p>
+                            )}
+                            {elaborated.helpDepth.profundidade !==
+                              "variante_guiada" && (
+                              <button
+                                type="button"
+                                data-testid={`feedback-expand-${result.index}`}
+                                aria-expanded={expanded}
+                                onClick={() =>
+                                  setExpandedFeedback((prev) => ({
+                                    ...prev,
+                                    [result.index]: !prev[result.index],
+                                  }))
+                                }
+                                className="rounded-full border border-border px-3 py-1.5 text-[10px] font-black uppercase tracking-wider"
+                              >
+                                {expanded
+                                  ? "Ocultar explicação completa"
+                                  : "Ver explicação completa"}
+                              </button>
+                            )}
+                            {vis?.mostraCompleto && (
+                              <div
+                                data-testid={`feedback-complete-${result.index}`}
+                                className="space-y-1.5"
+                              >
+                                {elaborated.feedback.secoes.map((secao) => (
+                                  <p
+                                    key={secao.kind}
+                                    className="text-[11px] leading-5 opacity-80"
+                                  >
+                                    <span className="font-black uppercase tracking-wider opacity-60">
+                                      {secao.kind === "por_que_certa"
+                                        ? "Por que a certa é certa: "
+                                        : secao.kind === "por_que_marcada_atrai"
+                                          ? "Por que a marcada atrai: "
+                                          : secao.kind === "conceito"
+                                            ? "Conceito: "
+                                            : "Próximo passo: "}
+                                    </span>
+                                    {secao.texto}
+                                  </p>
+                                ))}
+                                {elaborated.feedback.lacunas.length > 0 && (
+                                  <p className="text-[10px] leading-4 opacity-50">
+                                    Lacuna declarada:{" "}
+                                    {elaborated.feedback.lacunas
+                                      .map((lacuna) =>
+                                        lacuna === "explicacao_gabarito_ausente"
+                                          ? "explicação do gabarito não registrada"
+                                          : lacuna ===
+                                              "atracao_distrator_ausente"
+                                            ? "racional do distrator não registrado"
+                                            : lacuna,
+                                      )
+                                      .join(" · ")}
+                                    . Nada foi inventado para preencher.
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                            <MicroSessionRunner
+                              session={elaborated.microSession}
+                              questions={elaborated.microQuestions}
+                              completionKey={feedbackKey}
+                              testId={`micro-session-${result.index}`}
+                            />
+                            {vis?.mostraCandidato && (
+                              <div
+                                data-testid={`candidate-selection-${result.index}`}
+                                className="rounded-lg border border-border bg-secondary/20 p-2.5 text-[11px] leading-5 opacity-90"
+                              >
+                                <p className="font-black uppercase tracking-wider text-[var(--primary)]">
+                                  Feedback escolhido pela rubrica
+                                </p>
+                                <p>
+                                  {elaborated.candidateSelection.textoEscolhido}
+                                </p>
+                                <p className="text-[10px] opacity-60">
+                                  {elaborated.candidateSelection.selecaoAplicada
+                                    ? `Rubrica comparou ${elaborated.candidateTexts.length} candidatos locais (notas ${elaborated.candidateSelection.notas
+                                        .map((nota) => nota.total.toFixed(2))
+                                        .join(
+                                          " / ",
+                                        )}); escolhido o nº ${elaborated.candidateSelection.indiceEscolhido + 1}.`
+                                    : elaborated.candidateSelection.motivo ===
+                                        "teto_de_chamadas_do_aluno"
+                                      ? `Seu teto de ${candidateCap} candidato(s) extra(s) vetou a comparação; ficou o primeiro candidato.`
+                                      : "Erro comum: sem comparação de candidatos, ficou o primeiro."}{" "}
+                                  Custo declarado: candidatos compostos
+                                  localmente dos dados — 0 chamadas de LLM (
+                                  {CANDIDATE_SELECTION_COST.descricao}).
+                                </p>
+                              </div>
+                            )}
+                            {vis?.mostraCompleto && (
+                              <>
+                                <div
+                                  data-testid={`explicit-context-${result.index}`}
+                                  className="rounded-lg border border-border bg-secondary/20 p-2.5 text-[11px] leading-5 opacity-90"
+                                >
+                                  <p className="font-black uppercase tracking-wider text-[var(--primary)]">
+                                    Contexto explícito (
+                                    {EXPLICIT_CONTEXT_FIELDS.length} campos) e
+                                    ablation
+                                  </p>
+                                  <p>
+                                    Presentes:{" "}
+                                    {elaborated.contextCompleteness.present.join(
+                                      ", ",
+                                    ) || "nenhum"}
+                                    . Ausentes declarados:{" "}
+                                    {elaborated.contextCompleteness.missing.join(
+                                      ", ",
+                                    ) || "nenhum"}
+                                    . Decisão do contexto:{" "}
+                                    {elaborated.contextDecision.action}{" "}
+                                    (prioridade{" "}
+                                    {elaborated.contextDecision.priority.toFixed(
+                                      1,
+                                    )}
+                                    , baseada em{" "}
+                                    {elaborated.contextDecision.basedOn.join(
+                                      ", ",
+                                    )}
+                                    ).
+                                  </p>
+                                  <p className="text-[10px] opacity-60">
+                                    Ablation campo a campo:{" "}
+                                    {elaborated.ablation
+                                      .map(
+                                        (item) =>
+                                          `${item.field} ${item.changed ? `muda (Δ${item.priorityDelta.toFixed(1)})` : "sem efeito"}`,
+                                      )
+                                      .join(" · ")}
+                                    .
+                                  </p>
+                                </div>
+                                <div
+                                  data-testid={`feedback-state-${result.index}`}
+                                  className="rounded-lg border border-border bg-secondary/20 p-2.5 text-[11px] leading-5 opacity-90"
+                                >
+                                  <p>
+                                    Âncora visível: gabarito{" "}
+                                    {elaborated.feedback.ancora.gabaritoLetra} ·
+                                    rubrica{" "}
+                                    {RUBRIC_DIMENSIONS.filter((dimension) =>
+                                      elaborated.feedback.ancora.rubricaDimensoes.includes(
+                                        dimension.id,
+                                      ),
+                                    )
+                                      .map((dimension) => dimension.label)
+                                      .join(", ")}
+                                    . Estado:{" "}
+                                    {feedbackStates[feedbackKey]?.estado ??
+                                      elaborated.feedback.estado}
+                                    {feedbackStates[feedbackKey]?.motivo
+                                      ? ` — contestação: ${feedbackStates[feedbackKey].motivo}`
+                                      : ""}
+                                    . Feedback contestável sempre.
+                                  </p>
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      data-testid={`feedback-close-${result.index}`}
+                                      onClick={() => {
+                                        const closed = closeFeedback(
+                                          elaborated.feedback,
+                                          {
+                                            gabaritoVisivel: true,
+                                            rubricaVisivel: true,
+                                          },
+                                        );
+                                        setFeedbackStates((prev) => ({
+                                          ...prev,
+                                          [feedbackKey]: {
+                                            estado: closed.feedback.estado,
+                                          },
+                                        }));
+                                      }}
+                                      className="rounded-full border border-border px-3 py-1 text-[10px] font-bold"
+                                    >
+                                      Fechar contra gabarito/rubrica
+                                    </button>
+                                    <input
+                                      data-testid={`feedback-contest-input-${result.index}`}
+                                      value={contestMotivo[result.index] ?? ""}
+                                      onChange={(event) =>
+                                        setContestMotivo((prev) => ({
+                                          ...prev,
+                                          [result.index]: event.target.value,
+                                        }))
+                                      }
+                                      placeholder="Motivo da contestação"
+                                      className="min-w-40 flex-1 rounded-full border border-border bg-secondary/40 px-3 py-1 text-[11px]"
+                                    />
+                                    <button
+                                      type="button"
+                                      data-testid={`feedback-contest-${result.index}`}
+                                      onClick={() => {
+                                        const contested = contestFeedback(
+                                          elaborated.feedback,
+                                          contestMotivo[result.index]?.trim() ||
+                                            "contestado sem motivo detalhado",
+                                        );
+                                        setFeedbackStates((prev) => ({
+                                          ...prev,
+                                          [feedbackKey]: {
+                                            estado: contested.estado,
+                                            motivo:
+                                              contested.contestacao?.motivo,
+                                          },
+                                        }));
+                                      }}
+                                      className="rounded-full border border-border px-3 py-1 text-[10px] font-bold"
+                                    >
+                                      Contestar feedback
+                                    </button>
+                                  </div>
+                                </div>
+                              </>
                             )}
                           </div>
                         ) : (
@@ -2569,28 +4502,6 @@ export default function QuestionSession() {
                             Sem alternativa marcada e gabarito registrados
                             juntos, não dá para montar o porquê da certa e da
                             marcada — lacuna declarada, sem inventar.
-                          </p>
-                        )}
-                        {hintLevel && elaborated && (
-                          <p
-                            data-testid={`post-error-hint-${result.index}`}
-                            className="rounded-lg border border-border bg-secondary/20 p-2.5 text-[11px] leading-5 opacity-80"
-                          >
-                            <span className="font-black uppercase tracking-wider text-[var(--primary)]">
-                              Dica nível {hintLevel}:{" "}
-                            </span>
-                            {
-                              buildGraduatedHint(
-                                {
-                                  enunciado: result.statement ?? null,
-                                  marcada: elaborated.marcada,
-                                  correta: elaborated.correta,
-                                  topico: selectedTopicName,
-                                  podeRevelarResposta: false,
-                                },
-                                hintLevel,
-                              ).texto
-                            }
                           </p>
                         )}
                         {hintLevel && !elaborated && (
@@ -2636,6 +4547,82 @@ export default function QuestionSession() {
           </div>
         </div>
       )}
+
+      {isFeedbackVisible({ mode: feedbackMode, corrected: blockCorrected }) &&
+        results.length > 0 &&
+        (() => {
+          const evidence = buildSessionEvidence({
+            results,
+            topicName: selectedTopicName,
+            subjectName: selectedSubjectName,
+            topicId: selectedTopic,
+            createdAtIso: new Date().toISOString(),
+            reviewed: evidenceReviews,
+          });
+          const cost = exportEvidenceWithCost(evidence);
+          return (
+            <div
+              data-testid="session-evidence"
+              className="soe-card space-y-3 p-6"
+            >
+              <h3 className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
+                Evidência das suas respostas (contestável)
+              </h3>
+              <p className="text-[11px] leading-5 opacity-70">
+                Cada resposta da sessão vira hipótese revisável — confirme,
+                conteste ou descarte. Custo declarado: {cost.costDeclaration};
+                classificação determinística local, zero LLM novo.
+              </p>
+              {evidence.map((item) => (
+                <div
+                  key={item.id}
+                  data-testid={`evidence-${item.id}`}
+                  className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/60 bg-secondary/10 p-3 text-[11px]"
+                >
+                  <span className="font-bold">
+                    {item.topic}: {item.outcome}
+                    {item.errorType ? ` (${item.errorType})` : ""} · confiança{" "}
+                    {(item.confidence * 100).toFixed(0)}% · {item.status} ·{" "}
+                    {item.llmCalls} chamada(s) de LLM
+                  </span>
+                  {(
+                    [
+                      ["confirmada", "Confirmar"],
+                      ["contestada", "Contestar"],
+                      ["descartada", "Descartar"],
+                    ] as const
+                  ).map(([status, label]) => (
+                    <button
+                      key={status}
+                      type="button"
+                      data-testid={`evidence-${status}-${item.id}`}
+                      onClick={() =>
+                        setEvidenceReviews((prev) => ({
+                          ...prev,
+                          [item.id]: reviewChatEvidence(item, {
+                            status,
+                            atIso: new Date().toISOString(),
+                          }),
+                        }))
+                      }
+                      className="rounded-full border border-border px-3 py-1 text-[10px] font-bold"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  {item.reviewHistory.length > 0 && (
+                    <span className="text-[10px] opacity-60">
+                      revisões:{" "}
+                      {item.reviewHistory
+                        .map((entry) => entry.status)
+                        .join(" → ")}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          );
+        })()}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {originCounts.length > 0 && (
@@ -2702,9 +4689,7 @@ export default function QuestionSession() {
           const variantPending = results.some(
             (result, index) =>
               result.assisted &&
-              !results
-                .slice(index + 1)
-                .some((later) => later.variantAfterHelp),
+              !results.slice(index + 1).some((later) => later.variantAfterHelp),
           );
           return (
             <p className="mb-3 text-[11px] leading-5 opacity-70">
@@ -2796,4 +4781,3 @@ export default function QuestionSession() {
     </div>
   );
 }
-

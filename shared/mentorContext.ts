@@ -22,8 +22,22 @@ import {
 } from "./mentorLearnerState";
 import { hashSnapshot } from "./mentorReflection";
 import {
+  buildReflectionProvocation,
+  buildWeeklyPlan,
   confrontEstimateOutcomeForecast,
+  createNegotiableAgenda,
+  proposePlanAdjustment,
+  replanOnContradiction,
+  type AgendaAssumption,
   type EstimateConfrontation,
+  type NegotiableAgenda,
+  type PlanAdjustmentProposal,
+  type PlanDecisionRecord,
+  type ReflectionObservation,
+  type ReflectionProvocation,
+  type SubjectGap,
+  type WeeklyPlan,
+  type WeeklyPlanItemInput,
 } from "./mentorSrl";
 
 export interface MentorContextSource {
@@ -225,7 +239,125 @@ export interface MentorFullContext {
    * não há esse dado ou base para a faixa prevista.
    */
   srl?: EstimateConfrontation | null;
+  /**
+   * Agenda negociável + plano semanal viável + propostas/decisão SRL
+   * (A4, C8, E2) e provocação de reflexão (A5), derivados do dado real e
+   * do estado persistido em `settings.mentorAgendaState`. Opcional para
+   * contexto antigo/serializado continuar válido.
+   */
+  agenda?: MentorAgendaContext | null;
   promptBlock: string;
+}
+
+/**
+ * Estado persistido da agenda (settings.mentorAgendaState, espelhado no
+ * aparelho pelo painel): premissas corrigidas pelo aluno, histórico das
+ * correções e a última decisão sobre proposta. É o que fecha o ciclo SRL:
+ * a decisão volta para a derivação do próximo plano/contexto.
+ */
+export interface MentorAgendaState {
+  version: 1;
+  assumptions: AgendaAssumption[];
+  history: NegotiableAgenda["history"];
+  lastDecision: PlanDecisionRecord | null;
+  /** Chaves das propostas já decididas: proposta decidida não volta a cobrar. */
+  decidedProposalKeys: string[];
+  updatedAt: string;
+}
+
+export interface MentorAgendaProposal extends PlanAdjustmentProposal {
+  /** Identidade da proposta (hash do conteúdo): decisão é sobre ela. */
+  key: string;
+  kind: "contradicao" | "ajuste";
+}
+
+export interface MentorAgendaContext {
+  assumptions: AgendaAssumption[];
+  derivedWeeklyCapacityMinutes: number;
+  history: NegotiableAgenda["history"];
+  /** Plano vigente: o da decisão do aluno ou o derivado dos dados. */
+  plan: WeeklyPlan;
+  planSource: "decisao_do_aluno" | "derivado_dos_dados";
+  /** Plano recalculado agora dos dados, mesmo quando o vigente é decisão. */
+  derivedPlan: WeeklyPlan;
+  /** Contradição dado × plano (C8), quando o observado contradiz o esperado. */
+  contradiction: {
+    subject: string;
+    observedAccuracyPct: number;
+    expectedAccuracyPct: number;
+    replanned: boolean;
+    reason: string;
+  } | null;
+  /** Propostas aguardando decisão do aluno (aceitar/recusar/ajustar). */
+  proposals: MentorAgendaProposal[];
+  lastDecision: PlanDecisionRecord | null;
+  decidedProposalKeys: string[];
+  /** Provocação de reflexão com incerteza (A5), ou null sem observação. */
+  provocation: ReflectionProvocation | null;
+  /** De onde cada número saiu; padrão declarado não é fato sobre o aluno. */
+  basis: string;
+  /** updatedAt do estado persistido que alimentou esta derivação. */
+  stateUpdatedAt: string | null;
+}
+
+/** Lê o estado persistido sem confiar no formato: fora do contrato, null. */
+export function parseMentorAgendaState(
+  raw: unknown,
+): MentorAgendaState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const assumptions = (
+    Array.isArray(record.assumptions) ? record.assumptions : []
+  ).filter(
+    (row): row is AgendaAssumption =>
+      Boolean(row) &&
+      typeof row === "object" &&
+      typeof (row as AgendaAssumption).id === "string" &&
+      typeof (row as AgendaAssumption).label === "string" &&
+      Number.isFinite(Number((row as AgendaAssumption).value)) &&
+      typeof (row as AgendaAssumption).source === "string",
+  );
+  const history = (
+    Array.isArray(record.history) ? record.history : []
+  ).filter(
+    (row): row is NegotiableAgenda["history"][number] =>
+      Boolean(row) &&
+      typeof row === "object" &&
+      typeof (row as { assumptionId?: unknown }).assumptionId === "string" &&
+      Number.isFinite(Number((row as { from?: unknown }).from)) &&
+      Number.isFinite(Number((row as { to?: unknown }).to)) &&
+      typeof (row as { atIso?: unknown }).atIso === "string",
+  );
+  const decisionRaw = record.lastDecision as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  const lastDecision: PlanDecisionRecord | null =
+    decisionRaw &&
+    (decisionRaw.decision === "aceito" ||
+      decisionRaw.decision === "recusado" ||
+      decisionRaw.decision === "ajustado") &&
+    typeof decisionRaw.decidedAtIso === "string" &&
+    decisionRaw.effectivePlan &&
+    typeof decisionRaw.effectivePlan === "object" &&
+    Array.isArray(
+      (decisionRaw.effectivePlan as WeeklyPlan).entries,
+    )
+      ? (decisionRaw as unknown as PlanDecisionRecord)
+      : null;
+  return {
+    version: 1,
+    assumptions,
+    history,
+    lastDecision,
+    decidedProposalKeys: (
+      Array.isArray(record.decidedProposalKeys)
+        ? record.decidedProposalKeys
+        : []
+    ).filter((key): key is string => typeof key === "string"),
+    updatedAt:
+      typeof record.updatedAt === "string" ? record.updatedAt : "",
+  };
 }
 
 export interface MentorContextInput {
@@ -950,6 +1082,36 @@ export function buildMentorFullContext(
     performance,
   });
 
+  // Agenda negociável (A4) + plano viável/replanejo (C8) + proposta e
+  // decisão SRL (E2) + provocação (A5): tudo derivado do dado real acima e
+  // do estado persistido em settings.mentorAgendaState (premissas
+  // corrigidas e última decisão do aluno voltam para a derivação).
+  const pendingByDiscipline = new Map<string, number>();
+  for (const revision of pendingRevisions) {
+    if (!isRevisionDuePending(revision, today)) continue;
+    const topic = topicById.get(revision.topicId);
+    const name =
+      disciplineName(topic?.disciplineId) ??
+      disciplineName(revision.disciplineId);
+    if (!name) continue;
+    pendingByDiscipline.set(name, (pendingByDiscipline.get(name) ?? 0) + 1);
+  }
+  const agenda = buildMentorAgenda({
+    settings,
+    today,
+    examTargetScore: exam?.targetScore ?? null,
+    dailyGoalMinutes: plan.dailyGoalMinutes,
+    weeklyPriorities,
+    minutes7d: plan.minutes7d,
+    performanceAccuracy: performance.accuracy,
+    mockWeakest: mockContext.byDiscipline[0] ?? null,
+    mockLastScorePct: mockContext.last?.scorePct ?? null,
+    mockAverageScorePct: mockContext.averageScorePct,
+    mockCountable: mockContext.countable,
+    pendingByDiscipline,
+    srl,
+  });
+
   const snapshotHash = hashSnapshot({
     exam,
     editalLegacyRows,
@@ -981,6 +1143,17 @@ export function buildMentorFullContext(
           forecast: srl.forecast,
         }
       : null,
+    agenda: {
+      capacityMinutes: agenda.derivedWeeklyCapacityMinutes,
+      assumptions: agenda.assumptions.map((row) => [row.id, row.value]),
+      planEntries: agenda.plan.entries,
+      planSource: agenda.planSource,
+      proposalKeys: agenda.proposals.map((row) => row.key),
+      lastDecision: agenda.lastDecision
+        ? [agenda.lastDecision.decision, agenda.lastDecision.decidedAtIso]
+        : null,
+      provocation: agenda.provocation?.tension ?? null,
+    },
   });
 
   const partial = {
@@ -1002,8 +1175,329 @@ export function buildMentorFullContext(
     memoryLayers,
     snapshotHash,
     srl,
+    agenda,
   };
   return { ...partial, promptBlock: mentorContextPromptBlock(partial) };
+}
+
+/**
+ * Agenda negociável (A4), plano semanal viável e replanejo por contradição
+ * (C8), proposta de ajuste + decisão registrada (E2) e provocação com
+ * incerteza (A5) — derivados do dado real do contexto e do estado que o
+ * aluno persistiu (premissas corrigidas, última decisão). Premissa sem dado
+ * entra como padrão DECLARADO e corrigível, nunca como fato sobre o aluno.
+ * Proposta já decidida (mesma chave) não volta a cobrar; dado novo gera
+ * proposta nova. Recusar mantém o plano vigente — nada aqui se impõe.
+ */
+function buildMentorAgenda(input: {
+  settings: any;
+  today: string;
+  examTargetScore: number | null;
+  dailyGoalMinutes: number | null;
+  weeklyPriorities: MentorWeeklyPriority[];
+  minutes7d: Array<{ discipline: string; minutes: number }>;
+  performanceAccuracy: number | null;
+  mockWeakest: { discipline: string; answered: number; accuracy: number } | null;
+  mockLastScorePct: number | null;
+  mockAverageScorePct: number | null;
+  mockCountable: number;
+  pendingByDiscipline: Map<string, number>;
+  srl: EstimateConfrontation | null;
+}): MentorAgendaContext {
+  const state = parseMentorAgendaState(input.settings?.mentorAgendaState);
+  const persisted = new Map(
+    (state?.assumptions ?? []).map((row) => [row.id, row]),
+  );
+
+  // Dias/sessões reais de estudo nos últimos 7 dias (log de sessões).
+  const studyDays = new Set<string>();
+  let sessions7d = 0;
+  for (const session of input.settings?.studySessionLog ?? []) {
+    const day = dayOf(session?.date ?? session?.startedAt);
+    if (!day) continue;
+    const age = daysBetween(day, input.today);
+    if (age < 0 || age > 6) continue;
+    studyDays.add(day);
+    sessions7d += 1;
+  }
+
+  const assumption = (
+    id: string,
+    label: string,
+    fallbackValue: number,
+    fallbackSource: string,
+  ): AgendaAssumption =>
+    persisted.get(id) ?? { id, label, value: fallbackValue, source: fallbackSource };
+
+  const assumptions: AgendaAssumption[] = [
+    assumption(
+      "minutos_por_dia",
+      "Minutos de estudo por dia",
+      input.dailyGoalMinutes != null && input.dailyGoalMinutes > 0
+        ? input.dailyGoalMinutes
+        : 240,
+      input.dailyGoalMinutes != null && input.dailyGoalMinutes > 0
+        ? "meta diária cadastrada"
+        : "padrão do app, sem meta diária cadastrada — corrija se não for sua realidade",
+    ),
+    assumption(
+      "dias_por_semana",
+      "Dias de estudo por semana",
+      studyDays.size > 0 ? studyDays.size : 5,
+      studyDays.size > 0
+        ? "dias com estudo registrados nos últimos 7 dias"
+        : "padrão declarado, sem registro de estudo nos últimos 7 dias — corrija se não for sua realidade",
+    ),
+    assumption(
+      "minutos_por_revisao",
+      "Minutos por revisão vencida",
+      10,
+      "padrão declarado para dimensionar o backlog — corrija se suas revisões levam outro tempo",
+    ),
+  ];
+  if (input.examTargetScore != null || persisted.has("meta_acerto_pct")) {
+    assumptions.push(
+      assumption(
+        "meta_acerto_pct",
+        "Meta de acerto usada na agenda (%)",
+        input.examTargetScore ?? 0,
+        "meta/corte estimado do concurso do Mentor",
+      ),
+    );
+  }
+  const negotiable = createNegotiableAgenda(assumptions);
+  const capacity = negotiable.derivedWeeklyCapacityMinutes;
+  const minutesPerRevision = Math.max(
+    0,
+    assumptions.find((row) => row.id === "minutos_por_revisao")?.value ?? 10,
+  );
+  const targetAccuracy =
+    assumptions.find((row) => row.id === "meta_acerto_pct")?.value ??
+    input.performanceAccuracy;
+
+  // Itens do plano: bloco base + fraqueza medida + backlog de revisões da
+  // matéria (contagem real × premissa de minutos por revisão).
+  const items: WeeklyPlanItemInput[] = input.weeklyPriorities.map(
+    (priority) => {
+      const weakness =
+        priority.accuracy == null
+          ? 0.5
+          : Math.min(1, Math.max(0, (100 - priority.accuracy) / 100));
+      const backlog = input.pendingByDiscipline.get(priority.discipline) ?? 0;
+      return {
+        subject: priority.discipline,
+        requestedMinutes: Math.round(
+          45 + 45 * weakness + backlog * minutesPerRevision,
+        ),
+        priority: priority.score,
+      };
+    },
+  );
+  const prioritySubjects = new Set(items.map((row) => row.subject));
+  for (const [discipline, backlog] of input.pendingByDiscipline) {
+    if (prioritySubjects.has(discipline) || backlog <= 0) continue;
+    items.push({
+      subject: discipline,
+      requestedMinutes: Math.round(backlog * minutesPerRevision),
+      // Sem prioridade de edital medida, entra depois das prioridades.
+      priority: Math.min(40, backlog),
+    });
+  }
+  const derivedPlan = buildWeeklyPlan({ items, capacityMinutes: capacity });
+
+  // Plano vigente: o da decisão do aluno, salvo se ele corrigiu uma
+  // premissa depois de decidir (premissas novas recalculam) ou a capacidade
+  // da decisão não é mais a derivada.
+  const lastDecision = state?.lastDecision ?? null;
+  const correctedAfterDecision = Boolean(
+    lastDecision &&
+      (state?.history ?? []).some(
+        (row) => row.atIso > lastDecision.decidedAtIso,
+      ),
+  );
+  const decisionPlanUsable = Boolean(
+    lastDecision &&
+      !correctedAfterDecision &&
+      lastDecision.effectivePlan.capacityMinutes === capacity,
+  );
+  const plan = decisionPlanUsable ? lastDecision!.effectivePlan : derivedPlan;
+  const planSource = decisionPlanUsable
+    ? ("decisao_do_aluno" as const)
+    : ("derivado_dos_dados" as const);
+
+  const decidedKeys = new Set(state?.decidedProposalKeys ?? []);
+  const proposals: MentorAgendaProposal[] = [];
+  const sameEntries = (a: WeeklyPlan, b: WeeklyPlan): boolean =>
+    JSON.stringify(a.entries) === JSON.stringify(b.entries);
+  const addProposal = (
+    kind: MentorAgendaProposal["kind"],
+    proposal: PlanAdjustmentProposal,
+  ) => {
+    if (proposal.rationale.length === 0) return;
+    if (sameEntries(proposal.proposedPlan, plan)) return;
+    const key = hashSnapshot({
+      kind,
+      entries: proposal.proposedPlan.entries,
+      rationale: proposal.rationale,
+    });
+    if (decidedKeys.has(key)) return;
+    proposals.push({ ...proposal, key, kind });
+  };
+
+  // C8: maior contradição observado × esperado (simulado ou acerto medido).
+  let contradiction: MentorAgendaContext["contradiction"] = null;
+  if (targetAccuracy != null && targetAccuracy > 0) {
+    const candidates: Array<{
+      subject: string;
+      observedAccuracyPct: number;
+      basis: number;
+    }> = [];
+    if (input.mockWeakest && input.mockWeakest.answered >= 3) {
+      candidates.push({
+        subject: input.mockWeakest.discipline,
+        observedAccuracyPct: input.mockWeakest.accuracy,
+        basis: input.mockWeakest.answered,
+      });
+    }
+    for (const priority of input.weeklyPriorities) {
+      if (priority.accuracy != null && priority.questions >= 5) {
+        candidates.push({
+          subject: priority.discipline,
+          observedAccuracyPct: priority.accuracy,
+          basis: priority.questions,
+        });
+      }
+    }
+    const worst = candidates.sort(
+      (a, b) => a.observedAccuracyPct - b.observedAccuracyPct,
+    )[0];
+    if (worst) {
+      const replanned = replanOnContradiction(plan, {
+        subject: worst.subject,
+        observedAccuracyPct: worst.observedAccuracyPct,
+        expectedAccuracyPct: targetAccuracy,
+      });
+      contradiction = {
+        subject: worst.subject,
+        observedAccuracyPct: worst.observedAccuracyPct,
+        expectedAccuracyPct: targetAccuracy,
+        replanned: replanned.replanned,
+        reason: replanned.reason,
+      };
+      if (replanned.replanned) {
+        addProposal("contradicao", {
+          proposedPlan: replanned.plan,
+          rationale: [replanned.reason],
+        });
+      }
+    }
+  }
+
+  // E2: proposta de ajuste a partir das lacunas (planejado × feito, acerto
+  // × meta). O planejado é o plano vigente — inclusive o que o aluno
+  // aceitou/ajustou na decisão anterior: é assim que a decisão alimenta o
+  // próximo ciclo.
+  if (targetAccuracy != null && targetAccuracy > 0) {
+    const actualByDiscipline = new Map(
+      input.minutes7d.map((row) => [row.discipline, row.minutes]),
+    );
+    const gaps: SubjectGap[] = input.weeklyPriorities
+      .filter((priority) => priority.accuracy != null)
+      .map((priority) => ({
+        subject: priority.discipline,
+        plannedMinutes:
+          plan.entries.find((row) => row.subject === priority.discipline)
+            ?.allocatedMinutes ?? 0,
+        actualMinutes: actualByDiscipline.get(priority.discipline) ?? 0,
+        accuracyPct: priority.accuracy!,
+        targetAccuracyPct: targetAccuracy,
+      }));
+    if (gaps.length > 0) {
+      addProposal(
+        "ajuste",
+        proposePlanAdjustment({ gaps, capacityMinutes: capacity }),
+      );
+    }
+  }
+
+  // A5: observações reais em tensão; a maior divergência vira provocação.
+  const observations: ReflectionObservation[] = [];
+  if (input.srl) {
+    observations.push({
+      label: "resultado do simulado frente à sua estimativa",
+      observed: input.srl.outcomePct,
+      expected: input.srl.estimatePct,
+      unit: "%",
+      basisCount: input.srl.forecast.basisCount,
+    });
+  }
+  const totalMinutes7d = input.minutes7d.reduce(
+    (sum, row) => sum + row.minutes,
+    0,
+  );
+  if (sessions7d > 0 && capacity > 0) {
+    observations.push({
+      label: "minutos estudados nos últimos 7 dias frente à capacidade semanal da agenda",
+      observed: totalMinutes7d,
+      expected: capacity,
+      unit: " min",
+      basisCount: sessions7d,
+    });
+  }
+  const weakestPriority = input.weeklyPriorities
+    .filter((row) => row.accuracy != null && row.questions >= 5)
+    .sort((a, b) => a.accuracy! - b.accuracy!)[0];
+  if (weakestPriority && targetAccuracy != null && targetAccuracy > 0) {
+    observations.push({
+      label: `acerto em ${weakestPriority.discipline} frente à meta`,
+      observed: weakestPriority.accuracy!,
+      expected: targetAccuracy,
+      unit: "%",
+      basisCount: weakestPriority.questions,
+    });
+  }
+  if (
+    input.mockLastScorePct != null &&
+    input.mockAverageScorePct != null &&
+    input.mockCountable >= 2
+  ) {
+    observations.push({
+      label: "nota do último simulado frente à sua média de simulados",
+      observed: input.mockLastScorePct,
+      expected: input.mockAverageScorePct,
+      unit: "%",
+      basisCount: input.mockCountable,
+    });
+  }
+  const provocation = buildReflectionProvocation(
+    observations.filter((row) => row.expected > 0),
+  );
+
+  const backlogTotal = [...input.pendingByDiscipline.values()].reduce(
+    (sum, count) => sum + count,
+    0,
+  );
+  return {
+    assumptions,
+    derivedWeeklyCapacityMinutes: capacity,
+    history: state?.history ?? [],
+    plan,
+    planSource,
+    derivedPlan,
+    contradiction,
+    proposals,
+    lastDecision,
+    decidedProposalKeys: state?.decidedProposalKeys ?? [],
+    provocation,
+    basis:
+      `itens das prioridades da semana (bloco de 45 min + até 45 pela fraqueza medida) ` +
+      `mais ${backlogTotal} revisões vencidas/de hoje × ${minutesPerRevision} min (premissa corrigível); ` +
+      `capacidade é minutos/dia × dias/semana das premissas acima` +
+      (items.length === 0
+        ? "; sem prioridades nem backlog registrados, nenhum item foi inventado"
+        : ""),
+    stateUpdatedAt: state?.updatedAt ? state.updatedAt : null,
+  };
 }
 
 /**
@@ -1337,6 +1831,49 @@ export function mentorContextPromptBlock(context: PromptInput): string {
   } else {
     lines.push(
       "- Calibração estimativa × resultado × previsão: sem dado, nenhum simulado com previsão/estimativa registrada e base para a faixa prevista; abstenha-se de afirmar que o aluno superestima ou subestima o próprio desempenho. [fonte: simulados]",
+    );
+  }
+  const agenda = context.agenda;
+  if (agenda) {
+    const planText = (weeklyPlan: WeeklyPlan): string =>
+      weeklyPlan.entries.length > 0
+        ? weeklyPlan.entries
+            .map((row) => `${row.subject} ${Math.round(row.allocatedMinutes)} min`)
+            .join("; ")
+        : "nenhum item (sem prioridades nem backlog registrados)";
+    lines.push(
+      `- Agenda negociável da semana: premissas explícitas — ${agenda.assumptions
+        .map((row) => `${row.label}: ${row.value} (${row.source})`)
+        .join("; ")}; capacidade derivada de ${agenda.derivedWeeklyCapacityMinutes} min/semana. ` +
+        `Plano vigente (${agenda.planSource === "decisao_do_aluno" ? "o que o aluno decidiu" : "derivado dos dados, ainda sem decisão do aluno"}): ${planText(agenda.plan)}` +
+        (agenda.plan.outsideWeek.length > 0
+          ? `. Fora da semana por capacidade: ${agenda.plan.outsideWeek.map((row) => `${row.subject} (${Math.round(row.requestedMinutes)} min: ${row.reason})`).join("; ")}`
+          : "") +
+        `. Base: ${agenda.basis}. Premissa marcada como padrão não é fato sobre o aluno: se ele disser outro número, o dele vale e a correção fica registrada no painel da agenda. [fonte: plano]`,
+    );
+    if (agenda.contradiction) {
+      lines.push(
+        `- Contradição dado × plano: ${agenda.contradiction.reason}. [fonte: plano]`,
+      );
+    }
+    for (const proposal of agenda.proposals) {
+      lines.push(
+        `- Proposta de ${proposal.kind === "contradicao" ? "replanejamento por contradição" : "ajuste do plano"} aguardando decisão do aluno: ${proposal.rationale.join("; ")} → ${planText(proposal.proposedPlan)}. Apresente como proposta: aceitar, recusar ou ajustar é decisão dele, e recusar mantém o plano vigente intacto. Não trate a proposta como plano já adotado. [fonte: plano]`,
+      );
+    }
+    if (agenda.lastDecision) {
+      lines.push(
+        `- Última decisão do aluno sobre proposta do plano: ${agenda.lastDecision.decision} em ${localDayFrom(agenda.lastDecision.decidedAtIso) ?? agenda.lastDecision.decidedAtIso}${agenda.lastDecision.studentNote ? `, nota dele: ${agenda.lastDecision.studentNote}` : ""}. O plano vigente e as próximas propostas partem dessa decisão; não reapresente a mesma proposta como se estivesse pendente. [fonte: plano]`,
+      );
+    }
+    if (agenda.provocation) {
+      lines.push(
+        `- Provocação de reflexão para fazer na conversa (composta dos dados, não é veredito): tensão — ${agenda.provocation.tension}; incerteza — ${agenda.provocation.uncertainty}; pergunta a fazer, nas suas palavras: ${agenda.provocation.question} Faça como pergunta aberta, sem concluir a causa pelo aluno e sem prometer resultado. [fonte: plano]`,
+      );
+    }
+  } else {
+    lines.push(
+      "- Agenda negociável da semana: sem dado neste contexto; abstenha-se de afirmar capacidade, plano ou decisão do aluno. [fonte: plano]",
     );
   }
   return lines.join("\n");

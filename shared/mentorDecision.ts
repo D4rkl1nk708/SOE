@@ -17,6 +17,10 @@ import type { MentorOpportunity } from "./mentorOpportunity";
 import type { MentorStudentModel } from "./mentorModel";
 import { localDayISO } from "./localDay";
 import { mentorValidityExpired } from "./mentorPolicy";
+import {
+  MENTOR_TIMING_LABELS,
+  type MentorInterventionRecord,
+} from "./mentorIntervention";
 
 export const MENTOR_DECISION_REASONS = [
   "time_sensitive",
@@ -279,4 +283,184 @@ export function mentorDecisionHour(now: number): number {
 /** Dia local da decisão, no fuso do aparelho. */
 export function mentorDecisionDay(now: number): string {
   return localDayISO(new Date(now));
+}
+
+// ---------------------------------------------------------------------------
+// A6/A8 — Vocabulário traduzido da decisão em duas etapas (seleção ≠ entrega)
+// ---------------------------------------------------------------------------
+//
+// Os códigos internos da decisão (necessidade, forma, ação pedagógica,
+// prontidão, fronteira) nunca aparecem crus no status: a trilha auditável
+// do ciclo (`planMentorCycle` → `decisionAudit.trail`) usa estes rótulos.
+
+export const MENTOR_NEED_LABELS: Record<string, string> = {
+  dependencia: "o próximo passo depende disso",
+  bloqueio: "aluno travado neste ponto",
+  risco: "risco de perder o que já foi estudado",
+  oportunidade: "oportunidade de avançar",
+};
+
+export const MENTOR_INTENSITY_LABELS: Record<string, string> = {
+  leve: "intensidade leve",
+  media: "intensidade média",
+  forte: "intensidade forte",
+};
+
+export const MENTOR_DELIVERY_FORM_LABELS: Record<string, string> = {
+  pergunta_curta: "pergunta curta",
+  lote_viavel: "lote viável do dia",
+  explicacao: "explicação do conceito",
+  status: "status direto",
+  chamada: "chamada direta",
+};
+
+export const MENTOR_PEDAGOGICAL_ACTION_LABELS: Record<string, string> = {
+  avancar: "avançar para o próximo conteúdo",
+  reparar_conceito: "reparar o conceito por trás do erro",
+  pedir_justificativa: "pedir que o aluno justifique",
+  refocalizar: "refocalizar no ponto que importa",
+  propor_revisao: "propor revisão do que está vencendo",
+};
+
+export const MENTOR_READINESS_LABELS: Record<string, string> = {
+  nao_pronto: "evidência ainda fraca",
+  emergindo: "evidência crescendo",
+  pronto: "pronto para falar",
+  janela_aceitavel: "dentro da janela aceitável",
+  passou_da_janela: "ponto ideal já passou; fala vira recuperação",
+};
+
+export const MENTOR_BOUNDARY_LABELS: Record<string, string> = {
+  inicio: "começo de sessão",
+  meio: "meio da tarefa",
+  fronteira: "fronteira entre blocos",
+  fim: "fim de sessão",
+  fora_de_sessao: "fora de sessão",
+};
+
+export const MENTOR_LOAD_LABELS: Record<string, string> = {
+  baixa: "carga baixa",
+  media: "carga média",
+  alta: "carga alta",
+};
+
+/** Rótulo traduzido de um código da decisão; código desconhecido vira texto legível. */
+export function mentorDecisionLabel(
+  labels: Record<string, string>,
+  code: string | null | undefined,
+): string {
+  if (!code) return "—";
+  return labels[code] ?? code.replaceAll("_", " ");
+}
+
+// ---------------------------------------------------------------------------
+// Persistência no aparelho: rótulos de timing (B1) e trilha da decisão (A8)
+// ---------------------------------------------------------------------------
+//
+// Storage entra injetado (localStorage no aparelho, mapa nos testes): este
+// módulo continua sem I/O próprio e o ciclo local não puxa a ponte nativa
+// só para ler rótulo. Nenhuma tabela nova — são as chaves do ledger que o
+// aparelho já usa.
+
+export interface MentorDecisionStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function decisionStore(
+  storage?: MentorDecisionStorage | null,
+): MentorDecisionStorage | null {
+  if (storage) return storage;
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Rótulos de timing do aluno (B1), mesma chave que a tela de status grava.
+ * O ciclo local lê daqui para a prematuridade histórica reordenar (nunca
+ * calar) os próximos recados — antes o rótulo só aparecia no painel.
+ */
+export const MENTOR_TIMING_LABELS_KEY = "soe_mentor_timing_labels_v1";
+
+const TIMING_NEEDS = ["dependencia", "bloqueio", "risco", "oportunidade"];
+const TIMING_BANDS = ["leve", "media", "forte"];
+
+export function readMentorTimingLabels(
+  storage?: MentorDecisionStorage | null,
+): MentorInterventionRecord[] {
+  try {
+    const raw = decisionStore(storage)?.getItem(MENTOR_TIMING_LABELS_KEY);
+    const rows = raw ? (JSON.parse(raw) as unknown) : [];
+    if (!Array.isArray(rows)) return [];
+    return rows.filter((row): row is MentorInterventionRecord => {
+      if (!row || typeof row !== "object") return false;
+      const record = row as Record<string, unknown>;
+      return (
+        typeof record.id === "string" &&
+        record.id.length > 0 &&
+        typeof record.signalType === "string" &&
+        record.signalType.length > 0 &&
+        TIMING_NEEDS.includes(String(record.need)) &&
+        TIMING_BANDS.includes(String(record.intensityBand)) &&
+        typeof record.deliveredAt === "number" &&
+        Number.isFinite(record.deliveredAt) &&
+        (MENTOR_TIMING_LABELS as readonly string[]).includes(
+          String(record.timingLabel),
+        )
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Trilha da decisão em duas etapas (A6/A8) no ledger do aparelho: seleção
+ * e entrega registradas separadas, com rótulos traduzidos, para o status
+ * mostrar por que o Mentor falou daquele jeito. Guarda só as últimas
+ * trilhas e nenhum texto do aluno.
+ */
+export const MENTOR_DECISION_AUDIT_KEY = "soe_mentor_decision_audit_v1";
+
+export interface MentorDecisionAuditLike {
+  at: number;
+  trail: string[];
+}
+
+export function recordMentorDecisionAudit(
+  audit: MentorDecisionAuditLike,
+  storage?: MentorDecisionStorage | null,
+): boolean {
+  try {
+    const store = decisionStore(storage);
+    if (!store) return false;
+    const previous = readMentorDecisionAudits(store);
+    const next = [...previous, audit].slice(-20);
+    store.setItem(MENTOR_DECISION_AUDIT_KEY, JSON.stringify(next));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readMentorDecisionAudits(
+  storage?: MentorDecisionStorage | null,
+): MentorDecisionAuditLike[] {
+  try {
+    const raw = decisionStore(storage)?.getItem(MENTOR_DECISION_AUDIT_KEY);
+    const rows = raw ? (JSON.parse(raw) as unknown) : [];
+    if (!Array.isArray(rows)) return [];
+    return rows.filter(
+      (row): row is MentorDecisionAuditLike =>
+        Boolean(row) &&
+        typeof row === "object" &&
+        typeof (row as MentorDecisionAuditLike).at === "number" &&
+        Array.isArray((row as MentorDecisionAuditLike).trail),
+    );
+  } catch {
+    return [];
+  }
 }

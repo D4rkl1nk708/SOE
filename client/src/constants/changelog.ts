@@ -11,6 +11,31 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.12.0",
+    date: "22/12/2026",
+    title: "Tudo ligado: os 48 estudos no caminho real",
+    categories: [
+      {
+        title: "Proatividade",
+        type: "feature",
+        items: [
+          "Decisão em duas etapas auditáveis: seleção e entrega separadas, com carga, memória de resposta, prontidão e ação pedagógica modulando ordem e forma — nunca calando o Mentor. Trilha visível no status.",
+          "Agenda negociável com premissas corrigíveis, plano semanal viável, proposta de replanejo e decisão do aluno fechando o ciclo; provocação de reflexão com incerteza declarada.",
+          "Memória de reflexão persistida: episódios imutáveis, insights votados por evidência e validados em episódios retidos, validade temporal, heat que ordena sem apagar e substituição sem deletar histórico.",
+        ],
+      },
+      {
+        title: "Ensino e revisões",
+        type: "feature",
+        items: [
+          "Correção com profundidade de ajuda, contexto explícito auditável, evidência turno-resposta contestável, candidatos de feedback escolhidos por rubrica com teto do aluno, dica graduada e micro-sessão.",
+          "Entrada de ensino por base medida e discursiva com itens de ação aprováveis/contestáveis e reescrita medida.",
+          "Dose de revisão por tipo de conhecimento ajustada pela retenção medida, com razão visível e sem promessa de garantia.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.11.0",
     date: "22/12/2026",
     title: "Big release: Mentor que mede, aprende e não domina",

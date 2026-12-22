@@ -31,7 +31,13 @@ import {
   catalogActionKind,
   deliveryHistory,
   planMentorCycle,
+  type MentorDecisionAudit,
+  type MentorStudentAsk,
 } from "@shared/mentorCycle";
+import {
+  readMentorTimingLabels,
+  recordMentorDecisionAudit,
+} from "@shared/mentorDecision";
 import { localDayFrom, localDayISO } from "@shared/localDay";
 import {
   localMentorDecisionList,
@@ -59,6 +65,70 @@ export interface MentorProactiveCycleResult {
   delivered: number;
   skipped: Array<{ key: string; reason: string }>;
   deliveredKeys: string[];
+  /** Trilha da decisão em duas etapas deste ciclo (A6/A8), quando houve ciclo. */
+  decisionAudit?: MentorDecisionAudit;
+}
+
+function normalizeAskText(value: string): string {
+  return value.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+}
+
+/**
+ * Pedidos recentes do aluno reduzidos a assunto + instante (B3): mensagem
+ * dele que cita um tópico/matéria conhecido e pede algo (pergunta ou verbo
+ * de pedido, em qualquer formulação). O texto do aluno não sai daqui —
+ * só o assunto, para o recall de oportunidade perdida do ciclo.
+ */
+export function mentorStudentAsksFromMessages(input: {
+  messages: Array<{ role: string; content: string; createdAt: string }>;
+  subjects: Array<string | null | undefined>;
+  now: number;
+}): MentorStudentAsk[] {
+  const subjects = [
+    ...new Set(
+      input.subjects
+        .map((subject) => subject?.trim())
+        .filter((subject): subject is string =>
+          Boolean(subject && subject.length >= 4),
+        ),
+    ),
+  ].sort((a, b) => b.length - a.length);
+  const requestMarkers = [
+    "como",
+    "porque",
+    "por que",
+    "explica",
+    "explique",
+    "ajuda",
+    "ajude",
+    "duvida",
+    "nao entendi",
+    "revisa",
+    "revisar",
+    "monta",
+    "monte",
+    "quero estudar",
+    "preciso estudar",
+    "me ensina",
+    "ensina",
+  ];
+  const asks: MentorStudentAsk[] = [];
+  for (const message of input.messages) {
+    if (message.role !== "user") continue;
+    const at = Date.parse(message.createdAt);
+    if (!Number.isFinite(at) || at > input.now) continue;
+    if (input.now - at > 30 * 86_400_000) continue;
+    const normalized = normalizeAskText(message.content ?? "");
+    const isRequest =
+      normalized.includes("?") ||
+      requestMarkers.some((marker) => normalized.includes(marker));
+    if (!isRequest) continue;
+    const subject = subjects.find((name) =>
+      normalized.includes(normalizeAskText(name)),
+    );
+    if (subject) asks.push({ at, subject });
+  }
+  return asks.slice(-50);
 }
 
 export async function runMentorProactiveLocalCycle(input?: {
@@ -156,7 +226,21 @@ export async function runMentorProactiveLocalCycle(input?: {
     now,
     deliveriesToday: deliveredToday,
     cycleDelivered: 0,
+    // Decisão em duas etapas (A6/A8): rótulos de timing do aparelho e
+    // pedidos do aluno por assunto alimentam prematuridade (B1/B3) e o
+    // recall de oportunidade perdida — só ordenam e formatam.
+    timingHistory: readMentorTimingLabels(),
+    studentAsks: mentorStudentAsksFromMessages({
+      messages,
+      subjects: [
+        ...raw.topics.map((topic) => topic.name),
+        ...raw.disciplines.map((discipline) => discipline.name),
+      ],
+      now,
+    }),
   });
+  // Trilha auditável no ledger do aparelho: seleção e entrega separadas.
+  recordMentorDecisionAudit(plan.decisionAudit);
   await localStudentFactUpsert(plan.facts);
   const measurements = plan.measurements.length ? plan.measurements : null;
   const freshKeys = new Set(plan.candidates.map((row) => row.key));
@@ -175,6 +259,7 @@ export async function runMentorProactiveLocalCycle(input?: {
       reason: row.reason,
     })),
     deliveredKeys: [],
+    decisionAudit: plan.decisionAudit,
   };
   const declaredSkip = result.skipped.find(
     (row) => row.reason === "ausencia_declarada",
@@ -350,9 +435,19 @@ export async function runMentorProactiveLocalCycle(input?: {
     },
     createdAt: iso,
   });
+  // Forma da etapa 2 registrada na entrega: pergunta/explicação é conversa,
+  // status/lote/chamada é relatório. É esse registro que a memória de
+  // resposta (A9) lê depois para aprender o formato preferido.
+  const auditChoice = plan.decisionAudit.choices.find(
+    (row) => row.candidateKey === candidate.key,
+  );
   await localMentorOpportunityMarkOffered(opportunity.id, {
     text: verdict.text,
-    format: "relatorio",
+    format:
+      auditChoice?.delivery.form === "pergunta_curta" ||
+      auditChoice?.delivery.form === "explicacao"
+        ? "conversa"
+        : "relatorio",
     messageId: message.id,
     offeredAt: iso,
     signalCount: candidate.form === "aggregated" ? candidate.numberValue : null,

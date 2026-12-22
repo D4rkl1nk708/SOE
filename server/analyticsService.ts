@@ -168,6 +168,9 @@ export async function getDashboardStats(userId: number) {
         disciplineId: d.id,
         name: d.name,
         color: d.color,
+        // Peso real: a fila de revisões do dashboard ordena por ele, igual
+        // à tela de Revisões; sem este campo caía sempre no fator 1.
+        weight: d.weight,
         topicCount: discTopics.length,
         performance: aggPerformance,
         studyTimeSeconds,

@@ -550,6 +550,8 @@ export function buildMentorRevisionBatch(input: {
     scheduledDate?: string | null;
     completed?: boolean | null;
     ignored?: boolean | null;
+    /** Nota de evocação real (1–5) das concluídas: alimenta a retenção F3. */
+    recallRating?: number | null;
   }>;
   topics?: Array<{
     id: number;
@@ -576,16 +578,30 @@ export function buildMentorRevisionBatch(input: {
         scheduledDate: String(row.scheduledDate).slice(0, 10), // sweep-ok: dia já gravado como YYYY-MM-DD local; recorte é leitura, não conversão
         completed: Boolean(row.completed),
         ignored: Boolean(row.ignored),
+        // F3: sem a nota real, a retenção medida nunca existia no sinal
+        // do Mentor (só na tela de Revisões) e a dose não se ajustava.
+        recallRating:
+          typeof row.recallRating === "number" &&
+          Number.isFinite(row.recallRating)
+            ? row.recallRating
+            : null,
       })),
     (input.topics ?? []).map((topic) => ({
       id: topic.id,
       disciplineId: topic.disciplineId ?? 0,
+      // F1: o nome real do tópico entra na inferência do tipo de
+      // conhecimento; sem ele, tópico procedural/factual da mesma
+      // disciplina recebia a dose errada no sinal do Mentor.
+      name: topic.name ?? null,
       performance: topic.performance ?? null,
     })),
     (input.disciplines ?? [])
       .filter((row) => row.id != null)
       .map((row) => ({
         id: row.id!,
+        // Nome real da disciplina: tipo de conhecimento (F1) e lane de
+        // retenção (F3) são derivados dele, igual à tela de Revisões.
+        name: row.name ?? null,
         weight: row.weight,
         performance: row.performance ?? null,
       })),

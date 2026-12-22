@@ -60,6 +60,11 @@ import {
 } from "../shared/mentorWeek";
 import { mentorNotificationBody } from "../shared/mentorRecado";
 import {
+  EXPLICIT_CONTEXT_FIELDS,
+  contextCompleteness,
+  type ExplicitLearnerContext,
+} from "../shared/mentorLearnerState";
+import {
   buildMentorFullContext,
   mentorContextPolicyFragment,
   type MentorFullContext,
@@ -195,6 +200,64 @@ function neutralMentorFeedback(learned: any) {
         !/teto|cooldown|horário|hora|empurrad|espaç|quantidade/i.test(line),
     ),
   };
+}
+
+/**
+ * D2 — bloco auditável do contexto explícito no prompt do tutor.
+ *
+ * Os 14 campos declarados entram campo a campo; `null`/ausente vira
+ * "sem dado" (o modelo não inventa o que falta). A coleira continua
+ * estrutural: sem liberação da solução, `correctAlternative` sai do
+ * bloco e qualquer "gabarito X" do histórico é redigido — o contexto
+ * explícito não é um caminho para o gabarito chegar ao modelo antes da
+ * hora. A auditoria (presentes/ausentes/redigidos) volta na resposta do
+ * turno para o cliente registrar o que de fato foi usado.
+ */
+export function explicitContextPromptBlock(
+  explicitContext: Partial<ExplicitLearnerContext> | null | undefined,
+  mayRevealAnswer: boolean,
+): {
+  block: string;
+  audit: { present: string[]; missing: string[]; redacted: string[] };
+} | null {
+  if (!explicitContext || typeof explicitContext !== "object") return null;
+  const context = {} as ExplicitLearnerContext;
+  for (const field of EXPLICIT_CONTEXT_FIELDS) {
+    (context as any)[field] = explicitContext[field] ?? null;
+  }
+  const { present, missing } = contextCompleteness(context);
+  const redacted: string[] = [];
+  const lines = [
+    "[CONTEXTO EXPLÍCITO DO ALUNO — campos declarados; sem dado = não invente]",
+  ];
+  for (const field of EXPLICIT_CONTEXT_FIELDS) {
+    const value = context[field];
+    if (value == null || (Array.isArray(value) && value.length === 0)) {
+      lines.push(`${field}: sem dado`);
+      continue;
+    }
+    if (field === "correctAlternative" && !mayRevealAnswer) {
+      redacted.push(field);
+      lines.push(`${field}: [omitido pela política de tutoria]`);
+      continue;
+    }
+    if (field === "history" && Array.isArray(value)) {
+      const entries = value.map((entry) =>
+        mayRevealAnswer
+          ? entry
+          : entry.replace(/gabarito\s+\S+/gi, "gabarito [omitido]"),
+      );
+      if (entries.some((entry, index) => entry !== value[index])) {
+        redacted.push(field);
+      }
+      lines.push(`${field}: ${entries.join(" · ")}`);
+      continue;
+    }
+    lines.push(
+      `${field}: ${typeof value === "number" ? String(Math.round(value * 1000) / 1000) : value}`,
+    );
+  }
+  return { block: lines.join("\n"), audit: { present, missing, redacted } };
 }
 
 async function callAI(
@@ -2761,6 +2824,41 @@ Mentor:`;
             disciplineName: z.string().optional(),
           })
           .optional(),
+        /**
+         * D2: contexto explícito de 14 campos da sessão de questões
+         * (shared/mentorLearnerState.ts: ExplicitLearnerContext). Campo
+         * sem dado vem `null` explícito. Entra no prompt campo a campo,
+         * com `correctAlternative` redigida enquanto a coleira não
+         * liberar a solução; a auditoria volta na resposta.
+         */
+        explicitContext: z
+          .object({
+            topic: z.string().max(500).nullable().optional(),
+            editalTopic: z.string().max(500).nullable().optional(),
+            mastery: z.number().finite().nullable().optional(),
+            accuracy: z.number().finite().nullable().optional(),
+            attempts: z.number().int().min(0).nullable().optional(),
+            daysSinceLastAttempt: z
+              .number()
+              .finite()
+              .min(0)
+              .nullable()
+              .optional(),
+            difficultyMean: z.number().finite().nullable().optional(),
+            confidenceMean: z.number().finite().nullable().optional(),
+            calibrationGap: z.number().finite().nullable().optional(),
+            confidentErrors: z.number().int().min(0).nullable().optional(),
+            markedAlternative: z.string().max(2000).nullable().optional(),
+            correctAlternative: z.string().max(2000).nullable().optional(),
+            errorCause: z.string().max(2000).nullable().optional(),
+            history: z
+              .array(z.string().max(500))
+              .max(50)
+              .nullable()
+              .optional(),
+          })
+          .nullable()
+          .optional(),
         apiKey: z.string().optional().default(""),
         provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
       }),
@@ -2826,13 +2924,21 @@ Mentor:`;
         move,
         studentText: input.text,
       });
+      // D2: o contexto explícito da sessão entra no prompt campo a campo
+      // (redigido pela coleira quando a solução não está liberada) e a
+      // auditoria do que foi usado volta na resposta, com ou sem IA.
+      const explicit = explicitContextPromptBlock(
+        input.explicitContext,
+        move.mayRevealAnswer,
+      );
+      const explicitContextAudit = explicit?.audit ?? null;
       const fallback = fallbackTutorReply(move);
 
       if (!input.apiKey) {
-        return { move, reply: fallback, questionId };
+        return { move, reply: fallback, questionId, explicitContextAudit };
       }
 
-      const prompt = `${tutorContext}
+      const prompt = `${tutorContext}${explicit ? `\n\n${explicit.block}` : ""}
 
 TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a política proibir a solução completa, NÃO confirme qual opção está certa: dê uma dica e devolva uma pergunta.`;
       try {
@@ -2841,9 +2947,10 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
           move,
           reply: guardTutorReply((reply || "").trim(), move),
           questionId,
+          explicitContextAudit,
         };
       } catch {
-        return { move, reply: fallback, questionId };
+        return { move, reply: fallback, questionId, explicitContextAudit };
       }
     }),
 

@@ -41,6 +41,7 @@ import { SleepWarning } from "@/components/SleepWarning";
 import { TeachYourselfMode } from "@/components/TeachYourselfMode";
 import {
   DEFAULT_DAILY_REVIEW_CAP,
+  examPriorityFromSettings,
   prioritizeReviews,
 } from "@shared/reviewQueue";
 import {
@@ -50,6 +51,21 @@ import {
 } from "@shared/scheduling";
 
 const PAGE_SIZE = 15;
+
+// Rótulos da dose de revisão (F1/F4): o tipo e as atividades vêm prontos de
+// prioritizeReviews; aqui é só apresentação.
+const KNOWLEDGE_TYPE_LABEL: Record<string, string> = {
+  factual: "factual",
+  procedural: "procedural",
+  transferencia: "transferência",
+};
+const REVIEW_ACTIVITY_LABEL: Record<string, string> = {
+  recuperacao: "recuperação",
+  questao_variada: "questão variada",
+  explicacao_do_erro: "explicação do erro",
+  questao_nova: "questão nova",
+  discursiva: "discursiva",
+};
 
 function RecallStars({ rating }: { rating?: number }) {
   if (!rating) return null;
@@ -265,38 +281,13 @@ export default function Revisions() {
     : DEFAULT_DAILY_REVIEW_CAP;
 
   // Prioridade da fila: peso no edital x proximidade da prova, quando o
-  // concurso ativo tem edital e data. Sem isso, os fatores valem 1.
-  const examPriority = useMemo(() => {
-    const settings = (stats?.settings as any) || {};
-    const exams = Array.isArray(settings.exams) ? settings.exams : [];
-    const exam =
-      exams.find((item: any) => item?.id === settings.activeExamId) ||
-      exams[0] ||
-      null;
-    let daysUntilExam: number | null = null;
-    if (exam?.date) {
-      const examDay = localDayFrom(exam.date);
-      const todayDay = localDayFrom(new Date().toISOString());
-      if (examDay && todayDay) {
-        const diff = Math.round(
-          (Date.parse(`${examDay}T12:00:00`) -
-            Date.parse(`${todayDay}T12:00:00`)) /
-            86400000,
-        );
-        if (Number.isFinite(diff) && diff >= 0) daysUntilExam = diff;
-      }
-    }
-    const editalWeightByTopic = new Map<number, number>();
-    for (const row of exam?.editalRows || []) {
-      const incidencia = Number(row?.incidencia);
-      if (!Number.isFinite(incidencia) || incidencia <= 0) continue;
-      for (const topicId of row?.topicIds || []) {
-        const current = editalWeightByTopic.get(topicId) || 0;
-        editalWeightByTopic.set(topicId, current + incidencia);
-      }
-    }
-    return { daysUntilExam, editalWeightByTopic };
-  }, [stats]);
+  // concurso ativo tem edital e data. Sem isso, os fatores valem 1. A
+  // montagem é a mesma do widget do dashboard (helper compartilhado),
+  // incluindo o formato do servidor (edital em settings.editalRows).
+  const examPriority = useMemo(
+    () => examPriorityFromSettings(stats?.settings),
+    [stats],
+  );
 
   const queue = useMemo(() => {
     if (!enrichedRevisions.length) {
@@ -305,6 +296,12 @@ export default function Revisions() {
         waiting: [] as typeof enrichedRevisions,
         dueTotal: 0,
         cap: dailyReviewCap,
+        doseComposition: null as null | {
+          byType: Record<string, number>;
+          byActivity: Record<string, number | undefined>;
+          totalMinutes: number;
+          adjustedCount: number;
+        },
       };
     }
     // Tópicos que já tiveram revisão concluída HOJE saem da fila do dia: a
@@ -331,21 +328,25 @@ export default function Revisions() {
         editalWeightByTopic: examPriority.editalWeightByTopic,
       },
     );
+    // Dose (F1/F3/F4) viaja estruturada no item: tipo derivado do
+    // tópico/disciplina/histórico, atividades, reexposições, espaçamento e
+    // o ajuste pela retenção medida — a lista só apresenta.
+    const withDose = (item: (typeof result.queue)[number]) => ({
+      ...item.revision,
+      priorityReason: item.priorityReason,
+      knowledgeType: item.knowledgeType,
+      knowledgeTypeSource: item.knowledgeTypeSource,
+      dose: item.dose,
+      doseAdjusted: item.doseAdjusted,
+      doseReason: item.doseReason,
+      doseRationale: item.doseRationale,
+    });
     return {
-      queue: result.queue.map((item) => ({
-        ...item.revision,
-        priorityReason: [
-          item.priorityReason,
-          (item as any).dose
-            ? `dose ${(item as any).knowledgeType}: ${(item as any).dose.activities.join(" + ")}`
-            : null,
-        ]
-          .filter(Boolean)
-          .join(" · "),
-      })),
-      waiting: result.waiting.map((item) => item.revision),
+      queue: result.queue.map(withDose),
+      waiting: result.waiting.map(withDose),
       dueTotal: result.dueTotal,
       cap: result.cap,
+      doseComposition: result.session.doseComposition,
     };
   }, [enrichedRevisions, topicsData, dailyReviewCap, examPriority]);
 
@@ -526,6 +527,39 @@ export default function Revisions() {
                       {(rev as any).priorityReason && !rev.completed && (
                         <p className="text-[11px] text-muted-foreground">
                           Prioridade: {(rev as any).priorityReason}
+                        </p>
+                      )}
+                      {(rev as any).dose && !rev.completed && (
+                        <p
+                          className="text-[11px] text-muted-foreground"
+                          title={(rev as any).doseRationale || undefined}
+                        >
+                          Dose{" "}
+                          {KNOWLEDGE_TYPE_LABEL[(rev as any).knowledgeType] ||
+                            (rev as any).knowledgeType}
+                          :{" "}
+                          {(rev as any).dose.activities
+                            .map(
+                              (activity: string) =>
+                                REVIEW_ACTIVITY_LABEL[activity] || activity,
+                            )
+                            .join(" + ")}{" "}
+                          · {(rev as any).dose.reexposures} reexposições
+                          espaçadas em{" "}
+                          {(rev as any).dose.spacingDays.join(", ")} dias · ~
+                          {(rev as any).dose.minutesPerReexposure} min cada
+                          {(rev as any).knowledgeTypeSource
+                            ? ` (${(rev as any).knowledgeTypeSource})`
+                            : ""}
+                        </p>
+                      )}
+                      {(rev as any).doseReason && !rev.completed && (
+                        <p className="text-[11px] text-muted-foreground">
+                          {(rev as any).doseAdjusted
+                            ? "Dose ajustada pela sua retenção medida: "
+                            : "Retenção medida: "}
+                          {(rev as any).doseReason}. Espaçamento é estimativa de
+                          dose, não garantia de retenção.
                         </p>
                       )}
                       {rev.completed && !(rev as any).recallRating && (
@@ -829,6 +863,33 @@ export default function Revisions() {
             </span>
           </div>
         </div>
+
+        {queue.doseComposition && queue.queue.length > 0 && (
+          <p className="text-[11px] text-muted-foreground">
+            Composição da dose de hoje:{" "}
+            {Object.entries(queue.doseComposition.byType)
+              .filter(([, count]) => count > 0)
+              .map(
+                ([type, count]) =>
+                  `${count} ${KNOWLEDGE_TYPE_LABEL[type] || type}`,
+              )
+              .join(" · ")}{" "}
+            (
+            {Object.entries(queue.doseComposition.byActivity)
+              .filter(([, count]) => (count ?? 0) > 0)
+              .map(
+                ([activity, count]) =>
+                  `${count} ${REVIEW_ACTIVITY_LABEL[activity] || activity}`,
+              )
+              .join(" · ")}
+            ) · ~{queue.doseComposition.totalMinutes} min de dose
+            {queue.doseComposition.adjustedCount > 0
+              ? ` · ${queue.doseComposition.adjustedCount} ${queue.doseComposition.adjustedCount === 1 ? "dose ajustada" : "doses ajustadas"} pela sua retenção medida`
+              : ""}
+            . A dose ordena e compõe a fila; o que não entra hoje continua em
+            espera, nada é descartado.
+          </p>
+        )}
 
         <div className="rounded-xl border border-border/70 bg-secondary/20 px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">

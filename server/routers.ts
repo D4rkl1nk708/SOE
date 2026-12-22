@@ -1678,6 +1678,102 @@ ${input.text.substring(0, 8000)}`;
             .nullable()
             .optional(),
           retentionTarget: z.number().min(0.7).max(0.97).optional(),
+          /**
+           * Agenda negociável (A4/E2): premissas corrigidas, histórico das
+           * correções e última decisão sobre proposta. É de
+           * `settings.mentorAgendaState` que `buildMentorFullContext` lê
+           * (shared/mentorContext.ts: MentorAgendaState); sem esta linha o
+           * zod descartava o estado em silêncio e a premissa/decisão do
+           * painel nunca persistia no servidor — só no espelho do aparelho.
+           * Schema espelha o tipo compartilhado, com tetos de tamanho.
+           */
+          mentorAgendaState: z
+            .object({
+              version: z.literal(1),
+              assumptions: z
+                .array(
+                  z.object({
+                    id: z.string().max(64),
+                    label: z.string().max(200),
+                    value: z.number().finite(),
+                    source: z.string().max(200),
+                  }),
+                )
+                .max(32),
+              history: z
+                .array(
+                  z.object({
+                    assumptionId: z.string().max(64),
+                    from: z.number().finite(),
+                    to: z.number().finite(),
+                    atIso: z.string().max(64),
+                  }),
+                )
+                .max(100),
+              lastDecision: z
+                .object({
+                  decision: z.enum(["aceito", "recusado", "ajustado"]),
+                  decidedAtIso: z.string().max(64),
+                  effectivePlan: z.object({
+                    capacityMinutes: z.number().finite().min(0),
+                    totalAllocatedMinutes: z.number().finite().min(0),
+                    feasible: z.boolean(),
+                    entries: z
+                      .array(
+                        z.object({
+                          subject: z.string().max(200),
+                          allocatedMinutes: z.number().finite().min(0),
+                          requestedMinutes: z.number().finite().min(0),
+                        }),
+                      )
+                      .max(64),
+                    outsideWeek: z
+                      .array(
+                        z.object({
+                          subject: z.string().max(200),
+                          requestedMinutes: z.number().finite().min(0),
+                          reason: z.string().max(500),
+                        }),
+                      )
+                      .max(64),
+                  }),
+                  studentNote: z.string().max(1000).optional(),
+                })
+                .nullable(),
+              decidedProposalKeys: z.array(z.string().max(200)).max(20),
+              updatedAt: z.string().max(64),
+            })
+            .nullable()
+            .optional(),
+          /**
+           * Rótulos de timing B1 (cedo/na_janela/tarde/nao_precisava) do
+           * aluno, quando o aparelho sincronizar: é o que o ciclo do
+           * servidor lê para a prematuridade histórica reordenar (nunca
+           * calar). Sem sincronização, o servidor deriva só as entregas
+           * reais sem rótulo — nenhum rótulo é inventado de feedback.
+           */
+          mentorTimingLabels: z
+            .array(
+              z.object({
+                id: z.string().max(200),
+                signalType: z.string().max(200),
+                need: z.enum([
+                  "dependencia",
+                  "bloqueio",
+                  "risco",
+                  "oportunidade",
+                ]),
+                intensityBand: z.enum(["leve", "media", "forte"]),
+                deliveredAt: z.number().finite().min(0),
+                timingLabel: z
+                  .enum(["cedo", "na_janela", "tarde", "nao_precisava"])
+                  .nullable()
+                  .optional(),
+                contextKey: z.string().max(64).nullable().optional(),
+              }),
+            )
+            .max(500)
+            .optional(),
           activeExamId: z.string().optional(),
           /** v6.9.13: posição do leitor paginado por documento + seção. */
           readingPosition: z

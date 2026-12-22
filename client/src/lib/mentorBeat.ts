@@ -587,3 +587,17 @@ export async function materializeMentorWorkerDeliveries(
   }
   return count;
 }
+
+/**
+ * Rótulos de timing (B1) e trilha da decisão em duas etapas (A6/A8) moram
+ * em shared/mentorDecision.ts (storage injetado, sem Capacitor) para o
+ * ciclo local ler/gravar sem puxar a ponte nativa; re-exportados aqui
+ * porque é neste módulo que o ledger do aparelho já vive.
+ */
+export {
+  MENTOR_DECISION_AUDIT_KEY,
+  MENTOR_TIMING_LABELS_KEY,
+  readMentorDecisionAudits,
+  readMentorTimingLabels,
+  recordMentorDecisionAudit,
+} from "@shared/mentorDecision";

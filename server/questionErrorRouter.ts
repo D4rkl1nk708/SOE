@@ -26,6 +26,8 @@ export const questionErrorRouter = router({
           .optional(),
         /** v6.9.11 (B3/4.6): frase do aluno com ≥15 caracteres. */
         explanation: z.string().max(2000).optional(),
+        resolution: z.string().max(20000).optional(),
+        distractorRationale: z.string().max(20000).optional(),
         /** v6.9.11 (B6/4.10): causa em 1 toque. */
         cause: z
           .enum(["conceito", "literalidade", "leitura", "desatencao", "banca"])
