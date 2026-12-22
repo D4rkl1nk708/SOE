@@ -57,7 +57,6 @@ function CardBadge({ text, color }: { text: string; color: string }) {
   );
 }
 
-// ── Review Session ─────────────────────────────────────────────────────────────
 function ReviewSession({
   cards,
   onDone,
@@ -370,7 +369,6 @@ function ReviewSession({
   );
 }
 
-// ── Form logic remains functional but styled ─────────────────────────────────
 function FlashcardForm({
   initial,
   onSave,
@@ -523,7 +521,6 @@ function FlashcardForm({
   );
 }
 
-// ── Main Page ──────────────────────────────────────────────────────────────────
 export default function Flashcards() {
   const utils = trpc.useUtils();
   const { data: cards = [], isLoading } = trpc.flashcard.list.useQuery();

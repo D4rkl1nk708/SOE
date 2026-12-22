@@ -152,14 +152,13 @@ export function calibrationCurve(
     .filter((bucket) => bucket.sample > 0);
 }
 
-/* ─────────────────────────────────────────────────────────────────────────
+/**
  * v6.9.15 (item A): julgamento atrasado (JOL).
- *
  * A previsão ANTES do bloco ("forecast") mede expectativa; a estimativa DEPOIS
  * de corrigir, sem o material à vista ("jol"), mede julgamento com a tarefa já
  * resolvida — e é bem mais precisa (g = 0,93). O card de calibração passa a
  * mostrar os três números lado a lado: previsto antes, estimado depois e real.
- * ───────────────────────────────────────────────────────────────────────── */
+ */
 
 export type PredictionKind = "forecast" | "jol";
 
@@ -311,14 +310,13 @@ export function summarizeThreeWayCalibration(
   };
 }
 
-/* ─────────────────────────────────────────────────────────────────────────
+/**
  * Previsão pré-simulado × resultado, separada dos blocos de estudo.
- *
  * Misturar simulado com bloco esconde o sinal que importa na véspera:
  * quanto a expectativa antes de uma prova inteira desvia do resultado.
  * Só entram registros de forecast com origem de simulado e resultado
  * registrado; registro antigo sem origem não é presumido simulado.
- * ───────────────────────────────────────────────────────────────────────── */
+ */
 
 export interface MockExamPredictionRecordLike extends JudgedPredictionLike {
   source?: string | null;

@@ -60,7 +60,6 @@ export default function IntercalacaoPlanner() {
     return assignments.find(a => a.day === day && a.slot === slot)?.disciplineId ?? null;
   };
 
-  // F14 - Check interleave quality
   const interleaveQuality = useMemo(() => {
     let issues = 0;
     let checks = 0;

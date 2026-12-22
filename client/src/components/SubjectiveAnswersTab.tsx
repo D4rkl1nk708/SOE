@@ -185,7 +185,6 @@ export function HighlightedText({
   );
 }
 
-// ─── Single card ─────────────────────────────────────────────────────────────
 function AnswerCard({
   answer,
   onDelete,
@@ -767,7 +766,6 @@ function AnswerCard({
   );
 }
 
-// ─── Daily Challenge ────────────────────────────────────────────────────────
 function DailySubjectiveChallenge({
   onStartWriting,
   onDraftSaved,
@@ -1359,7 +1357,6 @@ Retorne APENAS um JSON válido (sem markdown, sem blocos de código) no formato:
   );
 }
 
-// ─── Tab container ────────────────────────────────────────────────────────────
 export default function SubjectiveAnswersTab() {
   const { data: user } = trpc.auth.me.useQuery();
   const { data: disciplines } = trpc.discipline.list.useQuery();

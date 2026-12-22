@@ -218,7 +218,6 @@ export const EXAM_PRINT_CSS = `
 .exam-cover { page-break-after: always; }
 .exam-key, .exam-answer-sheet { page-break-before: always; }
 
-/* ── Folha de rosto ─────────────────────────────────────────────────────── */
 .exam-cover-top {
   display: flex;
   align-items: flex-start;
@@ -395,7 +394,6 @@ export const EXAM_PRINT_CSS = `
 
 .exam-cover-foot code { font-family: "Courier New", monospace; font-size: 8.5pt; }
 
-/* ── Caderno ────────────────────────────────────────────────────────────── */
 .exam-area-title {
   margin: 0 0 3mm;
   padding-bottom: 1.5mm;
@@ -492,7 +490,6 @@ export const EXAM_PRINT_CSS = `
 
 .exam-key-answer { font-weight: 700; }
 
-/* ── Folha de respostas ─────────────────────────────────────────────────── */
 .exam-sheet-cut {
   display: flex;
   align-items: baseline;

@@ -140,8 +140,6 @@ export interface CaptureHandle {
   stop: () => void;
 }
 
-// ─── utilidades de texto ────────────────────────────────────────────────────
-
 const BLOCK_TAGS = new Set([
   "ADDRESS",
   "ARTICLE",
@@ -265,8 +263,6 @@ function safeQueryAll(
   }
 }
 
-// ─── cabeçalho (disciplina / assunto) ───────────────────────────────────────
-
 const LABEL_LINE = /(?:^|\n)\s*(?:mat[eé]ria|disciplina)\s*:\s*([^\n]+)/i;
 const TOPIC_LINE =
   /(?:^|\n)\s*(?:assunto|t[oó]pico|conte[uú]do)\s*:\s*([^\n]+)/i;
@@ -363,8 +359,6 @@ export function parseBrowserHeader(
   return partial ?? { disciplina: "", assunto: "" };
 }
 
-// ─── resultado (acertou / errou) ────────────────────────────────────────────
-
 const CORRECT_SELECTORS = [
   '[data-result="correct"]',
   "[data-acertou]",
@@ -429,8 +423,6 @@ export function extractAnswerResult(
   }
   return { kind: null };
 }
-
-// ─── enunciado ──────────────────────────────────────────────────────────────
 
 const STATEMENT_SELECTORS = [
   '[class*="enunciado"]',
@@ -522,8 +514,6 @@ export function extractStatement(
 
   return "";
 }
-
-// ─── alternativas ───────────────────────────────────────────────────────────
 
 const ALTERNATIVE_SELECTORS = [
   '[class*="alternativa"]',
@@ -637,8 +627,6 @@ export function extractAlternatives(
   result.sort((a, b) => a.letter.localeCompare(b.letter));
   return result;
 }
-
-// ─── identidade ─────────────────────────────────────────────────────────────
 
 const ATTRIBUTE_SELECTORS = [
   "[data-questao-id]",
@@ -758,8 +746,6 @@ export function buildQuestionSignature(input: SignatureInput): string {
     )
   );
 }
-
-// ─── motor de captura ───────────────────────────────────────────────────────
 
 const DEFAULT_MAX_SECONDS = 600;
 
@@ -892,8 +878,6 @@ export function createCaptureEngine(options: CaptureEngineOptions = {}) {
   };
 }
 
-// ─── metadados da questão ───────────────────────────────────────────────────
-
 function extractQuestionMeta(bodyText: string): {
   banca: string;
   year: number;
@@ -937,8 +921,6 @@ function extractQuestionMeta(bodyText: string): {
 
   return { banca, year, contest, correctAnswer, userAnswer, resolution: "" };
 }
-
-// ─── questão errada (Caderno de Erros) ──────────────────────────────────────
 
 /**
  * Monta o payload do Caderno de Erros. Se o enunciado não for encontrado de
@@ -1030,8 +1012,6 @@ export function scrapeWrongQuestion(
 
   return payload;
 }
-
-// ─── instalação nos scripts injetados ───────────────────────────────────────
 
 function sanitizeStorageKey(value: string): string {
   return String(value || "unknown")

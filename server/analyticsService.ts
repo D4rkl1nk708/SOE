@@ -10,8 +10,6 @@ import type { Discipline, Topic, Revision } from "./jsonStorage";
 import { localDayFrom, localDayISO } from "../shared/localDay";
 import { countDuePendingRevisions } from "../shared/pendingCounts";
 
-// ─── Utilitários internos ──────────────────────────────────────────────────
-
 function inDateRange(dateStr: string, from: Date, to: Date): boolean {
   const d = new Date(dateStr);
   return d >= from && d <= to;
@@ -58,8 +56,6 @@ function sumTopicPerf(topics: Topic[]): PerfSummary {
   };
 }
 
-// ─── Dashboard Stats ────────────────────────────────────────────────────────
-
 export async function getDashboardStats(userId: number) {
   const [user, disciplines, topics, revisions] = await Promise.all([
     storage
@@ -78,7 +74,6 @@ export async function getDashboardStats(userId: number) {
   const pendingRevisions = countDuePendingRevisions(revisions, today);
   const completedRevisions = revisions.filter((r) => r.completed).length;
 
-  // Build lookup maps for O(1) access instead of O(n) filters in inner loops
   const topicsByDiscipline = new Map<number, Topic[]>();
   for (const t of topics) {
     const list = topicsByDiscipline.get(t.disciplineId) ?? [];
@@ -199,8 +194,6 @@ export async function getDashboardStats(userId: number) {
   };
 }
 
-// ─── Weekly Stats ────────────────────────────────────────────────────────────
-
 export async function getWeeklyStats(userId: number) {
   const [topics, disciplines] = await Promise.all([
     storage.getTopicsByUser(userId),
@@ -219,7 +212,6 @@ export async function getWeeklyStats(userId: number) {
     inDateRange(t.createdAt || t.studyDate, lastWeekStart, lastWeekEnd),
   );
 
-  // Build discipline topic index for O(1) lookups
   const topicsByDiscipline = new Map<number, Topic[]>();
   for (const t of topics) {
     const list = topicsByDiscipline.get(t.disciplineId) ?? [];
@@ -258,8 +250,6 @@ export async function getWeeklyStats(userId: number) {
     byDiscipline,
   };
 }
-
-// ─── Period Comparison ───────────────────────────────────────────────────────
 
 export async function getPeriodComparison(userId: number, days = 7) {
   const [topics, disciplines] = await Promise.all([
@@ -308,8 +298,6 @@ export async function getPeriodComparison(userId: number, days = 7) {
   };
 }
 
-// ─── Neglected Disciplines ───────────────────────────────────────────────────
-
 export async function getNeglectedDisciplines(
   userId: number,
   thresholdDays = 7,
@@ -353,8 +341,6 @@ export async function getNeglectedDisciplines(
     )
     .sort((a, b) => b.daysSinceStudy - a.daysSinceStudy);
 }
-
-// ─── Study Heatmap ───────────────────────────────────────────────────────────
 
 export async function getStudyHeatmap(userId: number, months: number) {
   const [topics, revisions, settings] = await Promise.all([
@@ -407,8 +393,6 @@ export async function getStudyHeatmap(userId: number, months: number) {
     .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
 }
 
-// ─── Today Study Minutes ─────────────────────────────────────────────────────
-
 export async function getTodayStudyMinutes(userId: number): Promise<number> {
   const today = localDayISO();
   const topics = await storage.getTopicsByUser(userId);
@@ -418,8 +402,6 @@ export async function getTodayStudyMinutes(userId: number): Promise<number> {
       .reduce((s, t) => s + (t.studyTimeSeconds ?? 0), 0) / 60,
   );
 }
-
-// ─── Discipline Rebalance Report ─────────────────────────────────────────────
 
 export async function getDisciplineRebalanceReport(userId: number) {
   const [disciplines, topics, revisions, settings] = await Promise.all([
@@ -469,8 +451,6 @@ export async function getDisciplineRebalanceReport(userId: number) {
   });
 }
 
-// ─── Forgetting Velocity ─────────────────────────────────────────────────────
-
 export async function getForgettingVelocityByDiscipline(userId: number) {
   const [disciplines, topics, revisions] = await Promise.all([
     storage.getDisciplinesByUser(userId),
@@ -517,8 +497,6 @@ export async function getForgettingVelocityByDiscipline(userId: number) {
   });
 }
 
-// ─── Peak Hours ───────────────────────────────────────────────────────────────
-
 export async function getPeakHoursAnalysis(userId: number) {
   const settings = await storage.getUserSettings(userId);
   const log = settings?.studySessionLog ?? [];
@@ -539,8 +517,6 @@ export async function getPeakHoursAnalysis(userId: number) {
     }))
     .sort((a, b) => b.avgAccuracy - a.avgAccuracy);
 }
-
-// ─── Browser Regressions ─────────────────────────────────────────────────────────
 
 export async function getBrowserRegressions(userId: number, thresholdPp = 5) {
   const snaps = await storage.getBrowserSnapshots(userId, 2);
@@ -580,8 +556,6 @@ export async function getWeakTopicsFromSnapshot(
     .filter((t) => t.accuracy < accuracyThreshold && t.questionsResolved >= 5)
     .sort((a, b) => a.accuracy - b.accuracy);
 }
-
-// ─── Monte Carlo Predictive Readiness ──────────────────────────────
 
 export interface MonteCarloResult {
   expectedScore: number;

@@ -15,7 +15,6 @@ export function SleepWarning() {
     return () => clearInterval(interval);
   }, []);
 
-  // Warn if studying between 23h and 2h
   const isLateNight = currentHour >= 23 || currentHour <= 2;
 
   useEffect(() => {

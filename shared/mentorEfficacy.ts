@@ -33,6 +33,15 @@ import {
 } from "./experiment";
 import { collectStudyActivity } from "./studyStreak";
 import { localDayISO } from "./localDay";
+import {
+  classifyNeed,
+  intensityBand,
+  summarizeOutcomes,
+  type MentorIntensityBand,
+  type MentorNeedKind,
+  type MentorOutcomeObservation,
+  type MentorOutcomeSummary,
+} from "./mentorIntervention";
 
 export const MENTOR_EFFICACY_WINDOW_DAYS = 30;
 export const MENTOR_EFFICACY_STUDY_WINDOW_MS = 2 * 60 * 60 * 1000;
@@ -175,6 +184,50 @@ export const MENTOR_EFFICACY_GAP_LABELS: Record<MentorEfficacyGap, string> = {
     "Nenhuma oportunidade shadow registrada na janela; sem contrafactual para comparar.",
 };
 
+/** Taxonomia necessidade × intensidade (B2) de uma intenção, com desfecho. */
+export interface MentorInterventionIntentSummary {
+  intent: string;
+  delivered: number;
+  ignored: number;
+  dismissed: number;
+  opened: number;
+  action60: number;
+  completed24: number;
+  need: MentorNeedKind;
+  /** Escores auditáveis de cada necessidade (classifyNeed). */
+  needScores: Record<MentorNeedKind, number>;
+  intensity: number;
+  intensityBand: MentorIntensityBand;
+  needReasons: string[];
+  /** Desfecho hierárquico B7/B8 dos recados desta intenção. */
+  outcome: MentorOutcomeSummary;
+}
+
+/**
+ * Resumo de intervenção (big release): taxonomia necessidade × intensidade
+ * por intenção a partir da entrega/ignorado/dispensado reais, e desfecho
+ * hierárquico onde acerto posterior sem ajuda manda sobre engajamento.
+ * Acerto sem IA só entra com marcador `assisted === false`; sem marcador,
+ * nada é presumido.
+ */
+export interface MentorInterventionSummary {
+  /** Como os sinais reais viraram taxonomia/desfecho (correlação temporal). */
+  basis: string;
+  byIntent: MentorInterventionIntentSummary[];
+  /** Células necessidade × intensidade com recados entregues na janela. */
+  taxonomy: Array<{
+    need: MentorNeedKind;
+    intensityBand: MentorIntensityBand;
+    delivered: number;
+    ignored: number;
+    dismissed: number;
+  }>;
+  /** Desfecho hierárquico de todos os recados da janela. */
+  outcome: MentorOutcomeSummary;
+  /** Marcador de ajuda nas tentativas: sem ele, sem IA não é medido. */
+  unaidedMarker: { sample: number; correct: number; available: boolean };
+}
+
 export interface MentorEfficacy {
   windowDays: number;
   studyWindowMs: number;
@@ -186,6 +239,11 @@ export interface MentorEfficacy {
   autonomy: MentorAutonomyMetrics;
   learning: MentorLearningMetrics;
   gaps: MentorEfficacyGap[];
+  /**
+   * Campo aditivo do big release (opcional para painel antigo/serializado
+   * continuar válido; `aggregateMentorEfficacy` sempre preenche).
+   */
+  intervention?: MentorInterventionSummary;
 }
 
 export const MENTOR_HOUR_BANDS = [
@@ -474,6 +532,191 @@ function learningMetrics(
   };
 }
 
+/** Primeiro instante depois de `from` dentro da janela, ou null. */
+function firstAfter(
+  times: number[],
+  from: number,
+  windowMs: number,
+): number | null {
+  let low = 0;
+  let high = times.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (times[middle] <= from) low = middle + 1;
+    else high = middle;
+  }
+  const first = times[low];
+  return first != null && first - from <= windowMs ? first : null;
+}
+
+interface InterventionMessageFacts {
+  intent: string;
+  at: number;
+  opened: boolean;
+  ignored: boolean;
+  dismissed: boolean;
+  snoozed: boolean;
+  action60: boolean;
+  completed24: boolean;
+}
+
+/**
+ * Taxonomia + desfecho hierárquico a partir dos fatos reais da janela.
+ * Sinais de classifyNeed, declarados: erros seguidos = ignorados +
+ * dispensados da intenção, tentativas sem avanço = adiados, risco de perda
+ * = taxa de ignorados, ganho de oportunidade = taxa de ação em 60min e
+ * domínio = taxa de conclusão em 24h. Desfecho por recado: estudou = estudo
+ * em 24h, engajou = abriu, acerto sem ajuda = primeira tentativa com
+ * marcador `assisted === false` em até 7 dias (com ajuda, `true`); sem
+ * marcador, `laterUnaidedCorrect` fica null — nunca presumido sem IA.
+ * Correlação temporal honesta: a mesma tentativa pode contar para recados
+ * próximos, e nada aqui prova causa.
+ */
+function interventionSummary(input: {
+  messages: InterventionMessageFacts[];
+  studyTimes: number[];
+  attempts: MentorEfficacyAttempt[] | undefined;
+}): MentorInterventionSummary {
+  const attemptRows = (input.attempts ?? [])
+    .map((attempt) => ({ ...attempt, atMs: parseAt(attempt?.at) }))
+    .filter(
+      (attempt) =>
+        Number.isFinite(attempt.atMs) &&
+        attempt.answered !== false &&
+        typeof attempt.correct === "boolean",
+    )
+    .sort((a, b) => a.atMs - b.atMs);
+  const unaidedRows = attemptRows.filter((row) => row.assisted === false);
+
+  const observationsByIntent = new Map<string, MentorOutcomeObservation[]>();
+  const allObservations: MentorOutcomeObservation[] = [];
+  for (const message of input.messages) {
+    const resumedAt = firstAfter(
+      input.studyTimes,
+      message.at,
+      MENTOR_EFFICACY_COMPLETION_WINDOW_MS,
+    );
+    const later = attemptRows.filter(
+      (row) => row.atMs > message.at && row.atMs - message.at <= 7 * 86_400_000,
+    );
+    const firstUnaided = later.find((row) => row.assisted === false);
+    const firstAided = later.find((row) => row.assisted === true);
+    const effectByDay = new Map<number, { correct: number; total: number }>();
+    for (const row of later) {
+      if (row.assisted !== false) continue;
+      const dayOffset = Math.floor((row.atMs - message.at) / 86_400_000);
+      const bucket = effectByDay.get(dayOffset) ?? { correct: 0, total: 0 };
+      bucket.total += 1;
+      if (row.correct) bucket.correct += 1;
+      effectByDay.set(dayOffset, bucket);
+    }
+    const observation: MentorOutcomeObservation = {
+      studiedTopic: resumedAt != null,
+      laterUnaidedCorrect: firstUnaided ? firstUnaided.correct === true : null,
+      aidedCorrect: firstAided ? firstAided.correct === true : null,
+      engaged: message.opened,
+      deliveredAt: message.at,
+      resumedAt,
+      effectByDay: [...effectByDay.entries()].map(([dayOffset, bucket]) => ({
+        dayOffset,
+        correctRate: bucket.total > 0 ? bucket.correct / bucket.total : 0,
+      })),
+    };
+    allObservations.push(observation);
+    const list = observationsByIntent.get(message.intent) ?? [];
+    list.push(observation);
+    observationsByIntent.set(message.intent, list);
+  }
+
+  const factsByIntent = new Map<string, InterventionMessageFacts[]>();
+  for (const message of input.messages) {
+    const list = factsByIntent.get(message.intent) ?? [];
+    list.push(message);
+    factsByIntent.set(message.intent, list);
+  }
+  const byIntent: MentorInterventionIntentSummary[] = [
+    ...factsByIntent.entries(),
+  ]
+    .map(([intent, facts]) => {
+      const delivered = facts.length;
+      const ignored = facts.filter((fact) => fact.ignored).length;
+      const dismissed = facts.filter((fact) => fact.dismissed).length;
+      const assessment = classifyNeed({
+        errorStreak: ignored + dismissed,
+        stuckAttempts: facts.filter((fact) => fact.snoozed).length,
+        lossRisk: delivered > 0 ? ignored / delivered : 0,
+        opportunityGain:
+          delivered > 0
+            ? facts.filter((fact) => fact.action60).length / delivered
+            : 0,
+        mastery:
+          delivered > 0
+            ? facts.filter((fact) => fact.completed24).length / delivered
+            : 0,
+      });
+      return {
+        intent,
+        delivered,
+        ignored,
+        dismissed,
+        opened: facts.filter((fact) => fact.opened).length,
+        action60: facts.filter((fact) => fact.action60).length,
+        completed24: facts.filter((fact) => fact.completed24).length,
+        need: assessment.need,
+        needScores: assessment.scores,
+        intensity: assessment.intensity,
+        intensityBand: intensityBand(assessment.intensity),
+        needReasons: assessment.reasons,
+        outcome: summarizeOutcomes(observationsByIntent.get(intent) ?? []),
+      };
+    })
+    .sort(
+      (a, b) => b.delivered - a.delivered || a.intent.localeCompare(b.intent),
+    );
+
+  const taxonomyMap = new Map<
+    string,
+    MentorInterventionSummary["taxonomy"][number]
+  >();
+  for (const row of byIntent) {
+    const key = `${row.need}:${row.intensityBand}`;
+    const cell =
+      taxonomyMap.get(key) ??
+      ({
+        need: row.need,
+        intensityBand: row.intensityBand,
+        delivered: 0,
+        ignored: 0,
+        dismissed: 0,
+      } satisfies MentorInterventionSummary["taxonomy"][number]);
+    cell.delivered += row.delivered;
+    cell.ignored += row.ignored;
+    cell.dismissed += row.dismissed;
+    taxonomyMap.set(key, cell);
+  }
+
+  return {
+    basis:
+      "taxonomia por intenção a partir de entrega/ignorado/dispensado/adiado/" +
+      "ação em 60min/conclusão em 24h reais da janela; desfecho hierárquico " +
+      "com acerto sem ajuda só quando há marcador assisted=false em até 7 " +
+      "dias (sem marcador, não medido); correlação temporal, não prova de causa",
+    byIntent,
+    taxonomy: [...taxonomyMap.values()].sort(
+      (a, b) =>
+        b.delivered - a.delivered ||
+        a.need.localeCompare(b.need) ||
+        a.intensityBand.localeCompare(b.intensityBand),
+    ),
+    outcome: summarizeOutcomes(allObservations),
+    unaidedMarker: {
+      sample: unaidedRows.length,
+      correct: unaidedRows.filter((row) => row.correct === true).length,
+      available: unaidedRows.length > 0,
+    },
+  };
+}
+
 export function aggregateMentorEfficacy(input: {
   delivered: MentorEfficacyDelivered[];
   feedback: MentorFeedbackEvent[];
@@ -519,6 +762,7 @@ export function aggregateMentorEfficacy(input: {
     MENTOR_HOUR_BANDS.map((band) => [band.key, emptyRow(band.key)]),
   );
 
+  const interventionFacts: InterventionMessageFacts[] = [];
   for (const delivered of messages) {
     const events =
       delivered.messageId != null
@@ -543,6 +787,17 @@ export function aggregateMentorEfficacy(input: {
       delivered.at,
       MENTOR_EFFICACY_COMPLETION_WINDOW_MS,
     );
+
+    interventionFacts.push({
+      intent: delivered.intent,
+      at: delivered.at,
+      opened,
+      ignored: types.has("ignored"),
+      dismissed: types.has("dismissed"),
+      snoozed: types.has("snoozed"),
+      action60,
+      completed24,
+    });
 
     const hour = new Date(delivered.at).getHours();
     const band =
@@ -621,6 +876,11 @@ export function aggregateMentorEfficacy(input: {
     }),
     learning,
     gaps,
+    intervention: interventionSummary({
+      messages: interventionFacts,
+      studyTimes,
+      attempts: input?.attempts,
+    }),
   };
 }
 

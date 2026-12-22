@@ -48,7 +48,6 @@ export function StudyTimer() {
   const [pomodoroPhase, setPomodoroPhase] = useState<"work" | "break">("work");
   const [pomodoroTimeLeft, setPomodoroTimeLeft] = useState(POMODORO_WORK);
   const [pomodoroCount, setPomodoroCount] = useState(0);
-  // F07 - Attention timer
   const [showAttentionTimer, setShowAttentionTimer] = useState(false);
 
   // Exam/Simulado mode
@@ -427,7 +426,6 @@ export function StudyTimer() {
 
             {examMode ? (
               <div className="space-y-3">
-                {/* Duration config (only when not active) */}
                 {!isActive && !examFinished && (
                   <div
                     className="rounded-xl p-3 space-y-2"
@@ -765,7 +763,6 @@ export function StudyTimer() {
                 )}
               </div>
 
-              {/* F07 - Attention Timer toggle */}
               <div className="px-4 pb-2">
                 <button
                   onClick={() => setShowAttentionTimer((v) => !v)}

@@ -191,7 +191,6 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
             <DocumentRail caderno={caderno} onImport={handleImport} />
           </div>
 
-          {/* Mobile: sumário vira seletor no topo. */}
           <div className="lg:hidden">
             <div className="flex gap-2">
               <select
@@ -396,7 +395,6 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
         </div>
       )}
 
-      {/* Mobile: barra fixa com as três ações. */}
       <nav
         data-testid="mobile-action-bar"
         className="fixed inset-x-0 bottom-16 z-40 border-t border-border bg-[var(--card)] shadow-[0_-1px_0_rgba(0,0,0,0.04)] md:bottom-0 xl:hidden md:pb-[env(safe-area-inset-bottom,0px)]"

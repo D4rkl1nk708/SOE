@@ -3,7 +3,6 @@ import { describe, test, expect, vi, beforeEach } from "vitest";
 import { RecommendationCard } from "@/components/RecommendationCard";
 import { trpc } from "@/lib/trpc";
 
-// Mock trpc
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     dashboard: {
@@ -19,7 +18,6 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-// Mock lucide-react
 vi.mock("lucide-react", () => ({
   Sparkles: () => <span data-testid="icon-sparkles" />,
   Target: () => <span data-testid="icon-target" />,
@@ -30,7 +28,6 @@ vi.mock("lucide-react", () => ({
   XIcon: () => <span data-testid="icon-x" />,
 }));
 
-// Mock UI components
 vi.mock("@/components/ui/badge", () => ({
   Badge: ({ children, className }: any) => (
     <div className={className}>{children}</div>

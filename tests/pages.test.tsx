@@ -7,7 +7,6 @@ import {
 } from "@testing-library/react";
 import { describe, test, expect, vi } from "vitest";
 
-// Mock ResizeObserver for Recharts
 global.ResizeObserver = class ResizeObserver {
   observe() {}
   unobserve() {}
@@ -32,14 +31,12 @@ import MockExams from "@/pages/MockExams";
 import Edital from "@/pages/Edital";
 import Flashcards from "@/pages/Flashcards";
 
-// Mock wouter
 vi.mock("wouter", () => ({
   useLocation: () => ["/", vi.fn()],
   useSearch: () => "",
   Link: ({ children, href }: any) => <a href={href}>{children}</a>,
 }));
 
-// Mock lucide-react
 vi.mock("lucide-react", async (importOriginal) => {
   const actual = (await importOriginal()) as any;
   const mocks: any = {};
@@ -49,7 +46,6 @@ vi.mock("lucide-react", async (importOriginal) => {
   return mocks;
 });
 
-// Mock trpc
 vi.mock("@/lib/trpc", () => {
   const MOCK_STATS = {
     stats: {

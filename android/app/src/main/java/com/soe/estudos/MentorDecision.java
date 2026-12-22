@@ -265,7 +265,7 @@ final class MentorDecision {
         return Math.min(0.8, saturating(0.5, 0.3, current, 20));
     }
 
-    // ─── Tom/tratamento (espelho de applyMentorNativeTone) ───
+    // Tom/tratamento (espelho de applyMentorNativeTone)
 
     private static final String[] DECAPITALIZE_STARTERS = {
             "Faltam ", "Sua ", "Fora ", "Nenhuma ", "Faz ", "Cobertura ",

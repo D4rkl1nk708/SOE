@@ -29,7 +29,6 @@ import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 import { escapeHtml, sanitizeRichTextHtml } from "@/lib/sanitize";
 
-// ── Rich Text Editor Component ────────────────────────────────────────────────
 function RichEditor({
   value,
   onChange,
@@ -201,7 +200,6 @@ function RichEditor({
           </button>
         </div>
 
-        {/* AI Magic Button - Fixed on Right */}
         <div
           id="tour-notes-ai"
           className="absolute right-2 md:right-6 top-1/2 -translate-y-1/2 flex items-center pl-4 bg-gradient-to-l from-[var(--app-bg)] via-[var(--app-bg)] to-transparent"
@@ -277,7 +275,6 @@ function RichEditor({
   );
 }
 
-// ── Main Notes Page ────────────────────────────────────────────────────────────
 export default function Notes() {
   const utils = trpc.useUtils();
   const { data: notes = [], isLoading } = trpc.note.list.useQuery();

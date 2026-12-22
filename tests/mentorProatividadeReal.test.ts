@@ -849,8 +849,6 @@ describe("(4, 5, 6 e pequenos) marcas no código e no nativo", () => {
   });
 });
 
-// ─── integração servidor + celular ──────────────────────────────────────────
-
 const DB_NAME = "SOE_Local";
 const STORES = {
   users: "id, openId",

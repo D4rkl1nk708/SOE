@@ -23,8 +23,6 @@ import {
   getScheduleParams,
 } from "../shared/scheduling";
 
-// ─── Tipos ────────────────────────────────────────────────────────────────────
-
 export interface ImportResult {
   updatedCount: number;
   createdCount: number;
@@ -42,8 +40,6 @@ interface ParsedRow {
   correct: number;
   errors: number;
 }
-
-// ─── Utilitários compartilhados ───────────────────────────────────────────────
 
 /** Corrige mojibake: bytes UTF-8 lidos como Latin-1 */
 function fixEncoding(str: string): string {
@@ -80,8 +76,6 @@ function extractDisciplineForMatch(s: string): string {
   const idx = s.indexOf(" - ");
   return idx >= 0 ? s.slice(idx + 3).trim() : s;
 }
-
-// ─── Parser XLSX ──────────────────────────────────────────────────────────────
 
 export function parseXlsxBuffer(buffer: Buffer): ParsedRow[] {
   const workbook = XLSX.read(buffer, {
@@ -179,8 +173,6 @@ export function parseXlsxBuffer(buffer: Buffer): ParsedRow[] {
   return rows;
 }
 
-// ─── Parser HTML (scraping) ───────────────────────────────────────────────────
-
 export function parseHtml(html: string): ParsedRow[] {
   const rows: ParsedRow[] = [];
   let currentDiscipline = "";
@@ -229,8 +221,6 @@ export function parseHtml(html: string): ParsedRow[] {
 
   return rows;
 }
-
-// ─── Processamento principal ──────────────────────────────────────────────────
 
 async function createTopicWithSchedule(
   userId: number,

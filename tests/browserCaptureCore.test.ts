@@ -249,8 +249,6 @@ describe("núcleo: enunciado, alternativas e questão errada", () => {
   });
 });
 
-// ─── scripts injetados reais ────────────────────────────────────────────────
-
 const loaded: LoadedBrowser[] = [];
 
 function boot(file: string, html: string): LoadedBrowser {

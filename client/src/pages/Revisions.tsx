@@ -51,7 +51,6 @@ import {
 
 const PAGE_SIZE = 15;
 
-// F04 - Star rating display for recall
 function RecallStars({ rating }: { rating?: number }) {
   if (!rating) return null;
   const color =
@@ -133,13 +132,11 @@ export default function Revisions() {
     ignored: PAGE_SIZE,
     completed: PAGE_SIZE,
   });
-  // F01/F04 - Recall rating dialog
   const [recallDialog, setRecallDialog] = useState<{
     open: boolean;
     revisionId: number;
     topicName: string;
   } | null>(null);
-  // F11 - Teach yourself mode
   const [teachDialog, setTeachDialog] = useState<{
     open: boolean;
     topicName: string;
@@ -337,7 +334,14 @@ export default function Revisions() {
     return {
       queue: result.queue.map((item) => ({
         ...item.revision,
-        priorityReason: item.priorityReason,
+        priorityReason: [
+          item.priorityReason,
+          (item as any).dose
+            ? `dose ${(item as any).knowledgeType}: ${(item as any).dose.activities.join(" + ")}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
       })),
       waiting: result.waiting.map((item) => item.revision),
       dueTotal: result.dueTotal,
@@ -510,7 +514,6 @@ export default function Revisions() {
                             locale: ptBR,
                           })}
                         </span>
-                        {/* F04 - Show recall rating stars if rated */}
                         {(rev as any).recallRating && (
                           <RecallStars rating={(rev as any).recallRating} />
                         )}
@@ -525,7 +528,6 @@ export default function Revisions() {
                           Prioridade: {(rev as any).priorityReason}
                         </p>
                       )}
-                      {/* F04 - Rate button for completed unrated revisions */}
                       {rev.completed && !(rev as any).recallRating && (
                         <button
                           onClick={() =>
@@ -545,7 +547,6 @@ export default function Revisions() {
                     </div>
                   </div>
                   <div className="flex gap-2">
-                    {/* F11 - Teach yourself button */}
                     {!rev.completed && (
                       <Button
                         variant="ghost"

@@ -29,7 +29,6 @@ export interface MentorTopicState {
   disciplineName: string;
   /** topics.performance.accuracy (0..100). */
   accuracy: number;
-  /** topics.performance.questionsResolved. */
   questionsResolved: number;
   /** Primeira e última amostra de topics.performance.history[]. */
   trend: "subindo" | "estavel" | "caindo" | "sem_dado";

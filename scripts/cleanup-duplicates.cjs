@@ -43,7 +43,6 @@ console.log(`  Topics: ${topics.length}`);
 const totalBefore = topics.reduce((s, t) => s + (t.performance?.questionsResolved || 0), 0);
 console.log(`  Total questionsResolved: ${totalBefore}`);
 
-// Step 1: Group disciplines by normalized name + userId
 const discGroups = {};
 for (const d of disciplines) {
   const key = `${d.userId}_${normalize(d.name)}`;
@@ -58,7 +57,6 @@ const discIdsToRemove = new Set();
 for (const [key, group] of Object.entries(discGroups)) {
   if (group.length <= 1) continue;
   
-  // Keep the one with lowest ID
   group.sort((a, b) => a.id - b.id);
   const canonical = group[0];
   
@@ -70,14 +68,12 @@ for (const [key, group] of Object.entries(discGroups)) {
   }
 }
 
-// Step 2: Reassign topics from duplicate disciplines to canonical ones
 for (const t of topics) {
   if (discIdMap[t.disciplineId] !== undefined) {
     t.disciplineId = discIdMap[t.disciplineId];
   }
 }
 
-// Step 3: Now merge duplicate topics within the same discipline
 const topicGroups = {};
 for (const t of topics) {
   const key = `${t.disciplineId}_${t.userId}_${normalize(t.name)}`;
@@ -107,7 +103,6 @@ for (const [key, group] of Object.entries(topicGroups)) {
   }
 }
 
-// Step 4: Reassign revisions from duplicate topics to canonical ones
 let revisionsReassigned = 0;
 let revisionsRemoved = 0;
 const seenRevisionKeys = new Set();
@@ -119,7 +114,6 @@ for (const r of revisions) {
   }
 }
 
-// Step 5: Remove duplicate disciplines and topics
 db.disciplines = disciplines.filter(d => !discIdsToRemove.has(d.id));
 db.topics = topics.filter(t => !topicIdsToRemove.has(t.id));
 
@@ -145,6 +139,5 @@ console.log(`  Total questionsResolved: ${totalAfter} (was ${totalBefore}, diff=
 console.log(`  Revisions reassigned: ${revisionsReassigned}`);
 console.log(`  Duplicate revisions removed: ${revisionsRemoved}`);
 
-// Write cleaned database
 fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
 console.log(`\n✓ Database cleaned and saved!`);

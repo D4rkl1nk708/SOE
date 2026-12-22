@@ -3,7 +3,6 @@ import { describe, test, expect, vi, beforeEach } from "vitest";
 import TopicStats from "@/pages/TopicStats";
 import { trpc } from "@/lib/trpc";
 
-// Mock trpc
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     dashboard: {
@@ -14,7 +13,6 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-// Mock lucide-react
 vi.mock("lucide-react", () => ({
   BarChart3: () => <span data-testid="icon-chart" />,
   TrendingUp: () => <span data-testid="icon-up" />,
@@ -121,12 +119,10 @@ describe("TopicStats Component", () => {
     expect(screen.getByText("Direitos Fundamentais")).toBeTruthy();
     expect(screen.queryByText("Poderes")).toBeNull();
 
-    // Filter weak (< 50%)
     fireEvent.click(screen.getByText("Crítico"));
     expect(screen.getByText("Poderes")).toBeTruthy();
     expect(screen.queryByText("Atos Administrativos")).toBeNull();
 
-    // Filter no data
     fireEvent.click(screen.getByText("Sem Dados"));
     expect(screen.getByText("Topic Without Data")).toBeTruthy();
     expect(screen.queryByText("Poderes")).toBeNull();
@@ -140,13 +136,10 @@ describe("TopicStats Component", () => {
     fireEvent.click(nameSortBtn);
     // ... check order if needed, but at least verify it doesn't crash
 
-    // Sort by questions
     fireEvent.click(screen.getByText("Questões"));
 
-    // Sort by accuracy
     fireEvent.click(screen.getByText("Acerto"));
 
-    // Sort by time
     fireEvent.click(screen.getByText("Tempo"));
   });
 

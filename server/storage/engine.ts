@@ -12,7 +12,6 @@ import { DATABASE_ARRAY_COLLECTIONS } from "../../shared/databaseCollections";
 
 export { DatabaseCorruptError };
 
-// Data directory for JSON files
 let DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
 let DB_FILE = path.join(DATA_DIR, "database.json");
 
@@ -39,7 +38,6 @@ if (!fs.existsSync(DATA_DIR)) {
   } catch {}
 }
 
-// ─── In-memory cache ──────────────────────────────────────────────────────────
 let _dbCache: Database | null = null;
 let _dbCacheVersion = 0; // bumped on every write
 let _lastWriteError: Error | null = null;

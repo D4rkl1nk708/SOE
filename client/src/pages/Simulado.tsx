@@ -75,7 +75,6 @@ function formatTime(secs: number) {
   return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
 }
 
-// ── Config screen ──────────────────────────────────────────────────────────────
 function ConfigScreen({
   disciplines,
   examRules,
@@ -408,7 +407,6 @@ function ConfigScreen({
           )}
         </div>
 
-        {/* Previsão antes do bloco (B4/4.7) */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <label
@@ -513,7 +511,6 @@ function ConfigScreen({
   );
 }
 
-// ── Running screen ─────────────────────────────────────────────────────────────
 function RunningScreen({
   config,
   disciplines,
@@ -807,7 +804,6 @@ function RunningScreen({
   );
 }
 
-// ── Results screen ─────────────────────────────────────────────────────────────
 function ResultsScreen({
   results,
   totalTime,
@@ -1282,7 +1278,6 @@ function ResultsScreen({
   );
 }
 
-// ── Main Page ──────────────────────────────────────────────────────────────────
 export default function Simulado() {
   const utils = trpc.useUtils();
   const { data: stats } = trpc.dashboard.getStats.useQuery();

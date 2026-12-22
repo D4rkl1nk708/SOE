@@ -8,7 +8,6 @@ import {
   prioritizeReviews,
 } from "@shared/reviewQueue";
 
-// ── Daily Goal Progress ────────────────────────────────────────────────────────
 export function DailyGoalWidget() {
   const { data: todayData } = trpc.dashboard.getTodayMinutes.useQuery();
   const { data: stats } = trpc.dashboard.getStats.useQuery();
@@ -129,7 +128,6 @@ export function DailyGoalWidget() {
   );
 }
 
-// ── Today's Revisions Widget ───────────────────────────────────────────────────
 export function TodayRevisions() {
   const { data: stats } = trpc.dashboard.getStats.useQuery();
   const { data: revisions } = trpc.revision.list.useQuery({ completed: false });

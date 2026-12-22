@@ -21,6 +21,14 @@ import {
   type MentorExperimentId,
 } from "@shared/experiment";
 import {
+  MENTOR_TIMING_LABELS,
+  timingStatsByType,
+  timingStatsOverall,
+  type MentorIntensityBand,
+  type MentorInterventionRecord,
+  type MentorTimingLabel,
+} from "@shared/mentorIntervention";
+import {
   MENTOR_BEAT_RERUN_EVENT,
   MENTOR_BEAT_STATUS_EVENT,
   mentorBeatDecisionLabel,
@@ -71,6 +79,111 @@ export function parseMentorLearnedFeedback(
       )
     : [];
   return { tone, explanations };
+}
+
+/**
+ * Rotulagem de timing B1 (cedo / na janela / tarde / não precisava).
+ * Persistida no aparelho, chave versionada. O rótulo só ordena e formata
+ * os próximos recados — nunca cala o Mentor nem apaga um assunto.
+ */
+export const MENTOR_TIMING_LABELS_STORAGE_KEY = "soe_mentor_timing_labels_v1";
+
+export const MENTOR_TIMING_LABEL_TEXT: Record<MentorTimingLabel, string> = {
+  cedo: "Cedo",
+  na_janela: "Na janela",
+  tarde: "Tarde",
+  nao_precisava: "Não precisava",
+};
+
+const TIMING_NEEDS = ["dependencia", "bloqueio", "risco", "oportunidade"];
+const TIMING_BANDS = ["leve", "media", "forte"];
+
+/** Lê os rótulos salvos sem confiar no formato: linha fora do contrato cai. */
+export function parseMentorTimingLabels(
+  raw: unknown,
+): MentorInterventionRecord[] {
+  const rows = Array.isArray(raw) ? raw : [];
+  return rows.filter((row): row is MentorInterventionRecord => {
+    if (!row || typeof row !== "object") return false;
+    const record = row as Record<string, unknown>;
+    return (
+      typeof record.id === "string" &&
+      record.id.length > 0 &&
+      typeof record.signalType === "string" &&
+      record.signalType.length > 0 &&
+      TIMING_NEEDS.includes(String(record.need)) &&
+      TIMING_BANDS.includes(String(record.intensityBand)) &&
+      typeof record.deliveredAt === "number" &&
+      Number.isFinite(record.deliveredAt) &&
+      (MENTOR_TIMING_LABELS as readonly string[]).includes(
+        String(record.timingLabel),
+      )
+    );
+  });
+}
+
+export function readMentorTimingLabels(): MentorInterventionRecord[] {
+  try {
+    const raw = window.localStorage.getItem(MENTOR_TIMING_LABELS_STORAGE_KEY);
+    return raw ? parseMentorTimingLabels(JSON.parse(raw)) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Rotular de novo o mesmo recado troca o rótulo, não duplica o registro. */
+export function upsertMentorTimingLabel(
+  records: MentorInterventionRecord[],
+  record: MentorInterventionRecord,
+): MentorInterventionRecord[] {
+  const rest = records.filter((row) => row.id !== record.id);
+  return [...rest, record].sort((a, b) => a.deliveredAt - b.deliveredAt);
+}
+
+function intensityBandForDecision(
+  decision: MentorNativeDecision,
+): MentorIntensityBand {
+  switch ((decision as { severityBand?: string | null }).severityBand) {
+    case "baixa":
+      return "leve";
+    case "alta":
+    case "critica":
+      return "forte";
+    default:
+      // Sem faixa registrada, "media" é o padrão declarado; a taxa de
+      // prematuridade exibida não depende da intensidade.
+      return "media";
+  }
+}
+
+/**
+ * Registro B1 do recado mais recente. Só recado entregue (notify/deliver/
+ * swap com intent) é rotulável; decisão de calar não vira rótulo. A
+ * necessidade não é conhecida neste caminho e entra como "oportunidade"
+ * apenas para satisfazer o registro — nenhuma estatística exibida a usa.
+ */
+export function timingLabelRecordForDecision(
+  decision: MentorNativeDecision | null,
+  label: MentorTimingLabel,
+): MentorInterventionRecord | null {
+  if (!decision || !decision.intent) return null;
+  if (
+    decision.action !== "notify" &&
+    decision.action !== "deliver" &&
+    decision.action !== "swap"
+  ) {
+    return null;
+  }
+  return {
+    id: decision.fingerprint
+      ? `${decision.fingerprint}@${decision.at}`
+      : `${decision.intent}@${decision.at}`,
+    signalType: decision.intent,
+    need: "oportunidade",
+    intensityBand: intensityBandForDecision(decision),
+    deliveredAt: decision.at,
+    timingLabel: label,
+  };
 }
 
 const BAND_LABELS: Record<string, string> = {
@@ -155,6 +268,32 @@ export function MentorProactivityStatus({
   const [lastDecision, setLastDecision] = useState<MentorNativeDecision | null>(
     null,
   );
+  const [timingLabels, setTimingLabels] = useState<MentorInterventionRecord[]>(
+    () => readMentorTimingLabels(),
+  );
+
+  const labelLatest = (label: MentorTimingLabel) => {
+    const record = timingLabelRecordForDecision(lastDecision, label);
+    if (!record) return;
+    const next = upsertMentorTimingLabel(timingLabels, record);
+    setTimingLabels(next);
+    try {
+      window.localStorage.setItem(
+        MENTOR_TIMING_LABELS_STORAGE_KEY,
+        JSON.stringify(next),
+      );
+    } catch {
+      // Sem storage, o rótulo vale nesta tela; nada mais quebra.
+    }
+  };
+  const latestRecordId =
+    timingLabelRecordForDecision(lastDecision, "cedo")?.id ?? null;
+  const latestLabel = latestRecordId
+    ? (timingLabels.find((row) => row.id === latestRecordId)?.timingLabel ??
+      null)
+    : null;
+  const timingOverall = timingStatsOverall(timingLabels);
+  const timingByType = timingStatsByType(timingLabels);
 
   const refreshNative = useCallback(async () => {
     setStatus(readMentorBeatStatus());
@@ -394,6 +533,94 @@ export function MentorProactivityStatus({
         ) : (
           <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
             Nenhuma decisão de background registrada ainda.
+          </p>
+        )}
+      </div>
+
+      <div className="mt-3 rounded-xl border border-border/70 bg-background/40 px-3 py-2.5">
+        <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+          <Clock3 size={12} className="text-primary" />
+          Timing do recado mais recente
+        </span>
+        <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+          Rotular não cala o Mentor: o rótulo só ajuda a ordenar e formatar os
+          próximos recados. Ele continua falando quando houver fato — inclusive
+          deste assunto, mesmo se você marcar "não precisava".
+        </p>
+        {latestRecordId ? (
+          <>
+            <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+              Recado de {formatAt(lastDecision?.at)}
+              {lastDecision?.intent
+                ? ` (${mentorBeatIntentLabel(lastDecision.intent)})`
+                : ""}
+              {lastDecision?.fact ? `: ${lastDecision.fact}` : ""}. Como foi o
+              timing?
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {MENTOR_TIMING_LABELS.map((label) => (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={latestLabel === label}
+                  onClick={() => labelLatest(label)}
+                  className={`rounded-full border px-2.5 py-1 text-[10px] font-black uppercase tracking-widest transition-all ${
+                    latestLabel === label
+                      ? "border-primary bg-primary text-white"
+                      : "border-border text-muted-foreground hover:border-primary/60 hover:text-primary"
+                  }`}
+                >
+                  {MENTOR_TIMING_LABEL_TEXT[label]}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+            Nenhum recado entregue para rotular ainda. Quando ele falar, o
+            recado mais recente aparece aqui para você marcar o timing.
+          </p>
+        )}
+        {timingOverall.labeled > 0 ? (
+          <>
+            <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+              Taxa de prematuridade:{" "}
+              {timingOverall.prematurityRate == null
+                ? "sem rótulos ainda"
+                : `${percent(timingOverall.prematurityRate)} dos ${timingOverall.labeled} recado(s) rotulado(s) vieram cedo`}
+              {timingOverall.unnecessaryRate != null
+                ? `; ${percent(timingOverall.unnecessaryRate)} não precisava`
+                : ""}
+              {timingOverall.latenessRate != null
+                ? `; ${percent(timingOverall.latenessRate)} tarde`
+                : ""}
+              .
+            </p>
+            <ul className="mt-1 space-y-1">
+              {timingByType.map((row) => (
+                <li
+                  key={row.signalType}
+                  className="flex flex-wrap items-baseline justify-between gap-2 text-[11px] text-muted-foreground"
+                >
+                  <span className="font-semibold text-foreground">
+                    {mentorBeatIntentLabel(row.signalType)}
+                  </span>
+                  <span>
+                    {row.labeled} rotulado(s), prematuridade{" "}
+                    {row.prematurityRate == null
+                      ? "sem dado"
+                      : percent(row.prematurityRate)}{" "}
+                    (cedo {row.counts.cedo}, na janela {row.counts.na_janela},
+                    tarde {row.counts.tarde}, não precisava{" "}
+                    {row.counts.nao_precisava})
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+            Taxa de prematuridade: sem rótulos ainda — sem dado não é zero.
           </p>
         )}
       </div>

@@ -133,7 +133,6 @@ export function smartMergeDatabases(
       ? dbB
       : { users: [], disciplines: [], topics: [], revisions: [], counters: {} };
 
-  // 1. Determine active user ID & settings
   const userA =
     Array.isArray(safeA.users) && safeA.users.length > 0
       ? safeA.users[0]
@@ -289,7 +288,6 @@ export function smartMergeDatabases(
     lastSignedIn: nowIso(),
   };
 
-  // 2. Canonical Disciplines (Deduplicated by normalized name)
   const blockedDisciplineNames = new Set(
     ((mergedSettings as any).deletedDisciplineNames || []).map((name: string) =>
       normalizeString(name),
@@ -347,7 +345,6 @@ export function smartMergeDatabases(
   processDisciplines(safeA.disciplines || [], mapDiscIdA);
   processDisciplines(safeB.disciplines || [], mapDiscIdB);
 
-  // 3. Canonical Topics (Deduplicated by canonical discipline + normalized name)
   const mapTopIdA = new Map<number, number>();
   const mapTopIdB = new Map<number, number>();
   const canonicalTopics = new Map<string, any>();
@@ -419,7 +416,6 @@ export function smartMergeDatabases(
           existing.studyDate = t.studyDate;
         }
 
-        // Intelligent Performance Reconciliation:
         // Preserves totals, supports additive merges for offline/independent sessions, and reconciles history
         const curPerf = existing.performance;
         const newPerf = t.performance;
@@ -679,7 +675,6 @@ export function smartMergeDatabases(
   processRevisions(safeA.revisions || [], mapTopIdA);
   processRevisions(safeB.revisions || [], mapTopIdB);
 
-  // 6. Mock Exams
   const canonicalMockExams = new Map<string, any>();
   let nextMockId = 1;
   const processMockExams = (list: any[]) => {
@@ -839,7 +834,6 @@ export function smartMergeDatabases(
   processSubjective(safeA.subjectiveAnswers || [], mapTopIdA);
   processSubjective(safeB.subjectiveAnswers || [], mapTopIdB);
 
-  // 9b. Canonical Essays (Redações)
   const canonicalEssays = new Map<string, any>();
   let nextEssayId = 1;
   const processEssays = (
@@ -992,7 +986,6 @@ export function smartMergeDatabases(
   processSnapshots(safeA.browserSnapshots || []);
   processSnapshots(safeB.browserSnapshots || []);
 
-  // 11. Mentor Sessions & AI Conversations
   const canonicalMentorSessions = new Map<string, any>();
   const processMentorSessions = (list: any[]) => {
     if (!Array.isArray(list)) return;

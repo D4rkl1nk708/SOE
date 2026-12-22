@@ -109,8 +109,6 @@ describe("mentorRecado: corpo curto da notificação", () => {
   });
 });
 
-// ─── Segunda rodada: última frase intocável e número na borda (B3) ──────────
-
 describe("mentorRecado: corpo curto não perde a pergunta (B3)", () => {
   it("preserva a última frase inteira mesmo com gancho longo", () => {
     const text = `${"g".repeat(170)}. Quer começar por Crase?`;

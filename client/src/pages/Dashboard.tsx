@@ -671,7 +671,6 @@ function ClassicDashboard() {
         </DialogContent>
       </Dialog>
 
-      {/* Diálogo de Gerenciamento de Provas */}
       <Dialog open={exams.dialogOpen} onOpenChange={exams.setDialogOpen}>
         <DialogContent className="rounded-xl border-border bg-card max-w-lg">
           <DialogHeader>
@@ -742,7 +741,6 @@ function ClassicDashboard() {
             </div>
           )}
 
-          {/* Formulário de cadastro / edição */}
           <div className="space-y-3.5 py-1">
             <div className="space-y-1.5">
               <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground opacity-70">

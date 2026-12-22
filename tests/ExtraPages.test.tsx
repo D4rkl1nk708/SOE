@@ -4,12 +4,10 @@ import Calendar from "@/pages/Calendar";
 import Notes from "@/pages/Notes";
 import Statistics from "@/pages/Statistics";
 
-// Mock wouter
 vi.mock("wouter", () => ({
   useLocation: () => ["/", vi.fn()],
 }));
 
-// Mock sonner
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
@@ -22,7 +20,6 @@ vi.mock("sonner", () => ({
 
 document.execCommand = vi.fn();
 
-// Mock Recharts
 vi.mock("recharts", () => {
   const Original = vi.importActual("recharts");
   return {
@@ -44,7 +41,6 @@ vi.mock("recharts", () => {
   };
 });
 
-// Mock framer-motion
 vi.mock("framer-motion", async () => {
   const actual = await vi.importActual("framer-motion");
   return {
@@ -60,7 +56,6 @@ vi.mock("framer-motion", async () => {
   };
 });
 
-// Mock useDashboard
 vi.mock("@/hooks/useDashboard", () => ({
   useScheduleSettings: () => ({
     scheduleDialogOpen: false,
@@ -305,10 +300,8 @@ describe("Calendar Component", () => {
   test("renders calendar and interacts with activities", async () => {
     render(<Calendar />);
 
-    // Check if current year is rendered (e.g. 2026)
     expect(screen.getByText(/202/i)).toBeTruthy();
 
-    // Click on the day containing 'Algebra' activity to open details
     const algebraElements = screen.getAllByText("Algebra");
     fireEvent.click(algebraElements[0]);
 
@@ -317,14 +310,11 @@ describe("Calendar Component", () => {
       expect(screen.getByText("Programação Diária")).toBeTruthy();
     });
 
-    // Check activity
     expect(screen.getAllByText("Algebra").length).toBeGreaterThan(0);
 
-    // Click "Marcar como feito"
     fireEvent.click(screen.getByText("Marcar como feito"));
     expect(mockCalendarMarkCompleted).toHaveBeenCalled();
 
-    // Click "Treinar"
     fireEvent.click(screen.getByText(/Treinar/i));
   });
 });
@@ -359,30 +349,24 @@ describe("Notes Component", () => {
       expect(screen.getByText("Novo Documento")).toBeTruthy();
     });
 
-    // Fill title
     fireEvent.change(screen.getByPlaceholderText(/Ex: Controle/i), {
       target: { value: "New Note" },
     });
 
-    // Select discipline
     const selects = screen.getAllByRole("combobox");
     fireEvent.change(selects[0], { target: { value: "1" } });
 
-    // Click create
     fireEvent.click(screen.getByText("Criar Documento"));
 
     expect(mockNoteUpsert).toHaveBeenCalled();
 
-    // Click on Note 1 to activate it
     fireEvent.click(screen.getByText("Note 1"));
 
-    // Generate flashcards
     await waitFor(() => {
       expect(screen.getByTestId("btn-generate-flashcards")).toBeTruthy();
     });
     fireEvent.click(screen.getByTestId("btn-generate-flashcards"));
 
-    // Delete note
     window.confirm = vi.fn().mockReturnValue(true);
     fireEvent.click(screen.getByTestId("btn-delete-note"));
 

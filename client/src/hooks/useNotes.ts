@@ -7,8 +7,6 @@ import { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 
-// ─── Tipos ────────────────────────────────────────────────────────────────────
-
 export interface Note {
   id: number;
   disciplineId: number;
@@ -32,8 +30,6 @@ export interface Discipline {
 }
 
 type ImportMode = "file" | "gdocs" | null;
-
-// ─── Hook: Auto-save com debounce ─────────────────────────────────────────────
 
 export function useAutoSave(
   note: Note | undefined,
@@ -84,8 +80,6 @@ export function useAutoSave(
 
   return { isDirty, setIsDirty, lastSaved, schedule, flush };
 }
-
-// ─── Hook: Importação de arquivos ─────────────────────────────────────────────
 
 async function importDocxFile(file: File): Promise<string> {
   // Delegamos ao handler original em Notes.tsx — aqui só organizamos o fluxo
@@ -200,8 +194,6 @@ export function useFileImport() {
   };
 }
 
-// ─── Hook: Filtros e busca de notas ──────────────────────────────────────────
-
 export function useNoteFilters(notes: Note[]) {
   const [search, setSearch] = useState("");
   const [filterDisciplineId, setFilterDisciplineId] = useState<number | null>(
@@ -245,8 +237,6 @@ export function useNoteFilters(notes: Note[]) {
   };
 }
 
-// ─── Hook: Criação de notas ───────────────────────────────────────────────────
-
 export function useNoteCreation(topics: Topic[]) {
   const [isCreating, setIsCreating] = useState(false);
   const [newTitle, setNewTitle] = useState("");
@@ -279,8 +269,6 @@ export function useNoteCreation(topics: Topic[]) {
   };
 }
 
-// ─── Hook principal: useNotes ─────────────────────────────────────────────────
-
 export function useNotes() {
   const utils = trpc.useUtils();
   const { data: rawNotes = [], isLoading } = trpc.note.list.useQuery();
@@ -311,7 +299,6 @@ export function useNotes() {
     [notes, activeNoteId],
   );
 
-  // Sync editor content when active note changes
   useEffect(() => {
     if (activeNote) {
       setEditorContent(activeNote.content);

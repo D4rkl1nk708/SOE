@@ -215,7 +215,6 @@ const FOCUSED_DARK: Record<string, string> = {
     '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", sans-serif',
 };
 
-// ── Navigation groups ────────────────────────────────────────────────────────
 const NAV_GROUPS = [
   {
     label: "Foco",
@@ -365,7 +364,6 @@ function isActivePath(location: string, path: string) {
   return location === path || location.startsWith(path + "/");
 }
 
-// ── SOE Logo mark ─────────────────────────────────────────────────────────────
 function SoeLogo({ size = 28 }: { size?: number }) {
   return (
     <div
@@ -399,7 +397,6 @@ function SoeLogo({ size = 28 }: { size?: number }) {
   );
 }
 
-// ── Single nav item ───────────────────────────────────────────────────────────
 function NavItem({
   path,
   label,
@@ -441,7 +438,6 @@ function NavItem({
   );
 }
 
-// ── Desktop Sidebar ───────────────────────────────────────────────────────────
 function Sidebar({
   collapsed,
   onToggle,
@@ -564,7 +560,6 @@ function Sidebar({
         ))}
       </nav>
 
-      {/* Bottom: Configurações + version */}
       <div className="p-4 mt-auto">
         <Link
           href="/profile"
@@ -628,7 +623,6 @@ function Sidebar({
   );
 }
 
-// ── Root Layout ───────────────────────────────────────────────────────────────
 export function Layout({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -749,7 +743,6 @@ export function Layout({ children }: { children: ReactNode }) {
         className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden"
         style={{ background: "var(--app-bg)" }}
       >
-        {/* Mobile header — layout focado */}
         {navMode === "focused" && !isMentorRoute && (
           <header
             className="md:hidden flex flex-shrink-0 items-center justify-between px-4 py-0.5"
@@ -786,7 +779,6 @@ export function Layout({ children }: { children: ReactNode }) {
           </header>
         )}
 
-        {/* Mobile header (clássico) */}
         {navMode !== "focused" && !isMentorRoute && (
           <header
             className="md:hidden flex items-center justify-between px-4 py-2 flex-shrink-0"
@@ -861,7 +853,6 @@ export function Layout({ children }: { children: ReactNode }) {
           </header>
         )}
 
-        {/* Desktop top bar — layout focado (prints) */}
         {navMode === "focused" && (
           <header
             className="hidden md:flex flex-shrink-0 items-center justify-between gap-4 px-5 py-2.5"
@@ -925,7 +916,6 @@ export function Layout({ children }: { children: ReactNode }) {
           </header>
         )}
 
-        {/* Desktop top bar (clássico) */}
         {navMode !== "focused" && (
           <header
             className="hidden md:flex items-center justify-between px-6 py-3 flex-shrink-0"
@@ -1033,7 +1023,6 @@ export function Layout({ children }: { children: ReactNode }) {
         </main>
       </div>
 
-      {/* Mobile bottom nav — 4 primary items + 1 More menu */}
       <nav
         data-mobile-nav
         className="md:hidden relative z-50 shrink-0"

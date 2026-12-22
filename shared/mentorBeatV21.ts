@@ -334,7 +334,7 @@ export function revalidateMentorExtraRecado(input: {
   return { action: "deliver", signal };
 }
 
-// ─── Ignore por intent (registro, sem cooldown) ─────────────────────────────
+// Ignore por intent (registro, sem cooldown)
 
 export interface MentorIntentCooldown {
   intent: string;
@@ -356,8 +356,6 @@ export function mentorIntentCooldowns(
 ): Map<string, MentorIntentCooldown> {
   return new Map();
 }
-
-// ─── Teto explícito (sem gap) ──────────────────────────────────────────────
 
 export interface MentorDayLoad {
   /** Recados já entregues no dia (sem follow-up). */
@@ -436,8 +434,6 @@ export function enforceMentorCapGap<
   }
   return kept;
 }
-
-// ─── Plano persistente com aging ────────────────────────────────────────────
 
 export interface MentorPersistedSlot {
   day: string;

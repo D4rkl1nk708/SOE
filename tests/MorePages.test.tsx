@@ -7,7 +7,6 @@ import {
 } from "@testing-library/react";
 import { describe, test, expect, vi, beforeEach } from "vitest";
 
-// Mock ResizeObserver for Recharts
 global.ResizeObserver = class ResizeObserver {
   observe() {}
   unobserve() {}
@@ -19,7 +18,6 @@ import QuestionSession from "@/pages/QuestionSession";
 import Revisions from "@/pages/Revisions";
 import QuestionErrors from "@/pages/QuestionErrors";
 
-// Mock lucide-react
 vi.mock("lucide-react", async (importOriginal) => {
   const actual = (await importOriginal()) as any;
   const mocks: any = {};
@@ -29,13 +27,11 @@ vi.mock("lucide-react", async (importOriginal) => {
   return mocks;
 });
 
-// Mock wouter
 vi.mock("wouter", () => ({
   useLocation: () => ["/", vi.fn()],
   useSearch: () => "",
 }));
 
-// Mock sonner
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
@@ -46,7 +42,6 @@ vi.mock("sonner", () => ({
   },
 }));
 
-// Mock capacitor
 vi.mock("@capacitor/core", () => ({
   Capacitor: {
     isNativePlatform: () => false,
@@ -61,7 +56,6 @@ vi.mock("@capacitor/core", () => ({
   })),
 }));
 
-// Mock framer-motion
 vi.mock("framer-motion", async () => {
   const actual = await vi.importActual("framer-motion");
   return {
@@ -77,7 +71,6 @@ vi.mock("framer-motion", async () => {
   };
 });
 
-// Mock dynamic imports
 vi.mock("@/lib/localDb", () => ({
   localImportImportBackup: vi.fn().mockResolvedValue({}),
   localImportExportBackup: vi.fn().mockResolvedValue("{}"),
@@ -241,23 +234,19 @@ describe("QuestionSession Component", () => {
     ) as HTMLSelectElement;
     const topicSelect = screen.getByTestId("topic-select") as HTMLSelectElement;
 
-    // Wait for disciplines to load
     await waitFor(() => expect(discSelect.options.length).toBeGreaterThan(1), {
       timeout: 10000,
     });
 
-    // Select Discipline
     await act(async () => {
       fireEvent.change(discSelect, { target: { value: "1" } });
     });
     await waitFor(() => expect(discSelect.value).toBe("1"));
 
-    // Wait for topics to load
     await waitFor(() => expect(topicSelect.options.length).toBeGreaterThan(1), {
       timeout: 10000,
     });
 
-    // Select Topic
     await act(async () => {
       fireEvent.change(topicSelect, { target: { value: "10" } });
     });

@@ -2,11 +2,9 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 
-// Mock the data directory for testing
 const TEST_DATA_DIR = path.join(process.cwd(), "test-data");
 const TEST_DB_FILE = path.join(TEST_DATA_DIR, "database.json");
 
-// Helper to clean up test data
 function cleanupTestData() {
   if (fs.existsSync(TEST_DATA_DIR)) {
     fs.rmSync(TEST_DATA_DIR, { recursive: true });
@@ -24,7 +22,6 @@ describe("JSON Storage - Data Persistence", () => {
 
   it("creates data directory if it does not exist", () => {
     // The storage module creates the directory on import
-    // For this test, we just verify the concept works
     if (!fs.existsSync(TEST_DATA_DIR)) {
       fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
     }
@@ -155,7 +152,7 @@ describe("JSON Storage - Counter Management", () => {
     expect(counters.disciplines).toBe(2);
     
     counters.topics++;
-    counters.revisions += 15; // Multiple revisions for one topic
+    counters.revisions += 15;
     expect(counters.topics).toBe(1);
     expect(counters.revisions).toBe(15);
   });

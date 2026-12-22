@@ -93,9 +93,7 @@ function collapse(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-// ---------------------------------------------------------------------------
 // Gabarito
-// ---------------------------------------------------------------------------
 
 const ANNULLED_TOKENS = new Set(["ANULADA", "ANULADO", "X", "*", "-"]);
 
@@ -160,9 +158,7 @@ export function parseAnswerKey(text: string): ParsedAnswerKey {
   return { key, conflicts, format: pairs > 0 ? "numbered" : "empty" };
 }
 
-// ---------------------------------------------------------------------------
 // Caderno de questões
-// ---------------------------------------------------------------------------
 
 const DISCIPLINE_KEYWORDS = [
   "PORTUGUESA",
@@ -472,9 +468,7 @@ export function parseExamQuestions(text: string): {
   return { questions, warnings };
 }
 
-// ---------------------------------------------------------------------------
 // Deduplicação
-// ---------------------------------------------------------------------------
 
 function fnv1a(value: string): string {
   let hash = 0x811c9dc5;
@@ -514,9 +508,7 @@ export function isDuplicateStatement(
   );
 }
 
-// ---------------------------------------------------------------------------
 // Matcher de disciplina (aparelho; no servidor o classificador vem antes)
-// ---------------------------------------------------------------------------
 
 function tokensOf(value: string): Set<string> {
   return new Set(
@@ -558,9 +550,7 @@ export function matchDisciplineLabel(
   return best;
 }
 
-// ---------------------------------------------------------------------------
 // Validação da extração por IA (fallback quando o determinístico falha)
-// ---------------------------------------------------------------------------
 
 /**
  * Valida a resposta da IA antes de ela virar prévia: só entra questão com
@@ -627,9 +617,7 @@ export function validateAiQuestions(raw: unknown): ParsedOfficialQuestion[] {
   return questions.sort((a, b) => a.number - b.number);
 }
 
-// ---------------------------------------------------------------------------
 // Prévia
-// ---------------------------------------------------------------------------
 
 export function buildOfficialExamPreview(params: {
   questions: ParsedOfficialQuestion[];

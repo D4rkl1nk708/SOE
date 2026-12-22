@@ -9,7 +9,22 @@
  * Score = fraqueza do tópico × peso da disciplina × fator de atraso
  * (saturado) × peso no edital × proximidade da prova. Os dois últimos só
  * entram quando o chamador informa; sem eles o comportamento é o de antes.
+ *
+ * A fila do dia é INTERCALADA entre disciplinas (P11/F1–F4, reviewDose):
+ * `buildReviewSession` faz round-robin entre matérias para o backlog gigante
+ * de uma disciplina só não monopolizar o cap do dia. Intercalar muda ordem e
+ * seleção dentro do cap — nunca remove ninguém: quem não entra na sessão
+ * continua em `waiting`, e `dueTotal`/`cap` seguem os mesmos.
  */
+
+import {
+  buildReviewSession,
+  doseForType,
+  type KnowledgeType,
+  type ReviewDose,
+} from "./reviewDose";
+
+export type { KnowledgeType, ReviewDose };
 
 export interface ReviewLike {
   id: number;
@@ -34,6 +49,8 @@ export interface QueueTopicLike {
 
 export interface QueueDisciplineLike {
   id: number;
+  /** Nome da disciplina, quando o chamador tem: infere o tipo de conhecimento. */
+  name?: string | null;
   weight?: number;
   performance?: { accuracy?: number } | null;
 }
@@ -53,6 +70,10 @@ export interface PrioritizedReview<T extends ReviewLike = ReviewLike> {
   priorityReason?: string;
   /** Outras revisões pendentes do MESMO tópico (o tópico é um cartão só). */
   sameTopicPending?: number;
+  /** Tipo de conhecimento inferido da disciplina (F4); padrão factual. */
+  knowledgeType?: KnowledgeType;
+  /** Dose de revisão do tipo (F1/F2/F4): atividades e espaçamento. */
+  dose?: ReviewDose;
 }
 
 export interface ReviewQueueResult<T extends ReviewLike = ReviewLike> {
@@ -64,6 +85,49 @@ export interface ReviewQueueResult<T extends ReviewLike = ReviewLike> {
   dueTotal: number;
   /** Limite efetivo aplicado (0 = sem limite). */
   cap: number;
+  /**
+   * Resumo da sessão intercalada (anti-dominância): distribuição da fila do
+   * dia por disciplina e a maior fatia de uma disciplina só. O restante do
+   * backlog segue contabilizado em `waiting` — nada é descartado.
+   */
+  session: {
+    distributionBySubject: Record<string, number>;
+    maxSubjectShare: number;
+    remainingBacklog: number;
+    totalBacklog: number;
+  };
+}
+
+/** Minúsculas sem acento, para casar nome de disciplina de forma geral. */
+function normalizeDisciplineName(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+/**
+ * F4 — tipo de conhecimento a partir do nome da disciplina, por regra geral
+ * sobre o nome normalizado (nunca lista de nomes exatos de um edital):
+ * cálculo/TI/contabilidade/raciocínio lógico são procedurais (questão
+ * variada + explicação do erro); o resto é factual (recuperação espaçada).
+ * Sem nome, factual — o padrão seguro, sem inventar tipo.
+ */
+export function inferKnowledgeType(
+  disciplineName?: string | null,
+): KnowledgeType {
+  if (!disciplineName?.trim()) return "factual";
+  const name = normalizeDisciplineName(disciplineName);
+  const procedural =
+    /\b(calculo|matematica|estatistica|geometria|algebra|trigonometria)\b/.test(
+      name,
+    ) ||
+    /\b(raciocinio logico|logica|argumentacao logica)\b/.test(name) ||
+    /\b(contabilidade|contabil|contabeis|auditoria contabil)\b/.test(name) ||
+    /\b(tecnologia da informacao|informatica|programacao|banco de dados|redes de computadores|sistemas de informacao|engenharia de software|ciencia da computacao|ti)\b/.test(
+      name,
+    );
+  return procedural ? "procedural" : "factual";
 }
 
 export const DEFAULT_DAILY_REVIEW_CAP = 25;
@@ -337,9 +401,47 @@ export function prioritizeReviews<T extends ReviewLike>(
     ? Number(cap)
     : DEFAULT_DAILY_REVIEW_CAP;
   const effectiveCap = numericCap <= 0 ? 0 : Math.floor(numericCap);
-  const queue =
-    effectiveCap === 0 ? grouped.slice() : grouped.slice(0, effectiveCap);
-  const notChosen = effectiveCap === 0 ? [] : grouped.slice(effectiveCap);
+
+  // Dose por item (F1/F2/F4): tipo inferido do nome da disciplina quando o
+  // chamador o fornece; sem nome, factual. A dose viaja no item para a tela
+  // mostrar atividade/espaçamento sem recalcular nada.
+  const subjectOf = (item: PrioritizedReview<T>): string => {
+    const topic = topicById.get(item.revision.topicId);
+    const discipline = topic
+      ? disciplineById.get(topic.disciplineId)
+      : undefined;
+    return (
+      discipline?.name?.trim() ||
+      (topic ? `disciplina-${topic.disciplineId}` : "sem-disciplina")
+    );
+  };
+  for (const item of [...grouped, ...rest, ...doneTodayItems]) {
+    const topic = topicById.get(item.revision.topicId);
+    const discipline = topic
+      ? disciplineById.get(topic.disciplineId)
+      : undefined;
+    item.knowledgeType = inferKnowledgeType(discipline?.name);
+    item.dose = doseForType(item.knowledgeType);
+  }
+
+  // Anti-dominância no caminho real: a sessão do dia intercala disciplinas
+  // (round-robin de buildReviewSession) em vez de cortar o topo do score —
+  // senão o backlog de uma matéria só ocupava o cap inteiro e as outras
+  // nunca apareciam. Dentro da disciplina vale atraso, depois score.
+  // Quem não entra na sessão continua em espera, na ordem de prioridade.
+  const session = buildReviewSession(
+    grouped.map((item, index) => ({
+      id: String(index),
+      subject: subjectOf(item),
+      type: item.knowledgeType ?? "factual",
+      overdueDays: item.daysLate,
+      priority: item.score,
+    })),
+    effectiveCap === 0 ? grouped.length : effectiveCap,
+  );
+  const chosenIndexes = new Set(session.queue.map((item) => Number(item.id)));
+  const queue = session.queue.map((item) => grouped[Number(item.id)]);
+  const notChosen = grouped.filter((_, index) => !chosenIndexes.has(index));
   const waiting = [...notChosen, ...rest, ...doneTodayItems];
 
   return {
@@ -347,5 +449,11 @@ export function prioritizeReviews<T extends ReviewLike>(
     waiting,
     dueTotal: due.length,
     cap: effectiveCap,
+    session: {
+      distributionBySubject: session.distributionBySubject,
+      maxSubjectShare: session.maxSubjectShare,
+      remainingBacklog: session.remainingBacklog,
+      totalBacklog: session.totalBacklog,
+    },
   };
 }

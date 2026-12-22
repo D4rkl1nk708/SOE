@@ -362,7 +362,6 @@ export default function Statistics() {
         </>
       }
     >
-      {/* ── Cabeçalho exclusivo para Impressão / PDF ────────────────────────── */}
       <div className="print-only border-b border-gray-300 pb-4 mb-6">
         <div className="flex justify-between items-center">
           <div>

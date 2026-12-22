@@ -250,7 +250,6 @@ export const appRouter = router({
       }),
   }),
 
-  // DISCIPLINE PROCEDURES
   discipline: router({
     list: protectedProcedure.query(async ({ ctx }) => {
       return storage.getDisciplinesByUser(ctx.user.id);
@@ -359,7 +358,6 @@ export const appRouter = router({
       }),
   }),
 
-  // TOPIC PROCEDURES
   topic: router({
     list: protectedProcedure
       .input(
@@ -513,7 +511,6 @@ export const appRouter = router({
       }),
   }),
 
-  // REVISION PROCEDURES
   revision: router({
     list: protectedProcedure
       .input(
@@ -622,7 +619,6 @@ export const appRouter = router({
       }),
   }),
 
-  // IMPORT PROCEDURES
   import: router({
     browser: protectedProcedure
       .input(z.object({ base64: z.string(), fileName: z.string().optional() }))
@@ -828,7 +824,6 @@ export const appRouter = router({
       }),
   }),
 
-  // MOCK EXAM PROCEDURES
   mockExam: router({
     list: protectedProcedure.query(async ({ ctx }) => {
       return storage.getMockExamsByUser(ctx.user.id);
@@ -951,7 +946,6 @@ export const appRouter = router({
       }),
   }),
 
-  // NOTE PROCEDURES
   note: router({
     list: protectedProcedure.query(async ({ ctx }) => {
       return storage.getNotesByUser(ctx.user.id);
@@ -982,7 +976,6 @@ export const appRouter = router({
       }),
   }),
 
-  // DASHBOARD & CALENDAR
   calendar: router({
     getData: protectedProcedure
       .input(z.object({ startDate: z.string(), endDate: z.string() }))
@@ -1395,7 +1388,6 @@ ${input.text.substring(0, 8000)}`;
       }),
   }),
 
-  // V10 NEW FEATURE ROUTES
   v10: router({
     saveRecallRating: protectedProcedure
       .input(

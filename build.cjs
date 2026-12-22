@@ -1,10 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 
-// Read the browser-content.js script
 const content = fs.readFileSync('electron/browser-content.js', 'utf8');
 
-// 1. Build electron/browser-preload.cjs
 const preloadBody = `const { ipcRenderer } = require("electron");
 
 // Prevent third-party web libraries (like jQuery on Browser) from detecting CommonJS module exports
@@ -53,7 +51,6 @@ ${content}
 fs.writeFileSync('electron/browser-preload.cjs', preloadBody);
 console.log('[build.cjs] electron/browser-preload.cjs gerado.');
 
-// 2. Always copy browser-content.js to android assets (create directory if needed)
 // This is tracked in git so the APK build on CI also gets the script.
 const assetsDir = path.join('android', 'app', 'src', 'main', 'assets');
 fs.mkdirSync(assetsDir, { recursive: true });

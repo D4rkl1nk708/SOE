@@ -3,10 +3,6 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* ══════════════════════════════════════════════════════════════════════
-   LINEAR DESIGN SYSTEM — Minimalist, Precision-driven & Monochrome
-   ══════════════════════════════════════════════════════════════════════ */
-
 @theme inline {
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -48,8 +44,7 @@
 }
 
 :root {
-  /* Precision Palette */
-  --primary: #4f46e5; /* Indigo 600 - Sharp and professional */
+  --primary: #4f46e5;
   --primary-foreground: #ffffff;
 
   --background: #f7f8fb;
@@ -87,8 +82,6 @@
   --sidebar-ring: #4f46e5;
 
   --radius: 0.5rem;
-
-  /* Custom Functional Colors */
   --accent-green: #10b981;
   --accent-amber: #b45309;
   --accent-red: #ef4444;
@@ -170,7 +163,6 @@
 }
 
 @layer components {
-  /* Linear-style Card */
   .soe-card {
     @apply bg-card border border-border rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors;
   }
@@ -178,13 +170,9 @@
   .dark .soe-card {
     @apply shadow-[0_1px_2px_rgba(0,0,0,0.35)];
   }
-
-  /* Thin Linear Borders */
   .border-thin {
     @apply border border-border/60;
   }
-
-  /* Linear Stat Card */
   .soe-stat-card {
     @apply bg-card border border-border rounded-lg p-6 flex flex-col justify-between;
   }
@@ -261,7 +249,6 @@ body {
   }
 }
 
-/* ── Print / PDF Styles ──────────────────────────────────────────────────────── */
 @media print {
   /* v6.9.17: caderno de prova no padrão de banca (A4 retrato, 12 mm). O
      ExamPrintView injeta a mesma folha de estilo dentro do HTML exportado para
@@ -270,8 +257,6 @@ body {
     size: A4 portrait;
     margin: 12mm;
   }
-
-  /* Ocultar barra lateral, navegação, botões e elementos interativos */
   aside,
   header,
   nav,
@@ -282,8 +267,6 @@ body {
   .toaster {
     display: none !important;
   }
-
-  /* Ocultar sombras e fundos escuros */
   body,
   html,
   main {
@@ -294,23 +277,17 @@ body {
     margin: 0 !important;
     padding: 0 !important;
   }
-
-  /* Ajustar containers para largura completa */
   .container,
   main > div {
     max-width: 100% !important;
     padding: 1cm !important;
   }
-
-  /* Quebras de página controladas */
   .page-break-inside-avoid,
   .rounded-lg,
   .rounded-md {
     page-break-inside: avoid !important;
     break-inside: avoid !important;
   }
-
-  /* Cabeçalho impresso visível apenas na impressão */
   .print-only {
     display: block !important;
   }
@@ -374,7 +351,6 @@ body {
   display: none;
 }
 
-/* ── Layout focado: linguagem Apple-like ─────────────────────────────────── */
 .ui-focus {
   font-family:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
@@ -434,7 +410,6 @@ body {
   }
 }
 
-/* ── Layout focado: primitivas dos prints (Fase 0) ──────────────────────── */
 .ui-focus .apple-title {
   font-size: 30px;
   line-height: 36px;
@@ -477,7 +452,6 @@ body {
   letter-spacing: -0.02em;
 }
 
-/* ── Leitor do Caderno Vivo (layout focado) ─────────────────────────────── */
 /*
  * A medida de leitura manda: 62–72ch, corpo 17.5px, line-height 1.65 e espaço
  * real entre parágrafos. A coluna da margem carrega o número da página quando
@@ -553,7 +527,6 @@ body {
 
 /* Modo clássico não recebe nada disto: as classes só existem sob .ui-focus. */
 
-/* ── Conversa do Mentor (MentorTab) ─────────────────────────────────────── */
 /*
  * O texto do mentor usa os tokens do tema, nos dois modos. Antes vinha com
  * `prose-invert` fixo: no tema claro o texto saía claro em fundo claro.
@@ -669,7 +642,6 @@ body {
   }
 }
 
-/* ── Shell do app: altura dinâmica, barra inferior no fluxo ───────────── */
 /*
  * 100dvh acompanha a área visível de verdade no Android (barra do sistema,
  * teclado); 100vh é o fallback. A barra inferior mobile NÃO é fixed: ela
@@ -682,7 +654,6 @@ body {
   height: 100dvh;
 }
 
-/* ── Mentor: altura por cadeia flex, sem medição em JS ─────────────────── */
 /*
  * A rota /mentor fecha a cadeia no Layout (main sem rolagem, invólucro
  * h-full/min-h-0, sem padding, sem cabeçalho global no mobile): a tela do

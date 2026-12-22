@@ -621,8 +621,6 @@ describe("mentorPolicy: formato relatorio x conversa", () => {
   });
 });
 
-// ─── Segunda rodada: furos do QA ────────────────────────────────────────────
-
 describe("mentorPolicy: fila gigante no template (B1/B9)", () => {
   const ctx = mentorFixtureCtx();
 

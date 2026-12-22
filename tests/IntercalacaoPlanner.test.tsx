@@ -4,7 +4,6 @@ import IntercalacaoPlanner from "@/pages/IntercalacaoPlanner";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 
-// Mock trpc
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     topic: {
@@ -15,7 +14,6 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-// Mock sonner
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
@@ -23,7 +21,6 @@ vi.mock("sonner", () => ({
   },
 }));
 
-// Mock lucide-react
 vi.mock("lucide-react", () => ({
   Shuffle: () => <span data-testid="icon-shuffle" />,
   Info: () => <span data-testid="icon-info" />,
@@ -34,7 +31,6 @@ vi.mock("lucide-react", () => ({
   BookOpen: () => <span data-testid="icon-book-open" />,
 }));
 
-// Mock UI components
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, onClick, disabled }: any) => (
     <button onClick={onClick} disabled={disabled}>
@@ -138,11 +134,9 @@ describe("IntercalacaoPlanner Component", () => {
     render(<IntercalacaoPlanner />);
     const selects = screen.getAllByRole("combobox");
 
-    // Fill with 1
     fireEvent.change(selects[0], { target: { value: "1" } });
     expect(screen.getAllByText(/Direito Adm/).length).toBeGreaterThan(1);
 
-    // Fill with 2
     fireEvent.change(selects[0], { target: { value: "2" } });
     expect(screen.getAllByText(/Direito Cons/).length).toBeGreaterThan(1);
     expect(screen.getByText("1/21")).toBeTruthy();
@@ -152,11 +146,9 @@ describe("IntercalacaoPlanner Component", () => {
     render(<IntercalacaoPlanner />);
     const selects = screen.getAllByRole("combobox");
 
-    // Fill with 1
     fireEvent.change(selects[0], { target: { value: "1" } });
     expect(screen.getByText("1/21")).toBeTruthy();
 
-    // Select empty
     fireEvent.change(selects[0], { target: { value: "" } });
     expect(screen.getByText("0/21")).toBeTruthy();
   });

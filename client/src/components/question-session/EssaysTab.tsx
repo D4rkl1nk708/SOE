@@ -384,7 +384,6 @@ export function EssaysTab() {
 
   return (
     <>
-      {/* ── MODAL ─────────────────────────────── */}
       {selectedEssay && (
         <div
           className="fixed inset-0 z-50 flex items-start justify-center bg-black/80 backdrop-blur-sm soe-overlay-safe overflow-y-auto"
@@ -856,7 +855,6 @@ export function EssaysTab() {
         </div>
       )}
 
-      {/* ── PAGE ─────────────────────────────── */}
       <div className="space-y-6">
         <div className="flex items-center justify-between">
           <div>
