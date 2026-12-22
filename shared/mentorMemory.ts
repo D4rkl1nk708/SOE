@@ -327,8 +327,6 @@ export function factsToCards(
     }));
 }
 
-// ─── Extrator determinístico (sem IA) ────────────────────────────────────────
-
 export interface MentorDerivedInput {
   weakDisciplines?: Array<{
     name: string;
@@ -518,7 +516,7 @@ export function mergeFacts(
   return state;
 }
 
-// ─── Forma de tratamento (sem apelido/vocativo inventado) ───────────────────
+// Forma de tratamento (sem apelido/vocativo inventado)
 //
 // Regra geral: o Mentor fala direto com o aluno, em segunda pessoa, sem
 // vocativo. Apelido, título, profissão ou nome só entram como vocativo se o

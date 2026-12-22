@@ -13,6 +13,18 @@ import { selectMentorExam } from "./mentorExam";
 import type { MentorPolicyData } from "./mentorPolicy";
 import { deriveStudyStreakFromData } from "./studyStreak";
 import { isFlashcardDue, isRevisionDuePending } from "./pendingCounts";
+import {
+  buildLearnerState,
+  buildMemoryLayers,
+  type AttemptEvidence,
+  type LearnerState,
+  type MemoryLayers,
+} from "./mentorLearnerState";
+import { hashSnapshot } from "./mentorReflection";
+import {
+  confrontEstimateOutcomeForecast,
+  type EstimateConfrontation,
+} from "./mentorSrl";
 
 export interface MentorContextSource {
   id: string;
@@ -22,6 +34,22 @@ export interface MentorContextSource {
   updatedAt: string | null;
   /** "error" = a leitura falhou; count/detail não afirmam ausência. */
   status: "ok" | "error";
+}
+
+/**
+ * Estado estruturado do aluno (P1) ligado aos dados reais do contexto.
+ * A base é só o caderno de erros datado: cada erro vira uma tentativa
+ * incorreta do tópico. Nenhum acerto é inventado — tópico fraco sem erro
+ * datado entra sem evidência (`mastery: null`), e domínio 0 aqui significa
+ * "só há erros registrados nesta base", nunca "acerto geral é zero".
+ */
+export interface MentorLearnerState extends LearnerState {
+  /** Declaração da base, para ninguém ler o estado fora dela. */
+  basis: string;
+  /** Erros datados e identificados que viraram tentativa incorreta. */
+  incorrectAttempts: number;
+  /** Tópicos fracos incluídos mesmo sem erro datado (sem evidência). */
+  weakTopicsWithoutEvidence: string[];
 }
 
 export interface MentorWeeklyPriority {
@@ -182,6 +210,21 @@ export interface MentorFullContext {
     minutes7d: Array<{ discipline: string; minutes: number }>;
     weeklyPriorities: MentorWeeklyPriority[];
   };
+  /**
+   * Campos aditivos do big release (opcionais para contexto antigo/
+   * serializado continuar válido; `buildMentorFullContext` sempre preenche).
+   */
+  learnerState?: MentorLearnerState;
+  /** Camadas episódica/semântica/procedural derivadas do estado (C1). */
+  memoryLayers?: MemoryLayers;
+  /** Hash do snapshot relevante (C7): igual = nada relevante mudou. */
+  snapshotHash?: string;
+  /**
+   * Confronto estimativa × resultado × previsão (E1) do simulado mais
+   * recente com previsão/estimativa registrada; `null` declarado quando
+   * não há esse dado ou base para a faixa prevista.
+   */
+  srl?: EstimateConfrontation | null;
   promptBlock: string;
 }
 
@@ -837,6 +880,109 @@ export function buildMentorFullContext(
       : { ...source, status: "ok" as const },
   );
 
+  // Estado estruturado (P1): erros datados como tentativas incorretas por
+  // tópico + tópicos fracos sem evidência. Sem acerto inventado: a base é
+  // declarada no próprio objeto e no prompt.
+  const errorAttempts: AttemptEvidence[] = [];
+  for (const error of errors) {
+    const topicName = topicById.get(error.topicId)?.name;
+    const discipline =
+      disciplineName(error.disciplineId) ??
+      disciplineName(topicById.get(error.topicId)?.disciplineId);
+    const label = topicName
+      ? discipline
+        ? `${discipline} > ${topicName}`
+        : String(topicName)
+      : discipline;
+    const at = error.createdAt ? Date.parse(String(error.createdAt)) : NaN;
+    if (!label || !Number.isFinite(at)) continue;
+    errorAttempts.push({
+      id: error.id != null ? `erro-${error.id}` : undefined,
+      topic: label,
+      correct: false,
+      at,
+      difficulty:
+        error.difficulty != null && Number.isFinite(Number(error.difficulty))
+          ? Number(error.difficulty)
+          : undefined,
+      confidence:
+        error.confidence != null && Number.isFinite(Number(error.confidence))
+          ? Number(error.confidence)
+          : undefined,
+    });
+  }
+  const weakTopicLabels = performance.weakTopics.map(
+    (row) => `${row.discipline} > ${row.topic}`,
+  );
+  const learnerStateBase = buildLearnerState(errorAttempts, {
+    now,
+    topics: weakTopicLabels,
+  });
+  const learnerState: MentorLearnerState = {
+    ...learnerStateBase,
+    basis:
+      `base: ${errorAttempts.length} erros datados do caderno de erros como ` +
+      `tentativas incorretas por tópico, mais ${weakTopicLabels.length} ` +
+      `tópicos fracos; nenhum acerto foi inventado — domínio nesta base ` +
+      `mede só a evidência de erro registrada, não o acerto geral` +
+      (errorNotebook.truncated
+        ? ` (caderno truncado: detalhe sobre os ${errorNotebook.shown} erros mais recentes de ${errorNotebook.total})`
+        : ""),
+    incorrectAttempts: errorAttempts.length,
+    weakTopicsWithoutEvidence: learnerStateBase.topics
+      .filter((topic) => topic.mastery == null)
+      .map((topic) => topic.topic),
+  };
+  // Camadas CoALA (C1) da mesma evidência; sem estratégia registrada, a
+  // camada procedural fica vazia e declarada, nunca preenchida por chute.
+  const memoryLayers = buildMemoryLayers({
+    attempts: errorAttempts,
+    state: learnerStateBase,
+  });
+
+  // SRL (E1): simulado mais recente com previsão/estimativa registrada —
+  // wrapper do simulado ou previsão pré-simulado em settings. A faixa do
+  // modelo sai dos simulados anteriores (ou do acerto geral, declarado);
+  // sem estimativa ou sem base, `null` declarado.
+  const srl = buildSrlConfrontation({
+    countable,
+    settings,
+    performance,
+  });
+
+  const snapshotHash = hashSnapshot({
+    exam,
+    editalLegacyRows,
+    edital,
+    performance,
+    mockExams: mockContext,
+    essays: essayContext,
+    errorNotebook,
+    revisions: revisionContext,
+    flashcards: flashcardContext,
+    notes: noteContext,
+    unavailableSources,
+    plan: { ...plan, streak: null },
+    learnerTopics: learnerState.topics.map((topic) => ({
+      topic: topic.topic,
+      attempts: topic.attempts,
+      correct: topic.correct,
+      lastAttemptAt: topic.lastAttemptAt,
+    })),
+    memoryLayerCounts: {
+      episodic: memoryLayers.episodic.length,
+      semantic: memoryLayers.semantic.length,
+      procedural: memoryLayers.procedural.length,
+    },
+    srl: srl
+      ? {
+          estimatePct: srl.estimatePct,
+          outcomePct: srl.outcomePct,
+          forecast: srl.forecast,
+        }
+      : null,
+  });
+
   const partial = {
     generatedAt: new Date(now).toISOString(),
     sources,
@@ -852,8 +998,88 @@ export function buildMentorFullContext(
     notes: noteContext,
     unavailableSources,
     plan,
+    learnerState,
+    memoryLayers,
+    snapshotHash,
+    srl,
   };
   return { ...partial, promptBlock: mentorContextPromptBlock(partial) };
+}
+
+/**
+ * Confronto SRL (E1) a partir do dado real: estimativa do aluno registrada
+ * no wrapper do simulado ou como previsão pré-simulado em settings, contra
+ * o resultado e a faixa prevista dos simulados anteriores. Sem estimativa
+ * registrada ou sem base para a faixa, devolve `null` — calibração não se
+ * afirma sem dado.
+ */
+function buildSrlConfrontation(input: {
+  countable: any[];
+  settings: any;
+  performance: MentorFullContext["performance"];
+}): EstimateConfrontation | null {
+  const { countable, settings, performance } = input;
+  let estimatePct: number | null = null;
+  let outcomePct: number | null = null;
+  let chosenIndex = -1;
+  for (let index = countable.length - 1; index >= 0; index -= 1) {
+    const predicted = Number(countable[index]?.wrapper?.predictedPct);
+    if (Number.isFinite(predicted)) {
+      estimatePct = predicted;
+      outcomePct = mockExamScorePct(countable[index]);
+      chosenIndex = index;
+      break;
+    }
+  }
+  const mockPredictions = (
+    Array.isArray(settings.accuracyPredictions)
+      ? settings.accuracyPredictions
+      : []
+  ).filter(
+    (record: any) =>
+      (record?.kind ?? "forecast") === "forecast" &&
+      ["simulado", "mock_exam", "mockExam"].includes(
+        String(record?.source ?? ""),
+      ) &&
+      Number.isFinite(Number(record?.predictedPct)) &&
+      Number.isFinite(Number(record?.actualPct)),
+  );
+  if (estimatePct == null && mockPredictions.length > 0) {
+    const latest = [...mockPredictions].sort((a: any, b: any) =>
+      String(a.finishedAt ?? a.createdAt ?? "").localeCompare(
+        String(b.finishedAt ?? b.createdAt ?? ""),
+      ),
+    )[mockPredictions.length - 1];
+    estimatePct = Number(latest.predictedPct);
+    outcomePct = Number(latest.actualPct);
+  }
+  if (estimatePct == null || outcomePct == null) return null;
+
+  const priorScores = countable
+    .filter((_, index) => index !== chosenIndex)
+    .map((row: any) => mockExamScorePct(row));
+  const forecast =
+    priorScores.length > 0
+      ? {
+          lowPct: Math.min(...priorScores),
+          highPct: Math.max(...priorScores),
+          basisCount: priorScores.length,
+          basisLabel: "simulados concluídos anteriores",
+        }
+      : performance.accuracy != null && performance.totalResolved > 0
+        ? {
+            lowPct: performance.accuracy,
+            highPct: performance.accuracy,
+            basisCount: performance.totalResolved,
+            basisLabel: "questões resolvidas (acerto geral)",
+          }
+        : null;
+  if (!forecast) return null;
+  return confrontEstimateOutcomeForecast({
+    estimatePct,
+    outcomePct,
+    forecast,
+  });
 }
 
 /**
@@ -931,6 +1157,7 @@ function daysLabelText(days: number): string {
 export function mentorContextPromptBlock(context: PromptInput): string {
   const lines: string[] = [
     "CONTEXTO COMPLETO DO ALUNO (dados reais do SOE; cite a fonte entre colchetes ao usar um fato; se algo estiver marcado como sem dado, diga que não há esse dado, nunca invente):",
+    "ESTADO DO ALUNO FORA DO MODELO: domínio, acerto e recência vêm do estado estruturado abaixo, calculado por regra auditável — verbalize a partir dele, nunca estime domínio por impressão. Fato substituído (plano, edital, preferência novos) vale o atual; o antigo é histórico, não estado. Sem dado que sustente um fato, abstenha-se de afirmá-lo (abstenção é sobre o fato, nunca sobre falar: pergunte ou proponha o próximo passo). Ao corrigir, explique por que a certa é certa e por que a marcada atrai, ancorado no gabarito visível; sem gabarito/rubrica visível, não feche a correção como verdade e aceite contestação. Dica graduada antes da solução quando o aluno ainda está tentando.",
   ];
   const { exam, edital, performance, mockExams, essays } = context;
   const unavailable = new Set(context.unavailableSources);
@@ -1063,6 +1290,53 @@ export function mentorContextPromptBlock(context: PromptInput): string {
   if (plan.weeklyPriorities.length > 0) {
     lines.push(
       `- Prioridades da semana (incidência x fraqueza x dias restantes, conta determinística do app): ${plan.weeklyPriorities.map((row) => `${row.discipline} (prioridade ${row.score}: ${row.reason})`).join("; ")}. [fonte: plano]`,
+    );
+  }
+  const learnerState = context.learnerState;
+  if (unavailable.has("caderno_erros")) {
+    lines.push(readFailed("caderno_erros", "Estado estruturado do aluno"));
+  } else if (learnerState) {
+    const measured = learnerState.topics.filter(
+      (topic) => topic.mastery != null,
+    );
+    lines.push(
+      `- Estado estruturado do aluno (${learnerState.basis}): ${
+        measured.length > 0
+          ? measured
+              .slice(0, 6)
+              .map(
+                (topic) =>
+                  `${topic.topic}: domínio ${topic.mastery!.toFixed(2)} nesta base, ${topic.attempts} ${topic.attempts === 1 ? "erro datado" : "erros datados"}${topic.daysSinceLastAttempt != null ? `, último há ${Math.round(topic.daysSinceLastAttempt)} dias` : ""}`,
+              )
+              .join("; ")
+          : "nenhum tópico com erro datado nesta base"
+      }${learnerState.weakTopicsWithoutEvidence.length > 0 ? `. Tópicos fracos sem evidência datada nesta base (abstenha-se de afirmar domínio sobre eles): ${learnerState.weakTopicsWithoutEvidence.join("; ")}` : ""}. [fonte: caderno_erros]`,
+    );
+  } else {
+    lines.push(
+      "- Estado estruturado do aluno: sem dado neste contexto; abstenha-se de afirmar domínio por tópico. [fonte: caderno_erros]",
+    );
+  }
+  const memoryLayers = context.memoryLayers;
+  lines.push(
+    memoryLayers
+      ? `- Memória em camadas: ${memoryLayers.episodic.length} episódios datados, ${memoryLayers.semantic.length} fatos consolidados por tópico, ${memoryLayers.procedural.length} estratégias com desfecho registrado${memoryLayers.procedural.length === 0 ? " (nenhuma estratégia registrada; não afirme que alguma estratégia funcionou ou falhou)" : ""}. Episódio não é fato consolidado e fato consolidado não é estratégia. [fonte: caderno_erros]`
+      : "- Memória em camadas: sem dado neste contexto; abstenha-se de afirmar o que funcionou antes. [fonte: caderno_erros]",
+  );
+  lines.push(
+    context.snapshotHash
+      ? `- Snapshot do contexto: hash ${context.snapshotHash}. Hash igual ao de um contexto anterior significa que nada relevante mudou: não apresente fato antigo como novidade. [fonte: contexto]`
+      : "- Snapshot do contexto: sem hash neste contexto; abstenha-se de afirmar que algo mudou ou não mudou desde a última conversa. [fonte: contexto]",
+  );
+  if (unavailable.has("simulados")) {
+    lines.push(readFailed("simulados", "Calibração estimativa × resultado"));
+  } else if (context.srl) {
+    lines.push(
+      `- Calibração estimativa × resultado × previsão: ${context.srl.text} [fonte: simulados]`,
+    );
+  } else {
+    lines.push(
+      "- Calibração estimativa × resultado × previsão: sem dado, nenhum simulado com previsão/estimativa registrada e base para a faixa prevista; abstenha-se de afirmar que o aluno superestima ou subestima o próprio desempenho. [fonte: simulados]",
     );
   }
   return lines.join("\n");

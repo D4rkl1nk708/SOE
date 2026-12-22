@@ -1394,7 +1394,6 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
     fuzzyDuplicateDisciplines.length +
     fuzzyDuplicateTopics.length;
 
-  // ── verificadores novos (v6.9.8, item 2.4) ──────────────────────────────
   const today = localDayISO();
   const staleCutoff = addLocalDays(today, -90);
 

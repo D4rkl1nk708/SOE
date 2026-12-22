@@ -150,7 +150,6 @@ function scoreOpportunity(input: {
   history: MentorOpportunityRecord[];
 }): MentorScoreBreakdown {
   const { opportunity, model, now, history } = input;
-  // F1 não usa peso aprendido (F4): valor neutro; a disciplina entra no score
   // quando o aprendizado existir.
   const value = 1;
   const urgency = clamp01(opportunity.urgency);

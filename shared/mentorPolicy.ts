@@ -1404,8 +1404,6 @@ export function assertIsSpecific(
   return { ok: true, evidence, citations, unknownNumbers: [] };
 }
 
-// ─── Âncora do recado conversacional ────────────────────────────────────────
-
 export type MentorAnchorKind = "materia" | "topico" | "fato" | "prazo";
 
 export interface MentorAnchor {

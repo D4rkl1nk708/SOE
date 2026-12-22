@@ -330,7 +330,7 @@ export function isMentorMaterialWorsening(
     : b.value! > a.value!;
 }
 
-// ─── Condições de disparo (fonte única; outros módulos devem adotar) ───────
+// Condições de disparo (fonte única; outros módulos devem adotar)
 
 export function mentorDiasParadoApplies(data: MentorPolicyData = {}): boolean {
   return (data.daysWithoutStudy ?? 0) >= MENTOR_DIAS_PARADO_MIN;
@@ -487,7 +487,6 @@ export function mentorEditalCoberturaBand(
       : "media";
 }
 
-// ─── Força dessaturada ──────────────────────────────────────────────────────
 // Força é comparável entre sinais, não um medidor de culpa: dívida
 // crônica satura cedo e fica ABAIXO de urgência real (prova em 7 dias =
 // 0,95). 100 vs 9.376 vencidas são quase o mesmo sinal — o que muda é o
@@ -1366,8 +1365,6 @@ export function revalidateMentorRecado(input: {
 
   return { action: "deliver", reason: "motivo_vivo", signal: current };
 }
-
-// ─── Feedback → aprendizado determinístico ──────────────────────────────────
 
 export type MentorFeedbackType =
   | "opened"
