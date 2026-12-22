@@ -39,6 +39,11 @@ import {
   readMentorBeatStatus,
   type MentorBeatStatus,
 } from "@/lib/mentorBeatStatus";
+import {
+  MENTOR_DECISION_AUDIT_KEY,
+  readMentorDecisionAudits,
+  type MentorDecisionAuditLike,
+} from "@shared/mentorDecision";
 
 function formatAt(at: number | null | undefined): string {
   if (!at) return "—";
@@ -140,6 +145,28 @@ export function upsertMentorTimingLabel(
   return [...rest, record].sort((a, b) => a.deliveredAt - b.deliveredAt);
 }
 
+/**
+ * Teto do schema do servidor (`mentorTimingLabels` em updateV10Settings):
+ * sincronizar acima disso rejeitaria a gravação inteira, então o aparelho
+ * guarda os mais recentes até o mesmo teto.
+ */
+export const MENTOR_TIMING_LABELS_SYNC_MAX = 500;
+
+/**
+ * Mescla duas leituras dos rótulos (estado da tela × persistido): quem vem
+ * em `incoming` vence por id, nada some, ordem por entrega, teto aplicado.
+ */
+export function mergeMentorTimingLabels(
+  current: MentorInterventionRecord[],
+  incoming: MentorInterventionRecord[],
+): MentorInterventionRecord[] {
+  let merged = current;
+  for (const record of incoming) {
+    merged = upsertMentorTimingLabel(merged, record);
+  }
+  return merged.slice(-MENTOR_TIMING_LABELS_SYNC_MAX);
+}
+
 function intensityBandForDecision(
   decision: MentorNativeDecision,
 ): MentorIntensityBand {
@@ -186,6 +213,137 @@ export function timingLabelRecordForDecision(
   };
 }
 
+/**
+ * Trilha da decisão em duas etapas (seleção + entrega, A6/A8): o ciclo
+ * grava em `soe_mentor_decision_audit_v1` com rótulos já traduzidos; o
+ * status só lê e mostra — nenhuma linha é reescrita aqui.
+ */
+export function parseMentorDecisionAudits(
+  raw: unknown,
+): MentorDecisionAuditLike[] {
+  let rows: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      rows = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter(
+      (row): row is MentorDecisionAuditLike =>
+        Boolean(row) &&
+        typeof row === "object" &&
+        typeof (row as MentorDecisionAuditLike).at === "number" &&
+        Number.isFinite((row as MentorDecisionAuditLike).at) &&
+        Array.isArray((row as MentorDecisionAuditLike).trail),
+    )
+    .map((row) => ({
+      at: row.at,
+      trail: row.trail.filter(
+        (line): line is string =>
+          typeof line === "string" && line.trim().length > 0,
+      ),
+    }))
+    .filter((row) => row.trail.length > 0);
+}
+
+/**
+ * Fonte da trilha exibida: a mais recente entre a do aparelho e a do
+ * servidor (`settings.mentorDecisionAudits`, onde o ciclo do servidor
+ * grava a mesma auditoria), comparando o `at` da entrada mais nova de
+ * cada uma. Local sempre mandando escondia decisão mais nova tomada no
+ * servidor atrás de uma trilha velha do aparelho. Empate fica com a
+ * local (mesma decisão, lida sem rede); fonte vazia perde para qualquer
+ * entrada da outra.
+ */
+export function mentorDecisionAuditTrailForStatus(
+  local: MentorDecisionAuditLike[],
+  serverSettings: unknown,
+): MentorDecisionAuditLike[] {
+  const raw = (serverSettings as { mentorDecisionAudits?: unknown } | null)
+    ?.mentorDecisionAudits;
+  const server = parseMentorDecisionAudits(raw);
+  const latestAt = (rows: MentorDecisionAuditLike[]) =>
+    rows.reduce((max, row) => Math.max(max, row.at), -Infinity);
+  return latestAt(server) > latestAt(local) ? server : local;
+}
+
+export function readMentorDecisionAuditTrail(): MentorDecisionAuditLike[] {
+  try {
+    // Leitura pela porta compartilhada (mesma chave/parse do ciclo); o
+    // parse local acima só limpa linhas vazias para exibição.
+    return parseMentorDecisionAudits(readMentorDecisionAudits());
+  } catch {
+    try {
+      return parseMentorDecisionAudits(
+        window.localStorage.getItem(MENTOR_DECISION_AUDIT_KEY),
+      );
+    } catch {
+      return [];
+    }
+  }
+}
+
+/**
+ * Estado da sincronização da reflexão (A10/C2–C10) gravado por
+ * `localDb.ts` nesta chave a cada sync do contexto: sucesso com contagens
+ * ou o erro — falha de reflexão aparece no status, nunca em silêncio.
+ */
+export const MENTOR_REFLECTION_STATUS_KEY = "soe_mentor_reflection_status_v1";
+
+export interface MentorReflectionStatus {
+  at: number;
+  ok: boolean;
+  error: string | null;
+  ingested: number;
+  notes: number;
+  activeInsights: number;
+  pendingThoughts: number;
+  cacheHit: boolean;
+}
+
+export function parseMentorReflectionStatus(
+  raw: unknown,
+): MentorReflectionStatus | null {
+  let value: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.at !== "number" || !Number.isFinite(record.at)) return null;
+  const count = (field: unknown) =>
+    typeof field === "number" && Number.isFinite(field)
+      ? Math.max(0, Math.round(field))
+      : 0;
+  return {
+    at: record.at,
+    ok: record.ok === true,
+    error: typeof record.error === "string" ? record.error : null,
+    ingested: count(record.ingested),
+    notes: count(record.notes),
+    activeInsights: count(record.activeInsights),
+    pendingThoughts: count(record.pendingThoughts),
+    cacheHit: record.cacheHit === true,
+  };
+}
+
+export function readMentorReflectionStatus(): MentorReflectionStatus | null {
+  try {
+    return parseMentorReflectionStatus(
+      window.localStorage.getItem(MENTOR_REFLECTION_STATUS_KEY),
+    );
+  } catch {
+    return null;
+  }
+}
+
 const BAND_LABELS: Record<string, string> = {
   madrugada: "0h-5h",
   manha: "6h-11h",
@@ -225,6 +383,14 @@ export function MentorProactivityStatus({
     staleTime: 60_000,
     retry: false,
   });
+  // Trilha do servidor (settings.mentorDecisionAudits) via getStats — a
+  // mesma query que a tela já faz, então é cache compartilhado, sem busca
+  // nova. Guarda opcional: superfícies/testes com trpc parcial não quebram.
+  const { data: dashboardStats } =
+    trpc.dashboard?.getStats?.useQuery(undefined, {
+      staleTime: 60_000,
+      retry: false,
+    }) ?? { data: undefined };
   const utils = trpc.useUtils();
   const updateSettings = trpc.v10.updateV10Settings.useMutation({
     onSuccess: () => {
@@ -232,6 +398,13 @@ export function MentorProactivityStatus({
     },
     onError: (error: any) => {
       toast.error(error?.message ?? "Não foi possível salvar a escolha.");
+    },
+  });
+  const syncTimingLabels = trpc.v10.updateV10Settings.useMutation({
+    onError: () => {
+      toast.error(
+        "Rótulo de timing salvo neste aparelho; não sincronizou com o servidor.",
+      );
     },
   });
   const toggleExperiment = (
@@ -271,11 +444,27 @@ export function MentorProactivityStatus({
   const [timingLabels, setTimingLabels] = useState<MentorInterventionRecord[]>(
     () => readMentorTimingLabels(),
   );
+  const [decisionAudits, setDecisionAudits] = useState<
+    MentorDecisionAuditLike[]
+  >(() => readMentorDecisionAuditTrail());
+  // Trilha mais recente entre aparelho e servidor (comparando `at`).
+  const shownDecisionAudits = mentorDecisionAuditTrailForStatus(
+    decisionAudits,
+    (dashboardStats as { settings?: unknown } | undefined)?.settings,
+  );
+  const [reflectionStatus, setReflectionStatus] =
+    useState<MentorReflectionStatus | null>(() => readMentorReflectionStatus());
 
   const labelLatest = (label: MentorTimingLabel) => {
     const record = timingLabelRecordForDecision(lastDecision, label);
     if (!record) return;
-    const next = upsertMentorTimingLabel(timingLabels, record);
+    // Leitura-modificação-escrita: o persistido pode ter rótulo de outra
+    // superfície/aba depois da montagem — ele entra na mescla e vence por
+    // id; o rótulo novo é o último a entrar.
+    const next = upsertMentorTimingLabel(
+      mergeMentorTimingLabels(timingLabels, readMentorTimingLabels()),
+      record,
+    ).slice(-MENTOR_TIMING_LABELS_SYNC_MAX);
     setTimingLabels(next);
     try {
       window.localStorage.setItem(
@@ -285,6 +474,10 @@ export function MentorProactivityStatus({
     } catch {
       // Sem storage, o rótulo vale nesta tela; nada mais quebra.
     }
+    // Sincroniza B1 com o servidor (settings.mentorTimingLabels): é de lá
+    // que o ciclo do servidor lê a prematuridade histórica para reordenar.
+    // Falha aqui não apaga o rótulo do aparelho — o toast diz isso.
+    syncTimingLabels.mutate({ mentorTimingLabels: next });
   };
   const latestRecordId =
     timingLabelRecordForDecision(lastDecision, "cedo")?.id ?? null;
@@ -297,6 +490,11 @@ export function MentorProactivityStatus({
 
   const refreshNative = useCallback(async () => {
     setStatus(readMentorBeatStatus());
+    setTimingLabels((current) =>
+      mergeMentorTimingLabels(current, readMentorTimingLabels()),
+    );
+    setDecisionAudits(readMentorDecisionAuditTrail());
+    setReflectionStatus(readMentorReflectionStatus());
     if (!native) {
       try {
         const raw = window.localStorage.getItem("soe_mentor_last_decision");
@@ -647,6 +845,60 @@ export function MentorProactivityStatus({
           </ul>
         </div>
       ) : null}
+
+      <div
+        data-testid="mentor-decision-audit-trail"
+        className="mt-3 rounded-xl border border-border/70 bg-background/40 px-3 py-2.5"
+      >
+        <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+          <Clock3 size={12} className="text-primary" />
+          Trilha da decisão (seleção e entrega)
+        </span>
+        {shownDecisionAudits.length === 0 ? (
+          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+            Nenhuma trilha de decisão registrada ainda, nem neste aparelho
+            nem no servidor. Na próxima decisão do Mentor, a seleção e a
+            entrega aparecem aqui traduzidas.
+          </p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {[...shownDecisionAudits]
+              .slice(-3)
+              .reverse()
+              .map((audit, index) => (
+                <li
+                  key={`${audit.at}-${index}`}
+                  className="rounded-lg border border-border/50 px-2.5 py-2"
+                >
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                    {formatAt(audit.at)}
+                  </p>
+                  <ul className="mt-1 space-y-0.5">
+                    {audit.trail.map((line, lineIndex) => (
+                      <li
+                        key={lineIndex}
+                        className="text-[11px] leading-relaxed text-muted-foreground"
+                      >
+                        {line}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+          </ul>
+        )}
+        <p
+          data-testid="mentor-reflection-status"
+          className="mt-2 text-[11px] leading-relaxed text-muted-foreground"
+        >
+          Reflexão do Mentor:{" "}
+          {reflectionStatus == null
+            ? "ainda não sincronizou neste aparelho."
+            : reflectionStatus.ok
+              ? `sincronizada em ${formatAt(reflectionStatus.at)} — ${reflectionStatus.notes} episódio(s), ${reflectionStatus.activeInsights} padrão(ões) ativo(s), ${reflectionStatus.pendingThoughts} pensamento(s) pendente(s)${reflectionStatus.ingested > 0 ? `, ${reflectionStatus.ingested} episódio(s) novo(s) na última leitura` : ""}.`
+              : `falhou em ${formatAt(reflectionStatus.at)}: ${reflectionStatus.error ?? "erro sem detalhe registrado"}. O restante do Mentor segue funcionando.`}
+        </p>
+      </div>
 
       {efficacy ? (
         <div className="mt-3 rounded-xl border border-border/70 bg-background/40 px-3 py-2.5">

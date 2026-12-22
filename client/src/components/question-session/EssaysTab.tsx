@@ -1,5 +1,5 @@
 import { escapeHtml } from "@/lib/sanitize";
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -30,6 +30,66 @@ import {
 import SubjectiveAnswersTab, {
   HighlightedText,
 } from "@/components/SubjectiveAnswersTab";
+import {
+  buildEssayActionItems,
+  decideEssayItem,
+  measureRewrite,
+  type EssayActionItem,
+} from "@shared/mentorEvidence";
+import {
+  onEssayItemsChanged,
+  readEssayItemDecisions,
+  readEssayRewrites,
+  updateEssayItemDecision,
+  updateEssayRewrite,
+} from "@/lib/essayItemStore";
+
+/**
+ * E6 no detalhe de cada redação corrigida: mesmos ids de item e mesmas
+ * chaves de persistência local já usados pela QuestionSession
+ * (`soe_essay_item_decisions_v1` / `soe_essay_rewrites_v1`), para aprovar/
+ * contestar/reescrever aqui e lá ser o mesmo registro, não dois estados.
+ * Persistência no store compartilhado (`@/lib/essayItemStore`, leitura-
+ * modificação-escrita por item): aprovar aqui não apaga o painel da página
+ * nem o contrário. Os itens têm a mesma forma/ids de
+ * `buildEssayItemsFromCorrection`.
+ */
+export {
+  ESSAY_ITEM_DECISIONS_KEY,
+  ESSAY_REWRITES_KEY,
+} from "@/lib/essayItemStore";
+
+export function buildEssayDetailActionItems(essay: any): EssayActionItem[] {
+  if (!essay?.correction) return [];
+  const desvios: any[] =
+    essay.correction.desvios || essay.correction.errors || [];
+  const items: Omit<EssayActionItem, "status">[] = desvios.map(
+    (err: any, index: number) => ({
+      id: `essay-${essay.id}-desvio-${index}`,
+      excerpt: String(
+        err.trecho_original || err.trecho || essay.title || "trecho",
+      ),
+      issue: String(
+        err.description || err.explicacao || err.type || err.tipo || "desvio",
+      ),
+      suggestedAction: String(
+        err.suggestion ||
+          err.sugestao ||
+          "reescrever o trecho corrigindo o desvio apontado",
+      ),
+    }),
+  );
+  const plano: any[] = essay.correction.improvementPlan || [];
+  plano.forEach((step: any, index: number) => {
+    items.push({
+      id: `essay-${essay.id}-plano-${index}`,
+      excerpt: String(essay.title || "redação"),
+      issue: "plano de melhoria da correção",
+      suggestedAction: String(step),
+    });
+  });
+  return buildEssayActionItems(items);
+}
 
 export function EssaysTab() {
   const [isCreating, setIsCreating] = useState(false);
@@ -44,6 +104,35 @@ export function EssaysTab() {
   const [activeEssayTab, setActiveEssayTab] = useState<
     "nota" | "desvios" | "comentarios" | "estat" | "texto"
   >("nota");
+  // E6: decisões e reescritas por item, nas mesmas chaves da página.
+  const [essayDecisions, setEssayDecisions] = useState<
+    Record<string, "aprovado" | "contestado">
+  >(() => readEssayItemDecisions());
+  const [essayRewrites, setEssayRewrites] = useState<Record<string, string>>(
+    () => readEssayRewrites(),
+  );
+  // O painel da página grava nas mesmas chaves: reler em vez de exibir
+  // estado antigo (a gravação em si já é leitura-modificação-escrita).
+  useEffect(
+    () =>
+      onEssayItemsChanged(() => {
+        setEssayDecisions(readEssayItemDecisions());
+        setEssayRewrites(readEssayRewrites());
+      }),
+    [],
+  );
+  const decideDetailItem = (
+    item: EssayActionItem,
+    status: "aprovado" | "contestado",
+  ) => {
+    const decided = decideEssayItem(item, status).status as
+      | "aprovado"
+      | "contestado";
+    setEssayDecisions(updateEssayItemDecision(item.id, decided));
+  };
+  const rewriteDetailItem = (itemId: string, text: string) => {
+    setEssayRewrites(updateEssayRewrite(itemId, text));
+  };
 
   const utils = trpc.useContext();
   const disciplines = trpc.discipline.list.useQuery();
@@ -823,6 +912,108 @@ export function EssaysTab() {
                       </div>
                     )}
                   </div>
+
+                  {/* E6: itens acionáveis DESTA redação corrigida, com
+                      aprovar/contestar e reescrita medida item a item. */}
+                  {(() => {
+                    const items = buildEssayDetailActionItems(
+                      selectedEssay,
+                    ).map((item) =>
+                      essayDecisions[item.id]
+                        ? decideEssayItem(item, essayDecisions[item.id])
+                        : item,
+                    );
+                    return (
+                      <div
+                        data-testid="essay-detail-action-items"
+                        className="mt-6 space-y-3 rounded-2xl border border-border/60 bg-secondary/10 p-4"
+                      >
+                        <h3 className="text-[10px] font-black uppercase tracking-[0.2em] opacity-60">
+                          Itens acionáveis da correção — {selectedEssay.title}
+                        </h3>
+                        <p className="text-[11px] leading-5 opacity-70">
+                          Aprove ou conteste item a item; reescreva o trecho e a
+                          mudança é medida contra a ação sugerida, sem nota
+                          inventada.
+                        </p>
+                        {items.length === 0 && (
+                          <p className="text-[11px] opacity-60">
+                            A correção registrada não traz desvios nem plano de
+                            melhoria para virar item.
+                          </p>
+                        )}
+                        {items.map((item) => {
+                          const rewrite = essayRewrites[item.id] ?? "";
+                          const measurement = rewrite
+                            ? measureRewrite({
+                                item,
+                                before: item.excerpt,
+                                after: rewrite,
+                              })
+                            : null;
+                          return (
+                            <div
+                              key={item.id}
+                              data-testid={`essay-detail-item-${item.id}`}
+                              className="space-y-2 rounded-lg border border-border/60 bg-secondary/10 p-3"
+                            >
+                              <p className="text-[11px] leading-5">
+                                <span className="font-black uppercase tracking-wider opacity-60">
+                                  Trecho:{" "}
+                                </span>
+                                “{item.excerpt}”
+                              </p>
+                              <p className="text-[11px] leading-5 opacity-80">
+                                {item.issue} → {item.suggestedAction}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-black uppercase tracking-wider opacity-60">
+                                  {item.status}
+                                </span>
+                                <button
+                                  type="button"
+                                  data-testid={`essay-detail-approve-${item.id}`}
+                                  onClick={() =>
+                                    decideDetailItem(item, "aprovado")
+                                  }
+                                  className="rounded-full border border-border px-3 py-1 text-[10px] font-bold"
+                                >
+                                  Aprovar item
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`essay-detail-contest-${item.id}`}
+                                  onClick={() =>
+                                    decideDetailItem(item, "contestado")
+                                  }
+                                  className="rounded-full border border-border px-3 py-1 text-[10px] font-bold"
+                                >
+                                  Contestar item
+                                </button>
+                              </div>
+                              <textarea
+                                data-testid={`essay-detail-rewrite-${item.id}`}
+                                value={rewrite}
+                                onChange={(event) =>
+                                  rewriteDetailItem(item.id, event.target.value)
+                                }
+                                placeholder="Reescreva o trecho aqui"
+                                className="w-full rounded-xl border border-border bg-secondary/40 px-3 py-2 text-[11px]"
+                              />
+                              {measurement && (
+                                <p
+                                  data-testid={`essay-detail-rewrite-measure-${item.id}`}
+                                  className="text-[11px] leading-5 opacity-80"
+                                >
+                                  Reescrita medida: {measurement.text}.
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                 </>
               )}{" "}
             </div>

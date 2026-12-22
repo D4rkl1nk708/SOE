@@ -222,6 +222,18 @@ export async function handleBrowserEvent(eventData: any, pushToken?: string) {
         alternatives: payload.alternatives || [],
         correctAnswer: payload.correctAnswer,
         userAnswer: payload.userAnswer,
+        // E3: resolução e racional do distrator capturados da fonte vão
+        // para o caderno local — sem isto a correção só via a lacuna.
+        // Vazios viram undefined: ausência declarada, nada inventado.
+        resolution:
+          typeof payload.resolution === "string" && payload.resolution.trim()
+            ? payload.resolution
+            : undefined,
+        distractorRationale:
+          typeof payload.distractorRationale === "string" &&
+          payload.distractorRationale.trim()
+            ? payload.distractorRationale
+            : undefined,
       });
       console.log(
         "[SOE Browser Handler] Questão salva no Caderno de Erros com sucesso!",
