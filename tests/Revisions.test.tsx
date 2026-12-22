@@ -12,7 +12,6 @@ vi.mock("wouter", () => ({
   useLocation: () => ["/revisions", wouterMock.navigate],
 }));
 
-// Mock trpc
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: vi.fn(),
@@ -49,7 +48,6 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-// Mock UI components
 vi.mock("@/components/ui/card", () => ({
   Card: ({ children, className }: any) => (
     <div className={className}>{children}</div>
@@ -102,7 +100,6 @@ vi.mock("@/components/ui/dialog", () => ({
   }),
 }));
 
-// Mock specialized components
 vi.mock("@/components/RecallRatingDialog", () => ({
   RecallRatingDialog: ({ open, topicName }: any) =>
     open ? <div data-testid="recall-dialog">Rating for {topicName}</div> : null,
@@ -118,7 +115,6 @@ vi.mock("@/components/TeachYourselfMode", () => ({
     open ? <div data-testid="teach-dialog">Teaching {topicName}</div> : null,
 }));
 
-// Mock lucide-react
 vi.mock("lucide-react", () => ({
   EyeOff: () => <span data-testid="icon-eye-off" />,
   CheckCircle2: () => <span data-testid="icon-check" />,

@@ -65,7 +65,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 
-// Polyfill ResizeObserver and scrollIntoView for JSDOM
 global.ResizeObserver = class ResizeObserver {
   observe() {}
   unobserve() {}
@@ -73,7 +72,6 @@ global.ResizeObserver = class ResizeObserver {
 };
 window.HTMLElement.prototype.scrollIntoView = vi.fn();
 
-// Mock useEmblaCarousel
 vi.mock("embla-carousel-react", () => ({
   default: () => [
     vi.fn(),
@@ -88,7 +86,6 @@ vi.mock("embla-carousel-react", () => ({
   ],
 }));
 
-// Mock ResponsiveContainer for Chart
 vi.mock("recharts", async (importOriginal) => {
   const actual = (await importOriginal()) as any;
   return {

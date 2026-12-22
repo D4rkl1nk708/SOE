@@ -3,7 +3,6 @@ import { describe, test, expect, vi, beforeEach } from "vitest";
 import Dashboard from "@/pages/Dashboard";
 import { trpc } from "@/lib/trpc";
 
-// Mock hooks
 vi.mock("@/hooks/useDashboard", () => {
   return {
     useExams: () => ({
@@ -70,7 +69,6 @@ vi.mock("@/hooks/useDashboard", () => {
   };
 });
 
-// Mock UI Components
 vi.mock("@/components/StudyHeatmap", () => ({
   StudyHeatmap: () => <div data-testid="study-heatmap" />,
 }));
@@ -181,7 +179,6 @@ describe("Dashboard Component", () => {
     // Expand discipline
     fireEvent.click(disciplineItem);
 
-    // Check if topic is visible
     expect(screen.getByText("Atos")).toBeTruthy();
   });
 

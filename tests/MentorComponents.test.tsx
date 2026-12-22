@@ -2,14 +2,12 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, test, expect, vi, beforeEach } from "vitest";
 import MentorTab from "@/pages/MentorTab";
 
-// Mocks for useLocation from wouter
 vi.mock("wouter", () => ({
   useLocation: () => ["/", vi.fn()],
 }));
 
 window.HTMLElement.prototype.scrollIntoView = vi.fn();
 
-// Mocks for sonner
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
@@ -381,7 +379,6 @@ vi.mock("framer-motion", async () => {
   };
 });
 
-// Mock react-markdown
 vi.mock("react-markdown", () => ({
   default: ({ children }: any) => <div>{children}</div>,
 }));
@@ -448,15 +445,12 @@ describe("MentorTab Component", () => {
   test("renders MentorTab and interacts with chat and regressions", async () => {
     render(<MentorTab />);
 
-    // Should render input since apiKey is "test-key"
     expect(screen.getByPlaceholderText("Pergunte ao mentor…")).toBeTruthy();
 
-    // Type a message
     fireEvent.change(screen.getByPlaceholderText("Pergunte ao mentor…"), {
       target: { value: "Quero ajuda" },
     });
 
-    // Click send
     const sendBtn = screen
       .getAllByRole("button")
       .find((b) => b.innerHTML.includes("lucide")); // Hack to find send button
@@ -479,7 +473,6 @@ describe("MentorTab Component", () => {
     expect(mockExecuteAction).toHaveBeenCalled();
 
     // Test regression mnemonic trigger
-    // Click the regressions alert
     const alertBtn = screen.getByText(/Alertas de Queda/i);
     fireEvent.click(alertBtn);
 

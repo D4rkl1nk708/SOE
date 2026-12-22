@@ -9,7 +9,6 @@ import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import Simulado from "@/pages/Simulado";
 import { trpc } from "@/lib/trpc";
 
-// Mock trpc
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({
@@ -41,7 +40,6 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-// Mock lucide-react
 vi.mock("lucide-react", () => ({
   Clock: () => <span data-testid="icon-clock" />,
   Play: () => <span data-testid="icon-play" />,
@@ -97,7 +95,6 @@ describe("Simulado Component", () => {
     // Question 1: Acertei
     fireEvent.click(screen.getByText("Acertei"));
 
-    // Check if moved to Q2
     expect(
       screen.getByText((_, node) => node?.textContent === "2/2"),
     ).toBeTruthy();
@@ -123,12 +120,10 @@ describe("Simulado Component", () => {
 
     expect(screen.getByText("01:00")).toBeTruthy();
 
-    // Advance time by 60 seconds
     act(() => {
       vi.advanceTimersByTime(60000);
     });
 
-    // Should be in results phase with 0% (or whatever was answered)
     expect(screen.getByText("0%")).toBeTruthy();
     expect(screen.getByText("Continue praticando")).toBeTruthy();
   });
@@ -146,7 +141,6 @@ describe("Simulado Component", () => {
       vi.advanceTimersByTime(5000);
     });
 
-    // Should still be 60:00
     expect(screen.getByText("60:00")).toBeTruthy();
 
     fireEvent.click(screen.getByText("▶ Retomar"));

@@ -10,7 +10,6 @@ describe("aiHelpers - extractJSON", () => {
 
   it("should handle truncated JSON", () => {
     const text = '{"id": 1, "name": "Trunc';
-    // Should recover to {"id": 1} or similar depending on the logic
     const result = extractJSON(text);
     expect(result).toHaveProperty("id", 1);
   });

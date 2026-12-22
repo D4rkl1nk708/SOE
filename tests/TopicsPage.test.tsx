@@ -4,7 +4,6 @@ import Topics from "@/pages/Topics";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 
-// Mock trpc
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({
@@ -34,7 +33,6 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-// Mock sonner
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
@@ -42,7 +40,6 @@ vi.mock("sonner", () => ({
   },
 }));
 
-// Mock lucide-react
 vi.mock("lucide-react", () => ({
   Plus: () => <span data-testid="icon-plus" />,
   Pencil: () => <span data-testid="icon-pencil" />,
@@ -213,7 +210,6 @@ describe("Topics Component", () => {
     fireEvent.click(screen.getByText(/Registrar Novo Tema/i));
     expect(screen.getByText("Novo Tema de Estudo")).toBeTruthy();
 
-    // Fill fields
     fireEvent.change(
       screen.getByPlaceholderText(/Ex: Controle de Constitucionalidade/i),
       {
@@ -221,7 +217,6 @@ describe("Topics Component", () => {
       },
     );
 
-    // Fill discipline (this one uses the mocked Select)
     const select = screen.getByTestId("UNIQUE_SELECT_INPUT");
     fireEvent.change(select, { target: { value: "1" } });
 
@@ -339,7 +334,6 @@ describe("Topics Component", () => {
     render(<Topics />);
     fireEvent.click(screen.getByText(/Registrar Novo Tema/i));
 
-    // Find inputs by type or placeholder
     const dateInput = screen.getByDisplayValue(
       new Date().toLocaleDateString("en-CA"),
     );

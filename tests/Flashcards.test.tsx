@@ -68,7 +68,6 @@ vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
-// Mock framer-motion to skip animations
 vi.mock("framer-motion", async () => {
   const actual = await vi.importActual("framer-motion");
   return {
@@ -120,7 +119,6 @@ describe("Flashcards Component", () => {
     expect(screen.getByText("Front question")).toBeTruthy();
     expect(screen.getByText("Not due")).toBeTruthy();
 
-    // Click filter
     const mathButtons = screen.getAllByText("Matemática");
     fireEvent.click(mathButtons[mathButtons.length - 1]);
 
@@ -134,7 +132,6 @@ describe("Flashcards Component", () => {
 
     expect(screen.getByText("Novo Flashcard")).toBeTruthy();
 
-    // Fill form
     const selects = screen.getAllByRole("combobox");
     fireEvent.change(selects[0], { target: { value: "1" } }); // Disclipine
 
@@ -170,7 +167,6 @@ describe("Flashcards Component", () => {
     // Start session
     fireEvent.click(screen.getByText(/Começar Sessão/i));
 
-    // Should show the card
     expect(screen.getByText("Front question")).toBeTruthy();
 
     // Reveal answer
@@ -180,7 +176,6 @@ describe("Flashcards Component", () => {
       expect(screen.queryByText("Bom")).toBeTruthy();
     });
 
-    // Check answer revealed
     expect(screen.getByText("Back answer")).toBeTruthy();
 
     // Rate card
@@ -199,10 +194,8 @@ describe("Flashcards Component", () => {
       expect(screen.queryByText("Sessão Finalizada!")).toBeTruthy();
     });
 
-    // Click Return
     fireEvent.click(screen.getByText("Retornar ao Painel"));
 
-    // Back to list
     expect(screen.getByText("Cards")).toBeTruthy();
   });
 });

@@ -4,7 +4,6 @@ import { PlateauRadarWidget } from "@/components/PlateauRadarWidget";
 import { ScheduleDialog } from "@/components/ScheduleDialog";
 import { RecallRatingDialog } from "@/components/RecallRatingDialog";
 
-// Mock trpc
 const mockGetStats = vi.fn();
 const mockGetPlateauedTopics = vi.fn();
 const mockGenerateDossier = vi.fn();
@@ -66,7 +65,6 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-// Mock sonner
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
@@ -148,12 +146,10 @@ describe("RecallRatingDialog Component", () => {
 
     expect(screen.getByText(/Revisão Ativa — Algebra/i)).toBeTruthy();
 
-    // Step 1: Recall
     const textarea = screen.getByPlaceholderText(/escreva livremente/i);
     fireEvent.change(textarea, { target: { value: "Lembrei de tudo" } });
     fireEvent.click(screen.getByText(/Avançar para avaliação/i));
 
-    // Step 2: Rating
     expect(screen.getByText(/Quanto esforço você precisou/i)).toBeTruthy();
     const ratingBtn = screen.getByText("Lembrei fácil");
     fireEvent.click(ratingBtn);

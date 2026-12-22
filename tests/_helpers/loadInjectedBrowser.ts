@@ -383,8 +383,6 @@ export function loadInjectedBrowser(
   return loaded;
 }
 
-// ─── fixtures ───────────────────────────────────────────────────────────────
-
 export const LONG_STATEMENT =
   "O servidor público estável somente perderá o cargo em virtude de sentença judicial transitada em julgado ou mediante processo administrativo em que lhe seja assegurada ampla defesa, conforme a jurisprudência consolidada.";
 
