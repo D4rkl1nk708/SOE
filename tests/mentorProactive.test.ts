@@ -489,8 +489,6 @@ describe("mentor.chat persiste a conversa", () => {
   });
 });
 
-// ─── 6.10.2: recado conversacional ponta a ponta ────────────────────────────
-
 describe("mentor.proactiveTurn: recado conversacional", () => {
   it("o prompt do recado recebe o bloco de histórico do turno", async () => {
     const thread = await storage.getOrCreateMentorThread(userId);
@@ -684,8 +682,6 @@ describe("mentor.proactiveTurn: conversa sem cadência", () => {
   });
 });
 
-// ─── Segunda rodada: formato no prompt e futuro escondido ─────
-
 describe("mentor.proactiveTurn: segunda rodada do QA", () => {
   it("o prompt ensina o formato, com e sem intent (B2)", async () => {
     const prompts: string[] = [];
@@ -819,6 +815,7 @@ describe("mentor.proactiveTurn: segunda rodada do QA", () => {
     const delivered: Array<{
       day: string;
       formato?: string | null;
+      esperado: string;
       pergunta: boolean;
     }> = [];
     for (const slot of plan.slots) {
@@ -837,18 +834,17 @@ describe("mentor.proactiveTurn: segunda rodada do QA", () => {
       delivered.push({
         day: slot.day,
         formato: result.formato,
+        esperado: slot.intent === "checkin_semanal" ? "conversa" : slot.formato,
         pergunta: Boolean(result.text?.includes("?")),
       });
     }
 
-    // 6.10.25: check-in é conversa por intent (guard por intent), então
-    // ele ocupa o slot como conversa.
-    expect(delivered.filter((row) => row.formato === "conversa")).toHaveLength(
-      3,
-    );
-    expect(delivered.filter((row) => row.formato === "relatorio")).toHaveLength(
-      4,
-    );
+    // A regra, em qualquer dia da semana em que a suíte rode: cada slot
+    // sai no formato reservado pelo plano, exceto check-in, que é conversa
+    // por intent. A contagem absoluta varia conforme o check-in cai ou não
+    // num dia já reservado para conversa — por isso nada de número fixo.
+    for (const row of delivered) expect(row.formato).toBe(row.esperado);
+    expect(delivered).toHaveLength(7);
     for (const day of new Set(delivered.map((row) => row.day))) {
       const rows = delivered.filter((row) => row.day === day);
       expect(

@@ -482,8 +482,6 @@ describe("mentorWeek: fallback determinístico com recorte", () => {
   });
 });
 
-// ─── Segunda rodada: recorte e contador de perguntas (B9/B5) ────────────────
-
 describe("mentorWeek: recorte exige todayRevisions (B9)", () => {
   test("questões da disciplina fraca não viram manchete; lote fala", () => {
     const text = mentorIntentFallback(
