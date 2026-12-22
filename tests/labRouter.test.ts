@@ -9,7 +9,6 @@ vi.mock("../server/jsonStorage");
 vi.mock("../server/aiProviders");
 vi.mock("fs");
 
-// Mock pdf-parse
 vi.mock("pdf-parse", () => {
   return vi.fn().mockResolvedValue({
     text:
@@ -42,16 +41,6 @@ describe("labRouter procedures", () => {
       '[{"statement": "Q1", "alternatives": {"A": "1"}, "correctAnswer": "A", "subject": "Math", "topic": "Alg"}]',
     );
   });
-
-  /*
-  it("processPdf extracts questions", async () => {
-    const caller = labRouter.createCaller(ctx as any);
-    const res = await caller.processPdf({ base64: "YmFzZTY0", fileName: "test.pdf", apiKey: "key" });
-    expect(res.success).toBe(true);
-    expect(res.count).toBe(1);
-    expect(fs.writeFileSync).toHaveBeenCalled();
-  });
-  */
 
   it("importJson saves file", async () => {
     const caller = labRouter.createCaller(ctx as any);

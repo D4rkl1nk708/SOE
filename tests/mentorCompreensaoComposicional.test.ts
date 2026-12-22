@@ -202,7 +202,7 @@ const expectAsk = (d: Decision) =>
     ? null
     : `ação ${d.action} schedules=${JSON.stringify(schedulesOf(d))} cancels=${JSON.stringify(cancelsOf(d))}, esperado pergunta sem executar`;
 
-// ── Negação: nunca agendar o que foi negado (P0) ────────────────────────────
+// Negação: nunca agendar o que foi negado (P0)
 {
   const verbs = ["manda", "envia", "fala", "diz", "escreve"];
   const contents = ["farol", "sino"];
@@ -284,7 +284,6 @@ const expectAsk = (d: Decision) =>
   });
 }
 
-// ── Cancelamento com alvo ───────────────────────────────────────────────────
 {
   const trio = [FAROL, SINO, LEMBRETE];
   const targeted: Array<[string, number[]]> = [
@@ -357,7 +356,6 @@ const expectAsk = (d: Decision) =>
   });
 }
 
-// ── Correção mirando o pendente ─────────────────────────────────────────────
 {
   const one = [FAROL];
   const corrections: Array<[string, number, Pending[]]> = [
@@ -411,7 +409,6 @@ const expectAsk = (d: Decision) =>
   });
 }
 
-// ── Compostos: todas as ações ou pergunta ───────────────────────────────────
 {
   add({
     cat: "compostos",
@@ -484,7 +481,7 @@ const expectAsk = (d: Decision) =>
     });
 }
 
-// ── Tratamento não sequestra o pedido ───────────────────────────────────────
+// Tratamento não sequestra o pedido
 {
   const addressCases: Array<[string, string | null, boolean]> = [
     ["me chama de Rafa e explica crase", "Rafa", false],
@@ -522,7 +519,6 @@ const expectAsk = (d: Decision) =>
   });
 }
 
-// ── Anáfora ─────────────────────────────────────────────────────────────────
 {
   const short = [{ role: "assistant", content: "headset" }];
   const long = [
@@ -562,7 +558,6 @@ const expectAsk = (d: Decision) =>
     });
 }
 
-// ── Tempo: extenso, composto sem truncar, gíria/typo ────────────────────────
 {
   const timed: Array<[string, number]> = [
     ["me manda farol em vinte e cinco minutos", 25 * MIN],
@@ -610,7 +605,6 @@ const expectAsk = (d: Decision) =>
     add({ cat: "tempo", msg, check: expectAsk });
 }
 
-// ── Sondas adversariais: negação de comando, retratação, alternativa ───────
 {
   const duo = [FAROL, LEMBRETE];
   add({
@@ -722,7 +716,6 @@ describe("bateria composicional do chat do Mentor", () => {
   });
 });
 
-// ── Conversa real: servidor e local, com e sem chave de IA ──────────────────
 describe("conversa real: compreensão composicional de ponta a ponta", () => {
   let dir = "";
   let userId = 0;

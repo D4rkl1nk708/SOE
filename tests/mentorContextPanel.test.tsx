@@ -72,6 +72,7 @@ describe("painel O que o Mentor vê", () => {
     expect(screen.getByText("40")).toBeTruthy();
     expect(screen.getByText(/nenhuma discursiva registrada/)).toBeTruthy();
     expect(screen.getByText("Prioridades da semana")).toBeTruthy();
-    expect(screen.getByText(/Português/)).toBeTruthy();
+    // Português aparece na presença/preview e nas prioridades da semana.
+    expect(screen.getAllByText(/Português/).length).toBeGreaterThan(0);
   });
 });

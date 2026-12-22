@@ -46,7 +46,6 @@ describe("aiProviders", () => {
       await expect(callGeminiWithFallback("test-key", "Hello")).rejects.toThrow(
         "Nenhum modelo Gemini disponível",
       );
-      // Should try multiple models
       expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
     });
 

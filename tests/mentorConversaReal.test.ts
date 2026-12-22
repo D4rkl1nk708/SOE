@@ -145,7 +145,6 @@ describe("conversa real com o Mentor (tRPC + storage real)", () => {
       `(horários ${TZ}; IA mockada; relógio do despacho injetado via now)`,
     );
 
-    // ── 1. Follow-up literal ──────────────────────────────────────────────
     const pedido = 'Me manda um "Yousef" em 1 minuto';
     const ack = await caller.mentor.chat({
       message: pedido,
@@ -201,7 +200,6 @@ describe("conversa real com o Mentor (tRPC + storage real)", () => {
       `  [despacho] 1º delivered=${first.delivered}, 2º delivered=${second.delivered} (sem duplicar)`,
     );
 
-    // ── 2. Reação do aluno + nova fala; prompt identifica a reação ───────
     const reacted = await caller.mentor.messageReact({
       messageId: yousefMsg.id,
       emoji: "👍",
@@ -253,7 +251,6 @@ describe("conversa real com o Mentor (tRPC + storage real)", () => {
       `  [reactions.mentor gravada na fala do aluno #${userMsg2.id}: 🔥; bloco [REACT] fora do texto visível]`,
     );
 
-    // ── 3. Recado proativo por sinal, sem o aluno pedir ──────────────────
     // beatPlan (real, sem IA): motivo = intents com dado no storage.
     const plan = await caller.mentor.beatPlan();
     say(

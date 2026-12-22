@@ -37,12 +37,10 @@ describe("API Integration Tests", () => {
   });
 
   it("should handle /api/browser/wrong-question and perform fuzzy matching", async () => {
-    // 1. Create a user
     await storage.upsertUser({ openId: "api-user", name: "API User" });
     const user = (await storage.getUserByOpenId("api-user"))!;
     await storage.updateUserSettings(user.id, { pushToken: VALID_TOKEN });
 
-    // 2. Create a discipline to match
     await storage.createDiscipline({
       userId: user.id,
       name: "Direito Constitucional",
@@ -66,17 +64,14 @@ describe("API Integration Tests", () => {
     expect(response.status).toBe(200);
     expect(response.body.success).toBe(true);
 
-    // 4. Verify it matched the existing discipline
     const disciplines = await storage.getDisciplinesByUser(user.id);
     expect(disciplines).toHaveLength(1);
     expect(disciplines[0].name).toBe("Direito Constitucional");
 
-    // 5. Verify it created the topic
     const topics = await storage.getTopicsByUser(user.id);
     expect(topics).toHaveLength(1);
     expect(topics[0].name).toBe("Controle de Constitucionalidade");
 
-    // 6. Verify the error was saved
     const errors = await storage.getQuestionErrorsByUser(user.id);
     expect(errors.items).toHaveLength(1);
     expect(errors.items[0].questionId).toBe("#999");
