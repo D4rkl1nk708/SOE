@@ -1366,7 +1366,11 @@ Erros: ${errors}
                         (dataHealth.orphanFlashcards || 0) +
                         (dataHealth.orphanEssays || 0) +
                         (dataHealth.orphanSnapshotTopics || 0)}{" "}
-                      notas/flashcards/discursivas/snapshots sem disciplina
+                      registros com vínculo de disciplina quebrado
+                    </p>
+                    <p>
+                      {dataHealth.unassignedStudyRecords} notas, flashcards e
+                      discursivas avulsos
                     </p>
                     <p>
                       {(dataHealth.fuzzyDuplicateDisciplines || 0) +

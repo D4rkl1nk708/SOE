@@ -167,6 +167,24 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
         completed: input.completed,
       });
     }),
+  "dashboard.getTodayMinutes": () =>
+    loadDb().then((db) => db.localTodayStudyMinutes()),
+  "study.revisionScreen": (input) =>
+    loadDb().then((db) =>
+      db.localRevisionScreen(
+        input as Parameters<typeof db.localRevisionScreen>[0],
+      ),
+    ),
+  "history.get": (input) =>
+    loadDb().then((db) =>
+      db.localHistory(input as Parameters<typeof db.localHistory>[0]),
+    ),
+  "export.getSchedule": (input) =>
+    loadDb().then((db) =>
+      db.localExportSchedule(
+        input as Parameters<typeof db.localExportSchedule>[0],
+      ),
+    ),
   "dashboard.getStats": () =>
     loadDb().then((db) => db.localDashboardGetStats()),
   "dashboard.getWeeklyStats": () =>
@@ -357,6 +375,12 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "study.masterySnapshot": () =>
     loadDb().then((db) =>
       db.localStudyMasterySnapshot().then((topics) => ({ topics })),
+    ),
+  "study.explainBankError": (i) =>
+    loadDb().then((db) =>
+      db.localExplainBankError(
+        i as Parameters<typeof db.localExplainBankError>[0],
+      ),
     ),
   "study.recordAttempt": (i) =>
     loadDb().then((db) =>

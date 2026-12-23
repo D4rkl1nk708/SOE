@@ -11,7 +11,8 @@ import {
 import { localDayFrom } from "@shared/localDay";
 
 export function DailyGoalWidget() {
-  const { data: todayData } = trpc.dashboard.getTodayMinutes.useQuery();
+  const todayQuery = trpc.dashboard.getTodayMinutes.useQuery();
+  const todayData = todayQuery.data;
   const { data: stats } = trpc.dashboard.getStats.useQuery();
   const utils = trpc.useUtils();
   const updateSettings = trpc.auth.updateSettings.useMutation({
@@ -29,7 +30,7 @@ export function DailyGoalWidget() {
     100,
     Math.round((todayMinutes / goalMinutes) * 100),
   );
-  const done = todayMinutes >= goalMinutes;
+  const done = todayData !== undefined && todayMinutes >= goalMinutes;
 
   const formatMin = (m: number) => {
     const h = Math.floor(m / 60);
@@ -98,6 +99,18 @@ export function DailyGoalWidget() {
             Salvar
           </button>
         </div>
+      ) : todayQuery.isError && !todayData ? (
+        <button
+          type="button"
+          className="text-xs underline"
+          onClick={() => void todayQuery.refetch()}
+        >
+          Não foi possível carregar o tempo. Tentar de novo
+        </button>
+      ) : todayQuery.isLoading ? (
+        <p role="status" className="text-xs">
+          Carregando o tempo de hoje…
+        </p>
       ) : (
         <>
           <div className="flex items-baseline gap-2">

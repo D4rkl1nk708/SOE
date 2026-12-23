@@ -1,3 +1,4 @@
+import { buildScheduleExport, buildStudyHistory } from "../shared/studyHistory";
 import { COOKIE_NAME } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { safeJoin } from "./_core/safePath";
@@ -844,6 +845,7 @@ export const appRouter = router({
       .input(
         z.object({
           name: z.string(),
+          submissionId: z.string().min(10).max(90).optional(),
           date: z.string(),
           correct: z.number(),
           wrong: z.number(),
@@ -869,6 +871,12 @@ export const appRouter = router({
           wrapper: z.any().nullable().optional(),
           mode: z.enum(["cebraspe", "multiple"]).optional(),
           durationMinutes: z.number().optional(),
+          bankScoring: z
+            .object({
+              negativeMarking: z.boolean(),
+              wrongCertoErrado: z.number().int().nonnegative(),
+            })
+            .optional(),
           completedAt: z.string().optional(),
         }),
       )
@@ -906,6 +914,12 @@ export const appRouter = router({
           wrapper: z.any().nullable().optional(),
           mode: z.enum(["cebraspe", "multiple"]).optional(),
           durationMinutes: z.number().optional(),
+          bankScoring: z
+            .object({
+              negativeMarking: z.boolean(),
+              wrongCertoErrado: z.number().int().nonnegative(),
+            })
+            .optional(),
           completedAt: z.string().optional(),
         }),
       )
@@ -922,6 +936,7 @@ export const appRouter = router({
             correct: newCorrect,
             wrong: newWrong,
             mode: data.mode ?? current?.mode,
+            bankScoring: data.bankScoring ?? current?.bankScoring,
           }),
         });
         return { success: true };
@@ -973,8 +988,8 @@ export const appRouter = router({
         }),
       )
       .mutation(async ({ ctx, input }) => {
-        await storage.upsertNote({ ...input, userId: ctx.user.id });
-        return { success: true };
+        const id = await storage.upsertNote({ ...input, userId: ctx.user.id });
+        return { success: true, id };
       }),
     delete: protectedProcedure
       .input(
@@ -1817,6 +1832,8 @@ ${input.text.substring(0, 8000)}`;
             completed: z.boolean().optional(),
             startDate: z.string().optional(),
             endDate: z.string().optional(),
+            offset: z.number().int().nonnegative().optional(),
+            limit: z.number().int().min(1).max(200).optional(),
           })
           .optional(),
       )
@@ -1827,45 +1844,7 @@ ${input.text.substring(0, 8000)}`;
           storage.getDisciplinesByUser(ctx.user.id),
         ]);
 
-        let filtered = revisions;
-
-        if (input?.completed !== undefined) {
-          filtered = filtered.filter((r) => r.completed === input.completed);
-        }
-        if (input?.type) {
-          filtered = filtered.filter((r) => r.type === input.type);
-        }
-        if (input?.startDate) {
-          filtered = filtered.filter(
-            (r) => r.scheduledDate >= input.startDate!,
-          );
-        }
-        if (input?.endDate) {
-          filtered = filtered.filter((r) => r.scheduledDate <= input.endDate!);
-        }
-        if (input?.disciplineId) {
-          const discTopicIds = new Set(
-            topics
-              .filter((t) => t.disciplineId === input.disciplineId)
-              .map((t) => t.id),
-          );
-          filtered = filtered.filter((r) => discTopicIds.has(r.topicId));
-        }
-        if (input?.search) {
-          const q = input.search.toLowerCase();
-          const matchingTopicIds = new Set(
-            topics
-              .filter((t) => t.name.toLowerCase().includes(q))
-              .map((t) => t.id),
-          );
-          filtered = filtered.filter((r) => matchingTopicIds.has(r.topicId));
-        }
-
-        return {
-          revisions: filtered,
-          topics,
-          disciplines,
-        };
+        return buildStudyHistory(revisions, topics, disciplines, input);
       }),
   }),
 
@@ -1887,44 +1866,7 @@ ${input.text.substring(0, 8000)}`;
           storage.getDisciplinesByUser(ctx.user.id),
         ]);
 
-        let filtered = revisions;
-
-        if (input?.startDate) {
-          filtered = filtered.filter(
-            (r) => r.scheduledDate >= input.startDate!,
-          );
-        }
-        if (input?.endDate) {
-          filtered = filtered.filter((r) => r.scheduledDate <= input.endDate!);
-        }
-        if (input?.disciplineId) {
-          const discTopicIds = new Set(
-            topics
-              .filter((t) => t.disciplineId === input.disciplineId)
-              .map((t) => t.id),
-          );
-          filtered = filtered.filter((r) => discTopicIds.has(r.topicId));
-        }
-
-        const schedule = filtered
-          .map((r) => {
-            const topic = topics.find((t) => t.id === r.topicId);
-            const discipline = disciplines.find(
-              (d) => d.id === topic?.disciplineId,
-            );
-            return {
-              date: r.scheduledDate,
-              type: r.type,
-              revisionNumber: r.revisionNumber,
-              topicName: topic?.name ?? "—",
-              disciplineName: discipline?.name ?? "—",
-              completed: r.completed,
-              ignored: r.ignored,
-            };
-          })
-          .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
-
-        return { schedule };
+        return buildScheduleExport(revisions, topics, disciplines, input);
       }),
   }),
 });

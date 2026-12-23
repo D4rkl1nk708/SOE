@@ -1,3 +1,4 @@
+import { nanoid } from "nanoid";
 /**
  * Ponte da UI (frente F) com o banco de questões das outras frentes.
  *
@@ -568,6 +569,10 @@ export function isCertoErrado(q: BankQuestion): boolean {
 /* ------------------------------------------------------------------ */
 
 export type LocalBaseAttempt = {
+  attemptId?: string;
+  assunto?: string;
+  formato?: string;
+  seconds?: number;
   questionId: string; // id da base, sem prefixo
   disciplina: string;
   banca: string;
@@ -594,6 +599,11 @@ export function readLocalAttempts(): LocalBaseAttempt[] {
 export function appendLocalAttempt(attempt: LocalBaseAttempt) {
   try {
     const log = readLocalAttempts();
+    if (
+      attempt.attemptId &&
+      log.some((entry) => entry.attemptId === attempt.attemptId)
+    )
+      return;
     log.push(attempt);
     localStorage.setItem(LOCAL_LOG_KEY, JSON.stringify(log.slice(-5000)));
   } catch {
@@ -601,14 +611,12 @@ export function appendLocalAttempt(attempt: LocalBaseAttempt) {
   }
 }
 
+export const newBankAttemptId = () => `base-${nanoid()}`;
+
 export function queuePendingAttempt(payload: Record<string, any>) {
-  try {
-    const raw = localStorage.getItem(PENDING_KEY);
-    const list = raw ? JSON.parse(raw) : [];
-    list.push(payload);
-    localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(-500)));
-  } catch {
-    /* idem */
+  const pending = readPendingAttempts();
+  if (!pending.some((item) => item.attemptId === payload.attemptId)) {
+    localStorage.setItem(PENDING_KEY, JSON.stringify([...pending, payload]));
   }
 }
 
@@ -616,18 +624,25 @@ export function readPendingAttempts(): Record<string, any>[] {
   try {
     const raw = localStorage.getItem(PENDING_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    if (parsed.every((item) => item.attemptId)) return parsed;
+    const migrated = parsed.map((item) => ({
+      ...item,
+      attemptId: item.attemptId ?? newBankAttemptId(),
+      answeredAt: item.answeredAt ?? item._at,
+    }));
+    localStorage.setItem(PENDING_KEY, JSON.stringify(migrated));
+    return migrated;
   } catch {
     return [];
   }
 }
 
-export function clearPendingAttempts() {
-  try {
-    localStorage.removeItem(PENDING_KEY);
-  } catch {
-    /* ignore */
-  }
+export function acknowledgePendingAttempt(attemptId: string) {
+  const remaining = readPendingAttempts().filter(
+    (item) => item.attemptId !== attemptId,
+  );
+  localStorage.setItem(PENDING_KEY, JSON.stringify(remaining));
 }
 
 /**
@@ -681,6 +696,10 @@ export function pendingAttemptsAsLocal(
     }
     out.push({
       questionId,
+      attemptId: payload.attemptId,
+      assunto: payload.bankAssunto ?? payload._assunto,
+      formato: payload.bankFormato,
+      seconds: payload.seconds,
       disciplina,
       banca: String(payload?.banca ?? ""),
       correct,
@@ -709,12 +728,15 @@ export function mergeBaseAttempts(
   const kept: LocalBaseAttempt[] = [];
   const seenPending = new Set<string>();
   for (const pending of pendingLocal) {
-    const pendingKey = `${pending.questionId}|${normalizeChosen(pending.chosenAnswer)}|${pending.correct}|${pending.at}`;
+    const pendingKey =
+      pending.attemptId ??
+      `${pending.questionId}|${normalizeChosen(pending.chosenAnswer)}|${pending.correct}|${pending.at}`;
     if (seenPending.has(pendingKey)) continue;
     seenPending.add(pendingKey);
     const pendingTime = Date.parse(pending.at);
     const duplicateIdx = serverAttempts.findIndex((server, i) => {
       if (absorbed.has(i)) return false;
+      if (pending.attemptId) return pending.attemptId === server.attemptId;
       if (server.questionId !== pending.questionId) return false;
       if (
         normalizeChosen(server.chosenAnswer) !==
@@ -744,6 +766,7 @@ export function mergeBaseAttempts(
 /* ------------------------------------------------------------------ */
 
 export type PendingQuestionReview = {
+  attemptId?: string;
   questionId: string; // com prefixo base:, como a procedure espera
   correct: boolean;
   quality: number;
@@ -783,7 +806,13 @@ export function writePendingReviews(list: PendingQuestionReview[]) {
 }
 
 export function queuePendingReview(review: PendingQuestionReview) {
-  writePendingReviews([...readPendingReviews(), review]);
+  const queue = readPendingReviews();
+  if (
+    review.attemptId &&
+    queue.some((item) => item.attemptId === review.attemptId)
+  )
+    return;
+  writePendingReviews([...queue, review]);
 }
 
 function pendingReviewIdentity(review: PendingQuestionReview): string {
@@ -955,5 +984,5 @@ export function mapQuestionToTopic(
     );
     if (partial) return { topicId: partial.id, disciplineId: discipline.id };
   }
-  return { topicId: own[0].id, disciplineId: discipline.id };
+  return null;
 }

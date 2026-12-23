@@ -1,3 +1,4 @@
+import { buildRevisionScreen } from "@shared/revisionScreen";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 import { describe, test, expect, vi, beforeEach } from "vitest";
 import React from "react";
@@ -32,6 +33,7 @@ vi.mock("@/lib/trpc", () => ({
     },
     // 6.10.25: card de coalescência da dívida antiga.
     study: {
+      revisionScreen: { useQuery: vi.fn() },
       coalesceReviewDebtPreview: {
         useQuery: () => ({ data: undefined, refetch: vi.fn() }),
       },
@@ -142,6 +144,7 @@ describe("Revisions Component - Simple", () => {
     revision: { list: { invalidate: invalidateAll() } },
     dashboard: { getStats: { invalidate: invalidateAll() } },
     study: {
+      revisionScreen: { invalidate: invalidateAll() },
       overview: { invalidate: invalidateAll() },
       masterySnapshot: { invalidate: invalidateAll() },
       calibration: { invalidate: invalidateAll() },
@@ -162,6 +165,29 @@ describe("Revisions Component - Simple", () => {
     wouterMock.navigate.mockClear();
     (trpc.useUtils as any).mockReturnValue(mockUtils);
     (trpc.topic.list.useQuery as any).mockReturnValue({ data: mockTopics });
+    vi.mocked(trpc.study.revisionScreen.useQuery).mockImplementation(
+      (input) => {
+        const old = (trpc.revision.list.useQuery as any)();
+        if (typeof input === "symbol") return old;
+        const { topics, disciplines } = (trpc.topic.list.useQuery as any)()
+          .data;
+        return {
+          ...old,
+          data: old.isLoading
+            ? undefined
+            : buildRevisionScreen(
+                (old.data ?? []).map((row: any) => ({
+                  type: "revision",
+                  ...row,
+                })),
+                topics,
+                disciplines,
+                {},
+                input,
+              ),
+        } as ReturnType<typeof trpc.study.revisionScreen.useQuery>;
+      },
+    );
     (trpc.dashboard.getStats.useQuery as any).mockReturnValue({ data: {} });
     (trpc.revision.markCompleted.useMutation as any).mockImplementation(
       ({ onSuccess }: any) => ({

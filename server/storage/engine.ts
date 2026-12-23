@@ -162,6 +162,11 @@ function triggerDebouncedBackup(db: Database) {
           primaryUser.settings.autoBackupDir
         ) {
           const targetDir = primaryUser.settings.autoBackupDir;
+          if (
+            !path.isAbsolute(targetDir) ||
+            /^[a-z][a-z0-9+.-]*:\/\//i.test(targetDir)
+          )
+            return;
           if (!fs.existsSync(targetDir)) {
             fs.mkdirSync(targetDir, { recursive: true });
           }

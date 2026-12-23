@@ -38,6 +38,7 @@ export function invalidateStudyState(
     utils.calendar.getActivities.invalidate(),
     utils.calendar.getData.invalidate(),
     utils.history.get.invalidate(),
+    utils.study.revisionScreen?.invalidate(),
     utils.browser.liveActivity.invalidate(),
     // O relatório da sessão sai do delta de domínio por tópico.
     utils.study.masterySnapshot.invalidate(),

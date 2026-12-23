@@ -37,7 +37,8 @@ import {
   bankLabel,
   bankStatus,
   checkBankUpdate,
-  clearPendingAttempts,
+  acknowledgePendingAttempt,
+  newBankAttemptId,
   distinctFacetValues,
   drawBank,
   emptyFilter,
@@ -248,6 +249,7 @@ export default function QuestionBank() {
     retry: false,
   });
 
+  const explainBankError = trpc.study.explainBankError.useMutation();
   const recordAttempt = trpc.study.recordAttempt.useMutation({
     onSuccess: () => {
       void invalidateStudyState(utils, "attempt");
@@ -300,6 +302,10 @@ export default function QuestionBank() {
         const known = questionById.get(questionId);
         return {
           questionId,
+          attemptId: a.id,
+          assunto: a.assunto ?? known?.assunto ?? undefined,
+          formato: a.formato ?? known?.formato,
+          seconds: a.seconds ?? undefined,
           disciplina:
             a.disciplina ?? a.disciplineName ?? known?.disciplina ?? "",
           banca: a.banca ?? known?.banca ?? "",
@@ -312,7 +318,6 @@ export default function QuestionBank() {
         };
       })
       .filter((a: LocalBaseAttempt) => a.questionId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [baseAttemptsQuery.data, questionById]);
 
   // Pendentes locais exibíveis, enriquecidos da questão carregada quando
@@ -494,20 +499,30 @@ export default function QuestionBank() {
   const recordAnswer = useCallback(
     async (
       result: AnswerResult,
-      opts?: { review?: boolean; simulado?: boolean },
+      opts?: {
+        review?: boolean;
+        simulado?: boolean;
+        attemptId?: string;
+        answeredAt?: string;
+        bankVersion?: string;
+      },
     ) => {
       const q = result.question;
       // B1: correção recalculada aqui (gabarito C/E é "Certo"/"Errado"),
       // não confia no correct vindo de quem chamou.
       const correct = isCorrectAnswer(q, result.chosen);
-      const bankRef = makeBankRef(status?.version, q);
+      const bankRef = makeBankRef(opts?.bankVersion ?? status?.version, q);
       const attempt: LocalBaseAttempt = {
         questionId: q.id,
+        attemptId: opts?.attemptId ?? result.attemptId ?? newBankAttemptId(),
+        assunto: q.assunto ?? undefined,
+        formato: q.formato,
+        seconds: result.seconds,
         disciplina: q.disciplina,
         banca: q.banca,
         correct,
         chosenAnswer: result.chosen,
-        at: new Date().toISOString(),
+        at: opts?.answeredAt ?? new Date().toISOString(),
         gabaritoHash: gabaritoHashOf(q),
       };
       appendLocalAttempt(attempt);
@@ -520,6 +535,12 @@ export default function QuestionBank() {
       const mapping = mapQuestionToTopic(q, disciplines, topics);
       const payload: Record<string, any> = {
         disciplineId: mapping?.disciplineId,
+        topicId: mapping?.topicId ?? null,
+        attemptId: attempt.attemptId,
+        answeredAt: attempt.at,
+        bankDisciplina: q.disciplina,
+        bankAssunto: q.assunto ?? undefined,
+        bankFormato: q.formato,
         questionId: `base:${q.id}`,
         banca: q.banca,
         answered: true,
@@ -548,30 +569,33 @@ export default function QuestionBank() {
         _at: attempt.at,
       };
 
-      if (!mapping) {
-        // Sem tópico correspondente: responder nunca bloqueia; a tentativa
-        // fica pendente local (visível já em status/estatísticas via
-        // fusão I4) e é reenviada quando houver tópico.
+      let queued = false;
+      let confirmed = false;
+      try {
         queuePendingAttempt(payload);
+        queued = true;
         refreshPendingAttempts();
-        toast.info(
-          correct
-            ? "Resposta registrada localmente. Sem tópico correspondente no seu edital, ela entra no histórico quando você criar a disciplina/tópico."
-            : "Resposta registrada localmente. Sem tópico no seu edital, a tentativa entra no histórico quando você criar a disciplina/tópico.",
+      } catch {
+        // Ainda podemos gravar diretamente quando o armazenamento local está cheio.
+      }
+      try {
+        const { _disciplina, _assunto, _at, ...clean } = payload;
+        await recordAttempt.mutateAsync(
+          clean as Parameters<typeof recordAttempt.mutateAsync>[0],
         );
-      } else {
+        confirmed = true;
+      } catch {
+        if (queued)
+          toast.info("Resposta guardada neste aparelho para reenvio.");
+        else
+          toast.error("Não foi possível gravar a resposta nem na fila local.");
+      }
+      if (queued && confirmed && attempt.attemptId) {
         try {
-          const { _disciplina, _assunto, _at, ...clean } = payload;
-          await recordAttempt.mutateAsync({
-            topicId: mapping.topicId,
-            ...clean,
-          } as any);
-        } catch (err: any) {
-          queuePendingAttempt(payload);
+          acknowledgePendingAttempt(attempt.attemptId);
           refreshPendingAttempts();
-          toast.error(
-            `Falha ao registrar a tentativa (${err?.message || "erro"}). Guardada para reenvio.`,
-          );
+        } catch {
+          // O servidor já confirmou. O ID torna o próximo reenvio idempotente.
         }
       }
 
@@ -640,6 +664,7 @@ export default function QuestionBank() {
           questionId: `base:${q.id}`,
           correct,
           quality: correct ? 4 : 2,
+          attemptId: attempt.attemptId,
           ...(bankRef ? { bankRef } : {}),
         };
         try {
@@ -675,42 +700,53 @@ export default function QuestionBank() {
     ],
   );
 
-  // Reenvia pendentes quando disciplinas/tópicos carregam.
+  const flushingAttempts = useRef(false);
+  const sendAttempt = recordAttempt.mutateAsync;
+  const refetchAttempts = baseAttemptsQuery.refetch;
   useEffect(() => {
-    if (!disciplines.length || !topics.length) return;
+    if (!topicsQuery.isSuccess || flushingAttempts.current) return;
     const pending = readPendingAttempts();
     if (!pending.length) return;
-    (async () => {
-      const remaining: Record<string, any>[] = [];
-      for (const payload of pending) {
-        const mapping = mapQuestionToTopic(
-          { disciplina: payload._disciplina ?? "", assunto: payload._assunto },
-          disciplines,
-          topics,
-        );
-        if (!mapping) {
-          remaining.push(payload);
-          continue;
-        }
-        try {
+    flushingAttempts.current = true;
+    void (async () => {
+      try {
+        for (const payload of pending) {
           const { _disciplina, _assunto, _at, ...clean } = payload;
-          await recordAttempt.mutateAsync({
-            topicId: mapping.topicId,
-            ...clean,
-            disciplineId: mapping.disciplineId,
-          } as any);
-        } catch {
-          remaining.push(payload);
+          const mapping = mapQuestionToTopic(
+            {
+              disciplina: clean.bankDisciplina ?? _disciplina ?? "",
+              assunto: clean.bankAssunto ?? _assunto,
+            },
+            disciplines,
+            topics,
+          );
+          try {
+            await sendAttempt({
+              ...clean,
+              topicId: mapping?.topicId ?? null,
+              disciplineId: mapping?.disciplineId,
+              bankDisciplina: clean.bankDisciplina ?? _disciplina,
+              bankAssunto: clean.bankAssunto ?? _assunto,
+            } as Parameters<typeof recordAttempt.mutateAsync>[0]);
+            acknowledgePendingAttempt(payload.attemptId);
+          } catch {
+            // O mesmo ID permanece na fila até confirmação.
+          }
         }
+      } finally {
+        flushingAttempts.current = false;
+        refreshPendingAttempts();
+        void refetchAttempts();
       }
-      clearPendingAttempts();
-      remaining.forEach(queuePendingAttempt);
-      // Fusão I4 relê a fila: o que saiu dela já está no servidor.
-      refreshPendingAttempts();
-      if (remaining.length < pending.length) void baseAttemptsQuery.refetch();
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [disciplines.length, topics.length]);
+  }, [
+    topicsQuery.isSuccess,
+    disciplines,
+    topics,
+    refreshPendingAttempts,
+    sendAttempt,
+    refetchAttempts,
+  ]);
 
   const toggleFavorite = useCallback(
     async (q: BankQuestion) => {
@@ -823,6 +859,70 @@ export default function QuestionBank() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, trainCount, onlyNew, userState]);
 
+  const [buildingMixed, setBuildingMixed] = useState(false);
+
+  const startMixedTraining = async () => {
+    setBuildingMixed(true);
+    try {
+      const count = Math.max(1, Math.min(100, trainCount));
+      const quota = Math.max(1, Math.floor(count / 3));
+      const dueIds: string[] = (
+        reviewDueQuery.data?.items ??
+        reviewDueQuery.data ??
+        []
+      ).map((row: { questionId: string }) =>
+        row.questionId.replace(/^base:/, ""),
+      );
+      const selected: BankQuestion[] = [];
+      const append = (rows: BankQuestion[]) => {
+        for (const question of rows) {
+          if (
+            !selected.some((item) => item.id === question.id) &&
+            selected.length < count
+          )
+            selected.push(question);
+        }
+        return rows.length;
+      };
+      const draw = (ids: string[] | undefined, n: number) => {
+        const onlyIds = filter.onlyIds
+          ? (ids ?? filter.onlyIds).filter((id) => filter.onlyIds?.includes(id))
+          : ids;
+        if (n <= 0 || onlyIds?.length === 0) return Promise.resolve([]);
+        return drawBank({ ...filter, status: "todas", onlyIds }, n, {
+          userState,
+          excludeIds: [
+            ...selected.map((item) => item.id),
+            ...(ids ? [] : userState.answeredIds),
+          ],
+          ...(ids
+            ? {}
+            : {
+                onlyNew: true,
+                excludeSignatures: userState.answeredSignatures,
+              }),
+        });
+      };
+      const due = append(await draw(dueIds, quota));
+      const wrong = append(
+        await draw(
+          userState.wrongIds,
+          Math.min(quota, count - selected.length),
+        ),
+      );
+      const fresh = append(await draw(undefined, count - selected.length));
+      if (selected.length)
+        toast.info(
+          `${due} revisões · ${wrong} erros · ${fresh} inéditas${selected.length < count ? ` · ${selected.length}/${count} disponíveis` : ""}`,
+        );
+      startQueue(selected, "treino");
+    } catch {
+      toast.error("Não foi possível montar o treino misto.");
+    } finally {
+      setBuildingMixed(false);
+    }
+  };
+
   // Deep-link do Mentor: ?disciplina=&assunto=&banca=&anoMin=&anoMax=&formato=&n=&auto=1
   useEffect(() => {
     if (!installed || !initial.auto || autoStarted.current) return;
@@ -851,7 +951,7 @@ export default function QuestionBank() {
   };
 
   const finishMock = async (result: BankMockResult) => {
-    for (const q of result.questions) {
+    for (const [index, q] of result.questions.entries()) {
       const chosen = result.answers[q.id];
       if (!chosen) continue;
       await recordAnswer(
@@ -862,18 +962,28 @@ export default function QuestionBank() {
           confidence: null,
           seconds: 0,
         },
-        { simulado: true },
+        {
+          simulado: true,
+          attemptId: `base-${result.submissionId}-${index}`,
+          answeredAt: result.completedAt,
+          bankVersion: result.bankVersion,
+        },
       );
     }
     try {
       await createMock.mutateAsync({
-        name: `${result.name} · ${new Date().toLocaleString("pt-BR", {
-          day: "2-digit",
-          month: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-        })}`,
-        date: localDayISO(),
+        name: `${result.name} · ${new Date(result.completedAt).toLocaleString(
+          "pt-BR",
+          {
+            day: "2-digit",
+            month: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+          },
+        )}`,
+        date: localDayISO(new Date(result.completedAt)),
+        submissionId: result.submissionId,
+        bankScoring: result.bankScoring,
         correct: result.correct,
         wrong: result.wrong,
         blank: result.blank,
@@ -884,6 +994,8 @@ export default function QuestionBank() {
           disciplineName: q.disciplina,
           banca: q.banca,
           statement: q.enunciado,
+          supportText: q.textoApoio ?? undefined,
+          imageName: q.imagem ?? undefined,
           alternatives: (isCertoErrado(q)
             ? [
                 { letra: "C", texto: "Certo" },
@@ -911,17 +1023,16 @@ export default function QuestionBank() {
           ]),
         ),
         status: "completed",
-        mode: result.questions.some((q) => (q.formato || "").includes("certo"))
-          ? "cebraspe"
-          : "multiple",
+        mode: result.bankScoring.negativeMarking ? "cebraspe" : "multiple",
         durationMinutes: result.durationMinutes,
-        completedAt: new Date().toISOString(),
+        completedAt: result.completedAt,
       } as any);
       void utils.mockExam.list.invalidate();
     } catch (err: any) {
       toast.error(
         `Simulado feito, mas falhou ao salvar: ${err?.message || "erro"}`,
       );
+      throw err;
     }
   };
 
@@ -1163,6 +1274,14 @@ export default function QuestionBank() {
             onAnswered={(result) =>
               recordAnswer(result, { review: queueKind === "revisao" })
             }
+            onReflect={async (result, explanation) => {
+              if (!result.attemptId)
+                throw new Error("Tentativa sem identificador.");
+              await explainBankError.mutateAsync({
+                attemptId: result.attemptId,
+                explanation,
+              });
+            }}
             footer={(result) =>
               result ? (
                 <button
@@ -1322,6 +1441,14 @@ export default function QuestionBank() {
                 >
                   <Shuffle size={14} /> Sortear e treinar ({list.total} na
                   fatia)
+                </button>
+                <button
+                  type="button"
+                  disabled={buildingMixed}
+                  onClick={() => void startMixedTraining()}
+                  className="min-h-11 rounded-md border px-3 text-sm disabled:opacity-50"
+                >
+                  {buildingMixed ? "Montando…" : "Treino misto"}
                 </button>
               </Card>
 
@@ -1551,6 +1678,7 @@ export default function QuestionBank() {
 
           {tab === "simulado" && (
             <BankSimulado
+              bankVersion={status.version}
               disciplinas={disciplinaFacets}
               bancas={bancaFacets}
               orgaos={orgaoFacets}
@@ -2475,6 +2603,28 @@ function BankStats({ attempts }: { attempts: LocalBaseAttempt[] }) {
     [attempts],
   );
 
+  const byAssunto = useMemo(
+    () => groupStats(attempts, (a) => a.assunto ?? "Sem assunto"),
+    [attempts],
+  );
+  const byFormato = useMemo(
+    () =>
+      groupStats(attempts, (a) =>
+        a.formato === "certo_errado"
+          ? "Certo e errado"
+          : a.formato === "multipla_escolha"
+            ? "Múltipla escolha"
+            : "Sem formato",
+      ),
+    [attempts],
+  );
+  const timed = attempts.filter((a) => (a.seconds ?? 0) > 0);
+  const averageSeconds = timed.length
+    ? Math.round(
+        timed.reduce((total, a) => total + (a.seconds ?? 0), 0) / timed.length,
+      )
+    : null;
+
   if (!attempts.length) {
     return (
       <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
@@ -2487,6 +2637,14 @@ function BankStats({ attempts }: { attempts: LocalBaseAttempt[] }) {
     <div className="grid gap-4 lg:grid-cols-2">
       <StatsCard title="Por disciplina" rows={byDisciplina} />
       <StatsCard title="Por banca" rows={byBanca} />
+      <StatsCard title="Por assunto" rows={byAssunto} />
+      <StatsCard title="Por formato" rows={byFormato} />
+      {averageSeconds !== null && (
+        <p className="text-sm text-muted-foreground">
+          Tempo médio: {averageSeconds} s em {timed.length} tentativas
+          cronometradas.
+        </p>
+      )}
       <p className="flex items-start gap-1.5 text-[11.5px] leading-4 text-muted-foreground lg:col-span-2">
         <History size={12} className="mt-0.5 shrink-0" />
         Só tentativas da Base SOE (source=base). Fatias com menos de 10

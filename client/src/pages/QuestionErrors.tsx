@@ -443,7 +443,7 @@ export default function QuestionErrors() {
 
   return (
     <div className="space-y-5 animate-in fade-in duration-700">
-      <div className="soe-card flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
+      <div className="soe-card relative overflow-hidden flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
         <div className="absolute top-0 right-0 w-64 h-64 bg-rose-500 opacity-[0.03] blur-[100px] -mr-32 -mt-32" />
 
         <div className="space-y-2 relative">

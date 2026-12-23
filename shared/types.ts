@@ -184,6 +184,8 @@ export interface MockExam {
   blank: number;
   totalQuestions: number;
   score: number; // For CESPE: correct - wrong
+  bankScoring?: { negativeMarking: boolean; wrongCertoErrado: number };
+  submissionId?: string;
   createdAt: string;
   /** Prova completa gerada pelo sistema */
   questions?: SimuladoQuestion[];
@@ -346,6 +348,9 @@ export interface QuestionAttempt {
   source?: "manual" | "browser" | "simulado" | "base";
   /** Versão/hashes do pacote da base quando `source === "base"`. */
   bankRef?: BankRef;
+  bankDisciplina?: string;
+  bankAssunto?: string;
+  bankFormato?: string;
   /** Assinatura do enunciado normalizado (dedupe entre fontes). */
   statementSignature?: string;
   /** Assinatura estável da questão no Browser (qid:/stmt:/dom:). */
@@ -933,6 +938,7 @@ export interface QuestionBookmark {
 export interface QuestionReviewState {
   id: string;
   userId: number;
+  appliedAttemptIds?: string[];
   questionId: string;
   easeFactor: number;
   intervalDays: number;

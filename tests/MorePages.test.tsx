@@ -1,3 +1,4 @@
+import { buildRevisionScreen } from "@shared/revisionScreen";
 import {
   render,
   screen,
@@ -139,6 +140,14 @@ vi.mock("@/lib/trpc", () => {
               else if (path === "topic.list") data = MOCK_TOPICS;
               else if (path === "questionError.list") data = { items: [] };
               else if (path === "revision.list") data = [];
+              else if (path === "study.revisionScreen")
+                data = buildRevisionScreen(
+                  [],
+                  MOCK_TOPICS.topics,
+                  MOCK_TOPICS.disciplines,
+                  {},
+                  input,
+                );
               else if (path === "import.getICalUrl") data = { token: "test" };
 
               queryResultCache.set(cacheKey, {

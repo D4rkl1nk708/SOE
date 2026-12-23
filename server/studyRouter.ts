@@ -1,3 +1,4 @@
+import { buildRevisionScreen } from "../shared/revisionScreen";
 import { protectedProcedure, router } from "./_core/trpc";
 import { callAiProvider } from "./aiProviders";
 import { extractJSON } from "./mentorRouter";
@@ -61,6 +62,36 @@ export const studyRouter = router({
     )
     .query(async ({ ctx, input }) => {
       return getStudyLedger(ctx.user.id, input?.limit);
+    }),
+
+  revisionScreen: protectedProcedure
+    .input(
+      z.object({
+        topicId: z.number().int().positive().optional(),
+        pages: z.object({
+          scheduled: z.number().int().nonnegative(),
+          overdue: z.number().int().nonnegative(),
+          completed: z.number().int().nonnegative(),
+          ignored: z.number().int().nonnegative(),
+          queue: z.number().int().nonnegative(),
+          waiting: z.number().int().nonnegative(),
+        }),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const [revisions, topics, disciplines, settings] = await Promise.all([
+        storage.getRevisionsByUser(ctx.user.id),
+        storage.getTopicsByUser(ctx.user.id),
+        storage.getDisciplinesByUser(ctx.user.id),
+        storage.getUserSettings(ctx.user.id),
+      ]);
+      return buildRevisionScreen(
+        revisions,
+        topics,
+        disciplines,
+        settings ?? {},
+        input,
+      );
     }),
 
   overview: protectedProcedure
@@ -198,7 +229,15 @@ export const studyRouter = router({
   recordAttempt: protectedProcedure
     .input(
       z.object({
-        topicId: z.number(),
+        topicId: z.number().nullable(),
+        attemptId: z
+          .string()
+          .regex(/^base-[a-zA-Z0-9_-]{10,80}$/)
+          .optional(),
+        answeredAt: z.iso.datetime().optional(),
+        bankDisciplina: z.string().max(255).optional(),
+        bankAssunto: z.string().max(500).optional(),
+        bankFormato: z.string().max(40).optional(),
         disciplineId: z.number().optional(),
         questionId: z.string().optional(),
         banca: z.string().optional(),
@@ -248,8 +287,12 @@ export const studyRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      const { attemptId, answeredAt, ...attempt } = input;
       return storage.recordQuestionAttempt(ctx.user.id, {
-        ...input,
+        ...attempt,
+        ...(input.source === "base"
+          ? { id: attemptId, createdAt: answeredAt }
+          : {}),
         confidencePhase: input.confidence
           ? (input.confidencePhase ?? "before_result")
           : null,
@@ -805,6 +848,10 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
   upsertQuestionReview: protectedProcedure
     .input(
       z.object({
+        attemptId: z
+          .string()
+          .regex(/^base-[a-zA-Z0-9_-]{10,80}$/)
+          .optional(),
         questionId: z.string().min(1).max(256),
         correct: z.boolean().optional(),
         quality: z.number().int().min(0).max(5).optional(),
@@ -846,6 +893,22 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
    * Limite alto por padrão; acima dele ficam as mais recentes.
    * Espelho local: localListBaseAttempts (Android).
    */
+  explainBankError: protectedProcedure
+    .input(
+      z.object({
+        attemptId: z.string(),
+        explanation: z.string().trim().min(1).max(2000),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      await storage.explainBankError(
+        ctx.user.id,
+        input.attemptId,
+        input.explanation,
+      );
+      return { success: true };
+    }),
+
   listBaseAttempts: protectedProcedure
     .input(
       z
@@ -870,7 +933,12 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
       );
       const limit = input?.limit ?? 20000;
       return attempts
-        .filter((attempt) => attempt.source === "base" && attempt.questionId)
+        .filter(
+          (attempt) =>
+            attempt.source === "base" &&
+            attempt.questionId &&
+            attempt.context !== "pretest",
+        )
         .sort((a, b) =>
           String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
         )
@@ -891,9 +959,13 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
             answeredAt: attempt.createdAt,
             banca: attempt.banca ?? "",
             disciplina:
-              disciplineId != null
+              attempt.bankDisciplina ??
+              (disciplineId != null
                 ? (disciplineName.get(disciplineId) ?? "")
-                : "",
+                : ""),
+            assunto: attempt.bankAssunto,
+            formato: attempt.bankFormato,
+            errorExplanation: attempt.errorExplanation,
             disciplineId: disciplineId ?? null,
             topicId: attempt.topicId ?? null,
             confidence: attempt.confidence ?? null,

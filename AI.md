@@ -1,11 +1,15 @@
-# SOE — contexto completo para IAs
+# AI.md — catálogo técnico do SOE
 
-> Documento de contexto para qualquer IA (ou humano) que for trabalhar neste
-> repositório. Escrito em 2026-12-23, com o SOE na **v6.13.0 publicada**
-> (PR #19 mergeado, release com APK/exe/AppImage). Se algo aqui divergir do
-> código, o código vence — e corrija este arquivo no mesmo commit.
-> Itens marcados **[não confirmado]** não foram verificados em execução ou
-> aparelho; são leitura de código/registro.
+Use este arquivo como ponto de partida para uma nova conversa ou manutenção.
+Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões de
+produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
+o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
+
+**Versão do checkout:** 6.14.0 em desenvolvimento. **Última release publicada
+verificada:** 6.13.0, PR #19, com APK, instalador Windows e AppImage.
+As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
+a seção 5 lista o estado validado e a seção 6 concentra as pendências.
+O código é a referência quando houver divergência.
 
 ## 1. O que é o SOE
 
@@ -454,6 +458,41 @@ re-execução limpa). O e2e do PR #19 falhou porque o teste ainda esperava a
 tela antiga em `/simulado`; corrigido para provar o comportamento novo,
 checks verdes, merge e release publicados.
 
+### 4.3 Consolidação da base e confiabilidade (6.14.0)
+
+Implementada a partir das duas auditorias da 6.13.0 nesta branch:
+
+- **Dados.** Importação Excel em Edital com verificação de tópicos, prévia de
+  substituição e versão anterior gravada junto da importação. Anotações com
+  rascunho por ID, gravação serial por anotação, recuperação depois de falha,
+  edição de título e corpo juntas e importação local de TXT/PDF selecionável
+  com prévia. O destino da cópia automática pertence ao aparelho. Restauração
+  preserva a configuração local e o motor JSON exige caminho absoluto.
+- **Base de Questões.** Tentativa usa ID estável e hora original. Ao falhar,
+  a fila conserva novas entradas durante o reenvio e remove a confirmada
+  por ID. Questões sem tópico compatível ficam no histórico da base com
+  disciplina e assunto originais. O treino misto combina revisões, erros
+  e inéditas respeitando o recorte. A explicação pós-erro fica ligada
+  à tentativa. Estatísticas incluem assunto, formato, amostra e tempo.
+- **Simulados da base.** O rascunho local guarda ordem, respostas, versão
+  da base, prazo e regra da nota. A pontuação desconta só erros C/E quando
+  marcada essa opção. Resultado e histórico usam a mesma regra. A revisão
+  permite imprimir e abrir provas concluídas pelo Histórico de Simulados.
+  As alternativas podem ser embaralhadas quando a questão admite.
+- **Treino no fluxo existente.** Diagnóstico usa questões da base primeiro
+  quando há correspondência com o tópico e grava linha de base. A
+  micro-sessão pós-erro também pode usar questões da base. O runner
+  permite navegar pelas alternativas com setas do teclado.
+- **Mentor.** Conversa, histórico, lembretes e pedidos determinísticos da
+  base ficam disponíveis sem chave. O parser trata data civil, dia da
+  semana, horários compostos em orações e relatos sobre ações de terceiros.
+  O aviso de versão é uma notificação com botão para abrir as novidades.
+- **Desempenho e métricas.** Histórico e Revisões entregam páginas e totais
+  com contratos compartilhados entre servidor e Android. A exportação do
+  Histórico carrega sob demanda. A meta diária usa o log de sessões e
+  o dia local. O gráfico de simulados preserva a data civil, e o
+  Caderno de Erros cabe na largura móvel.
+
 ## 5. Estado atual verificado
 
 - **v6.13.0 publicada** (2026-12-23): PR #19 mergeado, `build-and-test` e
@@ -480,43 +519,29 @@ checks verdes, merge e release publicados.
   variedade reais de mensagens, notificação aparecendo no chat, layout
   real (composer, safe-area, Concursos no Plano), voz no WebView.
 
-## 6. O que ainda falta fazer (ordenado)
+## 6. Próximas validações e decisões
 
-1. **Validação no aparelho** (item acima) — depende de teste em aparelho
-   real; o que quebrar
-   vira correção geral, não patch.
-2. **Decisão de hospedagem do pacote de questões**: hoje importação manual;
-   download automático existe como mecanismo (manifesto + confirmação +
-   sha256 + troca atômica), mas publicar o banco em algum lugar é decisão
-   de produto pendente, com o risco de republicação no radar. Nunca no repo
-   do app.
-3. **Melhorias mapeadas na auditoria e não feitas**: anotação/
-   autoexplicação pós-erro, embaralhar alternativas, estatísticas por
-   assunto/formato/tempo, retomada de simulado interrompido, teclado no
-   runner, imprimir/exportar, fila mista de um toque + cobertura da base.
-4. **Pré-teste e micro-sessão da sessão antiga ainda fora da base**;
-   tentativas Android em settings (confirmar caminho único); checagem de
-   atualização da base só manual.
-5. **Base de questões v1.5.6+**: RL em 544, Vunesp quase zerada e FCC
-   recente travadas por gabarito definitivo atrás de login, assunto
-   específico em 78,9% — coleta/atualização contínua sob demanda, sempre
-   das fontes limpas do §3.15.
-6. **Achados da auditoria read-only de 2026-12-23** (rodada programada
-   cancelada para priorizar o banco; nada implementado; reconferir
-   contra o código pós-6.13.0 antes de corrigir): perda de dado primeiro
-   (importar XLSX inválido apaga edital com toast de sucesso; Notes perde
-   edição ao trocar de nota; Sync aceita QR arbitrário **[sem
-   reprodução]**), compreensão do Mentor (dia da semana/data ignorados em
-   silêncio, declaração com tempo relativo virando agendamento, pedido
-   composto executando só o primeiro tempo), números errados (meta diária
-   por `updatedAt` UTC, origem de erros em dobro, gráfico de simulados um
-   dia antes), erro de query virando vazio/zero em várias telas, UI/UX.
-   Decisões pendentes ali: tetos de follow-up, snapshot velho sem
-   abrir o app, volume diário sem freio.
-7. **Rodada de manutenção programada diária**: caçar bugs no app inteiro +
-   melhorias de Mentor/proatividade, implementar e shippar via
-   PR/merge/release quando verificado; sem release vazia; bloqueio de
-   aprovação vira checkpoint reportado.
+1. **Android e Electron com o pacote completo.** Importação dos aproximadamente
+   36 MB, funcionamento offline após importar, imagens e textos de apoio,
+   reabertura, atualização confirmada e recuperação da versão anterior.
+   No Android, testar notificações em aparelho com o app em segundo plano
+   e fechado, retorno ao chat, safe-area e teclado. Respeitar o comportamento
+   do Android após force-stop. Testar com o pacote autorizado separado.
+2. **Base v1.5.6+.** Priorizar precisão de assunto, atualidade e cobertura
+   das bancas e disciplinas com pouca amostra. Só usar as fontes
+   autorizadas da seção 3. Hospedagem e verificação periódica de atualização
+   dependem de decisão de produto, permissões de redistribuição e custo.
+3. **Medir cobertura do edital na base.** O treino misto e os treinos
+   por assunto já mostram insuficiência do recorte. Ainda falta uma
+   visão por tópico do edital indicando grupos bem ou pouco cobertos.
+4. **Exportação e continuidade.** A revisão do simulado pode ser impressa.
+   Definir os formatos adicionais para exportar recortes e figuras.
+   Acompanhamento do Mentor em tempo real com outro dispositivo depende
+   dos dados sincronizados e da plataforma.
+5. **Manutenção.** Confirmar no caminho real os relatos ainda sem
+   reprodução. Manter casos sintéticos de perda de dados, viradas de
+   fuso, agendamento, retorno ao simulado e grandes filas. Publicação
+   de release segue a cadeia da seção 7.
 
 ## 7. Como trabalhar neste repo
 

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { trpc } from "@/lib/trpc";
 import { invalidateStudyState } from "@/lib/studyState";
 import { notify } from "@/lib/notify";
@@ -54,6 +54,8 @@ export default function History() {
   );
 
   const utils = trpc.useUtils();
+  const [page, setPage] = useState(0);
+  const pageSize = 50;
   const { data: disciplines } = trpc.discipline.list.useQuery();
 
   const queryFilters = useMemo(() => {
@@ -63,14 +65,25 @@ export default function History() {
     return f;
   }, [filters, activeTab]);
 
-  const { data: historyData, isLoading } =
-    trpc.history.get.useQuery(queryFilters);
-  const { data: ledger } = trpc.study.ledger.useQuery({ limit: 24 });
-  const { data: exportData } = trpc.export.getSchedule.useQuery({
-    disciplineId: filters.disciplineId,
-    startDate: filters.startDate || undefined,
-    endDate: filters.endDate || undefined,
+  const historyQuery = trpc.history.get.useQuery({
+    ...queryFilters,
+    offset: page * pageSize,
+    limit: pageSize,
   });
+  const { data: historyData, isLoading } = historyQuery;
+  const { data: ledger } = trpc.study.ledger.useQuery({ limit: 24 });
+  const loadExport = () =>
+    utils.export.getSchedule
+      .fetch({
+        disciplineId: filters.disciplineId,
+        startDate: filters.startDate || undefined,
+        endDate: filters.endDate || undefined,
+      })
+      .catch(() => {
+        toast.error("Não foi possível carregar os dados da exportação.");
+        return null;
+      });
+  useEffect(() => setPage(0), [queryFilters]);
 
   const markCompletedMutation = trpc.revision.markCompleted.useMutation({
     onSuccess: () => {
@@ -108,7 +121,9 @@ export default function History() {
     filters.startDate ||
     filters.endDate;
 
-  const handleExport = () => {
+  const handleExport = async () => {
+    const exportData = await loadExport();
+    if (!exportData) return;
     if (!exportData?.schedule.length) {
       toast.error("Nenhum dado para exportar");
       return;
@@ -138,9 +153,17 @@ export default function History() {
     toast.success("Cronograma exportado com sucesso!");
   };
 
-  const handleExportPrintable = () => {
+  const handleExportPrintable = async () => {
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) {
+      toast.info("Permita abrir uma janela para imprimir.");
+      return;
+    }
+    printWindow.opener = null;
+    const exportData = await loadExport();
     if (!exportData?.schedule.length) {
-      toast.error("Nenhum dado para exportar");
+      printWindow.close();
+      if (exportData) toast.error("Nenhum dado para exportar");
       return;
     }
 
@@ -217,8 +240,7 @@ export default function History() {
       </html>
     `;
 
-    const printWindow = window.open("", "_blank");
-    if (printWindow) {
+    if (printWindow && !printWindow.closed) {
       printWindow.document.write(htmlContent);
       printWindow.document.close();
       printWindow.focus();
@@ -226,15 +248,12 @@ export default function History() {
     }
   };
 
-  const historyRevisions = (historyData?.revisions || []) as any[];
-  const completedCount = historyRevisions.filter(
-    (item) => item.completed,
-  ).length;
-  const pendingCount = historyRevisions.length - completedCount;
-  const today = format(new Date(), "yyyy-MM-dd");
-  const overdueCount = historyRevisions.filter(
-    (item) => !item.completed && item.scheduledDate < today,
-  ).length;
+  const totals = historyData?.totals ?? {
+    total: 0,
+    completed: 0,
+    pending: 0,
+    overdue: 0,
+  };
 
   return (
     <PageShell
@@ -242,10 +261,10 @@ export default function History() {
       title="Histórico"
       description="Tudo o que foi agendado, concluído e atrasado."
       metrics={[
-        { label: "Atividades", value: historyRevisions.length },
-        { label: "Concluídas", value: completedCount },
-        { label: "Pendentes", value: pendingCount },
-        { label: "Atrasadas", value: overdueCount },
+        { label: "Atividades", value: totals.total },
+        { label: "Concluídas", value: totals.completed },
+        { label: "Pendentes", value: totals.pending },
+        { label: "Atrasadas", value: totals.overdue },
       ]}
       actions={
         <div className="flex gap-2">
@@ -408,7 +427,7 @@ export default function History() {
             Todas
             {historyData?.revisions && (
               <Badge variant="secondary" className="ml-2">
-                {historyData.revisions.length}
+                {totals.total}
               </Badge>
             )}
           </TabsTrigger>
@@ -432,6 +451,13 @@ export default function History() {
                   </CardContent>
                 </Card>
               ))}
+            </div>
+          ) : historyQuery.isError ? (
+            <div role="alert" className="space-y-2">
+              <p>Não foi possível carregar o histórico.</p>
+              <Button onClick={() => void historyQuery.refetch()}>
+                Tentar de novo
+              </Button>
             </div>
           ) : !historyData?.revisions.length ? (
             <Card className="border-dashed">
@@ -541,6 +567,25 @@ export default function History() {
                   </Card>
                 );
               })}
+              {(page > 0 || historyData.hasMore) && (
+                <div className="flex items-center justify-between gap-2 pt-3">
+                  <Button
+                    variant="outline"
+                    disabled={!page}
+                    onClick={() => setPage(page - 1)}
+                  >
+                    Anterior
+                  </Button>
+                  <span role="status">Página {page + 1}</span>
+                  <Button
+                    variant="outline"
+                    disabled={!historyData.hasMore}
+                    onClick={() => setPage(page + 1)}
+                  >
+                    Próxima
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </TabsContent>

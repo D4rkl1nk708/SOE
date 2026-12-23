@@ -1,3 +1,9 @@
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { trpc } from "@/lib/trpc";
 import OfficialExamImport from "@/components/OfficialExamImport";
 import { PageShell } from "@/components/layout/PageShell";
@@ -54,6 +60,10 @@ export default function MockExams() {
   const [, navigate] = useLocation();
   const utils = trpc.useUtils();
   const { data: exams, isLoading } = trpc.mockExam.list.useQuery();
+  const [reviewId, setReviewId] = useState<number | null>(null);
+  const reviewExam = exams?.find((exam) => exam.id === reviewId);
+  const [reviewPage, setReviewPage] = useState(0);
+  const reviewPageSize = 15;
   const { data: dashboardStats } = trpc.dashboard.getStats.useQuery();
   const [sleepHours, setSleepHours] = useState("");
   const { data: errorIntel } = trpc.study.errorPatterns.useQuery();
@@ -247,8 +257,7 @@ export default function MockExams() {
           </p>
         ))}
         <label className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-          Horas de sono na noite passada (opcional, só ajusta a carga de
-          hoje):
+          Horas de sono na noite passada (opcional, só ajusta a carga de hoje):
           <Input
             type="number"
             min={0}
@@ -562,9 +571,12 @@ export default function MockExams() {
                 {Array.isArray(exam.questions) && exam.questions.length > 0 && (
                   <Button
                     size="sm"
-                    onClick={() =>
-                      navigate(`/simulado-inteligente?exam=${exam.id}`)
-                    }
+                    onClick={() => {
+                      if (exam.bankScoring && exam.status === "completed") {
+                        setReviewId(exam.id);
+                        setReviewPage(0);
+                      } else navigate(`/simulado-inteligente?exam=${exam.id}`);
+                    }}
                     className="gap-2 flex-1 sm:flex-none text-xs sm:text-sm"
                   >
                     <FileText className="h-3 w-3 sm:h-4 sm:w-4" /> Abrir prova
@@ -597,6 +609,78 @@ export default function MockExams() {
           </div>
         )}
       </div>
+
+      <Dialog
+        open={Boolean(reviewExam)}
+        onOpenChange={(open) => !open && setReviewId(null)}
+      >
+        {reviewExam && (
+          <DialogContent className="max-h-[85dvh] overflow-y-auto">
+            <DialogTitle>{reviewExam.name}</DialogTitle>
+            <DialogDescription>
+              {reviewExam.correct} acertos · {reviewExam.wrong} erros ·{" "}
+              {reviewExam.blank} em branco ·
+              {reviewExam.bankScoring?.negativeMarking
+                ? " nota líquida "
+                : " pontos "}
+              {mockExamScore(reviewExam)}
+            </DialogDescription>
+            <div className="space-y-4">
+              {reviewExam.questions
+                ?.slice(
+                  reviewPage * reviewPageSize,
+                  (reviewPage + 1) * reviewPageSize,
+                )
+                .map((question) => (
+                  <section
+                    key={question.id}
+                    className="space-y-2 rounded-md border p-3"
+                  >
+                    <h3 className="font-semibold">Questão {question.number}</h3>
+                    {question.supportText && (
+                      <p className="whitespace-pre-wrap text-sm">
+                        {question.supportText}
+                      </p>
+                    )}
+                    <p className="whitespace-pre-wrap text-sm">
+                      {question.statement}
+                    </p>
+                    {question.alternatives.map((item) => (
+                      <p key={item.letter} className="text-sm">
+                        {item.letter}) {item.text}
+                      </p>
+                    ))}
+                    <p className="text-sm">
+                      Gabarito {question.correctAnswer} · Marcada{" "}
+                      {reviewExam.answers?.[question.id] ?? "em branco"}
+                    </p>
+                  </section>
+                ))}
+            </div>
+            {(reviewExam.questions?.length ?? 0) > reviewPageSize && (
+              <div className="flex justify-between">
+                <Button
+                  variant="outline"
+                  disabled={reviewPage === 0}
+                  onClick={() => setReviewPage(reviewPage - 1)}
+                >
+                  Anterior
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={
+                    (reviewPage + 1) * reviewPageSize >=
+                    (reviewExam.questions?.length ?? 0)
+                  }
+                  onClick={() => setReviewPage(reviewPage + 1)}
+                >
+                  Próxima
+                </Button>
+              </div>
+            )}
+          </DialogContent>
+        )}
+      </Dialog>
 
       <AlertDialog
         open={deleteConfirmId !== null}

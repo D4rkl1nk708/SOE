@@ -1,5 +1,4 @@
 import { trpc } from "@/lib/trpc";
-import { localDayFrom } from "@shared/localDay";
 import { invalidateStudyState } from "@/lib/studyState";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -31,7 +30,7 @@ import {
   Brain,
   Star,
 } from "lucide-react";
-import { format, isPast, parseISO } from "date-fns";
+import { format, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { useMemo, useState, useEffect } from "react";
 import { useLocation, useSearch } from "wouter";
@@ -39,18 +38,17 @@ import { RecallRatingDialog } from "@/components/RecallRatingDialog";
 import { PreExamBanner } from "@/components/PreExamBanner";
 import { SleepWarning } from "@/components/SleepWarning";
 import { TeachYourselfMode } from "@/components/TeachYourselfMode";
-import {
-  DEFAULT_DAILY_REVIEW_CAP,
-  examPriorityFromSettings,
-  prioritizeReviews,
-} from "@shared/reviewQueue";
-import {
-  estimateStabilityDays,
-  retentionLoadEstimate,
-  sanitizeRetentionTarget,
-} from "@shared/scheduling";
+import { REVISION_PAGE_SIZE, type RevisionPages } from "@shared/revisionScreen";
+import { sanitizeRetentionTarget } from "@shared/scheduling";
 
-const PAGE_SIZE = 15;
+const initialPages: RevisionPages = {
+  scheduled: 0,
+  overdue: 0,
+  ignored: 0,
+  completed: 0,
+  queue: 0,
+  waiting: 0,
+};
 
 // Rótulos da dose de revisão (F1/F4): o tipo e as atividades vêm prontos de
 // prioritizeReviews; aqui é só apresentação.
@@ -105,10 +103,12 @@ export default function Revisions() {
   }, [search]);
   // v6.9.11 (A1/4.2): entrar em /revisions reaplica o intervalo de 3 dias.
   useSpacingGuard(true);
-  const revisionsQuery = trpc.revision.list.useQuery();
-  const { data: revisions, isLoading } = revisionsQuery;
-  const topicsQuery = trpc.topic.list.useQuery();
-  const { data: topicsData } = topicsQuery;
+  const [pages, setPages] = useState(initialPages);
+  const revisionsQuery = trpc.study.revisionScreen.useQuery({
+    topicId: requestedTopicId ?? undefined,
+    pages,
+  });
+  const { data: screen } = revisionsQuery;
   const { data: stats } = trpc.dashboard.getStats.useQuery();
   // Coalescer dívida antiga (6.10.25): prévia explícita, aplicar só no
   // clique, Desfazer pelo lote. Nada automático.
@@ -142,12 +142,6 @@ export default function Revisions() {
   const [waitingOpen, setWaitingOpen] = useState(false);
   const [capInput, setCapInput] = useState("");
   const [retentionTarget, setRetentionTarget] = useState(0.9);
-  const [pages, setPages] = useState({
-    scheduled: PAGE_SIZE,
-    overdue: PAGE_SIZE,
-    ignored: PAGE_SIZE,
-    completed: PAGE_SIZE,
-  });
   const [recallDialog, setRecallDialog] = useState<{
     open: boolean;
     revisionId: number;
@@ -184,7 +178,11 @@ export default function Revisions() {
       // v6.9.8 (item 2.1): conjunto completo de caches, sempre pelo helper.
       void invalidateStudyState(utils, "revision");
       if (vars.completed) {
-        const rev = enrichedRevisions.find((r) => r.id === vars.id);
+        const rev =
+          screen &&
+          Object.values({ ...screen.groups, ...screen.queue })
+            .flatMap((rows) => (Array.isArray(rows) ? rows : []))
+            .find((r) => r.id === vars.id);
         if (rev) {
           setRecallDialog({
             open: true,
@@ -200,12 +198,14 @@ export default function Revisions() {
     },
     onSettled: () => {
       utils.revision.list.invalidate();
+      void utils.study.revisionScreen.invalidate();
     },
   });
 
   const saveCap = trpc.v10.updateV10Settings.useMutation({
     onSuccess: () => {
       utils.dashboard.getStats.invalidate();
+      void utils.study.revisionScreen.invalidate();
       toast.success("Limite diário da fila atualizado.");
     },
     onError: () => toast.error("Não foi possível salvar o limite."),
@@ -219,171 +219,13 @@ export default function Revisions() {
   const markIgnored = trpc.revision.markIgnored.useMutation({
     onSuccess: () => {
       utils.revision.list.invalidate();
+      void utils.study.revisionScreen.invalidate();
       toast.success("Revisão atualizada!");
     },
   });
 
-  const focusedTopic = useMemo(() => {
-    if (requestedTopicId == null || !topicsData) return null;
-    return topicsData.topics.find((t) => t.id === requestedTopicId) ?? null;
-  }, [requestedTopicId, topicsData]);
-
-  // Tópico inexistente não esconde a lista: cai no comportamento sem filtro.
-  const visibleRevisions = useMemo(
-    () =>
-      focusedTopic
-        ? (revisions ?? []).filter((rev) => rev.topicId === focusedTopic.id)
-        : revisions,
-    [revisions, focusedTopic],
-  );
-
-  const enrichedRevisions = useMemo(() => {
-    if (!visibleRevisions || !topicsData) return [];
-    return visibleRevisions.map((rev) => {
-      const topic = topicsData.topics.find((t) => t.id === rev.topicId);
-      const discipline = topicsData.disciplines.find(
-        (d) => d.id === topic?.disciplineId,
-      );
-      return {
-        ...rev,
-        topicName: topic?.name || "Tema desconhecido",
-        disciplineName: discipline?.name || "Disciplina desconhecida",
-        disciplineColor: discipline?.color || "#888888",
-      };
-    });
-  }, [visibleRevisions, topicsData]);
-
-  const groups = useMemo(() => {
-    const today = format(new Date(), "yyyy-MM-dd");
-    return {
-      scheduled: enrichedRevisions.filter(
-        (r) =>
-          !r.completed &&
-          !r.ignored &&
-          (r.scheduledDate === today || !isPast(parseISO(r.scheduledDate))),
-      ),
-      overdue: enrichedRevisions.filter(
-        (r) =>
-          !r.completed &&
-          !r.ignored &&
-          isPast(parseISO(r.scheduledDate)) &&
-          r.scheduledDate !== today,
-      ),
-      ignored: enrichedRevisions.filter((r) => r.ignored),
-      completed: enrichedRevisions.filter((r) => r.completed),
-    };
-  }, [enrichedRevisions]);
-
-  const dailyReviewCap = Number.isFinite(
-    Number((stats?.settings as any)?.dailyReviewCap),
-  )
-    ? Number((stats?.settings as any)?.dailyReviewCap)
-    : DEFAULT_DAILY_REVIEW_CAP;
-
-  // Prioridade da fila: peso no edital x proximidade da prova, quando o
-  // concurso ativo tem edital e data. Sem isso, os fatores valem 1. A
-  // montagem é a mesma do widget do dashboard (helper compartilhado),
-  // incluindo o formato do servidor (edital em settings.editalRows).
-  const examPriority = useMemo(
-    () => examPriorityFromSettings(stats?.settings),
-    [stats],
-  );
-
-  const queue = useMemo(() => {
-    if (!enrichedRevisions.length) {
-      return {
-        queue: [] as typeof enrichedRevisions,
-        waiting: [] as typeof enrichedRevisions,
-        dueTotal: 0,
-        cap: dailyReviewCap,
-        doseComposition: null as null | {
-          byType: Record<string, number>;
-          byActivity: Record<string, number | undefined>;
-          totalMinutes: number;
-          adjustedCount: number;
-        },
-      };
-    }
-    // Tópicos que já tiveram revisão concluída HOJE saem da fila do dia: a
-    // geração 25/50 cria ~150 revisões por tópico, então sem isso a "próxima"
-    // era sempre o mesmo tema (relato do dono em 21/11).
-    const now = new Date();
-    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const topicsDoneToday = new Set<number>();
-    for (const revision of enrichedRevisions as any[]) {
-      if (!revision?.completed) continue;
-      const when = localDayFrom(revision.completedAt) || "";
-      if (when === todayKey) topicsDoneToday.add(revision.topicId);
-    }
-
-    const result = prioritizeReviews(
-      enrichedRevisions,
-      (topicsData?.topics || []) as any,
-      (topicsData?.disciplines || []) as any,
-      new Date(),
-      dailyReviewCap,
-      {
-        topicsDoneToday,
-        daysUntilExam: examPriority.daysUntilExam,
-        editalWeightByTopic: examPriority.editalWeightByTopic,
-      },
-    );
-    // Dose (F1/F3/F4) viaja estruturada no item: tipo derivado do
-    // tópico/disciplina/histórico, atividades, reexposições, espaçamento e
-    // o ajuste pela retenção medida — a lista só apresenta.
-    const withDose = (item: (typeof result.queue)[number]) => ({
-      ...item.revision,
-      priorityReason: item.priorityReason,
-      knowledgeType: item.knowledgeType,
-      knowledgeTypeSource: item.knowledgeTypeSource,
-      dose: item.dose,
-      doseAdjusted: item.doseAdjusted,
-      doseReason: item.doseReason,
-      doseRationale: item.doseRationale,
-    });
-    return {
-      queue: result.queue.map(withDose),
-      waiting: result.waiting.map(withDose),
-      dueTotal: result.dueTotal,
-      cap: result.cap,
-      doseComposition: result.session.doseComposition,
-    };
-  }, [enrichedRevisions, topicsData, dailyReviewCap, examPriority]);
-
-  // Custo carga x retenção do alvo escolhido, estimado do histórico real
-  // (revisões concluídas + acerto por tópico). É simulação de leitura:
-  // trocar o alvo aqui não reescreve nenhum agendamento existente.
-  const retentionLoad = useMemo(() => {
-    const completedDaysByTopic = new Map<number, string[]>();
-    for (const revision of enrichedRevisions as any[]) {
-      if (!revision?.completed) continue;
-      const day =
-        localDayFrom(revision.completedAt) ||
-        localDayFrom(revision.scheduledDate);
-      if (!day) continue;
-      const list = completedDaysByTopic.get(revision.topicId) || [];
-      list.push(day);
-      completedDaysByTopic.set(revision.topicId, list);
-    }
-    const stabilities = (topicsData?.topics || [])
-      .map((topic: any) =>
-        estimateStabilityDays({
-          correctRecallDays: completedDaysByTopic.get(topic.id) || [],
-          accuracy: topic.performance?.accuracy ?? null,
-          questionsResolved: topic.performance?.questionsResolved,
-        }),
-      )
-      .filter((estimate) => estimate.measured || estimate.spacedRecalls > 0)
-      .map((estimate) => estimate.stabilityDays);
-    return [0.85, 0.9].map((target) =>
-      retentionLoadEstimate({
-        stabilityDaysList: stabilities,
-        retentionTarget: target,
-        dailyCap: dailyReviewCap,
-        backlog: queue.dueTotal,
-      }),
-    );
-  }, [enrichedRevisions, topicsData, dailyReviewCap, queue.dueTotal]);
+  const dailyReviewCap = screen?.cap;
+  useEffect(() => setPages(initialPages), [requestedTopicId]);
 
   useEffect(() => {
     const saved = sanitizeRetentionTarget(
@@ -393,79 +235,35 @@ export default function Revisions() {
   }, [stats]);
 
   useEffect(() => {
-    setCapInput(String(dailyReviewCap));
+    if (dailyReviewCap !== undefined) setCapInput(String(dailyReviewCap));
   }, [dailyReviewCap]);
 
-  // Auto infinite scroll when nearing bottom of page. Precisa ficar antes do
-  // early return de loading; caso contrário o número de hooks muda entre o
-  // primeiro render (loading) e o segundo (dados carregados).
-  useEffect(() => {
-    let frame = 0;
-    const handleScroll = () => {
-      if (frame) return;
-      frame = window.requestAnimationFrame(() => {
-        frame = 0;
-        if (
-          window.innerHeight + window.scrollY <
-          document.body.offsetHeight - 400
-        ) {
-          return;
-        }
-        setPages((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          (Object.keys(groups) as Array<keyof typeof groups>).forEach((tab) => {
-            if (prev[tab] < groups[tab].length) {
-              next[tab] = Math.min(prev[tab] + PAGE_SIZE, groups[tab].length);
-              changed = true;
-            }
-          });
-          return changed ? next : prev;
-        });
-      });
-    };
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => {
-      window.removeEventListener("scroll", handleScroll);
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-  }, [groups]);
-
-  if ((isLoading && !revisions) || (topicsQuery.isLoading && !topicsData))
-    return <QueryLoading label="Carregando revisões..." />;
-  if (
-    (revisionsQuery.isError && !revisions) ||
-    (topicsQuery.isError && !topicsData)
-  )
+  if (revisionsQuery.isLoading)
+    return <QueryLoading label="Carregando revisões…" />;
+  if (!screen || revisionsQuery.isError) {
     return (
       <QueryError
         message="Não foi possível carregar suas revisões."
-        onRetry={() => {
-          void revisionsQuery.refetch();
-          void topicsQuery.refetch();
-        }}
+        onRetry={() => void revisionsQuery.refetch()}
       />
     );
+  }
+  const { groups, totals, queue, retentionLoad, focusedTopic } = screen;
 
   const RevisionList = ({
     list,
     tab,
     emptyMessage,
-    limit,
   }: {
     list: any[];
-    tab: keyof typeof pages;
+    tab: keyof RevisionPages;
     emptyMessage: string;
-    /** Quando definido, mostra exatamente esse recorte (sem "carregar mais"). */
-    limit?: number;
   }) => {
-    const visible =
-      typeof limit === "number"
-        ? list.slice(0, limit)
-        : list.slice(0, pages[tab]);
-    const hasMore =
-      typeof limit === "number" ? false : list.length > pages[tab];
-
+    const lastPage = Math.max(
+      0,
+      Math.ceil(totals[tab] / REVISION_PAGE_SIZE) - 1,
+    );
+    const page = Math.min(pages[tab], lastPage);
     return (
       <div className="space-y-3 mt-4">
         {list.length === 0 ? (
@@ -475,7 +273,7 @@ export default function Revisions() {
           </div>
         ) : (
           <>
-            {visible.map((rev) => (
+            {list.map((rev) => (
               <Card
                 key={rev.id}
                 className={`transition-all hover:border-primary ${rev.completed ? "opacity-60 bg-muted/30" : "border-2 shadow-sm"}`}
@@ -619,32 +417,30 @@ export default function Revisions() {
                 </CardContent>
               </Card>
             ))}
-            {hasMore && (
-              <div className="text-center pt-2">
+            {lastPage > 0 && (
+              <div className="flex items-center justify-between gap-2 pt-2">
                 <Button
                   variant="outline"
                   size="sm"
+                  disabled={page === 0}
                   onClick={() =>
-                    setPages((prev) => ({
-                      ...prev,
-                      [tab]: prev[tab] + PAGE_SIZE,
-                    }))
+                    setPages((prev) => ({ ...prev, [tab]: page - 1 }))
                   }
                 >
-                  Carregar mais ({list.length - pages[tab]} restantes)
+                  Anterior
                 </Button>
-              </div>
-            )}
-            {!hasMore && list.length > PAGE_SIZE && (
-              <div className="text-center pt-2">
+                <span role="status">
+                  Página {page + 1} de {lastPage + 1}
+                </span>
                 <Button
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
+                  disabled={page === lastPage}
                   onClick={() =>
-                    setPages((prev) => ({ ...prev, [tab]: PAGE_SIZE }))
+                    setPages((prev) => ({ ...prev, [tab]: page + 1 }))
                   }
                 >
-                  Recolher lista
+                  Próxima
                 </Button>
               </div>
             )}
@@ -662,36 +458,34 @@ export default function Revisions() {
       metrics={[
         {
           label: "Hoje",
-          value: groups.scheduled.filter(
-            (r) => r.scheduledDate === format(new Date(), "yyyy-MM-dd"),
-          ).length,
+          value: totals.today,
           icon: CalendarClock,
         },
         {
           label: "Atrasadas",
-          value: groups.overdue.length,
+          value: totals.overdue,
           icon: AlertCircle,
           color: "var(--accent-red)",
         },
         {
           label: "Concluídas",
-          value: groups.completed.length,
+          value: totals.completed,
           icon: CheckCircle2,
           color: "var(--accent-green)",
         },
         {
           label: "Ignoradas",
-          value: groups.ignored.length,
+          value: totals.ignored,
           icon: EyeOff,
           color: "var(--muted-foreground)",
         },
       ]}
       actions={
         <div className="flex items-center gap-2 text-sm">
-          {groups.overdue.length > 0 ? (
+          {totals.overdue > 0 ? (
             <span className="flex items-center gap-1.5 rounded-md bg-rose-500/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest text-rose-500">
               <AlertCircle className="h-3 w-3" />
-              {groups.overdue.length} atrasadas
+              {totals.overdue} atrasadas
             </span>
           ) : (
             <span className="flex items-center gap-1.5 rounded-md bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest text-emerald-500">
@@ -700,7 +494,7 @@ export default function Revisions() {
             </span>
           )}
           <span className="text-[10px] font-semibold text-muted-foreground">
-            {groups.scheduled.length} atividades
+            {totals.scheduled} atividades
           </span>
         </div>
       }
@@ -724,51 +518,48 @@ export default function Revisions() {
       <PreExamBanner />
       <SleepWarning />
 
-      {coalescePreview.data &&
-        coalescePreview.data.coalesceIds.length > 0 && (
-          <Card className="mb-4">
-            <CardContent className="space-y-2 p-4">
-              <h2 className="text-sm font-semibold">
-                Dívida antiga de revisões
-              </h2>
-              <p className="text-sm text-muted-foreground">
-                {coalescePreview.data.coalesceIds.length} revisões vencidas
-                há mais de {coalescePreview.data.minOverdueDays} dias, de{" "}
-                {coalescePreview.data.topicIds.length} tópicos, podem ser
-                arquivadas mantendo 1 representante por tópico na fila. A
-                fila vencida cai de {coalescePreview.data.duePendingBefore}{" "}
-                para {coalescePreview.data.duePendingAfter}. Nada é apagado:
-                dá para desfazer.
-              </p>
-              {!coalesceConfirm ? (
+      {coalescePreview.data && coalescePreview.data.coalesceIds.length > 0 && (
+        <Card className="mb-4">
+          <CardContent className="space-y-2 p-4">
+            <h2 className="text-sm font-semibold">Dívida antiga de revisões</h2>
+            <p className="text-sm text-muted-foreground">
+              {coalescePreview.data.coalesceIds.length} revisões vencidas há
+              mais de {coalescePreview.data.minOverdueDays} dias, de{" "}
+              {coalescePreview.data.topicIds.length} tópicos, podem ser
+              arquivadas mantendo 1 representante por tópico na fila. A fila
+              vencida cai de {coalescePreview.data.duePendingBefore} para{" "}
+              {coalescePreview.data.duePendingAfter}. Nada é apagado: dá para
+              desfazer.
+            </p>
+            {!coalesceConfirm ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setCoalesceConfirm(true)}
+              >
+                Arquivar dívida antiga…
+              </Button>
+            ) : (
+              <div className="flex flex-wrap gap-2">
                 <Button
-                  variant="outline"
                   size="sm"
-                  onClick={() => setCoalesceConfirm(true)}
+                  disabled={coalesceApply.isPending}
+                  onClick={() => coalesceApply.mutate(undefined)}
                 >
-                  Arquivar dívida antiga…
+                  Confirmar arquivamento
                 </Button>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    disabled={coalesceApply.isPending}
-                    onClick={() => coalesceApply.mutate(undefined)}
-                  >
-                    Confirmar arquivamento
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setCoalesceConfirm(false)}
-                  >
-                    Cancelar
-                  </Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setCoalesceConfirm(false)}
+                >
+                  Cancelar
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
       {coalesceBatch && (
         <div
           role="status"
@@ -818,8 +609,9 @@ export default function Revisions() {
               Fila do dia
             </h2>
             <span className="rounded bg-secondary/50 px-1.5 py-0.5 text-[9px] font-bold text-muted-foreground">
-              {queue.queue.length}
-              {queue.waiting.length > 0 ? ` de ${queue.dueTotal}` : ""}
+              {totals.queue}
+              {totals.waiting > 0 ? ` de ${queue.dueTotal}` : ""} ·{" "}
+              {totals.dueTopics} tópicos
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -864,7 +656,7 @@ export default function Revisions() {
           </div>
         </div>
 
-        {queue.doseComposition && queue.queue.length > 0 && (
+        {queue.doseComposition && totals.queue > 0 && (
           <p className="text-[11px] text-muted-foreground">
             Composição da dose de hoje:{" "}
             {Object.entries(queue.doseComposition.byType)
@@ -939,8 +731,8 @@ export default function Revisions() {
           </div>
           <p className="mt-2 text-[11px] text-muted-foreground">
             Estimativa pelo seu histórico, não garantia de retenção. Trocar o
-            alvo salva a preferência e simula o custo: nenhum agendamento existente é apagado
-            ou movido, e o teto diário continua valendo.
+            alvo salva a preferência e simula o custo: nenhum agendamento
+            existente é apagado ou movido, e o teto diário continua valendo.
           </p>
         </div>
 
@@ -951,13 +743,12 @@ export default function Revisions() {
         ) : (
           <RevisionList
             list={queue.queue}
-            tab="scheduled"
-            limit={queue.queue.length}
+            tab="queue"
             emptyMessage="Nada vencendo agora."
           />
         )}
 
-        {queue.waiting.length > 0 && (
+        {totals.waiting > 0 && (
           <div className="rounded-xl border border-border/70 bg-secondary/20">
             <button
               type="button"
@@ -965,7 +756,7 @@ export default function Revisions() {
               className="flex w-full items-center justify-between px-4 py-3 text-left"
             >
               <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
-                Em espera ({queue.waiting.length})
+                Em espera ({totals.waiting})
               </span>
               <span className="text-[10px] text-muted-foreground">
                 {waitingOpen ? "Recolher" : "Ver revisões fora do topo"}
@@ -975,8 +766,7 @@ export default function Revisions() {
               <div className="px-1 pb-2">
                 <RevisionList
                   list={queue.waiting}
-                  tab="overdue"
-                  limit={queue.waiting.length}
+                  tab="waiting"
                   emptyMessage="Nada em espera."
                 />
               </div>
@@ -988,14 +778,7 @@ export default function Revisions() {
       <Tabs
         defaultValue="scheduled"
         className="w-full"
-        onValueChange={() =>
-          setPages({
-            scheduled: PAGE_SIZE,
-            overdue: PAGE_SIZE,
-            ignored: PAGE_SIZE,
-            completed: PAGE_SIZE,
-          })
-        }
+        onValueChange={() => setPages(initialPages)}
       >
         <TabsList className="grid w-full grid-cols-2 sm:grid-cols-4 h-auto p-1 rounded-2xl bg-secondary/20 border border-border/70">
           <TabsTrigger
@@ -1004,7 +787,7 @@ export default function Revisions() {
           >
             <Clock className="h-3.5 w-3.5" />
             <span className="text-[9px] font-black uppercase tracking-widest">
-              Agendadas ({groups.scheduled.length})
+              Agendadas ({totals.scheduled})
             </span>
           </TabsTrigger>
           <TabsTrigger
@@ -1013,7 +796,7 @@ export default function Revisions() {
           >
             <AlertCircle className="h-3.5 w-3.5" />
             <span className="text-[9px] font-black uppercase tracking-widest">
-              Atrasadas ({groups.overdue.length})
+              Atrasadas ({totals.overdue})
             </span>
           </TabsTrigger>
           <TabsTrigger
@@ -1022,7 +805,7 @@ export default function Revisions() {
           >
             <EyeOff className="h-3.5 w-3.5" />
             <span className="text-[9px] font-black uppercase tracking-widest">
-              Ignoradas ({groups.ignored.length})
+              Ignoradas ({totals.ignored})
             </span>
           </TabsTrigger>
           <TabsTrigger
@@ -1031,7 +814,7 @@ export default function Revisions() {
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
             <span className="text-[9px] font-black uppercase tracking-widest">
-              Concluídas ({groups.completed.length})
+              Concluídas ({totals.completed})
             </span>
           </TabsTrigger>
         </TabsList>

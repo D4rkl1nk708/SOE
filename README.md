@@ -1,5 +1,7 @@
 # SOE — Sistema de Organização de Estudos
 
+[Catálogo técnico e contexto para novas sessões de IA](AI.md)
+
 Plataforma de estudos para concursos baseada no método 25/50 dias + testes
 aleatórios: agenda revisões pela curva do esquecimento, acompanha acertos/erros
 por disciplina e tópico e tem um Mentor de IA (chave do próprio usuário).

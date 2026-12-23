@@ -1191,6 +1191,7 @@ export interface DataHealth {
    * coleções que o verificador antigo não olhava — o registro existe mas
    * não aparece em nenhuma disciplina.
    */
+  unassignedStudyRecords: number;
   orphanNotes: number;
   orphanFlashcards: number;
   orphanEssays: number;
@@ -1264,12 +1265,13 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
       attempt.topicId !== undefined &&
       !topicIds.has(attempt.topicId),
   );
-  // Órfão sentinela: disciplineId <= 0 é o "sem disciplina" gravado por
-  // caminhos antigos (fallback `?? 0`); > 0 inexistente também é órfão.
   const isOrphanDiscipline = (disciplineId: unknown): boolean => {
     const id = Number(disciplineId);
-    return !Number.isFinite(id) || id <= 0 || !disciplineIds.has(id);
+    return id > 0 && !disciplineIds.has(id);
   };
+  const unassignedStudyRecords = [...notes, ...flashcards, ...essays].filter(
+    (item) => !(Number(item.disciplineId) > 0),
+  ).length;
   const orphanNotes = notes.filter((note) =>
     isOrphanDiscipline(note.disciplineId),
   );
@@ -1288,7 +1290,8 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
     if (
       snapshotDiscipline !== undefined &&
       snapshotDiscipline !== null &&
-      isOrphanDiscipline(snapshotDiscipline)
+      (!(Number(snapshotDiscipline) > 0) ||
+        isOrphanDiscipline(snapshotDiscipline))
     )
       orphanSnapshotTopics += 1;
     for (const row of snapshot.topics ?? []) {
@@ -1296,7 +1299,7 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
       if (
         rowDiscipline !== undefined &&
         rowDiscipline !== null &&
-        isOrphanDiscipline(rowDiscipline)
+        (!(Number(rowDiscipline) > 0) || isOrphanDiscipline(rowDiscipline))
       )
         orphanSnapshotTopics += 1;
     }
@@ -1526,6 +1529,7 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
     topicBacklog,
     incoherentPerformance,
     attemptsWithoutTopic,
+    unassignedStudyRecords,
     orphanNotes: orphanNotes.length,
     orphanFlashcards: orphanFlashcards.length,
     orphanEssays: orphanEssays.length,

@@ -1,3 +1,5 @@
+import { mockExamScore } from "@shared/mockExamStats";
+import { nanoid } from "nanoid";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Clock, Flag, Plus, Trash2 } from "lucide-react";
 import { Card, SectionLabel } from "@/components/apple";
@@ -21,6 +23,7 @@ import {
 import {
   BANK_FOCUS_CLS,
   BankQuestionCard,
+  moveBankRadioFocus,
   BankQuestionImage,
   ReportQuestionButton,
   scrollQuestionBankToTop,
@@ -43,9 +46,40 @@ export type BankMockResult = {
   wrong: number;
   blank: number;
   netScore: number;
+  bankScoring: { negativeMarking: boolean; wrongCertoErrado: number };
+  submissionId: string;
+  completedAt: string;
+  bankVersion?: string;
   durationMinutes: number;
   recorte: boolean;
 };
+
+type BankMockDraft = {
+  exam: BankQuestion[];
+  answers: Record<string, string>;
+  current: number;
+  durationMinutes: number;
+  startedAt: number;
+  netCebraspe: boolean;
+  mode: "quotas" | "recorte";
+  recorte: { orgao: string; cargo: string; ano: string; concurso: string };
+  submissionId: string;
+  bankVersion?: string;
+  submission?: BankMockResult;
+};
+
+const mockDraftKey = "soe-bank-mock-draft";
+
+function readMockDraft(): BankMockDraft | null {
+  try {
+    const draft = JSON.parse(localStorage.getItem(mockDraftKey) ?? "null");
+    return draft?.exam?.length && draft.submissionId && draft.startedAt
+      ? draft
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 const inputCls =
   "h-11 w-full rounded-[9px] border border-border bg-card px-2.5 text-[12.5px] text-foreground outline-none focus:border-primary md:h-9";
@@ -77,7 +111,9 @@ export function BankSimulado({
   favoriteIds,
   onToggleFavorite,
   onFinish,
+  bankVersion,
 }: {
+  bankVersion?: string;
   disciplinas: FacetValue[];
   bancas: FacetValue[];
   /** Datalists do recorte, a partir das questões carregadas (top 200). */
@@ -89,7 +125,10 @@ export function BankSimulado({
   onToggleFavorite: (q: BankQuestion) => void;
   onFinish: (result: BankMockResult) => void | Promise<void>;
 }) {
-  const [mode, setMode] = useState<"quotas" | "recorte">("quotas");
+  const [draft] = useState(readMockDraft);
+  const [mode, setMode] = useState<"quotas" | "recorte">(
+    draft?.mode ?? "quotas",
+  );
   const [quotas, setQuotas] = useState<Quota[]>([
     {
       disciplina: "",
@@ -100,25 +139,86 @@ export function BankSimulado({
       quantidade: 10,
     },
   ]);
-  const [recorte, setRecorte] = useState({
-    orgao: "",
-    cargo: "",
-    ano: "",
-    concurso: "",
-  });
-  const [durationMinutes, setDurationMinutes] = useState(60);
-  const [netCebraspe, setNetCebraspe] = useState(true);
+  const [recorte, setRecorte] = useState(
+    draft?.recorte ?? {
+      orgao: "",
+      cargo: "",
+      ano: "",
+      concurso: "",
+    },
+  );
+  const [durationMinutes, setDurationMinutes] = useState(
+    draft?.durationMinutes ?? 60,
+  );
+  const [shuffleOptions, setShuffleOptions] = useState(false);
+  const [netCebraspe, setNetCebraspe] = useState(draft?.netCebraspe ?? true);
   const [building, setBuilding] = useState(false);
   const [warning, setWarning] = useState("");
 
-  const [exam, setExam] = useState<BankQuestion[] | null>(null);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [current, setCurrent] = useState(0);
-  const [remaining, setRemaining] = useState(0);
-  const [submitted, setSubmitted] = useState<BankMockResult | null>(null);
+  const [exam, setExam] = useState<BankQuestion[] | null>(draft?.exam ?? null);
+  const [answers, setAnswers] = useState<Record<string, string>>(
+    draft?.answers ?? {},
+  );
+  const [current, setCurrent] = useState(draft?.current ?? 0);
+  const [remaining, setRemaining] = useState(
+    draft
+      ? Math.max(
+          0,
+          draft.durationMinutes * 60 -
+            Math.floor((Date.now() - draft.startedAt) / 1000),
+        )
+      : 0,
+  );
+  const [submitted, setSubmitted] = useState<BankMockResult | null>(
+    draft?.submission ?? null,
+  );
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(Boolean(draft?.submission));
+  const [saved, setSaved] = useState(false);
   const [confirmBlank, setConfirmBlank] = useState(false);
-  const startedAt = useRef(0);
-  const submittedRef = useRef(false);
+  const startedAt = useRef(draft?.startedAt ?? 0);
+  const submissionId = useRef(draft?.submissionId ?? "");
+  const examVersion = useRef(draft?.bankVersion);
+  const submittedRef = useRef(Boolean(draft?.submission));
+
+  useEffect(() => {
+    try {
+      if (!exam || saved) {
+        if (readMockDraft()?.submissionId === submissionId.current)
+          localStorage.removeItem(mockDraftKey);
+      } else
+        localStorage.setItem(
+          mockDraftKey,
+          JSON.stringify({
+            exam,
+            answers,
+            current,
+            durationMinutes,
+            startedAt: startedAt.current,
+            netCebraspe,
+            mode,
+            recorte,
+            submissionId: submissionId.current,
+            bankVersion: examVersion.current,
+            submission: submitted ?? undefined,
+          }),
+        );
+    } catch {
+      toast.error("Não foi possível guardar o rascunho do simulado.", {
+        id: mockDraftKey,
+      });
+    }
+  }, [
+    exam,
+    answers,
+    current,
+    durationMinutes,
+    netCebraspe,
+    mode,
+    recorte,
+    submitted,
+    saved,
+  ]);
 
   const totalQuota = quotas.reduce((sum, q) => sum + (q.quantidade || 0), 0);
 
@@ -245,18 +345,58 @@ export function BankSimulado({
           return;
         }
       }
-      setExam(questions);
+      setExam(
+        shuffleOptions
+          ? questions.map((question) => {
+              if (
+                isCertoErrado(question) ||
+                question.alternativas.some(({ texto }) =>
+                  /(?:acima|anteriores|abaixo|seguintes|a primeira|a última)/i.test(
+                    texto,
+                  ),
+                )
+              )
+                return question;
+              const alternatives = [...question.alternativas];
+              for (let i = alternatives.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [alternatives[i], alternatives[j]] = [
+                  alternatives[j],
+                  alternatives[i],
+                ];
+              }
+              return { ...question, alternativas: alternatives };
+            })
+          : questions,
+      );
       setConfirmBlank(false);
       setAnswers({});
       setCurrent(0);
       setSubmitted(null);
       submittedRef.current = false;
       startedAt.current = Date.now();
+      submissionId.current = nanoid();
+      examVersion.current = bankVersion;
+      setSaved(false);
+      setSaveFailed(false);
       setRemaining(durationMinutes * 60);
     } catch (err: any) {
       toast.error(err?.message || "Falha ao montar o simulado da base.");
     } finally {
       setBuilding(false);
+    }
+  };
+
+  const saveSubmission = async (result: BankMockResult) => {
+    setSaving(true);
+    setSaveFailed(false);
+    try {
+      await onFinish(result);
+      setSaved(true);
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -266,7 +406,7 @@ export function BankSimulado({
     let correct = 0;
     let wrong = 0;
     let blank = 0;
-    let net = 0;
+    let wrongCertoErrado = 0;
     for (const q of exam) {
       const chosen = answers[q.id];
       if (!chosen) {
@@ -275,12 +415,12 @@ export function BankSimulado({
       }
       if (isCorrectAnswer(q, chosen)) {
         correct++;
-        net += 1;
       } else {
         wrong++;
-        if (netCebraspe && isCertoErrado(q)) net -= 1;
+        if (isCertoErrado(q)) wrongCertoErrado++;
       }
     }
+    const bankScoring = { negativeMarking: netCebraspe, wrongCertoErrado };
     const result: BankMockResult = {
       name:
         mode === "recorte"
@@ -291,12 +431,16 @@ export function BankSimulado({
       correct,
       wrong,
       blank,
-      netScore: netCebraspe ? net : correct,
+      netScore: mockExamScore({ correct, wrong, bankScoring }),
+      bankScoring,
+      submissionId: submissionId.current,
+      completedAt: new Date().toISOString(),
+      bankVersion: examVersion.current,
       durationMinutes,
       recorte: mode === "recorte",
     };
     setSubmitted(result);
-    await onFinish(result);
+    await saveSubmission(result);
   };
 
   // Trocar de questão (grade, Anterior/Próxima) e entregar voltam ao topo:
@@ -313,6 +457,41 @@ export function BankSimulado({
     [exam, answers],
   );
 
+  const printResult = (result: BankMockResult) => {
+    const preview = window.open("", "_blank");
+    if (!preview) {
+      toast.info("Permita abrir uma janela para imprimir o simulado.");
+      return;
+    }
+    preview.opener = null;
+    preview.document.title = result.name;
+    const add = (tag: string, value: string) => {
+      const element = preview.document.createElement(tag);
+      element.textContent = value;
+      preview.document.body.append(element);
+    };
+    add("h1", result.name);
+    add(
+      "p",
+      `${result.correct} acertos, ${result.wrong} erros e ${result.blank} em branco. Nota: ${result.netScore}.`,
+    );
+    result.questions.forEach((question, index) => {
+      add("h2", `Questão ${index + 1}`);
+      if (question.textoApoio) add("p", question.textoApoio);
+      add("p", question.enunciado);
+      for (const item of question.alternativas)
+        add("p", `${item.letra}) ${item.texto}`);
+      if (question.imagem)
+        add("p", "A figura está disponível na revisão da prova no SOE.");
+      add(
+        "p",
+        `Gabarito: ${question.gabarito}. Marcada: ${result.answers[question.id] ?? "em branco"}.`,
+      );
+    });
+    preview.focus();
+    preview.print();
+  };
+
   if (submitted) {
     return (
       <div className={cn("space-y-4", BANK_FOCUS_CLS)}>
@@ -327,11 +506,22 @@ export function BankSimulado({
           >
             {submitted.correct} acertos · {submitted.wrong} erros ·{" "}
             {submitted.blank} em branco de {submitted.questions.length}.
-            {netCebraspe &&
+            {submitted.bankScoring.negativeMarking &&
               ` Nota líquida (Cebraspe, −1 por erro Certo/Errado): ${submitted.netScore}.`}
           </p>
+          {saving && <p role="status">Salvando simulado…</p>}
+          {saveFailed && (
+            <button
+              type="button"
+              className="underline"
+              onClick={() => void saveSubmission(submitted)}
+            >
+              Tentar salvar novamente
+            </button>
+          )}
           <button
             type="button"
+            disabled={saving || saveFailed}
             onClick={() => {
               setExam(null);
               setSubmitted(null);
@@ -339,6 +529,13 @@ export function BankSimulado({
             className="mt-3 flex h-11 items-center rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 md:h-9"
           >
             Montar outro simulado
+          </button>
+          <button
+            type="button"
+            className="mt-2 min-h-11 rounded-md border px-3 text-sm"
+            onClick={() => printResult(submitted)}
+          >
+            Imprimir revisão
           </button>
         </Card>
         <SectionLabel>Revisão pós-prova</SectionLabel>
@@ -786,6 +983,15 @@ export function BankSimulado({
         </label>
       </div>
 
+      <label className="flex min-h-11 items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={shuffleOptions}
+          onChange={(event) => setShuffleOptions(event.target.checked)}
+        />
+        Embaralhar alternativas elegíveis
+      </label>
+
       {warning && (
         <p
           role="alert"
@@ -864,13 +1070,16 @@ function ExamQuestion({
         className="mt-4 space-y-2"
         role="radiogroup"
         aria-label="Alternativas"
+        onKeyDown={(event) => moveBankRadioFocus(event, onChoose)}
       >
-        {alternatives.map((alt) => (
+        {alternatives.map((alt, index) => (
           <button
             key={alt.letra}
             type="button"
             role="radio"
             aria-checked={chosen === alt.letra}
+            data-letter={alt.letra}
+            tabIndex={chosen === alt.letra || (!chosen && index === 0) ? 0 : -1}
             onClick={() => onChoose(alt.letra)}
             className={cn(
               "flex min-h-11 w-full items-start gap-2.5 rounded-[10px] border px-3 py-2.5 text-left text-[13.5px] leading-5",

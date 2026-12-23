@@ -11,7 +11,6 @@ import { MENTOR_RECADO_EVENT } from "@/lib/mentorBeat";
 import { useLocation } from "wouter";
 import {
   Brain,
-  Lock,
   Send,
   Loader2,
   TrendingDown,
@@ -163,9 +162,6 @@ export default function MentorTab() {
     isError: statsFailed,
   } = trpc.dashboard.getStats.useQuery();
   const apiKey = (stats?.settings as any)?.aiApiKey ?? "";
-  // Só bloqueia depois que stats resolve: durante a carga/falha, a conversa
-  // (inclusive recados proativos gravados) continua visível.
-  const mentorBlocked = statsLoaded && !apiKey;
   const mentorExam = selectMentorExam((stats?.settings as any) ?? {});
   const daysToExam = mentorExam?.daysRemaining ?? null;
 
@@ -202,8 +198,7 @@ export default function MentorTab() {
       proactiveFeedback.mutate(
         { type: "snoozed", intent },
         {
-          onSuccess: () =>
-            toast.success("Adiado. Esse assunto volta depois."),
+          onSuccess: () => toast.success("Adiado. Esse assunto volta depois."),
           onError: (e) => toast.error("Não consegui adiar. " + e.message),
         },
       );
@@ -215,21 +210,18 @@ export default function MentorTab() {
       action,
       Date.now(),
     );
-    updateSettings.mutate(
-      { mentorIntentControls: controls } as any,
-      {
-        onSuccess: () => {
-          utils.dashboard.getStats.invalidate();
-          utils.mentor.beatPlan.invalidate();
-          toast.success(
-            action === "pausar_intencao"
-              ? "Esse tipo de recado está pausado. Você pode retomar no Perfil."
-              : "Combinado: menos desse tipo de recado.",
-          );
-        },
-        onError: (e) => toast.error("Não consegui salvar. " + e.message),
+    updateSettings.mutate({ mentorIntentControls: controls } as any, {
+      onSuccess: () => {
+        utils.dashboard.getStats.invalidate();
+        utils.mentor.beatPlan.invalidate();
+        toast.success(
+          action === "pausar_intencao"
+            ? "Esse tipo de recado está pausado. Você pode retomar no Perfil."
+            : "Combinado: menos desse tipo de recado.",
+        );
       },
-    );
+      onError: (e) => toast.error("Não consegui salvar. " + e.message),
+    });
   };
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const pendingOpenRef = useRef<string>("");
@@ -539,7 +531,7 @@ export default function MentorTab() {
   });
 
   useEffect(() => {
-    if (!apiKey || !pendingPrompt.current || chatMut.isPending) return;
+    if (!statsLoaded || !pendingPrompt.current || chatMut.isPending) return;
     const prompt = pendingPrompt.current;
     pendingPrompt.current = null;
     const newHistory = [
@@ -557,7 +549,7 @@ export default function MentorTab() {
       provider,
       platform: mentorChatPlatform(),
     });
-  }, [apiKey]);
+  }, [apiKey, chatMut, messages, provider, setMessages, statsLoaded]);
 
   // Fechar a memória com Esc e levar o foco para o botão de fechar.
   useEffect(() => {
@@ -708,12 +700,6 @@ export default function MentorTab() {
         }
         return;
       }
-    }
-    if (!apiKey.trim()) {
-      toast.error(
-        "Cadastre sua chave de IA no Perfil para conversar com o Mentor.",
-      );
-      return;
     }
     setInput("");
     setLiveProposals([]);
@@ -970,7 +956,9 @@ export default function MentorTab() {
                 <span className="hidden min-[1280px]:inline">
                   {regressions.length} alertas de queda
                 </span>
-                <span className="min-[1280px]:hidden">{regressions.length}</span>
+                <span className="min-[1280px]:hidden">
+                  {regressions.length}
+                </span>
               </button>
             )}
             <button
@@ -1136,28 +1124,7 @@ export default function MentorTab() {
           className="relative z-10 min-h-0 flex-1 overflow-y-auto px-4 py-4 custom-scrollbar md:px-6 md:py-7"
         >
           <div className="mx-auto w-full max-w-[50rem]">
-            {mentorBlocked ? (
-              <div className="flex min-h-[45vh] flex-col items-center justify-center gap-5 text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-border bg-secondary/50 text-muted-foreground">
-                  <Lock size={26} />
-                </div>
-                <div className="space-y-1.5">
-                  <h2 className="text-[17px] font-semibold text-foreground">
-                    Mentor bloqueado
-                  </h2>
-                  <p className="mx-auto max-w-[36ch] text-[13.5px] leading-[1.55] text-muted-foreground">
-                    Falta a chave de IA. Ela fica nas configurações, junto das
-                    outras opções do app.
-                  </p>
-                </div>
-                <Button
-                  onClick={() => navigate("/profile#settings")}
-                  className="h-11 px-6 text-[13px] font-semibold"
-                >
-                  Abrir configurações
-                </Button>
-              </div>
-            ) : bootingConversation ? (
+            {bootingConversation ? (
               <div
                 className="space-y-6 py-2"
                 aria-busy="true"
@@ -1558,7 +1525,7 @@ export default function MentorTab() {
           </div>
         )}
 
-        {apiKey && (
+        {statsLoaded && (
           <div className="mentor-composer relative z-20 shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent px-3 pb-3 pt-3 md:px-6 md:pb-5 md:pt-4">
             <form
               onSubmit={(event) => {
@@ -1567,6 +1534,20 @@ export default function MentorTab() {
               }}
               className="mx-auto w-full max-w-[50rem]"
             >
+              {!apiKey && (
+                <p className="mb-2 text-xs text-muted-foreground">
+                  Lembretes e treinos da base estão disponíveis. Para outras
+                  respostas,{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => navigate("/profile#settings")}
+                  >
+                    configure a IA
+                  </button>
+                  .
+                </p>
+              )}
               {offline && (
                 <div className="mb-2 flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] leading-[1.5] text-amber-700 dark:text-amber-300">
                   <AlertCircle size={14} className="mt-0.5 shrink-0" />

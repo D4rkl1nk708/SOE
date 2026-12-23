@@ -1,3 +1,7 @@
+import {
+  drawTopicBankQuestions,
+  toBankPracticeQuestion,
+} from "@/lib/topicBank";
 import { MobileBrowser } from "@/components/question-session/MobileBrowser";
 import { QueryError, QueryLoading } from "@/components/QueryState";
 import { readBrowserStorage } from "@/lib/browserStorage";
@@ -336,7 +340,7 @@ export interface PracticeQuestion {
   alternatives: { letter: string; text: string }[];
   /** Gabarito interno; nunca renderizado antes da resposta. */
   correctAnswer: string;
-  source: "sessao" | "caderno" | "reordenada";
+  source: "sessao" | "caderno" | "reordenada" | "base";
 }
 
 function normalizePracticeQuestion(
@@ -351,12 +355,11 @@ function normalizePracticeQuestion(
     typeof raw.correctAnswer === "string"
       ? raw.correctAnswer.trim().toUpperCase()
       : "";
-  const alternatives = (Array.isArray(raw.alternatives)
-    ? raw.alternatives
-    : []
-  )
+  const alternatives = (Array.isArray(raw.alternatives) ? raw.alternatives : [])
     .map((alt: any) => ({
-      letter: String(alt?.letter ?? "").trim().toUpperCase(),
+      letter: String(alt?.letter ?? "")
+        .trim()
+        .toUpperCase(),
       text: String(alt?.text ?? "").trim(),
     }))
     .filter((alt) => alt.letter && alt.text);
@@ -427,18 +430,17 @@ export function buildMicroSessionQuestions(input: {
   results: QuestionResult[];
   /** Questões do caderno do tópico já carregadas (banco local). */
   savedQuestions?: Array<Record<string, unknown>> | null;
+  bankQuestions?: Array<Record<string, unknown>>;
 }): MicroSessionQuestions {
   const atual = normalizePracticeQuestion(
     input.result as unknown as Record<string, unknown>,
     "sessao",
     `sessao-q${input.result.index + 1}`,
   );
-  const norm = (value: string) =>
-    value.replace(/^#/, "").trim().toLowerCase();
+  const norm = (value: string) => value.replace(/^#/, "").trim().toLowerCase();
   const mesmaQuestao = (candidate: PracticeQuestion) =>
     (atual != null && norm(candidate.id) === norm(atual.id)) ||
-    (atual != null &&
-      norm(candidate.statement) === norm(atual.statement)) ||
+    (atual != null && norm(candidate.statement) === norm(atual.statement)) ||
     (Boolean(String(input.result.statement ?? "").trim()) &&
       norm(candidate.statement) ===
         norm(String(input.result.statement ?? ""))) ||
@@ -446,27 +448,38 @@ export function buildMicroSessionQuestions(input: {
       norm(candidate.id) === norm(String(input.result.questionId)));
   const vistas = new Set<string>();
   const outras: PracticeQuestion[] = [];
-  const pool: Array<[Record<string, unknown>, PracticeQuestion["source"], string]> =
-    [
-      ...input.results
-        .filter((item) => item.index !== input.result.index)
-        .map(
-          (item) =>
-            [
-              item as unknown as Record<string, unknown>,
-              "sessao",
-              `sessao-q${item.index + 1}`,
-            ] as [Record<string, unknown>, PracticeQuestion["source"], string],
-        ),
-      ...(input.savedQuestions ?? []).map(
-        (item, index) =>
-          [item, "caderno", `caderno-${index}`] as [
-            Record<string, unknown>,
-            PracticeQuestion["source"],
-            string,
-          ],
+  const pool: Array<
+    [Record<string, unknown>, PracticeQuestion["source"], string]
+  > = [
+    ...(input.bankQuestions ?? []).map(
+      (
+        item,
+        index,
+      ): [Record<string, unknown>, PracticeQuestion["source"], string] => [
+        item,
+        "base",
+        `base-${index}`,
+      ],
+    ),
+    ...input.results
+      .filter((item) => item.index !== input.result.index)
+      .map(
+        (item) =>
+          [
+            item as unknown as Record<string, unknown>,
+            "sessao",
+            `sessao-q${item.index + 1}`,
+          ] as [Record<string, unknown>, PracticeQuestion["source"], string],
       ),
-    ];
+    ...(input.savedQuestions ?? []).map(
+      (item, index) =>
+        [item, "caderno", `caderno-${index}`] as [
+          Record<string, unknown>,
+          PracticeQuestion["source"],
+          string,
+        ],
+    ),
+  ];
   for (const [raw, source, fallbackId] of pool) {
     const candidate = normalizePracticeQuestion(raw, source, fallbackId);
     if (!candidate || mesmaQuestao(candidate)) continue;
@@ -540,6 +553,7 @@ export function buildSessionFeedbackBundle(input: {
   savedQuestion?: Record<string, unknown> | null;
   /** D9/B4: caderno do tópico já carregado, fonte de questão real. */
   savedQuestions?: Array<Record<string, unknown>> | null;
+  bankQuestions?: Array<Record<string, unknown>>;
   now?: number;
 }): SessionFeedbackBundle | null {
   const { result } = input;
@@ -603,6 +617,7 @@ export function buildSessionFeedbackBundle(input: {
     result,
     results: input.results,
     savedQuestions: input.savedQuestions,
+    bankQuestions: input.bankQuestions,
   });
 
   // D4: três candidatos compostos localmente dos dados (templates sobre
@@ -1036,6 +1051,7 @@ function formatClock(totalSeconds: number): string {
 }
 
 const PRACTICE_SOURCE_LABEL: Record<PracticeQuestion["source"], string> = {
+  base: "Base SOE",
   sessao: "questão real do bloco",
   caderno: "questão real do caderno do tópico",
   reordenada: "mesma questão real, alternativas reordenadas",
@@ -1180,8 +1196,8 @@ export function VariantQuestionRunner({
   if (!question) {
     return (
       <p data-testid={testId}>
-        Variante de verificação: nenhuma questão real do tópico disponível
-        no bloco ou no caderno para apresentar agora — nada foi inventado.
+        Variante de verificação: nenhuma questão real do tópico disponível no
+        bloco ou no caderno para apresentar agora — nada foi inventado.
       </p>
     );
   }
@@ -1259,9 +1275,7 @@ export function MicroSessionRunner({
     return () => clearInterval(iv);
   }, [running, run?.passoAtual]);
 
-  const passoAtualKind = run
-    ? session.passos[run.passoAtual]?.kind
-    : undefined;
+  const passoAtualKind = run ? session.passos[run.passoAtual]?.kind : undefined;
   const questaoDoPasso =
     passoAtualKind === "dica_graduada"
       ? (questions?.questaoTopico ?? null)
@@ -1298,8 +1312,7 @@ export function MicroSessionRunner({
           0,
         ),
         respostas: next.respostas,
-        acertos: next.respostas.filter((resposta) => resposta.acertou)
-          .length,
+        acertos: next.respostas.filter((resposta) => resposta.acertou).length,
         erros: next.respostas.filter((resposta) => !resposta.acertou).length,
       };
       recordMicroSessionCompletion(completionKey, record);
@@ -1387,14 +1400,19 @@ export function MicroSessionRunner({
         />
       )}
       {running && passoComQuestao && !questaoDoPasso && questions && (
-        <p data-testid={`${testId}-question-missing`} className="mt-1 opacity-70">
-          Nenhuma questão real do tópico disponível no bloco ou no caderno
-          para este passo — nada foi inventado; conclua o passo quando
-          quiser.
+        <p
+          data-testid={`${testId}-question-missing`}
+          className="mt-1 opacity-70"
+        >
+          Nenhuma questão real do tópico disponível no bloco ou no caderno para
+          este passo — nada foi inventado; conclua o passo quando quiser.
         </p>
       )}
       {aguardandoResposta && (
-        <p data-testid={`${testId}-awaiting-answer`} className="mt-1 opacity-70">
+        <p
+          data-testid={`${testId}-awaiting-answer`}
+          className="mt-1 opacity-70"
+        >
           Responda a questão deste passo para concluir o passo — o acerto ou
           erro fica registrado na conclusão.
         </p>
@@ -2436,6 +2454,39 @@ export default function QuestionSession() {
    * feedback declara a lacuna — a auto-explicação do aluno não é
    * disfarçada de gabarito.
    */
+  const [microBank, setMicroBank] = useState<{
+    topicId: number;
+    questions: ReturnType<typeof toBankPracticeQuestion>[];
+  } | null>(null);
+  useEffect(() => {
+    if (
+      !selectedTopic ||
+      !selectedDisc ||
+      !selectedTopicName ||
+      !selectedSubjectName
+    )
+      return;
+    const topicId = Number(selectedTopic);
+    const disciplineId = Number(selectedDisc);
+    let active = true;
+    void drawTopicBankQuestions(
+      { id: topicId, name: selectedTopicName, disciplineId },
+      { id: disciplineId, name: selectedSubjectName },
+      8,
+    )
+      .then((questions) => {
+        if (active)
+          setMicroBank({
+            topicId,
+            questions: questions.map(toBankPracticeQuestion),
+          });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedTopic, selectedDisc, selectedTopicName, selectedSubjectName]);
+
   const elaboratedFeedbackFor = (result: QuestionResult) =>
     buildSessionFeedbackBundle({
       result,
@@ -2445,6 +2496,10 @@ export default function QuestionSession() {
       topicBase: selectedTopicBase,
       candidateCap,
       savedQuestion: savedQuestionFor(result),
+      bankQuestions:
+        microBank?.topicId === Number(selectedTopic)
+          ? microBank?.questions
+          : undefined,
       // D9/B4: caderno do tópico já carregado é a fonte local de outra
       // questão real para a variante/passos da micro-sessão.
       savedQuestions: ((savedErrorsQuery.data as any)?.items ?? []) as Array<

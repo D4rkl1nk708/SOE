@@ -1,3 +1,4 @@
+import type { MockExam } from "./types";
 /**
  * Simulados: o que conta na estatística, nota líquida C/E e entrega em branco.
  *
@@ -15,6 +16,7 @@ export interface MockExamLike {
   blank?: number;
   totalQuestions?: number;
   score?: number;
+  bankScoring?: MockExam["bankScoring"];
   status?: "in_progress" | "completed";
   mode?: "cebraspe" | "multiple";
   completedAt?: string;
@@ -78,9 +80,16 @@ export function mockExamScore(exam: {
   correct: number;
   wrong: number;
   mode?: string | null;
+  bankScoring?: MockExam["bankScoring"];
 }): number {
   const correct = Math.max(0, Number(exam?.correct) || 0);
   const wrong = Math.max(0, Number(exam?.wrong) || 0);
+  if (exam.bankScoring) {
+    const penalty = exam.bankScoring.negativeMarking
+      ? Math.min(wrong, Math.max(0, exam.bankScoring.wrongCertoErrado))
+      : 0;
+    return correct - penalty;
+  }
   return exam?.mode === "cebraspe" ? correct - wrong : correct;
 }
 

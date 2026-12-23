@@ -94,9 +94,13 @@ export function DataHealthCard({ className = "" }: { className?: string }) {
     (data.orphanSnapshotTopics || 0);
   if (orphanSentinels > 0) {
     insights.push(
-      `${orphanSentinels} registro(s) sem disciplina (notas, flashcards, discursivas ou snapshots) — existem, mas não aparecem em disciplina nenhuma.`,
+      `${orphanSentinels} registro(s) com vínculo de disciplina quebrado (notas, flashcards, discursivas ou snapshots).`,
     );
   }
+  if (data.unassignedStudyRecords > 0)
+    insights.push(
+      `${data.unassignedStudyRecords} nota(s), flashcard(s) ou discursiva(s) avulsos, sem disciplina atribuída.`,
+    );
   const fuzzyDuplicates =
     (data.fuzzyDuplicateDisciplines || 0) + (data.fuzzyDuplicateTopics || 0);
   if (fuzzyDuplicates > 0) {

@@ -71,6 +71,7 @@ vi.mock("@/lib/trpc", () => {
         getStats: {
           useQuery: () => ({
             data: { settings: { aiApiKey: "test-key", aiProvider: "gemini" } },
+            isSuccess: true,
             isLoading: false,
           }),
         },

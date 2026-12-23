@@ -440,14 +440,15 @@ describe("5: dataHealth acusa órfão sentinela e duplicada fuzzy", () => {
 
   it("conta cada órfão/fuzzy e não declara saudável", async () => {
     const health = await getDataHealth(1);
-    expect(health.orphanNotes).toBe(1);
-    expect(health.orphanFlashcards).toBe(1);
-    expect(health.orphanEssays).toBe(1);
+    expect(health.orphanNotes).toBe(0);
+    expect(health.unassignedStudyRecords).toBe(3);
+    expect(health.orphanFlashcards).toBe(0);
+    expect(health.orphanEssays).toBe(0);
     expect(health.orphanSnapshotTopics).toBe(1);
     expect(health.fuzzyDuplicateDisciplines).toBe(1);
     expect(health.fuzzyDuplicateTopics).toBe(1);
     expect(health.healthy).toBe(false);
-    expect(health.examples.join(" ")).toContain("Nota sem disciplina");
+    expect(health.examples.join(" ")).not.toContain("Nota sem disciplina");
   });
 });
 

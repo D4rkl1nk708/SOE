@@ -1,6 +1,6 @@
 import { trpc } from "@/lib/trpc";
 import { useState, useEffect } from "react";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 import {
   TrendingUp,
   BookOpen,
@@ -196,7 +196,7 @@ export default function Statistics() {
     .slice()
     .sort((a, b) => String(a.date).localeCompare(String(b.date)))
     .map((e) => {
-      const date = new Date(e.date);
+      const date = parseISO(e.date);
       if (Number.isNaN(date.getTime())) return null;
       return {
         data: format(date, "dd/MM"),
@@ -799,12 +799,8 @@ export default function Statistics() {
                   {(stats as any)?.settings?.studyStreak?.totalActiveDays !=
                     null && (
                     <span className="block text-[10px] text-muted-foreground">
-                      {
-                        (stats as any).settings.studyStreak.activeDaysLast7
-                      }{" "}
-                      de{" "}
-                      {(stats as any).settings.studyStreak.weeklyGoalDays ??
-                        5}{" "}
+                      {(stats as any).settings.studyStreak.activeDaysLast7} de{" "}
+                      {(stats as any).settings.studyStreak.weeklyGoalDays ?? 5}{" "}
                       na semana ·{" "}
                       {(stats as any).settings.studyStreak.totalActiveDays} no
                       total

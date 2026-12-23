@@ -237,8 +237,9 @@ describe("SM-2 por questão", () => {
     expect(
       isQuestionReviewDue({ dueAt: "2026-01-02T00:00:00.000Z" }, ISO),
     ).toBe(false);
-    expect(isQuestionReviewDue({ dueAt: "2026-01-01" }, ISO)).toBe(true);
-    expect(isQuestionReviewDue({ dueAt: "2026-01-02" }, ISO)).toBe(false);
+    const noon = new Date(2026, 0, 1, 12).toISOString();
+    expect(isQuestionReviewDue({ dueAt: "2026-01-01" }, noon)).toBe(true);
+    expect(isQuestionReviewDue({ dueAt: "2026-01-02" }, noon)).toBe(false);
   });
 });
 

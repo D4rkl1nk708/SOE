@@ -19,6 +19,7 @@ import {
   bankImageUrl,
   bankLabel,
   isCertoErrado,
+  newBankAttemptId,
   type BankQuestion,
 } from "./bankApi";
 import {
@@ -253,6 +254,7 @@ const CONFIDENCE_OPTIONS: { id: Confidence; label: string }[] = [
 ];
 
 export type AnswerResult = {
+  attemptId?: string;
   question: BankQuestion;
   chosen: string;
   correct: boolean;
@@ -265,12 +267,37 @@ export type AnswerResult = {
  * de responder; enunciado/apoio/alternativas são texto puro (sem HTML).
  * Quem registra a tentativa é o pai (onAnswered), uma única vez.
  */
+export function moveBankRadioFocus(
+  event: React.KeyboardEvent<HTMLElement>,
+  choose: (letter: string) => void,
+) {
+  const direction = (
+    { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<
+      string,
+      number
+    >
+  )[event.key];
+  if (direction === undefined) return;
+  const buttons = [
+    ...event.currentTarget.querySelectorAll<HTMLButtonElement>(
+      '[role="radio"]:not(:disabled)',
+    ),
+  ];
+  if (!buttons.length) return;
+  const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  const next = buttons[(current + direction + buttons.length) % buttons.length];
+  event.preventDefault();
+  next.focus();
+  if (next.dataset.letter) choose(next.dataset.letter);
+}
+
 export function BankQuestionCard({
   question,
   favorite,
   onToggleFavorite,
   history,
   onAnswered,
+  onReflect,
   footer,
   hideConfidence = false,
   revealAnswer = false,
@@ -287,6 +314,7 @@ export function BankQuestionCard({
     gabaritoCorrigido?: boolean;
   }[];
   onAnswered?: (result: AnswerResult) => void | Promise<void>;
+  onReflect?: (result: AnswerResult, explanation: string) => Promise<void>;
   footer?: (result: AnswerResult | null) => React.ReactNode;
   hideConfidence?: boolean;
   /**
@@ -300,12 +328,15 @@ export function BankQuestionCard({
   const [confidence, setConfidence] = useState<Confidence | null>(null);
   const [result, setResult] = useState<AnswerResult | null>(null);
   const [apoioOpen, setApoioOpen] = useState(false);
+  const [reflection, setReflection] = useState("");
+  const [savingReflection, setSavingReflection] = useState(false);
   const startedAt = useRef(Date.now());
   const answeredRef = useRef(false);
 
   useEffect(() => {
     setChosen(null);
     setConfidence(null);
+    setReflection("");
     setResult(null);
     setApoioOpen(false);
     answeredRef.current = false;
@@ -337,6 +368,7 @@ export function BankQuestionCard({
     answeredRef.current = true;
     const correct = isCorrectAnswer(question, chosen);
     const res: AnswerResult = {
+      attemptId: newBankAttemptId(),
       question,
       chosen,
       correct,
@@ -422,8 +454,9 @@ export function BankQuestionCard({
         className="mt-4 space-y-2"
         role="radiogroup"
         aria-label="Alternativas"
+        onKeyDown={(event) => moveBankRadioFocus(event, setChosen)}
       >
-        {alternatives.map((alt) => {
+        {alternatives.map((alt, index) => {
           const selected = revealAnswer
             ? chosenAnswer === alt.letra
             : chosen === alt.letra;
@@ -436,6 +469,8 @@ export function BankQuestionCard({
               type="button"
               role="radio"
               aria-checked={selected}
+              data-letter={alt.letra}
+              tabIndex={selected || (!chosen && index === 0) ? 0 : -1}
               disabled={Boolean(shownResult)}
               onClick={() => setChosen(alt.letra)}
               className={cn(
@@ -541,6 +576,39 @@ export function BankQuestionCard({
               </a>
             )}
           </div>
+        </div>
+      )}
+
+      {result && !result.correct && onReflect && (
+        <div className="mt-3 space-y-2">
+          <textarea
+            aria-label="Por que errei?"
+            placeholder="Por que errei?"
+            maxLength={2000}
+            value={reflection}
+            onChange={(event) => setReflection(event.target.value)}
+            className="w-full rounded-md border bg-background p-2 text-sm"
+          />
+          <button
+            type="button"
+            disabled={savingReflection || !reflection.trim()}
+            className="rounded-md border px-3 py-2 text-sm disabled:opacity-50"
+            onClick={async () => {
+              setSavingReflection(true);
+              try {
+                await onReflect(result, reflection.trim());
+                toast.success("Explicação salva.");
+              } catch {
+                toast.error(
+                  "A tentativa ainda não está no histórico. Tente salvar novamente.",
+                );
+              } finally {
+                setSavingReflection(false);
+              }
+            }}
+          >
+            Salvar explicação
+          </button>
         </div>
       )}
 

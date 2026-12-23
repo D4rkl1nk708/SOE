@@ -24,9 +24,14 @@ test.describe("SOE Core Features", () => {
   });
 
   test("Deve acessar o Analytics", async ({ page }) => {
-    await page.goto("/analytics?no-splash");
-    // Verifica se algum widget visual carregou (ex: Radar ou Gráficos)
-    await expect(page).toHaveURL(/\/analytics/);
+    await page.goto("/statistics?no-splash#analytics");
+    await expect(
+      page
+        .getByRole("heading", { name: "Análise IA" })
+        .or(
+          page.getByText("Dados insuficientes para análise", { exact: true }),
+        ),
+    ).toBeVisible();
   });
 
   test("Link antigo do Simulado redireciona para a aba Questões", async ({

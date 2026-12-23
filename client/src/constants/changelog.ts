@@ -11,6 +11,38 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.14.0",
+    date: "23/12/2026",
+    title: "Treino da base, retomada e histórico mais leve",
+    categories: [
+      {
+        title: "Questões e simulados",
+        type: "feature",
+        items: [
+          "Treino misto com revisões, erros e inéditas. Diagnóstico e micro-sessões podem usar a base própria.",
+          "Simulado da base com rascunho, retomada, pontuação consistente e revisão para impressão.",
+          "Atalhos de navegação nas alternativas, explicação pós-erro e estatísticas por assunto, formato e tempo.",
+        ],
+      },
+      {
+        title: "Dados de estudo",
+        type: "fix",
+        items: [
+          "Importação de edital com prévia e versão de recuperação. Anotações preservam rascunhos ao trocar de nota.",
+          "Respostas da base sobrevivem ao reenvio. Histórico e Revisões carregam páginas, com contagens do conjunto completo.",
+        ],
+      },
+      {
+        title: "Mentor",
+        type: "improvement",
+        items: [
+          "Lembretes e treinos da base disponíveis pelo chat sem chave de IA.",
+          "Agenda interpreta datas, dias da semana e lembretes com mais de um horário.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.13.0",
     date: "22/12/2026",
     title: "Banco de questões próprio: aba Questões completa",
@@ -147,7 +179,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "Mentor proativo com respeito",
         type: "improvement",
         items: [
-          "Até 3 janelas previsíveis escolhidas por você, 1 recado por janela e zero se nada for acionável; canal silencioso padrão e \"por que agora?\" com fonte em cada recado.",
+          'Até 3 janelas previsíveis escolhidas por você, 1 recado por janela e zero se nada for acionável; canal silencioso padrão e "por que agora?" com fonte em cada recado.',
           "Streak reparável sem reset punitivo, lembrete que espaça quando a rotina estabiliza e check-in semanal com seu plano se-então.",
           "Painel de eficácia mede ação, conclusão, descarte e retenção — abrir o app não conta como aprender.",
         ],
@@ -177,7 +209,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "Compreensão",
         type: "feature",
         items: [
-          "Negação, cancelamento com alvo, correção e pedidos compostos entendidos de forma geral: \"não me manda X\" não agenda, \"não, era em 5 minutos\" reagenda sem duplicar, \"cancela o farol\" cancela só o farol.",
+          'Negação, cancelamento com alvo, correção e pedidos compostos entendidos de forma geral: "não me manda X" não agenda, "não, era em 5 minutos" reagenda sem duplicar, "cancela o farol" cancela só o farol.',
         ],
       },
       {
@@ -229,7 +261,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         type: "feature",
         items: [
           "Mesmo com o app fechado, o Mentor acorda em segundo plano, olha seus dados do momento e decide na hora se chama ou cala — com o motivo registrado no status do Perfil.",
-          "Ele agora enxerga edital, questões, gabaritos e notas de simulado, discursivas, caderno de erros, revisões e plano. O painel \"O que o Mentor vê\", ao lado do chat, mostra as fontes e as prioridades da semana.",
+          'Ele agora enxerga edital, questões, gabaritos e notas de simulado, discursivas, caderno de erros, revisões e plano. O painel "O que o Mentor vê", ao lado do chat, mostra as fontes e as prioridades da semana.',
           "Novos recados a partir de simulado abaixo da meta, discursiva em queda ou sem treino, cobertura do edital baixa perto da prova e erro aguardando re-teste.",
           "Caderno de erros vivo: cada erro avança de pendente para revisado e superado, com re-teste agendado. Painel de eficácia mostra quais recados viraram estudo.",
         ],
@@ -238,8 +270,8 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "Compreensão e conversa",
         type: "fix",
         items: [
-          "\"Daqui a 20 segundos\" agora são 20 segundos, não 20h. Tempos por extenso, abreviações e combinações são entendidos de forma geral.",
-          "\"Me mande essa frase novamente\" repete a frase anterior de verdade. Sem antecedente claro, ele pergunta em vez de agendar errado.",
+          '"Daqui a 20 segundos" agora são 20 segundos, não 20h. Tempos por extenso, abreviações e combinações são entendidos de forma geral.',
+          '"Me mande essa frase novamente" repete a frase anterior de verdade. Sem antecedente claro, ele pergunta em vez de agendar errado.',
           "Sem apelidos: o Mentor fala direto com você e só usa o nome que você pedir. Recado falado e ditado por voz disponíveis onde o aparelho suporta.",
           "Importador de prova oficial em PDF com gabarito, com prévia e confirmação antes de salvar.",
         ],
@@ -1321,7 +1353,8 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
   {
     version: "6.9.5",
     date: "19/11/2026",
-    title: "Captura do Browser que não perde questão e classificação sem achismo",
+    title:
+      "Captura do Browser que não perde questão e classificação sem achismo",
     categories: [
       {
         title: "🔑 IA e rodízio de chaves",

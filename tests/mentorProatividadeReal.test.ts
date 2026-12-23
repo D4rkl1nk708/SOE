@@ -265,12 +265,12 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
 
   it("extrator pega o literal ditado, em qualquer aspa", () => {
     expect(extractLiteralPayload(FRASE_COMPOSTA)).toBe("aloha");
-    expect(extractLiteralPayload('me manda "boa noite" daqui a 5 minutos')).toBe(
-      "boa noite",
-    );
     expect(
-      extractLiteralPayload("daqui a 2 minutos me diz “oi sumido”"),
-    ).toBe("oi sumido");
+      extractLiteralPayload('me manda "boa noite" daqui a 5 minutos'),
+    ).toBe("boa noite");
+    expect(extractLiteralPayload("daqui a 2 minutos me diz “oi sumido”")).toBe(
+      "oi sumido",
+    );
     expect(extractLiteralPayload("me escreve ‘bora estudar’ em 1 minuto")).toBe(
       "bora estudar",
     );
@@ -285,7 +285,9 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
   it("sem falso positivo em pergunta comum ou follow-up comum", () => {
     expect(extractLiteralPayload("o que significa 'aloha'?")).toBeNull();
     expect(
-      extractLiteralPayload("me responde daqui a 5 minutos sobre o tópico Crase"),
+      extractLiteralPayload(
+        "me responde daqui a 5 minutos sobre o tópico Crase",
+      ),
     ).toBeNull();
     expect(extractLiteralPayload("Me responde daqui a 10 minutos")).toBeNull();
   });
@@ -296,15 +298,13 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
     expect(extractLiteralPayload('Me manda um "Yousef" em 1 minuto')).toBe(
       "Yousef",
     );
-    expect(
-      extractLiteralPayload("me envia uma 'boa noite' em 1 minuto"),
-    ).toBe("boa noite");
+    expect(extractLiteralPayload("me envia uma 'boa noite' em 1 minuto")).toBe(
+      "boa noite",
+    );
     expect(extractLiteralPayload('manda "Yousef" daqui a 1 minuto')).toBe(
       "Yousef",
     );
-    expect(extractLiteralPayload('manda "Yousef" em 1 minuto')).toBe(
-      "Yousef",
-    );
+    expect(extractLiteralPayload('manda "Yousef" em 1 minuto')).toBe("Yousef");
     expect(extractLiteralPayload('me responde "Yousef" em 1 minuto')).toBe(
       "Yousef",
     );
@@ -330,9 +330,7 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
     expect(extractLiteralPayload("escreve bora estudar em 1 minuto")).toBe(
       "bora estudar",
     );
-    expect(extractLiteralPayload("me manda aloha em 1 minuto")).toBe(
-      "aloha",
-    );
+    expect(extractLiteralPayload("me manda aloha em 1 minuto")).toBe("aloha");
     expect(
       extractLiteralPayload('me pergunta "você estudou?" em 1 minuto'),
     ).toBe("você estudou?");
@@ -352,9 +350,7 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
   it("sem falso positivo: significado, material, redação e lembrete", () => {
     expect(extractLiteralPayload('o que significa "aloha"?')).toBeNull();
     expect(
-      extractLiteralPayload(
-        'me responde em 1 minuto o que significa "aloha"?',
-      ),
+      extractLiteralPayload('me responde em 1 minuto o que significa "aloha"?'),
     ).toBeNull();
     expect(
       extractLiteralPayload("me manda as questões de Crase em 5 minutos"),
@@ -400,7 +396,10 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
   });
 
   it("ack confirma o conteúdo e a decisão carrega o literal", () => {
-    const decision = decideMentorFollowUpChat({ ...base, message: FRASE_COMPOSTA });
+    const decision = decideMentorFollowUpChat({
+      ...base,
+      message: FRASE_COMPOSTA,
+    });
     expect(decision).toMatchObject({
       action: "schedule",
       literalText: "aloha",
@@ -413,9 +412,9 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
   });
 
   it("lembrete com assunto vira reminderText, sem assunto não", () => {
-    expect(extractReminderSubject("me lembra de revisar Crase daqui a 1h")).toBe(
-      "revisar Crase",
-    );
+    expect(
+      extractReminderSubject("me lembra de revisar Crase daqui a 1h"),
+    ).toBe("revisar Crase");
     expect(
       extractReminderSubject(
         "me lembra daqui a 10 minutos de revisar Análise Combinatória",
@@ -482,9 +481,7 @@ describe("(3c) anáfora e tempo composicional, sem frase pronta", () => {
     expect(mentorFollowUpLabel(NOW + 90_000, NOW, TZ)).toBe(
       "daqui a 1 minuto e meio",
     );
-    expect(mentorFollowUpLabel(NOW + 1_000, NOW, TZ)).toBe(
-      "daqui a 1 segundo",
-    );
+    expect(mentorFollowUpLabel(NOW + 1_000, NOW, TZ)).toBe("daqui a 1 segundo");
   });
 
   it("bateria de durações: unidade, preposição, posição e composto", () => {
@@ -554,7 +551,10 @@ describe("(3c) anáfora e tempo composicional, sem frase pronta", () => {
       ...base,
       message: "me manda headset amanhã às 8h",
     });
-    expect(amanha).toMatchObject({ action: "schedule", literalText: "headset" });
+    expect(amanha).toMatchObject({
+      action: "schedule",
+      literalText: "headset",
+    });
     if (amanha.action === "schedule") {
       expect(amanha.reply).toContain("amanhã às 08h");
     }
@@ -743,7 +743,9 @@ describe("(3c) anáfora e tempo composicional, sem frase pronta", () => {
         message: "repete a explicação de crase em 20 segundos",
       }).action,
     ).toBe("none");
-    expect(extractLiteralPayload("daqui 2 minutos me mande essa frase novamente")).toBeNull();
+    expect(
+      extractLiteralPayload("daqui 2 minutos me mande essa frase novamente"),
+    ).toBeNull();
   });
 
   it("literal entre aspas em qualquer posição natural, e sem aspas com verbo de fala", () => {
@@ -797,7 +799,7 @@ describe("(4, 5, 6 e pequenos) marcas no código e no nativo", () => {
   it("a tela recarrega sozinha e avisa quando falta a chave", () => {
     const tab = read("client/src/pages/MentorTab.tsx");
     expect(tab).toContain("refetchInterval: 15_000");
-    expect(tab).toContain("Cadastre sua chave de IA no Perfil");
+    expect(tab).toContain("Lembretes e treinos da base estão disponíveis");
   });
 
   it("Android: filas separadas, cada reescrita cancela só a própria fila", () => {
@@ -1310,7 +1312,7 @@ describe("(5 e 6) despacho: follow-up e recado no fim da conversa", () => {
     expect(agenda.find((row) => row.id === item.id)!.state).toBe("delivered");
   });
 
-it("literal em frase composta: chat grava literalText e o despacho entrega só 'aloha'", async () => {
+  it("literal em frase composta: chat grava literalText e o despacho entrega só 'aloha'", async () => {
     const caller = appRouter.createCaller({ user: { id: userId } } as any);
     const result = await caller.mentor.chat({
       message:
@@ -1813,7 +1815,7 @@ describe("(1, 2, 3 e 5) celular: mesmo relógio, mesmo filtro, mesmo despacho", 
     ).toBe(0);
   });
 
-it("literal local: chat grava literalText e o despacho entrega só 'aloha'", async () => {
+  it("literal local: chat grava literalText e o despacho entrega só 'aloha'", async () => {
     const result = await local.localMentorChat({
       message:
         "oi, vamos testar de outro jeito. me mande uma mensagem em 1 minuto falando 'aloha'. Execute esse pedido, somente apos isso eu poderia estudar",

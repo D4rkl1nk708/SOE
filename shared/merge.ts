@@ -260,6 +260,10 @@ export function smartMergeDatabases(
     // para não trocar tema, chave de IA, diretório de backup etc. no sync.
     ...settingsB,
     ...settingsA,
+    autoBackupDir: settingsA.autoBackupDir,
+    autoBackupEnabled: Boolean(
+      settingsA.autoBackupDir && settingsA.autoBackupEnabled,
+    ),
     // Teto alto (MAX_QUESTION_ATTEMPTS): histórico não some em silêncio.
     questionAttempts: Array.from(attemptMap.values()).slice(
       -MAX_QUESTION_ATTEMPTS,

@@ -1,3 +1,4 @@
+import { studyMinutesOn } from "../shared/studyMinutes";
 import type {
   DataHealthFixId,
   Discipline,
@@ -363,6 +364,25 @@ export async function migrateProfileImageToFile(
   return true;
 }
 
+export async function explainBankError(
+  userId: number,
+  attemptId: string,
+  explanation: string,
+) {
+  await runInTransaction((db) => {
+    const attempt = db.questionAttempts?.find(
+      (item) =>
+        item.id === attemptId &&
+        item.userId === userId &&
+        item.source === "base" &&
+        !item.correct,
+    );
+    if (!attempt) throw new Error("A tentativa ainda não está no histórico.");
+    attempt.errorExplanation = explanation;
+    writeDatabase(db);
+  });
+}
+
 export async function recordQuestionAttempt(
   userId: number,
   attempt: Omit<QuestionAttempt, "id" | "createdAt"> & {
@@ -389,6 +409,13 @@ export async function recordQuestionAttempt(
   }
 
   if (!Array.isArray(db.questionAttempts)) db.questionAttempts = [];
+  const hasStableId = record.source === "base" && Boolean(attempt.id);
+  if (hasStableId) {
+    const existing = db.questionAttempts.find(
+      (item) => item.userId === userId && item.id === record.id,
+    );
+    if (existing) return existing;
+  }
 
   // v6.9.11 (A2/4.9): questão nova = nunca vista por este aluno antes desta
   // tentativa. É o único acerto que vale para o selo "dominado".
@@ -405,7 +432,7 @@ export async function recordQuestionAttempt(
   // Deduplicação (mesma regra da assinatura da 6.9.3): o mesmo questionId no
   // mesmo tópico, com a mesma resposta, dentro de 10 minutos é eco do mesmo
   // clique — devolve a tentativa existente em vez de contar duas vezes.
-  if (record.questionId) {
+  if (record.questionId && !hasStableId) {
     const createdMs = Date.parse(record.createdAt);
     const duplicate = db.questionAttempts.find((existing) => {
       if (existing.questionId !== record.questionId) return false;
@@ -498,7 +525,7 @@ export async function recordQuestionAttempt(
   // proficiência nem domínio.
   if (record.context === "pretest") {
     recordPretestBaselineInDb(user, record);
-  } else {
+  } else if (record.topicId !== null) {
     // v6.9.11 (A2/4.9): recalcula o selo a cada tentativa.
     writeTopicMastery(
       user,
@@ -2050,6 +2077,13 @@ export async function createMockExam(
   data: Omit<MockExam, "id" | "createdAt">,
 ): Promise<MockExam> {
   const db = readDatabase();
+  if (data.submissionId) {
+    const saved = db.mockExams.find(
+      (exam) =>
+        exam.userId === data.userId && exam.submissionId === data.submissionId,
+    );
+    if (saved) return saved;
+  }
   db.counters.mockExams++;
   const newExam: MockExam = {
     id: db.counters.mockExams,
@@ -2101,15 +2135,14 @@ export async function upsertNote(
     title: string;
     content: string;
   },
-): Promise<void> {
+): Promise<number> {
   const db = readDatabase();
   if (data.id) {
     const index = db.notes.findIndex(
       (n) => n.id === data.id && n.userId === data.userId,
     );
-    if (index >= 0) {
-      db.notes[index] = { ...db.notes[index], ...data, updatedAt: now() };
-    }
+    if (index < 0) throw new Error("Anotação não encontrada.");
+    db.notes[index] = { ...db.notes[index], ...data, updatedAt: now() };
   } else {
     db.counters.notes++;
     db.notes.push({
@@ -2124,6 +2157,7 @@ export async function upsertNote(
     });
   }
   writeDatabase(db);
+  return data.id ?? db.counters.notes;
 }
 
 export async function createNote(data: {
@@ -3251,14 +3285,8 @@ export async function reviewFlashcard(
 }
 
 export async function getTodayStudyMinutes(userId: number): Promise<number> {
-  const db = readDatabase();
-  const today = localDayISO();
-  const topics = db.topics.filter(
-    (t) => t.userId === userId && t.updatedAt?.startsWith(today),
-  );
-  return Math.round(
-    topics.reduce((s, t) => s + (t.studyTimeSeconds || 0), 0) / 60,
-  );
+  const user = readDatabase().users.find((item) => item.id === userId);
+  return studyMinutesOn(user?.settings?.studySessionLog);
 }
 
 /**
@@ -3555,6 +3583,7 @@ export async function listQuestionBookmarks(
 
 export interface UpsertQuestionReviewInput {
   questionId: string;
+  attemptId?: string;
   /** Resultado da revisão: calcula o próximo estado SM-2. */
   correct?: boolean;
   quality?: number;
@@ -3580,6 +3609,8 @@ export async function upsertQuestionReview(
       state.userId === userId &&
       (state.id === questionId || state.questionId === questionId),
   );
+  if (input.attemptId && existing?.appliedAttemptIds?.includes(input.attemptId))
+    return existing;
   const at = now();
   const fields =
     typeof input.correct === "boolean" || typeof input.quality === "number"
@@ -3623,6 +3654,9 @@ export async function upsertQuestionReview(
     questionId,
     ...fields,
     bankRef: input.bankRef ?? existing?.bankRef,
+    appliedAttemptIds: input.attemptId
+      ? [...(existing?.appliedAttemptIds ?? []), input.attemptId].slice(-50)
+      : existing?.appliedAttemptIds,
   };
   if (existing) Object.assign(existing, record);
   else db.questionReviewState.push(record);

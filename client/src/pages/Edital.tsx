@@ -173,6 +173,12 @@ function parseXlsxRows(wb: any, XLSX: any): EditalTopico[] {
       h.includes("discursiva"),
     );
 
+    if (
+      idxIndice < 0 ||
+      !data.slice(2).some((row) => String(row?.[idxIndice] ?? "").trim())
+    )
+      continue;
+
     const discName =
       idxIndice >= 0 && data[1]?.[idxIndice]
         ? String(data[1][idxIndice]).trim()
@@ -191,7 +197,10 @@ function parseXlsxRows(wb: any, XLSX: any): EditalTopico[] {
         discAcerto != null && !isNaN(Number(discAcerto))
           ? Number(discAcerto)
           : undefined,
-      quantidade: discQtd != null ? Number(discQtd) : undefined,
+      quantidade:
+        discQtd != null && Number.isFinite(Number(discQtd))
+          ? Number(discQtd)
+          : undefined,
       incidencia: 1,
     });
 
@@ -262,6 +271,7 @@ function EditalTab({
     "all" | "revisar" | "avancar" | "discursiva" | "sem_acerto"
   >("all");
   const [importing, setImporting] = useState(false);
+  const [xlsxPreview, setXlsxPreview] = useState<EditalTopico[] | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTopicText, setEditingTopicText] = useState("");
   const [showGuide, setShowGuide] = useState(false);
@@ -600,22 +610,57 @@ function EditalTab({
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    setXlsxPreview(null);
     setImporting(true);
     try {
-      const buf = await file.arrayBuffer();
-      // chunk do xlsx só carrega quando o aluno importa planilha
       const XLSX = await import("xlsx");
-      const wb = XLSX.read(buf, { type: "array" });
-      const newRows = parseXlsxRows(wb, XLSX);
-      setRows(newRows);
-      saveAll(newRows);
-      toast.success(`Itens importados com sucesso!`);
-    } catch (err) {
-      toast.error("Erro ao importar planilha.");
+      const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+      const imported = parseXlsxRows(wb, XLSX);
+      if (!imported.some((row) => !row.isHeader)) {
+        toast.error("A planilha não contém tópicos válidos.");
+        return;
+      }
+      setXlsxPreview(imported);
+    } catch {
+      toast.error("Erro ao ler a planilha.");
     } finally {
       setImporting(false);
-      e.target.value = "";
+    }
+  };
+
+  const confirmXlsxImport = async () => {
+    if (!xlsxPreview || importing || updateSettings.isPending) return;
+    const previous = rowsRef.current;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    setImporting(true);
+    editalSync.pending = true;
+    try {
+      const now = new Date();
+      const backup = {
+        id: `edital-antes-xlsx-${now.getTime()}`,
+        name: "Antes da importação Excel",
+        savedAt: now.toISOString(),
+        rows: toPayload(previous),
+      };
+      await updateSettings.mutateAsync({
+        editalRows: toPayload(xlsxPreview),
+        ...(previous.length
+          ? { editalVersions: [...versions, backup].slice(-8) }
+          : {}),
+      });
+      editalSync.lastSavedJson = serializeEditalRows(xlsxPreview);
+      setRows(xlsxPreview);
+      setXlsxPreview(null);
+      setImportModalOpen(false);
+      void utils.dashboard.getStats.invalidate();
+    } catch {
+      // A mutation informa o erro. A prévia continua disponível para tentar de novo.
+    } finally {
+      editalSync.pending = false;
+      setImporting(false);
     }
   };
 
@@ -820,8 +865,8 @@ function EditalTab({
           <div className="space-y-2">
             <h3 className="text-xl font-bold">Sua jornada começa aqui.</h3>
             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
-              Importe sua planilha do Browser ou utilize nossa IA para
-              mapear o conteúdo do seu edital automaticamente.
+              Importe sua planilha do Browser ou utilize nossa IA para mapear o
+              conteúdo do seu edital automaticamente.
             </p>
           </div>
           <div className="flex gap-3">
@@ -1196,6 +1241,7 @@ function EditalTab({
           if (!open) {
             setPreview(null);
             setInspection(null);
+            setXlsxPreview(null);
           }
         }}
       >
@@ -1449,11 +1495,33 @@ function EditalTab({
                 </div>
                 <Button
                   onClick={() => fileRef.current?.click()}
+                  disabled={importing}
                   variant="outline"
                   className="h-10 px-8 rounded-md font-bold text-[10px] uppercase tracking-widest"
                 >
                   {importing ? "Importando..." : "Selecionar .XLSX"}
                 </Button>
+                {xlsxPreview && (
+                  <div
+                    className="space-y-3 rounded-md border p-4 text-sm"
+                    role="status"
+                  >
+                    <p>
+                      {xlsxPreview.filter((row) => !row.isHeader).length}{" "}
+                      tópicos da planilha substituirão{" "}
+                      {rows.filter((row) => !row.isHeader).length} tópicos
+                      atuais.
+                      {rows.length > 0 &&
+                        " A versão atual ficará no histórico do edital."}
+                    </p>
+                    <Button
+                      onClick={() => void confirmXlsxImport()}
+                      disabled={importing || updateSettings.isPending}
+                    >
+                      Substituir edital
+                    </Button>
+                  </div>
+                )}
                 <input
                   ref={fileRef}
                   type="file"

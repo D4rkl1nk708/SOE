@@ -29,6 +29,25 @@ import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 import { escapeHtml, sanitizeRichTextHtml } from "@/lib/sanitize";
 
+type NoteDraft = {
+  id: number;
+  title: string;
+  content: string;
+  disciplineId: number;
+  topicId?: number;
+  failed?: boolean;
+};
+
+const draftKey = "soe-note-drafts";
+
+function readDrafts(): Record<number, NoteDraft> {
+  try {
+    return JSON.parse(localStorage.getItem(draftKey) || "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
+
 function RichEditor({
   value,
   onChange,
@@ -43,11 +62,13 @@ function RichEditor({
   const ref = useRef<HTMLDivElement>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const lastHtml = useRef<string | null>(null);
+  const selectionRange = useRef<Range | null>(null);
   const [showAiMenu, setShowAiMenu] = useState(false);
 
   const handleAiAction = async (action: any) => {
     setShowAiMenu(false);
-    const selection = window.getSelection()?.toString();
+    const selection =
+      selectionRange.current?.toString() || window.getSelection()?.toString();
     if (!selection) {
       toast.error("Selecione um trecho do texto primeiro.");
       return;
@@ -73,9 +94,31 @@ function RichEditor({
     }
   }, [value]);
 
+  useEffect(() => {
+    const remember = () => {
+      const selection = window.getSelection();
+      if (
+        selection?.rangeCount &&
+        ref.current?.contains(selection.anchorNode)
+      ) {
+        selectionRange.current = selection.getRangeAt(0).cloneRange();
+      }
+    };
+    document.addEventListener("selectionchange", remember);
+    return () => document.removeEventListener("selectionchange", remember);
+  }, []);
+
   const exec = (cmd: string, val?: string) => {
-    document.execCommand(cmd, false, val);
     ref.current?.focus();
+    if (
+      selectionRange.current &&
+      ref.current?.contains(selectionRange.current.startContainer)
+    ) {
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(selectionRange.current);
+    }
+    document.execCommand(cmd, false, val);
     handleInput();
   };
 
@@ -177,10 +220,8 @@ function RichEditor({
                 <button
                   key={btn.cmd + (btn.val ?? "")}
                   title={btn.title}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    exec(btn.cmd, btn.val);
-                  }}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => exec(btn.cmd, btn.val)}
                   className="w-12 h-12 md:w-9 md:h-9 shrink-0 rounded-md flex items-center justify-center hover:bg-secondary/60 text-muted-foreground hover:text-foreground transition-all active:scale-90"
                 >
                   {btn.icon}
@@ -190,10 +231,9 @@ function RichEditor({
           ))}
           <div className="w-px h-5 bg-secondary/60 mx-1 shrink-0" />
           <button
-            onMouseDown={(e) => {
-              e.preventDefault();
-              imgInputRef.current?.click();
-            }}
+            aria-label="Inserir imagem"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => imgInputRef.current?.click()}
             className="w-12 h-12 md:w-9 md:h-9 shrink-0 rounded-md flex items-center justify-center hover:bg-secondary/60 text-muted-foreground hover:text-foreground transition-all"
           >
             <ImagePlus size={16} />
@@ -206,10 +246,10 @@ function RichEditor({
         >
           <div className="relative">
             <button
-              onMouseDown={(e) => {
-                e.preventDefault();
-                setShowAiMenu(!showAiMenu);
-              }}
+              aria-label="Ações de IA"
+              aria-expanded={showAiMenu}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setShowAiMenu(!showAiMenu)}
               className="flex items-center gap-2 px-3 py-2 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-[10px] font-black uppercase tracking-widest shadow-lg shadow-[var(--primary-shadow)] hover:brightness-110 active:scale-95 transition-all"
             >
               <Sparkles size={14} />{" "}
@@ -232,10 +272,8 @@ function RichEditor({
                   ].map((a) => (
                     <button
                       key={a.id}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        handleAiAction(a.id as any);
-                      }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void handleAiAction(a.id)}
                       className="w-full text-left px-4 py-3 text-[10px] font-black uppercase tracking-widest rounded-md hover:bg-secondary/40 transition-all opacity-60 hover:opacity-100"
                     >
                       {a.label}
@@ -252,6 +290,9 @@ function RichEditor({
         <div
           ref={ref}
           contentEditable
+          role="textbox"
+          aria-label="Conteúdo da anotação"
+          aria-multiline="true"
           suppressContentEditableWarning
           onInput={handleInput}
           onKeyDown={handleInput}
@@ -277,7 +318,8 @@ function RichEditor({
 
 export default function Notes() {
   const utils = trpc.useUtils();
-  const { data: notes = [], isLoading } = trpc.note.list.useQuery();
+  const notesQuery = trpc.note.list.useQuery();
+  const notes = notesQuery.data ?? [];
   const { data: disciplines = [] } = trpc.discipline.list.useQuery();
   const { data: topicsData } = trpc.topic.list.useQuery({});
   const allTopics = (topicsData as any)?.topics ?? topicsData ?? [];
@@ -286,9 +328,15 @@ export default function Notes() {
     onSuccess: () => {
       utils.note.list.invalidate();
     },
+    onError: () => toast.error("Não foi possível criar a anotação."),
   });
   const deleteNote = trpc.note.delete.useMutation({
-    onSuccess: () => {
+    onSuccess: (_result, { id }) => {
+      clearTimeout(timers.current.get(id));
+      timers.current.delete(id);
+      const next = { ...draftsRef.current };
+      delete next[id];
+      storeDrafts(next);
       utils.note.list.invalidate();
       toast.success("Excluído.");
       setActiveNoteId(null);
@@ -314,33 +362,94 @@ export default function Notes() {
   const importFileRef = useRef<HTMLInputElement>(null);
 
   const activeNote = notes.find((n) => n.id === activeNoteId);
-  const [editorContent, setEditorContent] = useState("");
-  const [isDirty, setIsDirty] = useState(false);
-  const saveTimeout = useRef<any>(null);
+  const [drafts, setDrafts] = useState(readDrafts);
+  const draftsRef = useRef(drafts);
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const writes = useRef(new Map<number, Promise<void>>());
+  const [importText, setImportText] = useState("");
+  const [readingFile, setReadingFile] = useState(false);
+  const activeDraft = activeNote ? drafts[activeNote.id] : undefined;
+  const editorContent = activeDraft?.content ?? activeNote?.content ?? "";
 
-  useEffect(() => {
-    if (activeNote) {
-      setEditorContent(activeNote.content);
-      setIsDirty(false);
+  const storeDrafts = (next: Record<number, NoteDraft>) => {
+    draftsRef.current = next;
+    setDrafts(next);
+    try {
+      localStorage.setItem(draftKey, JSON.stringify(next));
+    } catch {
+      // O rascunho continua disponível enquanto a tela estiver aberta.
     }
-  }, [activeNoteId]);
+  };
 
-  const handleEditorChange = (content: string) => {
-    setEditorContent(content);
-    setIsDirty(true);
-    if (saveTimeout.current) clearTimeout(saveTimeout.current);
-    saveTimeout.current = setTimeout(() => {
-      if (activeNote) {
-        upsertNote.mutate({
-          id: activeNote.id,
-          disciplineId: activeNote.disciplineId,
-          topicId: activeNote.topicId ?? undefined,
-          title: activeNote.title,
-          content,
-        });
-        setIsDirty(false);
+  const saveDraft = (id: number) => {
+    clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
+    const draft = draftsRef.current[id];
+    if (!draft) return;
+    const previous = writes.current.get(id) ?? Promise.resolve();
+    const write = previous.then(async () => {
+      if (draftsRef.current[id] !== draft) return;
+      try {
+        const { failed: _failed, ...input } = draft;
+        await utils.client.note.upsert.mutate(input);
+        utils.note.list.setData(undefined, (saved) =>
+          saved?.map((note) => (note.id === id ? { ...note, ...input } : note)),
+        );
+        if (draftsRef.current[id] !== draft) return;
+        const next = { ...draftsRef.current };
+        delete next[id];
+        storeDrafts(next);
+      } catch {
+        if (draftsRef.current[id] !== draft) return;
+        storeDrafts({ ...draftsRef.current, [id]: { ...draft, failed: true } });
+        toast.error("Falha ao salvar. O rascunho foi mantido.");
       }
-    }, 1500);
+    });
+    writes.current.set(id, write);
+    void write.finally(() => {
+      if (writes.current.get(id) === write) writes.current.delete(id);
+    });
+  };
+
+  const draftActions = useRef({ saveDraft });
+  draftActions.current.saveDraft = saveDraft;
+  useEffect(() => {
+    const pending = timers.current;
+    const actions = draftActions.current;
+    return () => {
+      for (const id of [...pending.keys()]) actions.saveDraft(id);
+    };
+  }, []);
+
+  const selectNote = (id: number | null) => {
+    if (
+      activeNoteId &&
+      activeNoteId !== id &&
+      timers.current.has(activeNoteId)
+    ) {
+      saveDraft(activeNoteId);
+    }
+    setActiveNoteId(id);
+  };
+
+  const updateDraft = (
+    note: NonNullable<typeof activeNote>,
+    delta: Partial<Pick<NoteDraft, "title" | "content">>,
+  ) => {
+    const existing = draftsRef.current[note.id] ?? {
+      id: note.id,
+      title: note.title,
+      content: note.content,
+      disciplineId: note.disciplineId,
+      topicId: note.topicId ?? undefined,
+    };
+    const draft = { ...existing, ...delta, failed: false };
+    storeDrafts({ ...draftsRef.current, [note.id]: draft });
+    clearTimeout(timers.current.get(note.id));
+    timers.current.set(
+      note.id,
+      setTimeout(() => saveDraft(note.id), 1500),
+    );
   };
 
   const handleAiAction = async ({
@@ -360,10 +469,14 @@ export default function Notes() {
       apiKey,
       provider,
     });
-    const newContent =
-      editorContent +
-      `\n\n<blockquote>${escapeHtml(res.result)}</blockquote>\n\n`;
-    handleEditorChange(newContent);
+    if (activeNote) {
+      const currentContent =
+        draftsRef.current[activeNote.id]?.content ?? editorContent;
+      updateDraft(activeNote, {
+        content:
+          currentContent + `<blockquote>${escapeHtml(res.result)}</blockquote>`,
+      });
+    }
   };
 
   const handleGenerateFlashcards = async () => {
@@ -389,7 +502,12 @@ export default function Notes() {
         title: newTitle,
         disciplineId: Number(newDisciplineId),
         topicId: newTopicId ? Number(newTopicId) : undefined,
-        content: "",
+        content: importText
+          ? escapeHtml(importText)
+              .split(/\r?\n/)
+              .map((line) => `<p>${line}</p>`)
+              .join("")
+          : "",
       },
       {
         onSuccess: (res: any) => {
@@ -397,7 +515,8 @@ export default function Notes() {
           setNewTitle("");
           setNewDisciplineId("");
           setNewTopicId("");
-          setActiveNoteId(res.id);
+          setImportText("");
+          selectNote(res.id);
         },
       },
     );
@@ -405,11 +524,38 @@ export default function Notes() {
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    toast.info("Importando arquivo...");
-    // Mock import logic - in reality would use a server endpoint to parse PDF/Docx
-    const content = `[Importado de ${file.name}]\n\nConteúdo extraído do arquivo selecionado...`;
-    handleCreate(); // This is simplified for the demo
+    setReadingFile(true);
+    try {
+      const lowerName = file.name.toLowerCase();
+      let text: string;
+      if (lowerName.endsWith(".pdf")) {
+        const { extractPagesFromBase64 } = await import("@/lib/pdfText");
+        const encoded = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error("Erro ao ler o PDF."));
+          reader.readAsDataURL(file);
+        });
+        text = (await extractPagesFromBase64(encoded)).join("\n\n");
+      } else if (lowerName.endsWith(".txt")) {
+        text = await file.text();
+      } else {
+        throw new Error("Selecione um TXT ou PDF com texto.");
+      }
+      if (!text.trim())
+        throw new Error("O arquivo não contém texto selecionável.");
+      setImportText(text);
+      setNewTitle(file.name.replace(/\.[^.]+$/, ""));
+      setIsCreating(true);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Erro ao ler o arquivo.",
+      );
+    } finally {
+      setReadingFile(false);
+    }
   };
 
   const filteredNotes = notes.filter((n) => {
@@ -436,9 +582,11 @@ export default function Notes() {
             >
               Anotações
             </h1>
-            <p className="text-[9px] text-muted-foreground">
-              {notes.length} notas · {filteredNotes.length} no filtro
-            </p>
+            {notesQuery.isSuccess && (
+              <p className="text-[9px] text-muted-foreground">
+                {notes.length} notas · {filteredNotes.length} no filtro
+              </p>
+            )}
             <button
               onClick={() => setIsCreating(true)}
               className="w-10 h-10 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] shadow-lg shadow-[var(--primary-shadow)] active:scale-95 transition-all flex items-center justify-center"
@@ -490,16 +638,36 @@ export default function Notes() {
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 space-y-2 custom-scrollbar pb-20">
+          {notesQuery.isLoading && <p role="status">Carregando anotações…</p>}
+          {notesQuery.isError && (
+            <div role="alert" className="space-y-2 text-sm">
+              <p>Não foi possível carregar as anotações.</p>
+              <button
+                className="underline"
+                onClick={() => void notesQuery.refetch()}
+              >
+                Tentar de novo
+              </button>
+            </div>
+          )}
+          {notesQuery.isSuccess && !filteredNotes.length && (
+            <p className="text-sm text-muted-foreground">
+              {notes.length
+                ? "Nenhuma nota neste filtro."
+                : "Nenhuma anotação criada."}
+            </p>
+          )}
           {filteredNotes.map((note) => {
             const disc = disciplines.find(
               (d: any) => d.id === note.disciplineId,
             );
             const isActive = activeNoteId === note.id;
             return (
-              <div
+              <button
+                type="button"
                 key={note.id}
-                onClick={() => setActiveNoteId(note.id)}
-                className={`group p-4 rounded-lg cursor-pointer transition-all border ${isActive ? "bg-[var(--primary-bg-subtle)] border-[var(--primary-border)] shadow-inner" : "border-transparent hover:bg-secondary/40"}`}
+                onClick={() => selectNote(note.id)}
+                className={`group w-full text-left p-4 rounded-lg cursor-pointer transition-all border ${isActive ? "bg-[var(--primary-bg-subtle)] border-[var(--primary-border)] shadow-inner" : "border-transparent hover:bg-secondary/40"}`}
               >
                 <div className="flex items-center gap-2 mb-2">
                   {disc && (
@@ -525,17 +693,15 @@ export default function Notes() {
                 <p className="text-[10px] mt-1 opacity-30 line-clamp-1 leading-relaxed">
                   {note.content.replace(/<[^>]+>/g, " ").trim() || "Vazio"}
                 </p>
-              </div>
+              </button>
             );
           })}
         </div>
 
         <div className="p-4 border-t border-border/70 mt-auto">
           <button
-            onClick={() => {
-              setIsCreating(true);
-              importFileRef.current?.click();
-            }}
+            disabled={readingFile}
+            onClick={() => importFileRef.current?.click()}
             className="w-full flex items-center justify-center gap-2 py-4 rounded-lg border-2 border-dashed border-border/70 text-[10px] font-black uppercase tracking-widest opacity-40 hover:opacity-100 transition-all active:scale-[0.98]"
           >
             <Upload size={14} /> Importar Arquivo
@@ -549,36 +715,45 @@ export default function Notes() {
             <div className="px-4 md:px-8 py-3 md:py-4 border-b border-border/70 flex items-center justify-between gap-2 md:gap-6 backdrop-blur-md">
               <div className="flex-1 flex items-center gap-2 md:gap-4 min-w-0">
                 <button
-                  onClick={() => setActiveNoteId(null)}
+                  aria-label="Voltar para anotações"
+                  onClick={() => selectNote(null)}
                   className="md:hidden p-3 rounded-md bg-secondary/40 text-[var(--primary)] shrink-0"
                 >
                   <ChevronLeft size={20} />
                 </button>
                 <input
-                  value={(activeNote as any).title}
-                  onChange={(e) => {
-                    const newT = e.target.value;
-                    upsertNote.mutate({
-                      id: (activeNote as any).id,
-                      disciplineId: (activeNote as any).disciplineId,
-                      topicId: (activeNote as any).topicId ?? undefined,
-                      title: newT,
-                      content: editorContent,
-                    });
-                  }}
+                  aria-label="Título da anotação"
+                  value={activeDraft?.title ?? activeNote.title}
+                  onChange={(e) =>
+                    updateDraft(activeNote, { title: e.target.value })
+                  }
                   className="bg-transparent border-none outline-none w-full text-base md:text-2xl font-black tracking-tight text-[var(--app-fg)]"
                 />
               </div>
 
               <div className="flex items-center gap-2 md:gap-3 shrink-0">
-                <div className="hidden xs:flex items-center gap-1.5 px-3 py-2 rounded-md bg-secondary/40 border border-border/70">
-                  {isDirty ? (
-                    <Clock size={12} className="text-[var(--accent-amber)] animate-pulse" />
+                <div
+                  role="status"
+                  className="flex items-center gap-1.5 px-2 py-2 rounded-md bg-secondary/40 border border-border/70"
+                >
+                  {activeDraft ? (
+                    <Clock
+                      size={12}
+                      className="text-[var(--accent-amber)] animate-pulse"
+                    />
                   ) : (
                     <Check size={12} className="text-[var(--accent-green)]" />
                   )}
                   <span className="text-[9px] font-black uppercase tracking-widest opacity-40">
-                    {isDirty ? "..." : "Ok"}
+                    {activeDraft?.failed ? (
+                      <button onClick={() => saveDraft(activeNote.id)}>
+                        Tentar salvar
+                      </button>
+                    ) : activeDraft ? (
+                      "Salvando…"
+                    ) : (
+                      "Salvo"
+                    )}
                   </span>
                 </div>
                 <button
@@ -606,7 +781,7 @@ export default function Notes() {
               <RichEditor
                 key={(activeNote as any).id}
                 value={editorContent}
-                onChange={handleEditorChange}
+                onChange={(content) => updateDraft(activeNote, { content })}
                 onAiAction={handleAiAction}
                 placeholder="Comece a escrever..."
               />
@@ -640,10 +815,8 @@ export default function Notes() {
                 + Nova Anotação
               </button>
               <button
-                onClick={() => {
-                  setIsCreating(true);
-                  importFileRef.current?.click();
-                }}
+                disabled={readingFile}
+                onClick={() => importFileRef.current?.click()}
                 className="px-8 py-4 rounded-lg bg-secondary/40 border border-border font-black text-xs uppercase tracking-widest opacity-60 hover:opacity-100 transition-all"
               >
                 <Upload size={14} className="inline mr-2" /> Importar
@@ -671,7 +844,10 @@ export default function Notes() {
                     Novo Documento
                   </h2>
                   <button
-                    onClick={() => setIsCreating(false)}
+                    onClick={() => {
+                      setIsCreating(false);
+                      setImportText("");
+                    }}
                     className="p-3 rounded-lg bg-secondary/40 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-500 transition-all"
                   >
                     <X size={20} />
@@ -679,6 +855,11 @@ export default function Notes() {
                 </div>
 
                 <div className="space-y-6">
+                  {importText && (
+                    <div className="max-h-28 overflow-auto whitespace-pre-wrap rounded-md border p-3 text-sm">
+                      {importText.slice(0, 1500)}
+                    </div>
+                  )}
                   <div className="space-y-2">
                     <label className="text-[10px] font-black uppercase tracking-widest opacity-40 ml-2">
                       Título do Resumo
@@ -741,7 +922,11 @@ export default function Notes() {
                 <div className="flex gap-4 pt-4">
                   <button
                     onClick={handleCreate}
-                    disabled={!newTitle.trim() || !newDisciplineId}
+                    disabled={
+                      upsertNote.isPending ||
+                      !newTitle.trim() ||
+                      !newDisciplineId
+                    }
                     className="w-full py-5 rounded-[1.5rem] bg-[var(--primary)] text-[var(--primary-foreground)] font-black text-xs uppercase tracking-widest shadow-2xl shadow-[var(--primary-shadow)] hover:brightness-110 active:scale-[0.98] transition-all disabled:opacity-20 disabled:grayscale"
                   >
                     Criar Documento
@@ -756,7 +941,7 @@ export default function Notes() {
       <input
         ref={importFileRef}
         type="file"
-        accept=".pdf,.docx,.doc,.txt"
+        accept=".pdf,.txt"
         className="hidden"
         onChange={handleImportFile}
       />

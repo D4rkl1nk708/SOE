@@ -248,9 +248,25 @@ const RELATIVE_TIME_RE = new RegExp(
  * Há cue temporal reconhecível na mensagem normalizada? É o portão do
  * fallback entre aspas: follow-up com trecho entre aspas entrega o trecho.
  */
+const CALENDAR_DATE =
+  /\b(?:dia\s+)?(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?\b|\bdia\s+(\d{1,2})(?![\d/h:])\b/;
+const CALENDAR_WEEKDAY =
+  /\b(?:(?:n[oa]|nest[ea]|proxim[oa]|est[ea])\s+(?:proxim[oa]\s+)?(domingo|segunda|terca|quarta|quinta|sexta|sabado)(?:[-\s]feira)?|(segunda|terca|quarta|quinta|sexta)[-\s]feira|(domingo|sabado))\b/;
+const WEEKDAYS = [
+  "domingo",
+  "segunda",
+  "terca",
+  "quarta",
+  "quinta",
+  "sexta",
+  "sabado",
+];
+
 function hasTemporalCue(normalized: string): boolean {
   return (
     RELATIVE_TIME_RE.test(normalized) ||
+    CALENDAR_DATE.test(normalized) ||
+    CALENDAR_WEEKDAY.test(normalized) ||
     /\b(?:hoje|amanha|depois\s+de\s+amanha)\b/.test(normalized) ||
     /\b\d{1,2}h\d{0,2}\b/.test(normalized) ||
     /\b\d{1,2}:\d{2}\b/.test(normalized) ||
@@ -439,13 +455,18 @@ function parseAbsolute(
   timeZone: string,
 ):
   | { at: number }
-  | { invalid: "alvo_no_passado" }
+  | { invalid: "alvo_no_passado" | "sem_hora" | "alvo_ambiguo" }
   | { needsHour: true }
   | null {
   const dayMatch = msg.match(/\b(depois\s+de\s+amanha|amanha|hoje)\b/);
-  const hourTok = parseHourToken(msg);
-  if (!dayMatch && !hourTok) return null;
-  if (dayMatch && !hourTok) return { needsHour: true };
+  const date = msg.match(CALENDAR_DATE);
+  const weekday = msg.match(CALENDAR_WEEKDAY);
+  const daySpecified = Boolean(dayMatch || date || weekday);
+  if ([dayMatch, date, weekday].filter(Boolean).length > 1)
+    return { invalid: "alvo_ambiguo" };
+  const hourTok = parseHourToken(msg.replace(CALENDAR_DATE, " "));
+  if (!daySpecified && !hourTok) return null;
+  if (daySpecified && !hourTok) return { needsHour: true };
   if (!hourTok) return null;
 
   let hour = hourTok.hour;
@@ -463,6 +484,37 @@ function parseAbsolute(
     if (dayMatch[1].startsWith("depois")) dayOffset = 2;
     else if (dayMatch[1] === "amanha") dayOffset = 1;
   }
+  if (date) {
+    const requestedDay = Number(date[1] ?? date[4]);
+    const requestedMonth = Number(date[2] ?? today.month);
+    const requestedYear = Number(date[3] ?? today.year);
+    const probe = new Date(
+      Date.UTC(requestedYear, requestedMonth - 1, requestedDay),
+    );
+    if (
+      probe.getUTCDate() !== requestedDay ||
+      probe.getUTCMonth() + 1 !== requestedMonth
+    ) {
+      return { invalid: "sem_hora" };
+    }
+    const at = localDateTimeToEpoch(
+      requestedYear,
+      requestedMonth,
+      requestedDay,
+      hour,
+      minute,
+      timeZone,
+    );
+    return at > now ? { at } : { invalid: "alvo_no_passado" };
+  }
+  if (weekday) {
+    const day = WEEKDAYS.indexOf(weekday[1] ?? weekday[2] ?? weekday[3]);
+    const currentDay = new Date(
+      Date.UTC(today.year, today.month - 1, today.day),
+    ).getUTCDay();
+    dayOffset = (day - currentDay + 7) % 7;
+    if (dayOffset === 0 && /\bproxim[oa]\b/.test(weekday[0])) dayOffset = 7;
+  }
   const mk = (offset: number) => {
     const base = new Date(
       Date.UTC(today.year, today.month - 1, today.day + offset),
@@ -478,7 +530,8 @@ function parseAbsolute(
   };
   let at = mk(dayOffset);
   if (at <= now) {
-    if (dayMatch) return { invalid: "alvo_no_passado" };
+    if (weekday) return { at: mk(dayOffset + 7) };
+    if (daySpecified) return { invalid: "alvo_no_passado" };
     // Sem palavra de dia: "às 8h" dito às 21h é a próxima ocorrência.
     at = mk(dayOffset + 1);
     if (at <= now) return { invalid: "alvo_no_passado" };
@@ -782,11 +835,18 @@ const REMINDER_TIME_FIRST = new RegExp(
 
 export function extractReminderSubject(message: string): string | null {
   const original = normalizeClitics(String(message ?? ""));
+  const absolutePrefix =
+    /\bme\s+lembr[ae]\s+(?:(?:n[oa]\s+)?(?:segund[aa]|ter[cç]a|quarta|quinta|sexta)(?:[-\s]feira)?|(?:n[oa]\s+)?(?:s[áa]bado|domingo)|(?:dia\s+)?\d{1,2}(?:\/\d{1,2}(?:\/\d{4})?)?|hoje|amanh[ãa])?\s*(?:[àa]s\s+)?\d{1,2}(?:h\d{0,2}|:\d{2})?\s+de\s+(.+?)(?=[.!?\n]|$)/i;
   const match =
+    original.match(absolutePrefix) ??
     original.match(REMINDER_TIME_FIRST) ??
     original.match(REMINDER_SUBJECT_FIRST);
   if (!match) return null;
-  const subject = cleanPayload(match[1], REMINDER_MAX_CHARS);
+  const withoutCalendar = match[1].replace(
+    /\s+(?:(?:n[oa]\s+)?(?:segunda|ter[cç]a|quarta|quinta|sexta)(?:[-\s]feira)?|(?:n[oa]\s+)?(?:s[áa]bado|domingo)|dia\s+\d{1,2}(?:\/\d{1,2}(?:\/\d{4})?)?|\d{1,2}\/\d{1,2}(?:\/\d{4})?)\s*$/i,
+    "",
+  );
+  const subject = cleanPayload(withoutCalendar, REMINDER_MAX_CHARS);
   if (!subject) return null;
   // "me lembra daqui a 10 minutos" sem assunto não é lembrete: o resto é só
   // a expressão de tempo, que o extrator não pode devolver como assunto.
@@ -1336,12 +1396,22 @@ function parseScheduleClause(
   ctx: FollowUpContext,
 ): MentorFollowUpParse {
   const original = normalizeClitics(message);
-  const msg = normalize(original);
+  const msg = normalize(maskQuoted(original));
   if (!msg.trim()) return { kind: "none" };
   const literal = extractLiteralPayloadInternal(original);
   const anaphoric = isAnaphoricRepeatRequest(original);
   const anaphoraApplies = anaphoric && !literal?.quoted;
+  if (
+    /^(?:minh[ao]|meu|o|a|ele|ela|eles|elas|voce)\s+(?:[a-z]+\s+){0,4}me\s+(?:lembra|avisa|manda|chama|diz|fala|responde)\b/.test(
+      msg,
+    )
+  ) {
+    return { kind: "none" };
+  }
   const relative = parseRelative(msg, ctx.now);
+  if (relative && (CALENDAR_DATE.test(msg) || CALENDAR_WEEKDAY.test(msg))) {
+    return { kind: "invalid", reason: "alvo_ambiguo" };
+  }
   const absoluteLook = !relative
     ? parseAbsolute(msg, ctx.now, mentorTimeZone(ctx.timeZone))
     : null;
@@ -1447,6 +1517,7 @@ function splitClauses(message: string): string[] {
     `(?<!\\d)[.!?;\\n]+(?!\\d)` +
       `|,\\s+(?=(?:e\\s+)?${clauseStart}\\b)` +
       `|\\s+e\\s+(?=${clauseStart}\\b)` +
+      `|\\s+e\\s+(?=(?:em|daqui|dentro\\s+de|depois\\s+de|ap[oó]s|[aà]s)\\s+(?:\\d+|${AMOUNT_WORDS_ACCENT})\\b)` +
       `|(?<inherit>,\\s+|\\s+e\\s+)(?=[\\w\\u0001]+(?:\\s+[\\w\\u0001]+){0,2}\\s+(?:em|daqui|depois\\s+de)\\s+(?:\\d+|${AMOUNT_WORDS_ACCENT})\\b)` +
       `|(?<inheritEnd>\\s+e\\s+)(?!(?:meia|meio)\\b|\\d|(?:${AMOUNT_WORDS})\\b)(?=[\\w\\u0001]+(?:\\s+[\\w\\u0001]+){0,2}\\s*$)`,
     "gi",
@@ -1475,6 +1546,9 @@ function splitClauses(message: string): string[] {
         ),
       );
       if (
+        (RELATIVE_TIME_RE.exec(currentNorm)?.index === 0 ||
+          /^(?:hoje|amanha|as)\b/.test(currentNorm) ||
+          isAnaphoricRepeatRequest(currentNorm)) &&
         hasTemporalCue(currentNorm) &&
         !SPEECH_VERB_RE.test(currentNorm) &&
         !CANCEL_VERB_RE.test(currentNorm) &&
@@ -1730,6 +1804,20 @@ function classifyClause(
         ? { content: contentWords(norm).join(" ") }
         : {}),
     };
+
+  const priorTime = previous.at(-1);
+  if (
+    priorTime?.type === "schedule" &&
+    /^(?:em|daqui|dentro\s+de|depois\s+de|apos|as)\b/.test(norm) &&
+    !SPEECH_VERB_RE.test(norm)
+  ) {
+    const time = clauseTime(norm, ctx);
+    if (time && "at" in time && !contentWords(norm).length) {
+      if (time.at > ctx.now + MENTOR_FOLLOWUP_MAX_MS)
+        return { type: "invalid", reason: "alvo_longe" };
+      return { type: "schedule", item: { ...priorTime.item, at: time.at } };
+    }
+  }
 
   // Agendamento comum da oração.
   const parsed = parseScheduleClause(original, ctx);

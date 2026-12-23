@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Dialog,
@@ -28,8 +29,16 @@ export function ChangelogModal() {
   useEffect(() => {
     const lastSeen = localStorage.getItem(LS_VERSION_KEY);
     if (lastSeen !== latestVersion) {
-      // Pequeno delay para não sobrecarregar a entrada
-      const timer = setTimeout(rememberFocusAndOpen, 1500);
+      const timer = setTimeout(() => {
+        const markSeen = () =>
+          localStorage.setItem(LS_VERSION_KEY, latestVersion);
+        toast.info("SOE atualizado", {
+          id: "soe-whats-new",
+          action: { label: "Ver novidades", onClick: rememberFocusAndOpen },
+          onDismiss: markSeen,
+          onAutoClose: markSeen,
+        });
+      }, 1500);
       return () => clearTimeout(timer);
     }
   }, [latestVersion, rememberFocusAndOpen]);
@@ -111,7 +120,10 @@ export function ChangelogModal() {
                       className={`p-2 rounded-xl bg-secondary/40 border border-border`}
                     >
                       {cat.type === "feature" ? (
-                        <Sparkles size={16} className="text-[var(--accent-amber)]" />
+                        <Sparkles
+                          size={16}
+                          className="text-[var(--accent-amber)]"
+                        />
                       ) : cat.type === "fix" ? (
                         <ShieldCheck size={16} className="text-emerald-400" />
                       ) : (
