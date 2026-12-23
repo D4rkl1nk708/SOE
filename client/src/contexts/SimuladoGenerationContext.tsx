@@ -13,6 +13,15 @@ import { invalidateStudyState } from "@/lib/studyState";
 import { evaluateSimulado } from "@shared/mockExamStats";
 import { bancaPaceSeconds, summarizePace } from "@shared/examPace";
 import { localDayISO } from "@shared/localDay";
+import { isCorrectAnswer, makeBankRef } from "@shared/questionBank";
+import { statementSignatureOf } from "@shared/officialExamImport";
+import {
+  bankStatus,
+  drawBank,
+  emptyFilter,
+  isCertoErrado,
+  normalizeName,
+} from "@/components/question-bank/bankApi";
 
 export type SimuladoMode = "multiple" | "cebraspe";
 
@@ -29,7 +38,18 @@ export type GeneratedQuestion = {
   alternatives: { letter: string; text: string }[];
   correctAnswer: string;
   explanation?: string;
-  source: "ai" | "bank";
+  /** "base" = Base SOE própria; "bank" = caderno/Browser; "ai" = gerada. */
+  source: "ai" | "bank" | "base";
+  /** Questão da Base SOE: referência para recordAttempt source=base. */
+  bankRef?: {
+    bankVersion?: string;
+    contentHash?: string;
+    gabaritoHash?: string;
+  };
+  /** Assinatura do enunciado da base (dedupe entre fontes). */
+  statementSignature?: string;
+  /** Imagem no pacote da base (source=base), para exibir na prova. */
+  imageName?: string;
 };
 
 type StartPayload = {
@@ -91,6 +111,25 @@ type SimuladoGenerationContextValue = {
 
 const SimuladoGenerationContext =
   createContext<SimuladoGenerationContextValue | null>(null);
+
+/** Nomes prováveis da disciplina na Base SOE a partir do nome no edital. */
+function bankDisciplineCandidates(name: string): string[] {
+  const normalized = normalizeName(name);
+  const map: Record<string, string[]> = {
+    "lingua portuguesa": ["Português"],
+    portugues: ["Português"],
+    "tecnologia da informacao": ["TI"],
+    informatica: ["TI"],
+    tecnologia: ["TI"],
+    "lingua inglesa": ["Inglês"],
+    ingles: ["Inglês"],
+    "raciocinio logico": ["Raciocínio Lógico", "Matemática"],
+    matematica: ["Matemática"],
+    "direito administrativo": ["Direito Administrativo"],
+    "direito constitucional": ["Direito Constitucional"],
+  };
+  return [...(map[normalized] ?? []), name];
+}
 
 function fingerprint(value: string) {
   return String(value || "")
@@ -164,7 +203,6 @@ export function SimuladoGenerationProvider({
           .split(/[\s,;]+/)
           .map((key) => key.trim())
           .filter(Boolean);
-        if (!keys.length) throw new Error("Nenhuma chave de IA configurada.");
         const workerKeys = keys.slice(0, 4);
         const brainKey = keys[0] || workerKeys[0];
         const generated: GeneratedQuestion[] = new Array(
@@ -174,6 +212,93 @@ export function SimuladoGenerationProvider({
         const usedIds = [...payload.excludeQuestionIds];
         let completed = 0;
         let failed = 0;
+
+        // Fase 5: simulado adaptativo prefere a Base SOE (sorteio local,
+        // zero LLM) antes de caderno/IA. Só o que a base não cobre vai
+        // para generateAdaptiveQuestion; sem base instalada, drawBank
+        // devolve vazio e o fluxo antigo segue intacto.
+        const bankVersion = await bankStatus()
+          .then((status) => status.version)
+          .catch(() => undefined);
+        for (let index = 0; index < payload.sequence.length; index++) {
+          const discipline = payload.sequence[index];
+          let filled = false;
+          for (const candidateName of bankDisciplineCandidates(
+            discipline.name,
+          )) {
+            try {
+              const drawn = await drawBank(
+                {
+                  ...emptyFilter(),
+                  disciplinas: [candidateName],
+                  formatos: [
+                    payload.mode === "cebraspe"
+                      ? "certo_errado"
+                      : "multipla_escolha",
+                  ],
+                },
+                1,
+                { excludeIds: usedIds },
+              );
+              const bankQuestion = drawn[0];
+              if (!bankQuestion || !bankQuestion.gabarito) continue;
+              const certoErrado = isCertoErrado(bankQuestion);
+              if (payload.mode === "cebraspe" && !certoErrado) continue;
+              if (payload.mode !== "cebraspe" && certoErrado) continue;
+              generated[index] = {
+                id: `base:${bankQuestion.id}`,
+                number: index + 1,
+                disciplineId: discipline.id,
+                disciplineName: discipline.name,
+                topicId: discipline.topicId,
+                topicName: discipline.topicName,
+                banca: bankQuestion.banca,
+                statement: bankQuestion.textoApoio
+                  ? `${bankQuestion.textoApoio}\n\n${bankQuestion.enunciado}`
+                  : bankQuestion.enunciado,
+                alternatives: certoErrado
+                  ? [
+                      { letter: "C", text: "Certo" },
+                      { letter: "E", text: "Errado" },
+                    ]
+                  : bankQuestion.alternativas.map((alt) => ({
+                      letter: alt.letra,
+                      text: alt.texto,
+                    })),
+                // Gabarito em letra: na base C/E é "Certo"/"Errado" e os
+                // consumidores legados comparam letra (B1).
+                correctAnswer: certoErrado
+                  ? isCorrectAnswer(bankQuestion, "C")
+                    ? "C"
+                    : "E"
+                  : bankQuestion.gabarito,
+                source: "base",
+                imageName: bankQuestion.imagem ?? undefined,
+                statementSignature: statementSignatureOf(
+                  bankQuestion.enunciado,
+                ),
+                bankRef: makeBankRef(bankVersion, bankQuestion),
+              };
+              usedIds.push(`base:${bankQuestion.id}`, bankQuestion.id);
+              usedStatements.push(bankQuestion.enunciado);
+              completed++;
+              filled = true;
+              break;
+            } catch {
+              break; // base indisponível: cai para o fluxo de IA
+            }
+          }
+          if (filled) {
+            setProgress({ current: completed, total: payload.sequence.length });
+          }
+        }
+        const remainingIndexes = payload.sequence
+          .map((_, index) => index)
+          .filter((index) => !generated[index]);
+        if (remainingIndexes.length && !keys.length)
+          throw new Error(
+            "A Base SOE não cobriu todas as questões e nenhuma chave de IA está configurada para completar o simulado.",
+          );
 
         const tryGenerate = async (
           key: string,
@@ -186,7 +311,8 @@ export function SimuladoGenerationProvider({
               difficulty: "medium",
               sessionHistory: [],
               apiKey: key,
-              provider: payload.provider,
+              provider:
+                payload.provider === "claude" ? "gemini" : payload.provider,
               format: payload.mode,
               excludeQuestionIds: usedIds.slice(-250),
               excludeStatements: usedStatements.slice(-80),
@@ -230,15 +356,21 @@ export function SimuladoGenerationProvider({
           alternatives: candidate.alternatives || [],
           correctAnswer: candidate.correctAnswer || "",
           explanation: candidate.hint || undefined,
-          source: candidate.source === "bank" ? "bank" : "ai",
+          source:
+            candidate.questionId &&
+            String(candidate.questionId).startsWith("base:")
+              ? "base"
+              : candidate.source === "bank"
+                ? "bank"
+                : "ai",
         });
 
         const chunks: number[][] = Array.from(
-          { length: workerKeys.length },
+          { length: Math.max(1, workerKeys.length) },
           () => [],
         );
-        payload.sequence.forEach((_, index) => {
-          chunks[index % workerKeys.length].push(index);
+        remainingIndexes.forEach((index, position) => {
+          chunks[position % chunks.length].push(index);
         });
 
         await Promise.all(
@@ -303,6 +435,10 @@ export function SimuladoGenerationProvider({
             continue;
           }
           const discipline = payload.sequence[index];
+          // Sem chave (prova toda da base) não há como regenerar: mantém a
+          // questão e segue, em vez de derrubar o simulado inteiro.
+          // Questão da base duplicada também fica: base não chama LLM (I5).
+          if (!keys.length || question.source === "base") continue;
           const candidate = await tryGenerate(brainKey, index, discipline);
           if (!candidate || seen.has(fingerprint(candidate.statement))) {
             failed++;
@@ -319,48 +455,63 @@ export function SimuladoGenerationProvider({
           total: payload.sequence.length,
         });
         let replaced = 0;
+        // I5: questão da base NÃO passa por reviewSimulado/LLM — o gabarito
+        // é oficial. Só questões de IA/caderno são revisadas; prova toda
+        // da base não chama LLM nenhum nesta etapa.
+        const reviewable = generated.filter(
+          (question): question is GeneratedQuestion =>
+            Boolean(question) && question.source !== "base",
+        );
         let reviewSummaryValue = {
           quality: 0,
-          verdict: "Revisão não executada",
+          verdict:
+            reviewable.length === 0
+              ? "Prova da Base SOE: gabarito oficial, sem revisão por IA."
+              : "Revisão não executada",
           replaced: 0,
           reviewed: false,
         };
-        try {
-          const review = await reviewSimulado.mutateAsync({
-            questions: generated.filter(Boolean).map((question) => ({
-              number: question.number,
-              disciplineName: question.disciplineName,
-              topicName: question.topicName,
-              statement: question.statement,
-              correctAnswer: question.correctAnswer,
-            })),
-            apiKey: brainKey,
-            provider: payload.provider,
-          });
-          for (const number of review.duplicateIndices) {
-            const index = Number(number) - 1;
-            if (index < 0 || index >= generated.length) continue;
-            const discipline = payload.sequence[index];
-            const candidate = await tryGenerate(brainKey, index, discipline);
-            if (candidate) {
-              generated[index] = buildQuestion(candidate, index, discipline);
-              usedStatements.push(candidate.statement);
-              replaced++;
+        if (reviewable.length > 0 && keys.length > 0) {
+          try {
+            const review = await reviewSimulado.mutateAsync({
+              questions: reviewable.map((question) => ({
+                number: question.number,
+                disciplineName: question.disciplineName,
+                topicName: question.topicName,
+                statement: question.statement,
+                correctAnswer: question.correctAnswer,
+              })),
+              apiKey: brainKey,
+              provider:
+                payload.provider === "claude" ? "gemini" : payload.provider,
+            });
+            for (const number of review.duplicateIndices) {
+              const index = Number(number) - 1;
+              if (index < 0 || index >= generated.length) continue;
+              // Nunca substituir questão da base por geração de IA.
+              if (generated[index]?.source === "base") continue;
+              const discipline = payload.sequence[index];
+              const candidate = await tryGenerate(brainKey, index, discipline);
+              if (candidate) {
+                generated[index] = buildQuestion(candidate, index, discipline);
+                usedStatements.push(candidate.statement);
+                replaced++;
+              }
             }
+            reviewSummaryValue = {
+              quality: review.quality,
+              verdict: review.verdict,
+              replaced,
+              reviewed: true,
+            };
+          } catch (reviewError: any) {
+            reviewSummaryValue = {
+              quality: 0,
+              verdict: "Revisão indisponível; a prova foi mantida.",
+              replaced: 0,
+              reviewed: false,
+            };
           }
-          reviewSummaryValue = {
-            quality: review.quality,
-            verdict: review.verdict,
-            replaced,
-            reviewed: true,
-          };
-        } catch (reviewError: any) {
-          reviewSummaryValue = {
-            quality: 0,
-            verdict: "Revisão indisponível; a prova foi mantida.",
-            replaced: 0,
-            reviewed: false,
-          };
         }
         setReviewSummary(reviewSummaryValue);
 
@@ -426,7 +577,19 @@ export function SimuladoGenerationProvider({
       timings?: Record<string, { seconds: number; answeredAt?: string }>,
     ) => {
       if (!questions.length) return null;
-      const evaluation = evaluateSimulado(questions, answers);
+      // evaluateSimulado compara letra crua: normaliza gabarito C/E
+      // ("Certo"/"Errado" de provas salvas antigas) antes de pontuar.
+      const evaluation = evaluateSimulado(
+        questions.map((question) => ({
+          ...question,
+          correctAnswer: isCorrectAnswer(question, "C")
+            ? "C"
+            : isCorrectAnswer(question, "E")
+              ? "E"
+              : question.correctAnswer,
+        })),
+        answers,
+      );
       // Item 4 (v6.9.4): entrega em branco NÃO é prova concluída. O chamador
       // recebe null e o simulado fica como está (não entra em média).
       if (evaluation.answered === 0) {
@@ -442,9 +605,7 @@ export function SimuladoGenerationProvider({
       >();
       for (const question of questions) {
         const selected = answers[question.id];
-        const isCorrect =
-          String(selected || "").toUpperCase() ===
-          String(question.correctAnswer || "").toUpperCase();
+        const isCorrect = isCorrectAnswer(question, selected);
         const item = perDiscipline.get(question.disciplineName) || {
           total: 0,
           correct: 0,
@@ -464,9 +625,7 @@ export function SimuladoGenerationProvider({
           seconds: timings?.[question.id]?.seconds ?? 0,
           answeredAt: timings?.[question.id]?.answeredAt,
           answered: Boolean(answers[question.id]),
-          correct:
-            String(answers[question.id] || "").toUpperCase() ===
-            String(question.correctAnswer || "").toUpperCase(),
+          correct: isCorrectAnswer(question, answers[question.id]),
           disciplineName: question.disciplineName,
           topicName: question.topicName,
         })),
@@ -529,12 +688,48 @@ export function SimuladoGenerationProvider({
                 disciplineId: question.disciplineId,
                 questionId: question.id,
                 answered: true,
-                correct:
-                  String(answers[question.id] || "").toUpperCase() ===
-                  String(question.correctAnswer || "").toUpperCase(),
+                correct: isCorrectAnswer(question, answers[question.id]),
                 confidence: null,
                 confidencePhase: null,
-                source: "simulado",
+                banca: question.banca,
+                chosenAnswer: answers[question.id],
+                source:
+                  question.source === "base" || question.id.startsWith("base:")
+                    ? "base"
+                    : "simulado",
+                ...(question.id.startsWith("base:") && question.bankRef
+                  ? { bankRef: question.bankRef }
+                  : {}),
+                ...(question.statementSignature
+                  ? { statementSignature: question.statementSignature }
+                  : {}),
+              } as any)
+              .catch(() => null),
+          ),
+      );
+      // B3: SM-2 nasce também no simulado adaptativo, para toda questão
+      // da base respondida (mesmo sem topicId para a tentativa).
+      await Promise.all(
+        questions
+          .filter(
+            (question) =>
+              (question.source === "base" || question.id.startsWith("base:")) &&
+              Boolean(answers[question.id]),
+          )
+          .map((question) =>
+            (utils.study as any).upsertQuestionReview
+              .mutate({
+                questionId: question.id.startsWith("base:")
+                  ? question.id
+                  : `base:${question.id}`,
+                correct: isCorrectAnswer(question, answers[question.id]),
+                quality: isCorrectAnswer(question, answers[question.id])
+                  ? 4
+                  : 2,
+                ...(question.bankRef?.bankVersion &&
+                question.bankRef?.contentHash
+                  ? { bankRef: question.bankRef }
+                  : {}),
               })
               .catch(() => null),
           ),
@@ -549,13 +744,25 @@ export function SimuladoGenerationProvider({
       recordAttempt,
       updateExam,
       utils.mockExam.list,
+      utils.study,
     ],
   );
 
   const loadExam = useCallback((exam: any) => {
     if (!exam || !Array.isArray(exam.questions) || exam.questions.length === 0)
       return false;
-    setQuestions(exam.questions);
+    setQuestions(
+      exam.questions.map((question: any) => ({
+        ...question,
+        source:
+          question.source === "base" ||
+          String(question.id ?? "").startsWith("base:")
+            ? "base"
+            : question.source === "bank"
+              ? "bank"
+              : "ai",
+      })),
+    );
     setBlueprint(exam.blueprint || []);
     setExamId(Number(exam.id));
     setMeta({

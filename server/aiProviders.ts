@@ -6,6 +6,14 @@ import { retryWithBackoff } from "./retryWithBackoff";
 export type AiProvider = "gemini" | "openai" | "claude";
 
 /**
+ * D8 (veto de Patrick a modelo alto no SOE): o provedor "claude" nunca
+ * mapeia para modelo caro. Settings antigos com provider "claude" caem
+ * neste modelo barato da Anthropic — compatibilidade de leitura sem
+ * * modelo caro em nenhum caminho, default ou manual.
+ */
+export const CLAUDE_CHEAP_MODEL = "claude-3-5-haiku-20241022";
+
+/**
  * Chave de reserva: quando a chamada chega sem chave (cliente novo, outra
  * máquina, localStorage limpo), usamos a chave salva nas configurações do
  * usuário. Sem isso a IA falhava com "Nenhuma API Key configurada" mesmo com a
@@ -370,7 +378,7 @@ export async function callClaude(
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify({
-      model: "claude-3-5-sonnet-20241022",
+      model: CLAUDE_CHEAP_MODEL,
       max_tokens: maxTokens,
       messages: [{ role: "user", content }],
     }),
@@ -436,7 +444,7 @@ const SYSTEM_KEY_OWNER = 0;
 function rotationModelFor(provider: AiProvider): string {
   if (provider === "gemini") return GEMINI_MODELS[0];
   if (provider === "openai") return "gpt-4o-mini";
-  return "claude-3-5-sonnet-20241022";
+  return CLAUDE_CHEAP_MODEL;
 }
 
 /**

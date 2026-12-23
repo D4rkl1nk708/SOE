@@ -29,7 +29,7 @@ export interface RecoveredAttempt {
   confidence: "chute" | "acho" | "certeza" | null;
   confidencePhase: null;
   context: null;
-  source?: "manual" | "browser" | "simulado";
+  source?: "manual" | "browser" | "simulado" | "base";
   createdAt: string;
   /** Auditoria: veio da recuperação de studyEvents, não da gravação original. */
   recoveredFromStudyEvent: true;
@@ -108,7 +108,10 @@ export function recoverAttemptsFromStudyEvents(input: {
       confidence: parseConfidence(event.detail),
       confidencePhase: null,
       context: null,
-      ...(source === "manual" || source === "browser" || source === "simulado"
+      ...(source === "manual" ||
+      source === "browser" ||
+      source === "simulado" ||
+      source === "base"
         ? { source }
         : {}),
       createdAt: occurredAt,

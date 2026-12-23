@@ -31,7 +31,12 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "exam.upsert": (i) =>
     loadDb().then((db) =>
       db.localExamUpsert(
-        i as { id?: string; name: string; date: string; targetScore?: number | null },
+        i as {
+          id?: string;
+          name: string;
+          date: string;
+          targetScore?: number | null;
+        },
       ),
     ),
   "exam.delete": (i) =>
@@ -368,6 +373,55 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   "study.importCaderno": (i) =>
     loadDb().then((db) =>
       db.localImportCaderno(i as Parameters<typeof db.localImportCaderno>[0]),
+    ),
+  // Estado do usuário na base própria (paridade Android obrigatória).
+  "study.toggleQuestionBookmark": (i) =>
+    loadDb().then((db) =>
+      db.localToggleQuestionBookmark(
+        i as Parameters<typeof db.localToggleQuestionBookmark>[0],
+      ),
+    ),
+  "study.listQuestionBookmarks": () =>
+    loadDb().then((db) => db.localListQuestionBookmarks()),
+  "study.upsertQuestionReview": (i) =>
+    loadDb().then((db) =>
+      db.localUpsertQuestionReview(
+        i as Parameters<typeof db.localUpsertQuestionReview>[0],
+      ),
+    ),
+  "study.listQuestionReviewDue": (i) =>
+    loadDb().then((db) =>
+      db.localListQuestionReviewDue(
+        i as Parameters<typeof db.localListQuestionReviewDue>[0],
+      ),
+    ),
+  "study.questionHistory": (i) =>
+    loadDb().then((db) =>
+      db.localQuestionHistory(
+        i as Parameters<typeof db.localQuestionHistory>[0],
+      ),
+    ),
+  "study.listBaseAttempts": (i) =>
+    loadDb().then((db) =>
+      db.localListBaseAttempts(
+        i as Parameters<typeof db.localListBaseAttempts>[0],
+      ),
+    ),
+  "study.listAnsweredSignatures": () =>
+    loadDb().then((db) => db.localListAnsweredSignatures()),
+  "study.saveQuestionSet": (i) =>
+    loadDb().then((db) =>
+      db.localSaveQuestionSet(
+        i as Parameters<typeof db.localSaveQuestionSet>[0],
+      ),
+    ),
+  "study.listQuestionSets": () =>
+    loadDb().then((db) => db.localListQuestionSets()),
+  "study.deleteQuestionSet": (i) =>
+    loadDb().then((db) =>
+      db.localDeleteQuestionSet(
+        i as Parameters<typeof db.localDeleteQuestionSet>[0],
+      ),
     ),
   "study.errorPatterns": () =>
     loadDb().then((db) => db.localStudyErrorPatterns()),

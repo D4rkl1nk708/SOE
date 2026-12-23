@@ -18,6 +18,9 @@ export const DATABASE_ARRAY_COLLECTIONS = [
   "essays",
   "browserSnapshots",
   "questionAttempts",
+  "questionBookmarks",
+  "questionReviewState",
+  "questionSets",
   "mentorThread",
   "mentorMessage",
   "mentorFact",
@@ -70,3 +73,13 @@ export function counterFloor(
   }
   return floor;
 }
+
+/**
+ * Teto de segurança do histórico de tentativas. Era 3000 e apagava
+ * tentativa antiga em silêncio no merge/Android — com a base própria,
+ * prática diária estouraria isso e perderia histórico (inclusive do
+ * Browser). 100 mil é teto alto o bastante para nunca evictar em uso
+ * real; se um dia encostar, o caminho é rollup agregado, não evicção
+ * silenciosa.
+ */
+export const MAX_QUESTION_ATTEMPTS = 100_000;

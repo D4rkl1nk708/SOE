@@ -32,12 +32,23 @@ import {
   previewFsrsSchedule,
 } from "./studyIntelligence";
 import {
+  ensureBySource,
+  totalsFromBySource,
+} from "../shared/questionPerformance";
+import {
   calibrationAdvice,
   summarizeCalibration,
   summarizeCalibrationByDiscipline,
 } from "../shared/calibration";
 
 const confidenceSchema = z.enum(["chute", "acho", "certeza"]).nullable();
+
+/** Referência ao pacote da base própria (versão + hashes do conteúdo). */
+const bankRefSchema = z.object({
+  bankVersion: z.string().min(1).max(64),
+  contentHash: z.string().min(1).max(128),
+  gabaritoHash: z.string().min(1).max(128).optional(),
+});
 
 export const studyRouter = router({
   ledger: protectedProcedure
@@ -199,7 +210,16 @@ export const studyRouter = router({
           .nullable()
           .optional(),
         seconds: z.number().min(0).max(86400).optional(),
-        source: z.enum(["manual", "browser", "simulado"]).optional(),
+        source: z.enum(["manual", "browser", "simulado", "base"]).optional(),
+        /** Base própria: versão/hashes do pacote de onde a questão veio. */
+        bankRef: bankRefSchema.optional(),
+        /** Assinatura do enunciado normalizado (dedupe entre fontes). */
+        statementSignature: z.string().max(256).optional(),
+        statementSnippet: z.string().max(600).optional(),
+        context: z
+          .enum(["practice", "pretest", "simulado", "browser", "base"])
+          .nullable()
+          .optional(),
         /** Ajuda do tutor nesta tentativa: separa acerto sem IA do assistido. */
         assisted: z.boolean().nullable().optional(),
         tutorInterventions: z
@@ -392,33 +412,54 @@ export const studyRouter = router({
           continue;
         }
 
-        const prevCorrect = Number(topic.performance?.correctCount) || 0;
-        const prevErrors = Number(topic.performance?.errorCount) || 0;
-        const nextCorrect = Math.max(prevCorrect, row.acertos);
-        const nextErrors = Math.max(prevErrors, row.erros);
+        // Contador por fonte: o absoluto do caderno só faz max no balde
+        // browser; incrementos da base/simulado somam por cima e nunca
+        // são engolidos pela importação (plano §2.3). Total manual
+        // pré-existente sem importação anterior é reconciliado dentro do
+        // browser no primeiro absoluto, não somado (questionPerformance).
+        const bySource = ensureBySource(topic.performance);
+        const prevBrowser = bySource.browser ?? {
+          correct: 0,
+          error: 0,
+          resolved: 0,
+        };
+        const beforeTotals = totalsFromBySource(bySource);
+        const nextCorrect = Math.max(prevBrowser.correct, row.acertos);
+        const nextErrors = Math.max(prevBrowser.error, row.erros);
 
-        if (nextCorrect === prevCorrect && nextErrors === prevErrors) {
+        if (
+          nextCorrect === prevBrowser.correct &&
+          nextErrors === prevBrowser.error
+        ) {
           skipped += 1;
           details.push({
             assunto: topic.name,
             disciplina: discipline.name,
-            before: prevCorrect + prevErrors,
-            after: prevCorrect + prevErrors,
+            before: beforeTotals.questionsResolved,
+            after: beforeTotals.questionsResolved,
             reason: "already_up_to_date",
           });
           continue;
         }
 
         await storage.setTopicPerformance(topic.id, ctx.user.id, {
-          correctCount: nextCorrect,
-          errorCount: nextErrors,
+          correctCount: row.acertos,
+          errorCount: row.erros,
+          absoluteSource: "browser",
         });
         imported += 1;
         details.push({
           assunto: topic.name,
           disciplina: discipline.name,
-          before: prevCorrect + prevErrors,
-          after: nextCorrect + nextErrors,
+          before: beforeTotals.questionsResolved,
+          after: totalsFromBySource({
+            ...bySource,
+            browser: {
+              correct: nextCorrect,
+              error: nextErrors,
+              resolved: nextCorrect + nextErrors,
+            },
+          }).questionsResolved,
         });
       }
 
@@ -734,4 +775,167 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
       tutorTurns: (settings?.tutorTurns || []) as any,
     });
   }),
+
+  // ---------------------------------------------------------------------
+  // Estado do usuário na base própria (favoritos, revisão SM-2 por
+  // questão, cadernos próprios, histórico por questão). Espelho local
+  // obrigatório em client/src/lib/localDb.ts + localLink.ts (Android).
+  // ---------------------------------------------------------------------
+
+  toggleQuestionBookmark: protectedProcedure
+    .input(
+      z.object({
+        questionId: z.string().min(1).max(256),
+        snippet: z.string().max(600).optional(),
+        banca: z.string().max(120).optional(),
+        ano: z.number().int().min(1900).max(2100).optional(),
+        disciplina: z.string().max(160).optional(),
+        assunto: z.string().max(240).optional(),
+        bankRef: bankRefSchema.optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      return storage.toggleQuestionBookmark(ctx.user.id, input);
+    }),
+
+  listQuestionBookmarks: protectedProcedure.query(async ({ ctx }) => {
+    return storage.listQuestionBookmarks(ctx.user.id);
+  }),
+
+  upsertQuestionReview: protectedProcedure
+    .input(
+      z.object({
+        questionId: z.string().min(1).max(256),
+        correct: z.boolean().optional(),
+        quality: z.number().int().min(0).max(5).optional(),
+        easeFactor: z.number().min(1.3).max(5).optional(),
+        intervalDays: z.number().min(0).max(3650).optional(),
+        repetitions: z.number().int().min(0).max(10000).optional(),
+        dueAt: z.string().max(64).optional(),
+        lastResult: z.enum(["correct", "wrong"]).nullable().optional(),
+        bankRef: bankRefSchema.optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      return storage.upsertQuestionReview(ctx.user.id, input);
+    }),
+
+  listQuestionReviewDue: protectedProcedure
+    .input(
+      z
+        .object({
+          nowIso: z.string().max(64).optional(),
+          limit: z.number().int().min(1).max(1000).optional(),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) => {
+      return storage.listQuestionReviewDue(ctx.user.id, input ?? {});
+    }),
+
+  questionHistory: protectedProcedure
+    .input(z.object({ questionId: z.string().min(1).max(256) }))
+    .query(async ({ ctx, input }) => {
+      return storage.questionHistory(ctx.user.id, input.questionId);
+    }),
+
+  /**
+   * Tentativas da base própria do usuário (source="base"), em ordem
+   * cronológica, para a aba montar status/histórico/estatísticas em
+   * qualquer aparelho — sem depender do log local de onde respondeu.
+   * Limite alto por padrão; acima dele ficam as mais recentes.
+   * Espelho local: localListBaseAttempts (Android).
+   */
+  listBaseAttempts: protectedProcedure
+    .input(
+      z
+        .object({
+          limit: z.number().int().min(1).max(20000).optional(),
+          // A aba já chama com { source: "base" }; aceito e fixo.
+          source: z.literal("base").optional(),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) => {
+      const [attempts, disciplines, topics] = await Promise.all([
+        storage.getAllQuestionAttempts(ctx.user.id),
+        storage.getDisciplinesByUser(ctx.user.id),
+        storage.getTopicsByUser(ctx.user.id),
+      ]);
+      const disciplineName = new Map(
+        disciplines.map((discipline) => [discipline.id, discipline.name]),
+      );
+      const topicDiscipline = new Map(
+        topics.map((topic) => [topic.id, topic.disciplineId]),
+      );
+      const limit = input?.limit ?? 20000;
+      return attempts
+        .filter((attempt) => attempt.source === "base" && attempt.questionId)
+        .sort((a, b) =>
+          String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
+        )
+        .slice(-limit)
+        .map((attempt) => {
+          const disciplineId =
+            attempt.disciplineId ??
+            (attempt.topicId != null
+              ? topicDiscipline.get(attempt.topicId)
+              : undefined);
+          return {
+            id: attempt.id,
+            questionId: attempt.questionId as string,
+            source: "base" as const,
+            correct: attempt.correct === true,
+            chosenAnswer: attempt.chosenAnswer ?? null,
+            createdAt: attempt.createdAt,
+            answeredAt: attempt.createdAt,
+            banca: attempt.banca ?? "",
+            disciplina:
+              disciplineId != null
+                ? (disciplineName.get(disciplineId) ?? "")
+                : "",
+            disciplineId: disciplineId ?? null,
+            topicId: attempt.topicId ?? null,
+            confidence: attempt.confidence ?? null,
+            seconds: attempt.seconds ?? null,
+            // bankRef (com gabaritoHash) alimenta o selo "gabarito
+            // corrigido desde sua resposta" no histórico da questão.
+            bankRef: attempt.bankRef ?? null,
+            statementSignature: attempt.statementSignature ?? null,
+          };
+        });
+    }),
+
+  /**
+   * Assinaturas de enunciado já respondidas em qualquer fonte (base,
+   * Browser, caderno): o "só inéditas" da base exclui também a questão
+   * respondida via Browser quando a assinatura casa.
+   * Espelho local: localListAnsweredSignatures (Android).
+   */
+  listAnsweredSignatures: protectedProcedure.query(async ({ ctx }) => {
+    return storage.listAnsweredSignatures(ctx.user.id);
+  }),
+
+  saveQuestionSet: protectedProcedure
+    .input(
+      z.object({
+        id: z.number().int().positive().optional(),
+        name: z.string().min(1).max(200),
+        questionIds: z.array(z.string().min(1).max(256)).max(20000),
+        filterJson: z.string().max(20000).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      return storage.saveQuestionSet(ctx.user.id, input);
+    }),
+
+  listQuestionSets: protectedProcedure.query(async ({ ctx }) => {
+    return storage.listQuestionSets(ctx.user.id);
+  }),
+
+  deleteQuestionSet: protectedProcedure
+    .input(z.object({ id: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      return storage.deleteQuestionSet(ctx.user.id, input.id);
+    }),
 });

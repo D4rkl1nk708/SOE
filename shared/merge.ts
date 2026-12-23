@@ -10,12 +10,20 @@
 import { localDayFrom } from "./localDay";
 import { mergeMentorReactions } from "./mentorReactions";
 import { migrateLegacyBrowserData } from "./legacyBrowserData";
-import { mergeQuestionErrorReview } from "./errorNotebook";
+import { mergeQuestionErrorReview, sameQuestionError } from "./errorNotebook";
+import { recordStatementSignatures } from "./officialExamImport";
 import { deriveStudyStreakFromData } from "./studyStreak";
 import {
   DATABASE_ARRAY_COLLECTION_SET,
+  MAX_QUESTION_ATTEMPTS,
   counterFloor,
 } from "./databaseCollections";
+import {
+  ensureBySource,
+  hasBySource,
+  mergeBySource,
+  totalsFromBySource,
+} from "./questionPerformance";
 
 export const normalizeString = (s: string | null | undefined): string => {
   if (!s) return "";
@@ -48,6 +56,9 @@ export interface Database {
   conceptConfusions?: any[];
   extraCollections?: any[];
   questionAttempts?: any[];
+  questionBookmarks?: any[];
+  questionReviewState?: any[];
+  questionSets?: any[];
   mentorThread?: any[];
   mentorMessage?: any[];
   mentorFact?: any[];
@@ -74,6 +85,9 @@ export interface MergedDatabase extends Database {
   conceptConfusions: any[];
   extraCollections: any[];
   questionAttempts: any[];
+  questionBookmarks: any[];
+  questionReviewState: any[];
+  questionSets: any[];
   mentorThread: any[];
   mentorMessage: any[];
   mentorFact: any[];
@@ -212,10 +226,7 @@ export function smartMergeDatabases(
       },
     },
     revisions: [...(safeA.revisions ?? []), ...(safeB.revisions ?? [])],
-    errors: [
-      ...(safeA.questionErrors ?? []),
-      ...(safeB.questionErrors ?? []),
-    ],
+    errors: [...(safeA.questionErrors ?? []), ...(safeB.questionErrors ?? [])],
     topics: [...(safeA.topics ?? []), ...(safeB.topics ?? [])],
     attempts: [
       ...((safeA as any).questionAttempts ?? []),
@@ -249,7 +260,10 @@ export function smartMergeDatabases(
     // para não trocar tema, chave de IA, diretório de backup etc. no sync.
     ...settingsB,
     ...settingsA,
-    questionAttempts: Array.from(attemptMap.values()).slice(-3000),
+    // Teto alto (MAX_QUESTION_ATTEMPTS): histórico não some em silêncio.
+    questionAttempts: Array.from(attemptMap.values()).slice(
+      -MAX_QUESTION_ATTEMPTS,
+    ),
     deletedDisciplineNames: Array.from(
       new Set([
         ...(Array.isArray(settingsA.deletedDisciplineNames)
@@ -368,15 +382,26 @@ export function smartMergeDatabases(
       if (!canonicalTopics.has(topKey)) {
         const p = t.performance ? { ...t.performance } : undefined;
         if (p) {
-          const res = Number(p.questionsResolved) || 0;
-          const cor = Number(p.correctCount) || 0;
-          const err = Number(p.errorCount) || 0;
-          const totalDerived = Math.max(res, cor + err);
-          p.questionsResolved = totalDerived;
-          p.correctCount = cor;
-          p.errorCount = err;
-          p.accuracy =
-            totalDerived > 0 ? Math.round((cor / totalDerived) * 100) : 0;
+          if (hasBySource(p)) {
+            // Total é derivado dos baldes por fonte.
+            const bySource = ensureBySource(p);
+            const totals = totalsFromBySource(bySource);
+            p.bySource = bySource;
+            p.questionsResolved = totals.questionsResolved;
+            p.correctCount = totals.correctCount;
+            p.errorCount = totals.errorCount;
+            p.accuracy = totals.accuracy;
+          } else {
+            const res = Number(p.questionsResolved) || 0;
+            const cor = Number(p.correctCount) || 0;
+            const err = Number(p.errorCount) || 0;
+            const totalDerived = Math.max(res, cor + err);
+            p.questionsResolved = totalDerived;
+            p.correctCount = cor;
+            p.errorCount = err;
+            p.accuracy =
+              totalDerived > 0 ? Math.round((cor / totalDerived) * 100) : 0;
+          }
         }
 
         const canonical = {
@@ -517,6 +542,25 @@ export function smartMergeDatabases(
           finalResolved = Math.max(finalResolved, finalCorrect + finalError);
           // Mantém a invariante correta+erros = respondidas.
           finalError = Math.max(0, finalResolved - finalCorrect);
+
+          // Com baldes por fonte em qualquer lado, o total é a soma dos
+          // baldes mesclados (max por balde): importação absoluta do
+          // Browser num aparelho não engole incrementos da base do outro
+          // (plano §2.3). Sem baldes, vale a heurística legada acima e o
+          // resultado já nasce semeado no balde browser.
+          let mergedBySource;
+          if (hasBySource(curPerf) || hasBySource(newPerf)) {
+            mergedBySource = mergeBySource(curPerf, newPerf);
+            const totals = totalsFromBySource(mergedBySource);
+            finalResolved = totals.questionsResolved;
+            finalCorrect = totals.correctCount;
+            finalError = totals.errorCount;
+          } else {
+            mergedBySource = ensureBySource({
+              correctCount: finalCorrect,
+              errorCount: finalError,
+            });
+          }
           const finalAcc =
             finalResolved > 0
               ? Math.round((finalCorrect / finalResolved) * 100)
@@ -525,6 +569,8 @@ export function smartMergeDatabases(
           existing.performance = {
             ...curPerf,
             ...newPerf,
+            bySource: mergedBySource,
+            browserAbsolute: newPerf.browserAbsolute || curPerf.browserAbsolute,
             questionsResolved: finalResolved,
             accuracy: finalAcc,
             correctCount: finalCorrect,
@@ -553,6 +599,22 @@ export function smartMergeDatabases(
   const canonicalErrors = new Map<string, any>();
   let nextErrId = 1;
 
+  // Índice por apelidos (qid + assinaturas): a mesma questão errada na
+  // base num aparelho e via Browser no outro tem qids diferentes, mas a
+  // assinatura do enunciado casa — sem isto o merge duplicava o erro.
+  const errorAlias = new Map<string, any>();
+  const errorAliasesOf = (qe: any): string[] => {
+    const aliases: string[] = [];
+    const qid = String(qe.questionId || "")
+      .trim()
+      .toLowerCase();
+    if (qid) aliases.push(`qid:${qid}`);
+    for (const signature of recordStatementSignatures(qe)) {
+      aliases.push(`sig:${signature}`);
+    }
+    return aliases;
+  };
+
   const processQuestionErrors = (
     list: any[],
     discMap: Map<number, number>,
@@ -567,55 +629,99 @@ export function smartMergeDatabases(
         0;
       const canonicalTopId =
         topMap.get(qe.topicId) || topMap.get(Number(qe.topicId)) || 0;
-      if (!canonicalDiscId || !canonicalTopId) continue;
+      // Erro da base sem disciplina/tópico mapeados (0) sobrevive ao
+      // merge com o fallback disciplina/assunto da base; órfão legado de
+      // disciplina apagada continua fora, como antes.
+      const unmappedBaseError =
+        qe.source === "base" || Boolean(qe.bankDisciplina);
+      if ((!canonicalDiscId || !canonicalTopId) && !unmappedBaseError) continue;
 
-      const key = getQuestionErrorKey(qe, canonicalDiscId, canonicalTopId);
-      if (!canonicalErrors.has(key)) {
-        canonicalErrors.set(key, {
-          ...qe,
-          id: nextErrId++,
-          userId: effectiveUserId,
-          disciplineId: canonicalDiscId,
-          topicId: canonicalTopId,
-          statement: qe.statement || "",
-          alternatives: Array.isArray(qe.alternatives) ? qe.alternatives : [],
-          createdAt: qe.createdAt || nowIso(),
-          updatedAt: qe.updatedAt || nowIso(),
-        });
-      } else {
-        const existing = canonicalErrors.get(key)!;
-        if (qe.aiAnalysis && !existing.aiAnalysis) {
-          existing.aiAnalysis = qe.aiAnalysis;
-          existing.aiAnalyzedAt = qe.aiAnalyzedAt || nowIso();
+      const aliases = errorAliasesOf(qe);
+      let existing: any;
+      for (const alias of aliases) {
+        const candidate = errorAlias.get(alias);
+        // Apelido de prefixo sozinho não basta: banca/gabarito precisam
+        // ser compatíveis (mesma regra do save, shared/errorNotebook).
+        if (candidate && sameQuestionError(candidate, qe)) {
+          existing = candidate;
+          break;
         }
-        if (qe.aiRevisionTip && !existing.aiRevisionTip) {
-          existing.aiRevisionTip = qe.aiRevisionTip;
-          existing.aiRevisionTipAt = qe.aiRevisionTipAt || nowIso();
-        }
-        if (qe.aiSimilarQuestions && !existing.aiSimilarQuestions) {
-          existing.aiSimilarQuestions = qe.aiSimilarQuestions;
-          existing.aiSimilarQuestionsAt = qe.aiSimilarQuestionsAt || nowIso();
-        }
-        if (qe.errorOrigin && !existing.errorOrigin)
-          existing.errorOrigin = qe.errorOrigin;
-        if (qe.userAnswer && !existing.userAnswer)
-          existing.userAnswer = qe.userAnswer;
-        if (qe.correctAnswer && !existing.correctAnswer)
-          existing.correctAnswer = qe.correctAnswer;
-        if (qe.explanation && !existing.explanation)
-          existing.explanation = qe.explanation;
-        if (
-          qe.cause &&
-          (!existing.cause ||
-            String(qe.causeUpdatedAt ?? "") >
-              String(existing.causeUpdatedAt ?? ""))
-        ) {
-          existing.cause = qe.cause;
-          existing.causeUpdatedAt = qe.causeUpdatedAt;
-        }
-        // Caderno vivo: a transição mais recente manda no estado/re-teste.
-        Object.assign(existing, mergeQuestionErrorReview(existing, qe));
       }
+      if (!existing) {
+        const key = getQuestionErrorKey(qe, canonicalDiscId, canonicalTopId);
+        existing = canonicalErrors.get(key);
+        if (!existing) {
+          existing = {
+            ...qe,
+            id: nextErrId++,
+            userId: effectiveUserId,
+            disciplineId: canonicalDiscId,
+            topicId: canonicalTopId,
+            statement: qe.statement || "",
+            alternatives: Array.isArray(qe.alternatives) ? qe.alternatives : [],
+            createdAt: qe.createdAt || nowIso(),
+            updatedAt: qe.updatedAt || nowIso(),
+          };
+          canonicalErrors.set(key, existing);
+          for (const alias of aliases) errorAlias.set(alias, existing);
+          continue;
+        }
+      }
+      for (const alias of aliases) {
+        if (!errorAlias.has(alias)) errorAlias.set(alias, existing);
+      }
+      // Mapeamento conhecido de um lado preenche o 0 do outro.
+      if (!existing.disciplineId && canonicalDiscId)
+        existing.disciplineId = canonicalDiscId;
+      if (!existing.topicId && canonicalTopId)
+        existing.topicId = canonicalTopId;
+      if (qe.aiAnalysis && !existing.aiAnalysis) {
+        existing.aiAnalysis = qe.aiAnalysis;
+        existing.aiAnalyzedAt = qe.aiAnalyzedAt || nowIso();
+      }
+      if (qe.aiRevisionTip && !existing.aiRevisionTip) {
+        existing.aiRevisionTip = qe.aiRevisionTip;
+        existing.aiRevisionTipAt = qe.aiRevisionTipAt || nowIso();
+      }
+      if (qe.aiSimilarQuestions && !existing.aiSimilarQuestions) {
+        existing.aiSimilarQuestions = qe.aiSimilarQuestions;
+        existing.aiSimilarQuestionsAt = qe.aiSimilarQuestionsAt || nowIso();
+      }
+      if (qe.errorOrigin && !existing.errorOrigin)
+        existing.errorOrigin = qe.errorOrigin;
+      // Erro da base: snapshot/origem sobrevivem ao merge mesmo quando
+      // o outro aparelho só tinha o registro manual/browser da questão.
+      if (qe.source && !existing.source) existing.source = qe.source;
+      if (qe.bankRef && !existing.bankRef) existing.bankRef = qe.bankRef;
+      if (qe.supportText && !existing.supportText)
+        existing.supportText = qe.supportText;
+      if (qe.imageName && !existing.imageName)
+        existing.imageName = qe.imageName;
+      if (qe.statementSignature && !existing.statementSignature)
+        existing.statementSignature = qe.statementSignature;
+      if (qe.bankDisciplina && !existing.bankDisciplina)
+        existing.bankDisciplina = qe.bankDisciplina;
+      if (qe.bankAssunto && !existing.bankAssunto)
+        existing.bankAssunto = qe.bankAssunto;
+      if (qe.questionId && !existing.questionId)
+        existing.questionId = qe.questionId;
+      if (qe.userAnswer && !existing.userAnswer)
+        existing.userAnswer = qe.userAnswer;
+      if (qe.correctAnswer && !existing.correctAnswer)
+        existing.correctAnswer = qe.correctAnswer;
+      if (qe.explanation && !existing.explanation)
+        existing.explanation = qe.explanation;
+      if (
+        qe.cause &&
+        (!existing.cause ||
+          String(qe.causeUpdatedAt ?? "") >
+            String(existing.causeUpdatedAt ?? ""))
+      ) {
+        existing.cause = qe.cause;
+        existing.causeUpdatedAt = qe.causeUpdatedAt;
+      }
+      // Caderno vivo: a transição mais recente manda no estado/re-teste.
+      Object.assign(existing, mergeQuestionErrorReview(existing, qe));
     }
   };
 
@@ -1087,9 +1193,13 @@ export function smartMergeDatabases(
     mapTopIdB,
     mapDiscIdB,
   );
-  const finalAttempts = Array.from(canonicalAttempts.values()).sort((a, b) =>
-    String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
-  );
+  const finalAttempts = Array.from(canonicalAttempts.values())
+    .sort((a, b) =>
+      String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
+    )
+    // Teto alto de segurança; tentativa source=base sobrevive igual às
+    // demais (spread preserva source/bankRef/statementSignature).
+    .slice(-MAX_QUESTION_ATTEMPTS);
 
   // 12. Recalculate Discipline Performance based on merged topics
   const finalTopics = Array.from(canonicalTopics.values());
@@ -1119,6 +1229,18 @@ export function smartMergeDatabases(
       accuracy,
       correctCount: correct,
       errorCount: errors,
+      bySource: discTopics.reduce((acc: any, t: any) => {
+        for (const [source, entry] of Object.entries(
+          ensureBySource(t.performance),
+        )) {
+          const bucket = acc[source] ?? { resolved: 0, correct: 0, error: 0 };
+          bucket.correct += (entry as any).correct || 0;
+          bucket.error += (entry as any).error || 0;
+          bucket.resolved = bucket.correct + bucket.error;
+          acc[source] = bucket;
+        }
+        return acc;
+      }, {}),
     };
   }
 
@@ -1613,7 +1735,8 @@ export function smartMergeDatabases(
       }
       if (existing.state === "promoted" || incoming.state === "promoted") {
         winner.state = "promoted";
-        winner.promotedAt = winner.promotedAt ?? existing.promotedAt ?? incoming.promotedAt;
+        winner.promotedAt =
+          winner.promotedAt ?? existing.promotedAt ?? incoming.promotedAt;
       }
       return winner;
     },
@@ -1638,12 +1761,43 @@ export function smartMergeDatabases(
       };
     },
   );
+  // Estado do usuário na base própria. Favorito/revisão: chave natural é
+  // o qid string (`base:<id>`) — nunca remapear, senão a referência à
+  // questão quebra. Caderno próprio: id numérico, colisão com conteúdo
+  // distinto remapeia (mergeKeyedCollection), duplicata idêntica dedupe.
+  const mergedQuestionBookmarks = mergeKeyedCollection(
+    "questionBookmarks",
+    (row) =>
+      row.id || row.questionId
+        ? `qid:${row.id ?? row.questionId}`
+        : `raw:${JSON.stringify(row)}`,
+    newerOf(["createdAt"]),
+  );
+  const mergedQuestionReviewState = mergeKeyedCollection(
+    "questionReviewState",
+    (row) =>
+      row.id || row.questionId
+        ? `qid:${row.id ?? row.questionId}`
+        : `raw:${JSON.stringify(row)}`,
+    newerOf(["updatedAt"]),
+  );
+  const mergedQuestionSets = mergeKeyedCollection(
+    "questionSets",
+    (row) =>
+      row.id != null
+        ? `set:${row.id}:${row.createdAt ?? ""}:${row.name ?? ""}`
+        : `raw:${JSON.stringify(row)}`,
+    newerOf(["updatedAt", "createdAt"]),
+  );
+
   // Extras: união por chave (A, o aparelho atual, vence). cadernosBrowser
   // e mentorSessions já foram promovidos às coleções próprias acima.
   const mergedExtraCollections = mergeKeyedCollection(
     "extraCollections",
     (row) =>
-      typeof row.key === "string" ? `key:${row.key}` : `raw:${JSON.stringify(row)}`,
+      typeof row.key === "string"
+        ? `key:${row.key}`
+        : `raw:${JSON.stringify(row)}`,
     (existing) => existing,
   ).filter(
     (row) => row?.key !== "cadernosBrowser" && row?.key !== "mentorSessions",
@@ -1661,6 +1815,9 @@ export function smartMergeDatabases(
     essays: Array.from(canonicalEssays.values()),
     browserSnapshots: Array.from(canonicalSnapshots.values()),
     questionAttempts: finalAttempts,
+    questionBookmarks: mergedQuestionBookmarks,
+    questionReviewState: mergedQuestionReviewState,
+    questionSets: mergedQuestionSets,
     subjectiveAnswers: Array.from(canonicalSubjective.values()),
     conceptConfusions: Array.from(canonicalConfusions.values()),
     mentorSessions: Array.from(canonicalMentorSessions.values()),

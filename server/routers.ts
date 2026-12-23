@@ -6,7 +6,11 @@ import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as storage from "./jsonStorage";
-import { mentorRouter, extractJSON } from "./mentorRouter";
+import {
+  mentorRouter,
+  extractJSON,
+  questionBankMetaSchema,
+} from "./mentorRouter";
 import { editalRouter } from "./editalRouter";
 import { labRouter } from "./labRouter";
 import { learningRouter } from "./learningRouter";
@@ -183,6 +187,14 @@ export const appRouter = router({
               totalItems: z.number().min(1).max(500),
             })
             .optional(),
+          /**
+           * Resumo da base de questões do aparelho, regravado pelo
+           * cliente na importação/rollback e a cada abertura do app:
+           * é dele que o ciclo proativo lê a base. Sem esta linha o
+           * zod descartaria a chave em silêncio e o meta só chegaria
+           * pelo chat do Mentor, vencendo em 24h.
+           */
+          questionBankMeta: questionBankMetaSchema,
         }),
       )
       .mutation(async ({ ctx, input }) => {

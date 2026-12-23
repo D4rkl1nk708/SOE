@@ -489,6 +489,54 @@ export function statementSignatures(statement: string): string[] {
   ];
 }
 
+/**
+ * Assinatura gravável num campo único (`statementSignature` da tentativa/
+ * do erro): inteira + prefixo unidas por "|". Guardar só a inteira
+ * impediria casar com o snippet truncado do Browser (600 chars), cuja
+ * inteira nunca iguala a do enunciado completo — o prefixo é a ponte
+ * entre fontes. `undefined` quando o enunciado é curto demais.
+ */
+export function statementSignatureOf(statement: string): string | undefined {
+  const signatures = statementSignatures(statement || "");
+  return signatures.length ? signatures.join("|") : undefined;
+}
+
+/**
+ * Lê um `statementSignature` gravado (formato unido acima, assinatura
+ * solta, ou legado incompatível — ex.: o `hashTexto` da coleta, que não
+ * casa com nada e é descartado aqui em vez de fingir dedup).
+ */
+export function parseStatementSignatures(
+  value: string | null | undefined,
+): string[] {
+  if (!value) return [];
+  return String(value)
+    .split("|")
+    .map((part) => part.trim())
+    .filter((part) => /^(full|prefix):[0-9a-f]{8}(:\d+)?$/.test(part));
+}
+
+/** Assinaturas de um registro: as gravadas + as deriváveis do texto. */
+export function recordStatementSignatures(record: {
+  statementSignature?: string | null;
+  statement?: string | null;
+  statementSnippet?: string | null;
+  statementPending?: boolean;
+}): string[] {
+  const signatures = new Set(
+    parseStatementSignatures(record.statementSignature),
+  );
+  // Enunciado pendente é só cabeçalho (#id/banca): assinatura dele
+  // casaria questões distintas do mesmo cabeçalho.
+  if (!record.statementPending) {
+    const text = record.statement || record.statementSnippet || "";
+    for (const signature of statementSignatures(text)) {
+      signatures.add(signature);
+    }
+  }
+  return [...signatures];
+}
+
 export function existingSignaturesFrom(statements: string[]): Set<string> {
   const signatures = new Set<string>();
   for (const statement of statements || []) {

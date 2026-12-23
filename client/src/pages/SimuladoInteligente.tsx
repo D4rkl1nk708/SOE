@@ -7,6 +7,8 @@ import { PageShell } from "@/components/layout/PageShell";
 import { useSimuladoGeneration } from "@/contexts/SimuladoGenerationContext";
 import { PaceCard } from "@/components/apple/PaceCard";
 import { bancaPaceSeconds } from "@shared/examPace";
+import { isCorrectAnswer } from "@shared/questionBank";
+import { BankQuestionImage } from "@/components/question-bank/QuestionRunner";
 import {
   MOCK_EXAM_PROTOCOL,
   recommendMockExamProtocol,
@@ -46,7 +48,8 @@ type Question = {
   alternatives: { letter: string; text: string }[];
   correctAnswer: string;
   explanation?: string;
-  source: "ai" | "bank";
+  source: "ai" | "bank" | "base";
+  imageName?: string;
 };
 
 type BlueprintItem = {
@@ -108,10 +111,12 @@ export default function SimuladoInteligente() {
   } = useSimuladoGeneration();
 
   const apiKey = (stats?.settings as any)?.aiApiKey || "";
-  const provider = ((stats?.settings as any)?.aiProvider || "gemini") as
+  // D8: sem opção de modelo alto (Claude/Sonnet) na configuração; valor
+  // antigo salvo cai para o provedor barato padrão.
+  const savedProvider = (stats?.settings as any)?.aiProvider;
+  const provider = (savedProvider === "openai" ? "openai" : "gemini") as
     | "gemini"
-    | "openai"
-    | "claude";
+    | "openai";
 
   const [title, setTitle] = useState("Simulado SOE");
   const [mode, setMode] = useState<Mode>("multiple");
@@ -402,10 +407,8 @@ export default function SimuladoInteligente() {
   }, [timeLeft, phase]);
 
   const startExam = async () => {
-    if (!apiKey) {
-      toast.error("Configure a chave de IA no Perfil para gerar a prova.");
-      return;
-    }
+    // Sem chave ainda pode gerar: a Base SOE é tentada primeiro e só o que
+    // ela não cobre exige IA (o contexto avisa nesse caso).
     if (!sequence.length) {
       toast.error("Selecione ao menos uma disciplina para gerar a prova.");
       return;
@@ -522,10 +525,8 @@ export default function SimuladoInteligente() {
   const accuracy =
     questions.length > 0
       ? Math.round(
-          (questions.filter(
-            (question) =>
-              String(answers[question.id] || "").toUpperCase() ===
-              String(question.correctAnswer || "").toUpperCase(),
+          (questions.filter((question) =>
+            isCorrectAnswer(question, answers[question.id]),
           ).length /
             questions.length) *
             100,
@@ -837,8 +838,9 @@ export default function SimuladoInteligente() {
                   <div className="mt-3 flex gap-2 rounded border border-amber-500/20 bg-amber-500/5 p-2.5">
                     <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-[var(--accent-amber)]" />
                     <p className="text-[9.5px] text-muted-foreground">
-                      Configure a chave de IA em Perfil → Inteligência
-                      Artificial.
+                      Sem chave de IA: o simulado usa só a Base SOE. Configure
+                      uma chave em Perfil → Inteligência Artificial para
+                      completar o que a base não cobrir.
                     </p>
                   </div>
                 )}
@@ -899,11 +901,10 @@ export default function SimuladoInteligente() {
                           ? null
                           : Number(sleepHours.replace(",", ".")),
                     });
-                    return protocol.shortSleep ||
-                      protocol.examEveProtected ? (
+                    return protocol.shortSleep || protocol.examEveProtected ? (
                       <p className="mt-2 text-[9.5px] leading-relaxed text-muted-foreground">
-                        {protocol.reasons[0]} Você pode seguir com o tamanho
-                        que escolher.
+                        {protocol.reasons[0]} Você pode seguir com o tamanho que
+                        escolher.
                       </p>
                     ) : null;
                   })()}
@@ -1101,6 +1102,11 @@ export default function SimuladoInteligente() {
                                       <p className="mt-1 whitespace-pre-wrap text-[13px] leading-[1.55] text-foreground">
                                         {question.statement}
                                       </p>
+                                      {question.imageName && (
+                                        <BaseQuestionImage
+                                          imageName={question.imageName}
+                                        />
+                                      )}
                                     </div>
                                   </div>
                                   {answers[question.id] && (
@@ -1323,9 +1329,7 @@ export default function SimuladoInteligente() {
               <div className="mt-2 divide-y divide-border">
                 {questions.map((question) => {
                   const selected = answers[question.id];
-                  const isCorrect =
-                    String(selected || "").toUpperCase() ===
-                    String(question.correctAnswer || "").toUpperCase();
+                  const isCorrect = isCorrectAnswer(question, selected);
                   return (
                     <div key={question.id} className="py-3">
                       <div className="flex items-start gap-2">
@@ -1359,4 +1363,9 @@ export default function SimuladoInteligente() {
       </PageShell>
     </>
   );
+}
+
+/** Imagem de questão da Base SOE no simulado adaptativo, com zoom. */
+function BaseQuestionImage({ imageName }: { imageName: string }) {
+  return <BankQuestionImage imageName={imageName} />;
 }

@@ -3,7 +3,7 @@ import { motion } from "framer-motion";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
-import { Route, Switch, useLocation } from "wouter";
+import { Redirect, Route, Switch, useLocation } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import RouteFallback from "./components/RouteFallback";
 import { ThemeProvider } from "./contexts/ThemeContext";
@@ -36,6 +36,7 @@ const Profile = lazy(() => import("@/pages/Profile"));
 const QuestionSession = lazy(() => import("@/pages/QuestionSession"));
 const QuestionErrors = lazy(() => import("@/pages/QuestionErrors"));
 const Lab = lazy(() => import("@/pages/Lab"));
+const QuestionBank = lazy(() => import("@/pages/QuestionBank"));
 const Learning = lazy(() => import("@/pages/Learning"));
 const Sessions = lazy(() => import("@/pages/Sessions"));
 const DisciplinesPage = lazy(() => import("@/pages/DisciplinesPage"));
@@ -50,6 +51,56 @@ import { useDiarioOficial } from "@/hooks/useDiarioOficial";
 import { useAutoUpdate } from "@/hooks/useAutoUpdate";
 import { GuidedTour } from "./components/GuidedTour";
 import { useAuth } from "./_core/hooks/useAuth";
+
+/** D7: Lab vira legado — acesso mantido, fora do fluxo principal. */
+function LabLegacy() {
+  return (
+    <div className="mx-auto w-full max-w-[1160px] space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-amber-500/50 bg-amber-500/10 px-4 py-3">
+        <p className="text-[12.5px] leading-5 text-foreground">
+          O Lab é legado. Para treinar questões, use a aba Questões (Base SOE)
+          ou o Treino Browser.
+        </p>
+        <a
+          href="/questoes"
+          className="flex h-8 items-center rounded-[9px] bg-primary px-3.5 text-[12px] font-medium text-primary-foreground hover:opacity-90"
+        >
+          Ir para Questões
+        </a>
+      </div>
+      <Lab />
+    </div>
+  );
+}
+
+/**
+ * D7: /simulado (autorrelato rápido) fundido na aba Questões. Links
+ * antigos redirecionam para /questoes; o acesso legado continua
+ * disponível e rotulado via /simulado?legado=1 (link em Estudar).
+ */
+function SimuladoLegacy() {
+  const legado =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("legado") === "1";
+  if (!legado) return <Redirect to="/questoes" />;
+  return (
+    <div className="mx-auto w-full max-w-[1160px] space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-amber-500/50 bg-amber-500/10 px-4 py-3">
+        <p className="text-[12.5px] leading-5 text-foreground">
+          Simulado rápido (autorrelato) é legado. Para treinar e simular com
+          questões reais, use a aba Questões (Base SOE).
+        </p>
+        <a
+          href="/questoes"
+          className="flex h-8 items-center rounded-[9px] bg-primary px-3.5 text-[12px] font-medium text-primary-foreground hover:opacity-90"
+        >
+          Ir para Questões
+        </a>
+      </div>
+      <Simulado />
+    </div>
+  );
+}
 
 function Router() {
   useAuth({ redirectOnUnauthenticated: true });
@@ -70,6 +121,18 @@ function Router() {
     }
   }, []);
 
+  // Meta da base de questões em settings, refrescado a cada abertura:
+  // o ciclo proativo lê `settings.questionBankMeta` e meta com mais de
+  // 24h não confirma a base — sem isto, passar um dia sem abrir o
+  // Mentor fazia o ciclo declarar ausência com a base instalada.
+  // Import dinâmico mantém o Dexie da base fora do chunk de entrada;
+  // best-effort, nunca bloqueia a abertura.
+  useEffect(() => {
+    void import("@/lib/questionBankStore")
+      .then((store) => store.refreshBankMetaInSettings())
+      .catch(() => {});
+  }, []);
+
   return (
     <SimuladoGenerationProvider>
       <ErrorBoundary scope="content">
@@ -87,7 +150,7 @@ function Router() {
             <Route path="/mock-exams" component={MockExams} />
             <Route path="/notes" component={Notes} />
             <Route path="/flashcards" component={Flashcards} />
-            <Route path="/simulado" component={Simulado} />
+            <Route path="/simulado" component={SimuladoLegacy} />
             <Route
               path="/simulado-inteligente"
               component={SimuladoInteligente}
@@ -98,7 +161,8 @@ function Router() {
             <Route path="/sync" component={Sync} />
             <Route path="/question-session" component={QuestionSession} />
             <Route path="/question-errors" component={QuestionErrors} />
-            <Route path="/lab" component={Lab} />
+            <Route path="/questoes" component={QuestionBank} />
+            <Route path="/lab" component={LabLegacy} />
             <Route path="/ler" component={Learning} />
             <Route path="/sessions" component={Sessions} />
             <Route path="/profile" component={Profile} />

@@ -29,13 +29,24 @@ test.describe("SOE Core Features", () => {
     await expect(page).toHaveURL(/\/analytics/);
   });
 
-  test("Deve acessar o Simulado e ver a tela de configuração", async ({
+  test("Link antigo do Simulado redireciona para a aba Questões", async ({
     page,
   }) => {
+    // D7 (6.13.0): o simulado de autorrelato virou legado rotulado e
+    // /simulado redireciona para a aba Questões (base própria).
     await page.goto("/simulado?no-splash");
-    await expect(page.getByText(/Simulado Cronometrado/i)).toBeVisible();
+    await expect(page).toHaveURL(/\/questoes/);
     await expect(
-      page.getByRole("button", { name: /Iniciar Simulado/i }),
+      page.getByRole("heading", { name: /^Questões$/i }).first(),
     ).toBeVisible();
+    await expect(
+      page.getByText(/Base SOE de questões oficiais|Base própria/i).first(),
+    ).toBeVisible();
+  });
+
+  test("Simulado legado continua acessível e rotulado", async ({ page }) => {
+    await page.goto("/simulado?no-splash&legado=1");
+    await expect(page.getByText(/é legado/i)).toBeVisible();
+    await expect(page.getByText(/Simulado Cronometrado/i)).toBeVisible();
   });
 });

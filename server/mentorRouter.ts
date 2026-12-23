@@ -66,6 +66,7 @@ import {
 } from "../shared/mentorLearnerState";
 import {
   buildMentorFullContext,
+  isBankMetaFresh,
   mentorContextPolicyFragment,
   type MentorFullContext,
 } from "../shared/mentorContext";
@@ -135,6 +136,10 @@ import {
 } from "../shared/mentorNativeSnapshot";
 import { mentorWhyNow } from "../shared/mentorProactiveV2";
 import {
+  sanitizeMentorBankMeta,
+  type MentorBankMeta,
+} from "../shared/mentorQuestionBank";
+import {
   mentorReactionInvalidMessage,
   mentorReactionsPromptBlock,
   normalizeMentorReactionEmoji,
@@ -151,6 +156,112 @@ import {
  * Nas APIs do núcleo compartilhado, 0 = sem limite (snapshot, plano e
  * veredito); número positivo é o limite explícito do aluno.
  */
+
+/**
+ * Resumo da base de questões que o cliente injeta (o pacote vive no
+ * aparelho; o servidor não lê a base). `null` = aparelho sem base
+ * importada (ausência declarada); ausente = cliente não informou, e o
+ * contexto cai para o último resumo persistido em settings.
+ */
+export const questionBankMetaSchema = z
+  .object({
+    installed: z.boolean(),
+    version: z.string().max(40).nullish(),
+    total: z.number().nonnegative().nullish(),
+    counts: z
+      .object({
+        disciplina: z.record(z.string(), z.number()).optional(),
+        banca: z.record(z.string(), z.number()).optional(),
+        ano: z.record(z.string(), z.number()).optional(),
+        assunto: z.record(z.string(), z.number()).optional(),
+      })
+      .nullish(),
+    assuntos: z.array(z.string().max(80)).max(256).optional(),
+    ageDays: z.number().nonnegative().nullish(),
+    // Quando o cliente leu o resumo do aparelho (ISO). Persistido junto:
+    // meta com mais de 24h (ou sem readAt) não confirma a base.
+    readAt: z.string().max(40).nullish(),
+  })
+  .nullable()
+  .optional();
+
+type MentorBankMetaWithReadAt = MentorBankMeta & { readAt?: string | null };
+
+// Freshness do meta: função única `isBankMetaFresh`
+// (../shared/mentorContext) — meta lido há mais de 24h, ou sem readAt,
+// não confirma a base.
+
+/**
+ * Meta vindo do cliente neste request, com o readAt preservado (o
+ * sanitize do shared ainda não o conhece). Sem readAt = leitura de
+ * cliente antigo, tratada como recém-lida e carimbada ao persistir.
+ */
+function prepareQuestionBankMeta(
+  raw: unknown,
+): MentorBankMetaWithReadAt | null | undefined {
+  if (raw === undefined) return undefined;
+  const sanitized = sanitizeMentorBankMeta(raw);
+  if (!sanitized) return null;
+  const readAt =
+    raw && typeof raw === "object"
+      ? (raw as { readAt?: unknown }).readAt
+      : undefined;
+  return {
+    ...sanitized,
+    ...(typeof readAt === "string" && readAt ? { readAt } : {}),
+  };
+}
+
+/**
+ * Meta efetivo para o contexto: explícito velho (>24h) vira ausência
+ * declarada/não confirmado em vez de afirmar a versão antiga. Sem
+ * readAt neste request é leitura recém-chegada do aparelho.
+ */
+function effectiveQuestionBankMeta(
+  meta: MentorBankMetaWithReadAt | null | undefined,
+): MentorBankMeta | null | undefined {
+  if (meta === undefined || meta === null) return meta;
+  if (meta.readAt && !isBankMetaFresh(meta)) return null;
+  return meta;
+}
+
+/**
+ * Settings para montar contexto: meta persistido velho ou sem readAt
+ * (idade desconhecida) é removido, para o fallback declarar ausência
+ * em vez de afirmar versão antiga. Não altera o settings gravado.
+ */
+function settingsWithFreshBankMeta<T>(settings: T): T {
+  if (!settings || typeof settings !== "object") return settings;
+  const meta = (settings as Record<string, unknown>).questionBankMeta;
+  if (meta == null || isBankMetaFresh(meta)) return settings;
+  return { ...(settings as Record<string, unknown>), questionBankMeta: null } as T;
+}
+
+/**
+ * Persiste o último resumo da base em settings, com readAt: é o canal
+ * pelo qual o ciclo proativo e o plano da semana (que montam tudo do
+ * storage, sem request do cliente com a base) enxergam a base no
+ * caminho real. Meta já velho ao chegar não sobrescreve o persistido
+ * (o freshness check na leitura o ignora do mesmo jeito). Ausência
+ * declarada pelo aparelho grava {installed:false, readAt}. Falha de
+ * escrita não derruba o turno.
+ */
+async function persistQuestionBankMeta(
+  userId: number,
+  meta: MentorBankMetaWithReadAt | null | undefined,
+): Promise<void> {
+  if (meta === undefined) return;
+  if (meta?.readAt && !isBankMetaFresh(meta)) return;
+  try {
+    const sanitized = sanitizeMentorBankMeta(meta);
+    await storage.updateUserSettings(userId, {
+      questionBankMeta: {
+        ...(sanitized ?? { installed: false }),
+        readAt: meta?.readAt || new Date().toISOString(),
+      },
+    } as any);
+  } catch {}
+}
 
 function explicitMentorDailyCap(choice: unknown): number | null {
   const parsed = typeof choice === "number" ? choice : Number(choice);
@@ -574,6 +685,7 @@ async function readContextSource<T>(
 /** Contexto completo do Mentor a partir do storage do servidor. */
 async function mentorFullContextFor(
   userId: number,
+  questionBankMeta?: MentorBankMetaWithReadAt | null,
 ): Promise<MentorFullContext> {
   const unavailableSources: string[] = [];
   const read = <T,>(id: string, fn: () => Promise<T>, fallback: T) =>
@@ -610,7 +722,10 @@ async function mentorFullContextFor(
     read("anotacoes", () => storage.getNotesByUser(userId), [] as any[]),
   ]);
   return buildMentorFullContext({
-    settings,
+    // Meta persistido velho/sem readAt não confirma a base: sai do
+    // settings que monta o contexto (ausência declarada, não versão
+    // antiga afirmada).
+    settings: settingsWithFreshBankMeta(settings),
     disciplines,
     topics,
     revisions,
@@ -622,10 +737,17 @@ async function mentorFullContextFor(
     flashcards,
     notes,
     unavailableSources,
+    // Meta do cliente neste request; undefined cai para o último resumo
+    // persistido em settings (ver buildMentorFullContext). Explícito
+    // velho (>24h) vira ausência/não confirmado.
+    questionBank: effectiveQuestionBankMeta(questionBankMeta),
   });
 }
 
-async function mentorPolicyDataFor(userId: number): Promise<{
+async function mentorPolicyDataFor(
+  userId: number,
+  questionBankMeta?: MentorBankMetaWithReadAt | null,
+): Promise<{
   policyData: MentorPolicyData;
   facts: any[];
   agenda: any[];
@@ -787,7 +909,7 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     [] as any[],
   );
   const fullContext = buildMentorFullContext({
-    settings: contextSettings,
+    settings: settingsWithFreshBankMeta(contextSettings),
     disciplines,
     topics,
     revisions,
@@ -797,6 +919,7 @@ async function mentorPolicyDataFor(userId: number): Promise<{
     essays,
     subjectiveAnswers,
     unavailableSources,
+    questionBank: effectiveQuestionBankMeta(questionBankMeta),
   });
   const revisionDailyCap = Number(
     (contextSettings as any)?.dailyReviewCap,
@@ -1586,7 +1709,7 @@ Considere "duplicateIndices" vazio se não houver quase duplicatas.`;
           )
           .default([]),
         apiKey: z.string().min(1),
-        provider: z.enum(["claude", "gemini", "openai"]).default("claude"),
+        provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
         excludeQuestionIds: z.array(z.string()).default([]),
         excludeStatements: z.array(z.string()).default([]),
         format: z.enum(["multiple", "cebraspe"]).default("multiple"),
@@ -1764,7 +1887,7 @@ Retorne EXATAMENTE neste formato JSON (sem markdown, sem explicação, só o JSO
         conceptB: z.string(),
         explanation: z.string(),
         apiKey: z.string().min(1),
-        provider: z.enum(["claude", "gemini", "openai"]).default("claude"),
+        provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
       }),
     )
     .mutation(async ({ input }) => {
@@ -1828,7 +1951,7 @@ Retorne EXATAMENTE neste formato JSON:
         disciplineName: z.string(),
         topicName: z.string(),
         apiKey: z.string().min(1),
-        provider: z.enum(["claude", "gemini", "openai"]).default("claude"),
+        provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -1985,7 +2108,7 @@ Responda APENAS o JSON.`;
       z.object({
         topicId: z.number(),
         apiKey: z.string().min(1),
-        provider: z.enum(["claude", "gemini", "openai"]).default("claude"),
+        provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -2047,7 +2170,7 @@ Responda apenas com o mnemônico e uma breve explicação de 2 linhas.`;
     .input(
       z.object({
         apiKey: z.string().min(1),
-        provider: z.enum(["claude", "gemini", "openai"]).default("claude"),
+        provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
         imageBase64: z.string(),
       }),
     )
@@ -2079,7 +2202,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
     .input(
       z.object({
         apiKey: z.string().min(1),
-        provider: z.enum(["claude", "gemini", "openai"]).default("claude"),
+        provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
         imageBase64: z.string(),
         prompt: z.string(),
       }),
@@ -2113,9 +2236,14 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         apiKey: z.string().default(""),
         provider: z.enum(["claude", "gemini", "openai"]).default("gemini"),
         platform: z.enum(["android", "electron", "web"]).default("web"),
+        questionBankMeta: questionBankMetaSchema,
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      const questionBankMeta = prepareQuestionBankMeta(
+        input.questionBankMeta,
+      );
+      void persistQuestionBankMeta(ctx.user.id, questionBankMeta);
       const capabilitiesBlock = mentorCapabilitiesPromptBlock(
         input.platform as MentorPlatform,
       );
@@ -2144,7 +2272,7 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
         storage.getTopicsByUser(ctx.user.id),
         durableMemoryLines(ctx.user.id, 8),
         storage.getEssaysByUser(ctx.user.id),
-        mentorFullContextFor(ctx.user.id),
+        mentorFullContextFor(ctx.user.id, questionBankMeta),
       ]);
 
       const observations = observationsResult as string[];
@@ -3980,11 +4108,18 @@ Retorne um JSON:
 
   /** Painel "O que eu lembro de você". */
   /** Painel "O que o Mentor vê": fontes, contagens e atualização. */
-  contextOverview: protectedProcedure.query(async ({ ctx }) => {
-    const context = await mentorFullContextFor(ctx.user.id);
+  contextOverview: protectedProcedure
+    .input(
+      z.object({ questionBankMeta: questionBankMetaSchema }).optional(),
+    )
+    .query(async ({ ctx, input }) => {
+    const context = await mentorFullContextFor(
+      ctx.user.id,
+      prepareQuestionBankMeta(input?.questionBankMeta),
+    );
     const { promptBlock: _promptBlock, ...overview } = context;
     return overview;
-  }),
+    }),
 
   memoryList: protectedProcedure.query(async ({ ctx }) => {
     const facts = await storage.listMentorFacts(ctx.user.id);
@@ -4087,7 +4222,11 @@ Retorne um JSON:
    * teto/cooldown/silêncio por padrão: dailyCap só vem preenchido se o aluno
    * definiu um limite explícito (null = sem limite). NÃO chama IA.
    */
-  beatPlan: protectedProcedure.query(async ({ ctx }) => {
+  beatPlan: protectedProcedure
+    .input(
+      z.object({ questionBankMeta: questionBankMetaSchema }).optional(),
+    )
+    .query(async ({ ctx, input }) => {
     const {
       policyData,
       agenda,
@@ -4097,7 +4236,10 @@ Retorne um JSON:
       quietWindow,
       address,
       proactiveConfig,
-    } = await mentorPolicyDataFor(ctx.user.id);
+    } = await mentorPolicyDataFor(
+      ctx.user.id,
+      prepareQuestionBankMeta(input?.questionBankMeta),
+    );
     const today = localDayISO();
     // Fase 0: pausa do dono cala o push. Sem pausa, o plano roda como sempre.
     const pausedUntil = mentorPausedUntil(
@@ -5095,13 +5237,23 @@ DADOS:
           origem: z
             .enum(["abertura", "fim_de_sessao", "retorno"])
             .default("abertura"),
+          questionBankMeta: questionBankMetaSchema,
         })
         .optional(),
     )
     .mutation(async ({ ctx, input }) => {
+      const questionBankMeta = prepareQuestionBankMeta(
+        input?.questionBankMeta,
+      );
+      // O ciclo monta candidatos do storage: persistir aqui faz o
+      // planMentorCycle (settings) enxergar a base neste mesmo turno.
+      await persistQuestionBankMeta(ctx.user.id, questionBankMeta);
       // A fotografia canônica do dia (a mesma do recado semanal) entra no
       // ciclo: o texto do card só pode citar número que o guard recebe.
-      const { policyData } = await mentorPolicyDataFor(ctx.user.id);
+      const { policyData } = await mentorPolicyDataFor(
+        ctx.user.id,
+        questionBankMeta,
+      );
       return runMentorProactiveCycle(ctx.user.id, {
         now: input?.now,
         origem: input?.origem ?? "abertura",

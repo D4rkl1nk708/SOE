@@ -8,9 +8,23 @@ import { recoverAttemptsFromStudyEvents } from "@shared/attemptRecovery";
 import { countDuePendingRevisions } from "@shared/pendingCounts";
 import {
   DATABASE_ARRAY_COLLECTION_SET,
+  MAX_QUESTION_ATTEMPTS,
   counterFloor,
   maxNumericId,
 } from "@shared/databaseCollections";
+import {
+  applyBrowserAbsolute,
+  applyManualTotal,
+  applyPerformanceDelta,
+  ensureBySource,
+  sumBySource,
+  totalsFromBySource,
+} from "@shared/questionPerformance";
+import {
+  initialQuestionReviewFields,
+  isQuestionReviewDue,
+  nextQuestionReviewFields,
+} from "@shared/questionReview";
 import { migrateLegacyBrowserData } from "@shared/legacyBrowserData";
 /**
  * Camada de armazenamento local (IndexedDB) para o app rodar standalone no Android.
@@ -91,6 +105,8 @@ import {
   matchDisciplineLabel,
   parseAnswerKey,
   parseExamQuestions,
+  recordStatementSignatures,
+  statementSignatureOf,
   statementSignatures,
   titleCaseLabel,
   validateAiQuestions,
@@ -160,9 +176,14 @@ import {
 import { mentorNotificationBody } from "@shared/mentorRecado";
 import {
   buildMentorFullContext,
+  isBankMetaFresh,
   mentorContextPolicyFragment,
   type MentorFullContext,
 } from "@shared/mentorContext";
+import {
+  sanitizeMentorBankMeta,
+  type MentorBankMeta,
+} from "@shared/mentorQuestionBank";
 import {
   MENTOR_IGNORE_AFTER_MS,
   MENTOR_RECADO_VALIDITY_MS,
@@ -182,6 +203,7 @@ import { mentorCapabilitiesPromptBlock } from "@shared/mentorCapabilities";
 import { mockExamScore } from "@shared/mockExamStats";
 import {
   dueQuestionErrorRetests,
+  findDuplicateQuestionError,
   initialQuestionErrorReview,
   normalizeQuestionErrorReview,
   recordErrorInterventionUse,
@@ -230,6 +252,11 @@ import {
 } from "@shared/mentorReactions";
 import type {
   AiKeyStatRecord,
+  BankRef,
+  PerformanceBySource,
+  QuestionBookmark,
+  QuestionReviewState,
+  QuestionSet,
   MentorAgendaItem,
   MentorFactRecord,
   MentorMessage,
@@ -297,6 +324,20 @@ interface Topic {
     fastErrors?: number;
     slowErrors?: number;
     history?: { date: string; accuracy: number; questionsResolved: number }[];
+    /** Contador por fonte; total acima é derivado (questionPerformance). */
+    bySource?: PerformanceBySource;
+    browserAbsolute?: {
+      correctCount: number;
+      errorCount: number;
+      importedAt?: string;
+    };
+    incidencia?: number;
+    totalQuestoesBanca?: number;
+    bancaDominante?: string;
+    bancaStats?: Record<string, { correct: number; wrong: number }>;
+    dificuldade?: number;
+    lastImportedAt?: string;
+    [key: string]: any;
   };
   topicNotes?: string[];
   createdAt: string;
@@ -433,6 +474,14 @@ interface QuestionError {
   resolution?: string;
   /** E3: racional do distrator da fonte; ausente = lacuna declarada. */
   distractorRationale?: string;
+  source?: "manual" | "browser" | "mined" | "base";
+  bankRef?: BankRef;
+  supportText?: string;
+  imageName?: string;
+  statementSignature?: string;
+  /** Disciplina/assunto da base (fallback sem mapeamento no edital). */
+  bankDisciplina?: string;
+  bankAssunto?: string;
   aiAnalysis?: string;
   aiRevisionTip?: string;
   aiSimilarQuestions?: string;
@@ -520,6 +569,10 @@ class LocalDb extends Dexie {
   mentorFinding!: Table<MentorFindingRecord>;
   /** 6.10.2: estatística do rodízio de chaves (só fingerprint, nunca a chave). */
   aiKeyStat!: Table<AiKeyStatRecord & { id: string }>;
+  /** Base própria: favoritos/revisão por qid string, cadernos próprios. */
+  questionBookmarks!: Table<QuestionBookmark & { id: string }>;
+  questionReviewState!: Table<QuestionReviewState & { id: string }>;
+  questionSets!: Table<QuestionSet & { id: number }>;
   learningDocs!: Table<{
     id: string;
     userId: number;
@@ -787,6 +840,18 @@ class LocalDb extends Dexie {
     this.version(15).stores({
       tecSnapshots: null,
     });
+    // v16 (banco de questões): estado do usuário na base própria.
+    // Favorito/revisão chaveados pelo qid namespaced (`base:<id>`);
+    // caderno próprio com id numérico. Tentativas CONTINUAM em
+    // settings.questionAttempts nesta versão: há dezenas de leitores
+    // desse caminho e mover para tabela própria agora arriscaria o
+    // histórico; o teto de 3000 saiu (MAX_QUESTION_ATTEMPTS) e a
+    // migração para tabela fica para quando os leitores forem unificados.
+    this.version(16).stores({
+      questionBookmarks: "id, userId, questionId, disciplina, banca, ano",
+      questionReviewState: "id, userId, questionId, dueAt",
+      questionSets: "id, userId, name",
+    });
   }
 }
 
@@ -962,7 +1027,7 @@ async function recoverLocalAttemptsFromStudyEvents(user: User): Promise<void> {
         .sort((a, b) =>
           String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
         )
-        .slice(-3000),
+        .slice(-MAX_QUESTION_ATTEMPTS),
       attemptsStudyEventRecoveryV1: now(),
     };
     await db.users.update(LOCAL_USER_ID, { settings: nextSettings } as any);
@@ -1321,14 +1386,41 @@ export async function localTopicSetPerformance(input: {
   errorByTrap?: number;
   fastErrors?: number;
   slowErrors?: number;
+  /** Baldes já calculados (incremento base/undo): total é o derivado. */
+  bySource?: PerformanceBySource;
+  browserAbsolute?: {
+    correctCount: number;
+    errorCount: number;
+    importedAt?: string;
+  };
+  /** "browser" = total absoluto do caderno: max só no balde browser. */
+  absoluteSource?: "browser";
+  incidencia?: number;
+  totalQuestoesBanca?: number;
+  bancaDominante?: string;
+  bancaStats?: Record<string, { correct: number; wrong: number }>;
+  dificuldade?: number;
 }): Promise<{ success: boolean }> {
   const t = await db.topics.get(input.topicId);
   if (t && t.userId === LOCAL_USER_ID) {
-    const total = input.correctCount + input.errorCount;
-    const accuracy =
-      total > 0 ? Math.round((input.correctCount / total) * 100) : 0;
-
     const prev = t.performance;
+    // Mesma resolução do servidor (shared/questionPerformance).
+    const applied = input.bySource
+      ? {
+          bySource: input.bySource,
+          browserAbsolute: input.browserAbsolute ?? prev?.browserAbsolute,
+          ...totalsFromBySource(ensureBySource({ bySource: input.bySource })),
+        }
+      : input.absoluteSource === "browser"
+        ? applyBrowserAbsolute(
+            prev,
+            input.correctCount,
+            input.errorCount,
+            now(),
+          )
+        : applyManualTotal(prev, input.correctCount, input.errorCount);
+    const total = applied.questionsResolved;
+    const accuracy = applied.accuracy;
     const today = formatDateForDb(new Date());
 
     const prevHistory = (prev?.history ?? []).filter((h) => h.date !== today);
@@ -1343,10 +1435,19 @@ export async function localTopicSetPerformance(input: {
 
     await db.topics.update(input.topicId, {
       performance: {
+        ...(prev ?? {}),
         questionsResolved: total,
         accuracy,
-        correctCount: input.correctCount,
-        errorCount: input.errorCount,
+        correctCount: applied.correctCount,
+        errorCount: applied.errorCount,
+        bySource: applied.bySource,
+        browserAbsolute: applied.browserAbsolute,
+        incidencia: input.incidencia ?? prev?.incidencia,
+        totalQuestoesBanca:
+          input.totalQuestoesBanca ?? prev?.totalQuestoesBanca,
+        bancaDominante: input.bancaDominante ?? prev?.bancaDominante,
+        bancaStats: input.bancaStats ?? prev?.bancaStats,
+        dificuldade: input.dificuldade ?? prev?.dificuldade,
         errorByAttention: input.errorByAttention ?? prev?.errorByAttention ?? 0,
         errorByForgetting:
           input.errorByForgetting ?? prev?.errorByForgetting ?? 0,
@@ -1387,7 +1488,8 @@ export async function localTopicSetPerformance(input: {
           accuracy: accuracyDisc,
           correctCount: correct,
           errorCount: error,
-        },
+          bySource: sumBySource(discTopics.map((item) => item.performance)),
+        } as any,
         updatedAt: now(),
       });
     } catch {}
@@ -1548,9 +1650,11 @@ export async function localRecordQuestionAttempt(input: {
   confidence?: "chute" | "acho" | "certeza" | null;
   confidencePhase?: "before_result" | "after_result" | null;
   seconds?: number;
-  source?: "manual" | "browser" | "simulado";
+  source?: "manual" | "browser" | "simulado" | "base";
+  bankRef?: BankRef;
+  statementSignature?: string;
   /** v6.9.11: `pretest` é linha de base, nunca acurácia/domínio. */
-  context?: "practice" | "pretest" | "simulado" | "browser" | null;
+  context?: "practice" | "pretest" | "simulado" | "browser" | "base" | null;
   /** v6.9.11 (B3): por que a alternativa marcada está errada (≥15 chars). */
   errorExplanation?: string;
   statementSnippet?: string;
@@ -1581,6 +1685,13 @@ export async function localRecordQuestionAttempt(input: {
 
   const record = {
     ...input,
+    // Assinatura normalizada (dedupe entre fontes): base traz a sua;
+    // captura do Browser deriva do snippet (prefixo casa com a base).
+    statementSignature:
+      input.statementSignature ||
+      (input.statementSnippet
+        ? statementSignatureOf(input.statementSnippet)
+        : undefined),
     confidence: input.confidence ?? null,
     confidencePhase: input.confidence
       ? (input.confidencePhase ?? "before_result")
@@ -1592,7 +1703,7 @@ export async function localRecordQuestionAttempt(input: {
 
   const nextSettings: Record<string, any> = {
     ...settings,
-    questionAttempts: [...attempts, record].slice(-3000),
+    questionAttempts: [...attempts, record].slice(-MAX_QUESTION_ATTEMPTS),
   };
 
   if (input.context === "pretest") {
@@ -1688,6 +1799,31 @@ export async function localRecordQuestionAttempt(input: {
   }
 
   await db.users.update(LOCAL_USER_ID, { settings: nextSettings } as any);
+
+  // Base própria: a tentativa é o incremento do balde `base` (mesmo
+  // contrato do servidor; runner não chama setPerformance depois).
+  if (
+    input.source === "base" &&
+    input.answered &&
+    input.context !== "pretest"
+  ) {
+    const topic = await db.topics.get(input.topicId);
+    if (topic && topic.userId === LOCAL_USER_ID) {
+      const applied = applyPerformanceDelta(
+        topic.performance,
+        "base",
+        input.correct ? 1 : 0,
+        input.correct ? 0 : 1,
+      );
+      await localTopicSetPerformance({
+        topicId: input.topicId,
+        correctCount: applied.correctCount,
+        errorCount: applied.errorCount,
+        bySource: applied.bySource,
+        browserAbsolute: applied.browserAbsolute,
+      });
+    }
+  }
   return record;
 }
 
@@ -1946,10 +2082,7 @@ async function localCoalesceBackup(label: string): Promise<void> {
   try {
     const json = await localImportExportBackup();
     if (typeof window !== "undefined") {
-      window.localStorage.setItem(
-        `soe_backup_${label}_${Date.now()}`,
-        json,
-      );
+      window.localStorage.setItem(`soe_backup_${label}_${Date.now()}`, json);
     }
   } catch {
     // Backup local é rede de segurança; o Desfazer do lote é a reversão.
@@ -1983,12 +2116,7 @@ export async function localCoalesceReviewDebt(input?: {
   }
   await localCoalesceBackup("coalesce-revisoes");
   const batchId = `coalesce-${today}-${Date.now().toString(36)}`;
-  const applied = applyReviewCoalesce(
-    revisions as any,
-    plan,
-    batchId,
-    now(),
-  );
+  const applied = applyReviewCoalesce(revisions as any, plan, batchId, now());
   const ids = new Set(plan.coalesceIds);
   const changed = applied.revisions.filter((revision: any) =>
     ids.has(revision.id),
@@ -2159,6 +2287,9 @@ export async function localImportExportBackup(): Promise<string> {
   const mentorFact = await db.mentorFact.toArray();
   const mentorAgenda = await db.mentorAgenda.toArray();
   const mentorTurn = await db.mentorTurn.toArray();
+  const questionBookmarks = await db.questionBookmarks.toArray();
+  const questionReviewState = await db.questionReviewState.toArray();
+  const questionSets = await db.questionSets.toArray();
   const mentorOpportunity = await db.mentorOpportunity.toArray();
   const studentFact = await db.studentFact.toArray();
   const mentorFinding = await db.mentorFinding.toArray();
@@ -2222,6 +2353,9 @@ export async function localImportExportBackup(): Promise<string> {
     mentorFinding,
     aiKeyStat,
     questionAttempts,
+    questionBookmarks,
+    questionReviewState,
+    questionSets,
     mentorSessions,
     extraCollections: rawExtras,
   };
@@ -2268,7 +2402,10 @@ export async function localImportExportBackup(): Promise<string> {
  */
 function prepareRowsForBulkPut(
   rows: unknown,
-  options: { autoId?: boolean; stringId?: (row: any, index: number) => string } = {},
+  options: {
+    autoId?: boolean;
+    stringId?: (row: any, index: number) => string;
+  } = {},
 ): any[] {
   if (!Array.isArray(rows)) return [];
   const list = rows.filter((row) => row && typeof row === "object");
@@ -2277,7 +2414,8 @@ function prepareRowsForBulkPut(
   return list.map((raw, index) => {
     const row = { ...raw };
     if (options.stringId) {
-      if (row.id == null || row.id === "") row.id = options.stringId(row, index);
+      if (row.id == null || row.id === "")
+        row.id = options.stringId(row, index);
       let candidate = String(row.id);
       let suffix = 2;
       while (used.has(candidate)) {
@@ -2345,7 +2483,8 @@ export async function localImportImportBackup(input: {
   const extraRows: Array<{ key: string; data: unknown }> = (
     Array.isArray(data.extraCollections) ? data.extraCollections : []
   ).filter(
-    (extra: any) => extra && typeof extra === "object" && typeof extra.key === "string",
+    (extra: any) =>
+      extra && typeof extra === "object" && typeof extra.key === "string",
   );
   const extraByKey = new Map(extraRows.map((extra) => [extra.key, extra.data]));
   const effectiveRows = (name: string): any[] => {
@@ -2452,6 +2591,21 @@ export async function localImportImportBackup(input: {
     }
   }
 
+  // Favorito/revisão: chave natural é o qid — duplicata resolve pela
+  // linha mais recente ANTES do bulkPut, sem sufixo de importação.
+  const dedupeByQid = (rows: any[], stamp: string): any[] => {
+    const byQid = new Map<string, any>();
+    for (const row of rows) {
+      const qid = String(row.id ?? row.questionId ?? "");
+      if (!qid) continue;
+      const prev = byQid.get(qid);
+      if (!prev || String(row[stamp] ?? "") >= String(prev[stamp] ?? "")) {
+        byQid.set(qid, { ...row, id: qid, questionId: row.questionId ?? qid });
+      }
+    }
+    return Array.from(byQid.values());
+  };
+
   const tableRows: Array<[any, any[]]> = [
     [db.users, prepareRowsForBulkPut(usersToRestore)],
     [db.disciplines, prepareRowsForBulkPut(effectiveRows("disciplines"))],
@@ -2496,6 +2650,15 @@ export async function localImportImportBackup(input: {
             : `imported-${index + 1}`,
       }),
     ],
+    [
+      db.questionBookmarks,
+      dedupeByQid(effectiveRows("questionBookmarks"), "createdAt"),
+    ],
+    [
+      db.questionReviewState,
+      dedupeByQid(effectiveRows("questionReviewState"), "updatedAt"),
+    ],
+    [db.questionSets, prepareRowsForBulkPut(effectiveRows("questionSets"))],
   ];
 
   // Contadores restaurados com piso max(contador, maior id, quantidade)
@@ -2531,6 +2694,9 @@ export async function localImportImportBackup(input: {
     "studentFact",
     "mentorFinding",
     "aiKeyStat",
+    "questionBookmarks",
+    "questionReviewState",
+    "questionSets",
   ];
   const rowsByCollection: Record<string, any[]> = {
     questionAttempts,
@@ -2699,46 +2865,50 @@ export async function localDashboardGetStats(): Promise<
     .where("userId")
     .equals(LOCAL_USER_ID)
     .toArray();
-  const mentorSignals = buildMentorSignals({
-    errors: mentorErrors.map((error) => ({
-      topicId: error.topicId ?? null,
-      disciplineId: error.disciplineId ?? null,
-      createdAt: error.createdAt ?? null,
-    })),
-    topics: topics.map((topic) => ({
-      id: topic.id,
-      name: topic.name,
-      disciplineId: topic.disciplineId ?? null,
-    })),
-    disciplines: disciplineStats.map((row) => ({
-      id: row.disciplineId,
-      name: row.name,
-      accuracy: row.performance?.accuracy ?? 0,
-      questionsResolved: row.performance?.questionsResolved ?? 0,
-      studyMinutes: Math.round((row.studyTimeSeconds ?? 0) / 60),
-    })),
-    studyDays: collectStudyActivity({
-      settings: u.settings as any,
-      revisions,
-      errors: mentorErrors,
-      topics,
-    }),
-    exams: (u.settings as any)?.exams,
-  }, Date.now(), {
-    // Rótulos de timing do aluno voltam para a ordenação (nunca suprimem).
-    timingHistory: (() => {
-      try {
-        const raw =
-          typeof localStorage !== "undefined"
-            ? localStorage.getItem("soe_mentor_timing_labels_v1")
-            : null;
-        const parsed = raw ? JSON.parse(raw) : [];
-        return Array.isArray(parsed) ? parsed : [];
-      } catch {
-        return [];
-      }
-    })(),
-  });
+  const mentorSignals = buildMentorSignals(
+    {
+      errors: mentorErrors.map((error) => ({
+        topicId: error.topicId ?? null,
+        disciplineId: error.disciplineId ?? null,
+        createdAt: error.createdAt ?? null,
+      })),
+      topics: topics.map((topic) => ({
+        id: topic.id,
+        name: topic.name,
+        disciplineId: topic.disciplineId ?? null,
+      })),
+      disciplines: disciplineStats.map((row) => ({
+        id: row.disciplineId,
+        name: row.name,
+        accuracy: row.performance?.accuracy ?? 0,
+        questionsResolved: row.performance?.questionsResolved ?? 0,
+        studyMinutes: Math.round((row.studyTimeSeconds ?? 0) / 60),
+      })),
+      studyDays: collectStudyActivity({
+        settings: u.settings as any,
+        revisions,
+        errors: mentorErrors,
+        topics,
+      }),
+      exams: (u.settings as any)?.exams,
+    },
+    Date.now(),
+    {
+      // Rótulos de timing do aluno voltam para a ordenação (nunca suprimem).
+      timingHistory: (() => {
+        try {
+          const raw =
+            typeof localStorage !== "undefined"
+              ? localStorage.getItem("soe_mentor_timing_labels_v1")
+              : null;
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      })(),
+    },
+  );
 
   return {
     totalTopics: topics.length,
@@ -3526,18 +3696,27 @@ export async function localImportCaderno(input: {
       continue;
     }
 
-    const prevCorrect = Number(topic.performance?.correctCount) || 0;
-    const prevErrors = Number(topic.performance?.errorCount) || 0;
-    const nextCorrect = Math.max(prevCorrect, row.acertos);
-    const nextErrors = Math.max(prevErrors, row.erros);
-    if (nextCorrect === prevCorrect && nextErrors === prevErrors) {
+    // Absoluto do Browser: max só no balde browser (base soma por cima).
+    const bySource = ensureBySource(topic.performance);
+    const prevBrowser = bySource.browser ?? {
+      correct: 0,
+      error: 0,
+      resolved: 0,
+    };
+    const nextCorrect = Math.max(prevBrowser.correct, row.acertos);
+    const nextErrors = Math.max(prevBrowser.error, row.erros);
+    if (
+      nextCorrect === prevBrowser.correct &&
+      nextErrors === prevBrowser.error
+    ) {
       skipped += 1;
       continue;
     }
     await localTopicSetPerformance({
       topicId: topic.id,
-      correctCount: nextCorrect,
-      errorCount: nextErrors,
+      correctCount: row.acertos,
+      errorCount: row.erros,
+      absoluteSource: "browser",
     });
     imported += 1;
   }
@@ -3971,8 +4150,9 @@ export async function localDashboardGetWeeklyStats(): Promise<
 }
 
 export async function localSaveQuestionError(input: {
-  topicId: number;
-  disciplineId: number;
+  /** Ausente/0 = sem mapeamento no edital (erro da base entra mesmo assim). */
+  topicId?: number;
+  disciplineId?: number;
   questionId?: string;
   banca?: string;
   year?: number;
@@ -3992,11 +4172,78 @@ export async function localSaveQuestionError(input: {
   resolution?: string;
   /** E3: racional do distrator da fonte, quando ela o traz. */
   distractorRationale?: string;
+  source?: "manual" | "browser" | "mined" | "base";
+  bankRef?: BankRef;
+  supportText?: string;
+  imageName?: string;
+  statementSignature?: string;
+  /** Disciplina/assunto da base (fallback sem mapeamento). */
+  bankDisciplina?: string;
+  bankAssunto?: string;
 }): Promise<QuestionError> {
+  // Assinatura normalizada recalculada do enunciado (legado com
+  // hashTexto da coleta não casa com outra fonte) e gabarito C/E em
+  // letra, como no sanitize do servidor.
+  const asLetter = (value?: string) => {
+    const token = String(value || "")
+      .trim()
+      .toLowerCase();
+    if (token === "certo") return "C";
+    if (token === "errado") return "E";
+    return value;
+  };
+  const normalized = {
+    ...input,
+    topicId: input.topicId ?? 0,
+    disciplineId: input.disciplineId ?? 0,
+    userAnswer: asLetter(input.userAnswer),
+    correctAnswer: asLetter(input.correctAnswer),
+    statementSignature:
+      statementSignatureOf(input.statement) ?? input.statementSignature,
+  };
+  // Mesma questão (questionId OU assinatura de outra fonte): atualiza o
+  // snapshot em vez de duplicar (paridade com o servidor).
+  const existingErrors = await db.questionErrors
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  const existing = findDuplicateQuestionError(existingErrors, normalized);
+  if (existing) {
+    const updatedAt = now();
+    const updated: QuestionError = {
+      ...existing,
+      ...normalized,
+      id: existing.id,
+      userId: LOCAL_USER_ID,
+      createdAt: existing.createdAt,
+      topicId: normalized.topicId || existing.topicId || 0,
+      disciplineId: normalized.disciplineId || existing.disciplineId || 0,
+      questionId: normalized.questionId || existing.questionId,
+      source: normalized.source || existing.source,
+      bankRef: normalized.bankRef || existing.bankRef,
+      supportText: normalized.supportText || existing.supportText,
+      imageName: normalized.imageName || existing.imageName,
+      bankDisciplina: normalized.bankDisciplina || existing.bankDisciplina,
+      bankAssunto: normalized.bankAssunto || existing.bankAssunto,
+      resolution: normalized.resolution || existing.resolution,
+      distractorRationale:
+        normalized.distractorRationale || existing.distractorRationale,
+      aiAnalysis: existing.aiAnalysis,
+      aiRevisionTip: existing.aiRevisionTip,
+      aiSimilarQuestions: existing.aiSimilarQuestions,
+      aiFlashcardGenerated: existing.aiFlashcardGenerated,
+      ...initialQuestionErrorReview(updatedAt),
+      retestCount: (existing.retestCount ?? 0) + 1,
+      lastRetestAt: updatedAt,
+      lastRetestResult: "errei",
+    };
+    await db.questionErrors.put(updated);
+    return updated;
+  }
   const id = await incCounter("questionErrors");
   const createdAt = now();
   const record: QuestionError = {
-    ...input,
+    ...normalized,
     ...initialQuestionErrorReview(createdAt),
     id,
     userId: LOCAL_USER_ID,
@@ -4267,10 +4514,69 @@ export async function localGetBrowserRegressions(input: {
   };
 }
 
+/**
+ * Freshness do meta da base: função única `isBankMetaFresh`
+ * (@shared/mentorContext) — o resumo persistido em settings ganha
+ * `readAt` (quando foi lido do aparelho); meta com mais de 24h — ou sem
+ * readAt, idade desconhecida — não confirma a base e o contexto declara
+ * ausência/não confirmado em vez de afirmar a versão antiga.
+ */
+type MentorBankMetaWithReadAt = MentorBankMeta & { readAt?: string | null };
+
+function prepareQuestionBankMeta(
+  raw: unknown,
+): MentorBankMetaWithReadAt | null | undefined {
+  if (raw === undefined) return undefined;
+  const sanitized = sanitizeMentorBankMeta(raw);
+  if (!sanitized) return null;
+  const readAt =
+    raw && typeof raw === "object"
+      ? (raw as { readAt?: unknown }).readAt
+      : undefined;
+  return {
+    ...sanitized,
+    ...(typeof readAt === "string" && readAt ? { readAt } : {}),
+  };
+}
+
+function effectiveQuestionBankMeta(
+  meta: MentorBankMetaWithReadAt | null | undefined,
+): MentorBankMeta | null | undefined {
+  if (meta === undefined || meta === null) return meta;
+  if (meta.readAt && !isBankMetaFresh(meta)) return null;
+  return meta;
+}
+
+function settingsWithFreshBankMeta<T>(settings: T): T {
+  if (!settings || typeof settings !== "object") return settings;
+  const meta = (settings as Record<string, unknown>).questionBankMeta;
+  if (meta == null || isBankMetaFresh(meta)) return settings;
+  return {
+    ...(settings as Record<string, unknown>),
+    questionBankMeta: null,
+  } as T;
+}
+
+/** Meta pronto para persistir em settings, com readAt carimbado. */
+function persistedQuestionBankMeta(
+  meta: MentorBankMetaWithReadAt | null,
+): Record<string, unknown> {
+  const sanitized = sanitizeMentorBankMeta(meta);
+  return {
+    ...(sanitized ?? { installed: false }),
+    readAt: meta?.readAt || new Date().toISOString(),
+  };
+}
+
 export async function localMentorChat(input: {
   message: string;
   threadId?: number;
   history: { role: "user" | "assistant"; content: string }[];
+  /**
+   * Resumo da base de questões lido neste aparelho (MentorTab injeta).
+   * `null` = sem base importada; ausente = não informado.
+   */
+  questionBankMeta?: MentorBankMetaWithReadAt | null;
   apiKey: string;
   provider: AiProvider;
 }): Promise<{
@@ -4281,6 +4587,22 @@ export async function localMentorChat(input: {
   /** Emoji que o Mentor deixou na mensagem do aluno, se deixou. */
   mentorReaction: string | null;
 }> {
+  const preparedBankMeta = prepareQuestionBankMeta(input.questionBankMeta);
+  const questionBankMeta = effectiveQuestionBankMeta(preparedBankMeta);
+  // Persiste o último resumo em settings, com readAt: o ciclo proativo
+  // local monta candidatos do Dexie (planMentorCycle lê settings) e
+  // precisa enxergar a base sem um request novo. Meta já velho ao
+  // chegar não sobrescreve o persistido. Falha não derruba o chat.
+  if (
+    preparedBankMeta !== undefined &&
+    !(preparedBankMeta?.readAt && !isBankMetaFresh(preparedBankMeta))
+  ) {
+    try {
+      await localUpdateSettings({
+        questionBankMeta: persistedQuestionBankMeta(preparedBankMeta),
+      } as any);
+    } catch {}
+  }
   const [
     stats,
     snaps,
@@ -4545,7 +4867,7 @@ export async function localMentorChat(input: {
     )
     .join("\n\n");
 
-  const mentorContext = await localMentorFullContext();
+  const mentorContext = await localMentorFullContext({ questionBankMeta });
   const prompt = `Você é o Mentor SOE — professor particular de concursos. Responda ao aluno baseado no contexto:
 ${mentorContext.promptBlock}
 RELÓGIO DO ALUNO (use para responder a hora e quanto tempo passou):
@@ -5412,12 +5734,24 @@ export async function localBrowserUndoLastAnswer(input: {
     const { topics } = await localTopicList();
     const topic = topics.find((item: any) => item.id === last.topicId) as any;
     if (topic) {
-      const prevCorrect = topic.performance?.correctCount ?? 0;
-      const prevErrors = topic.performance?.errorCount ?? 0;
+      const source =
+        last.source === "base" ||
+        last.source === "manual" ||
+        last.source === "simulado"
+          ? last.source
+          : "browser";
+      const applied = applyPerformanceDelta(
+        topic.performance,
+        source,
+        last.correct ? -1 : 0,
+        last.correct ? 0 : -1,
+      );
       await localTopicSetPerformance({
         topicId: topic.id,
-        correctCount: Math.max(0, prevCorrect - (last.correct ? 1 : 0)),
-        errorCount: Math.max(0, prevErrors - (last.correct ? 0 : 1)),
+        correctCount: applied.correctCount,
+        errorCount: applied.errorCount,
+        bySource: applied.bySource,
+        browserAbsolute: applied.browserAbsolute,
       });
     }
   }
@@ -5932,8 +6266,7 @@ export async function localStudyCalibration() {
             (
               predictionRecords.reduce(
                 (sum: number, item: any) =>
-                  sum +
-                  (item.predictedPct / 100 - item.actualPct / 100) ** 2,
+                  sum + (item.predictedPct / 100 - item.actualPct / 100) ** 2,
                 0,
               ) / predictionRecords.length
             ).toFixed(3),
@@ -7376,8 +7709,7 @@ export const localExtraCollections = db.extraCollections;
  * Falha aqui nunca derruba boot/contexto — mas também nunca some em
  * silêncio: fica gravada nesta chave e na fonte "reflexao" do contexto.
  */
-export const MENTOR_REFLECTION_STATUS_KEY =
-  "soe_mentor_reflection_status_v1";
+export const MENTOR_REFLECTION_STATUS_KEY = "soe_mentor_reflection_status_v1";
 
 export interface MentorReflectionSyncStatus {
   at: number;
@@ -7395,8 +7727,7 @@ export function readMentorReflectionSyncStatus(
 ): MentorReflectionSyncStatus | null {
   try {
     const store =
-      storage ??
-      (typeof window !== "undefined" ? window.localStorage : null);
+      storage ?? (typeof window !== "undefined" ? window.localStorage : null);
     const raw = store?.getItem(MENTOR_REFLECTION_STATUS_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as MentorReflectionSyncStatus;
@@ -7431,16 +7762,23 @@ export function localMentorReflectionAdapter() {
  * (com a nota de evocação real), simulados, tópicos e disciplinas.
  */
 export async function localMentorReflectionRealData(): Promise<ReflectionRealData> {
-  const [questionErrors, revisions, mockExams, topics, disciplines, user, extraAttempts] =
-    await Promise.all([
-      db.questionErrors.where("userId").equals(LOCAL_USER_ID).toArray(),
-      db.revisions.where("userId").equals(LOCAL_USER_ID).toArray(),
-      db.mockExams.where("userId").equals(LOCAL_USER_ID).toArray(),
-      db.topics.where("userId").equals(LOCAL_USER_ID).toArray(),
-      db.disciplines.where("userId").equals(LOCAL_USER_ID).toArray(),
-      db.users.get(LOCAL_USER_ID),
-      db.extraCollections.get("questionAttempts"),
-    ]);
+  const [
+    questionErrors,
+    revisions,
+    mockExams,
+    topics,
+    disciplines,
+    user,
+    extraAttempts,
+  ] = await Promise.all([
+    db.questionErrors.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.revisions.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.mockExams.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.topics.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.disciplines.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.users.get(LOCAL_USER_ID),
+    db.extraCollections.get("questionAttempts"),
+  ]);
   const attemptById = new Map<string, any>();
   const collectAttempts = (rows: unknown) => {
     if (!Array.isArray(rows)) return;
@@ -7544,8 +7882,7 @@ export async function localMentorReflectionSync(
       writeMentorReflectionSyncStatus({
         at: now,
         ok: false,
-        error:
-          error instanceof Error ? error.message : String(error ?? "erro"),
+        error: error instanceof Error ? error.message : String(error ?? "erro"),
         ingested: 0,
         notes: 0,
         activeInsights: 0,
@@ -7616,7 +7953,11 @@ export async function localMentorReflectionContext(
 export function reflectionThoughtsUsedInRecado(
   rankedThoughts: LocalMentorReflectionContext["rankedThoughts"],
   topThoughtIds: string[],
-  recado: { topic?: string | null; discipline?: string | null; text?: string | null },
+  recado: {
+    topic?: string | null;
+    discipline?: string | null;
+    text?: string | null;
+  },
 ): string[] {
   const inContext = new Set(topThoughtIds);
   const subjects = [recado.topic, recado.discipline].filter(
@@ -7640,9 +7981,14 @@ export async function localMentorFullContext(options?: {
    * "o que o Mentor vê" passa false: olhar o painel não é o Mentor ler.
    */
   recordReflectionAccess?: boolean;
+  /**
+   * Resumo da base injetado pelo cliente neste turno; undefined cai para
+   * o último resumo persistido em settings pelo chat.
+   */
+  questionBankMeta?: MentorBankMetaWithReadAt | null;
 }): Promise<MentorFullContext> {
   const unavailableSources: string[] = [];
-  const read = <T,>(id: string, fn: () => Promise<T>, fallback: T) =>
+  const read = <T>(id: string, fn: () => Promise<T>, fallback: T) =>
     readContextSource(unavailableSources, id, fn, fallback);
   const [
     user,
@@ -7656,17 +8002,15 @@ export async function localMentorFullContext(options?: {
     notes,
   ] = await Promise.all([
     db.users.get(LOCAL_USER_ID),
-    read(
-      "questoes",
-      () => localTopicList(),
-      { topics: [], disciplines: [] } as any,
-    ),
+    read("questoes", () => localTopicList(), {
+      topics: [],
+      disciplines: [],
+    } as any),
     read("revisoes", () => localRevisionList(), [] as any[]),
-    read(
-      "caderno_erros",
-      () => localGetQuestionErrors({}),
-      { items: [] as any[], total: 0 } as any,
-    ),
+    read("caderno_erros", () => localGetQuestionErrors({}), {
+      items: [] as any[],
+      total: 0,
+    } as any),
     read("simulados", () => localMockExamList(), [] as any[]),
     read("discursivas", () => localEssayList(), [] as any[]),
     read("discursivas", () => localGetSubjectiveAnswers(), [] as any[]),
@@ -7674,7 +8018,9 @@ export async function localMentorFullContext(options?: {
     read("anotacoes", () => localNoteList(), [] as any[]),
   ]);
   const context = buildMentorFullContext({
-    settings: (user?.settings as any) ?? {},
+    // Meta persistido velho/sem readAt não confirma a base (ausência
+    // declarada, não versão antiga afirmada).
+    settings: settingsWithFreshBankMeta((user?.settings as any) ?? {}),
     disciplines: catalog.disciplines ?? [],
     topics: catalog.topics ?? [],
     revisions,
@@ -7686,6 +8032,7 @@ export async function localMentorFullContext(options?: {
     flashcards,
     notes,
     unavailableSources,
+    questionBank: effectiveQuestionBankMeta(options?.questionBankMeta),
   });
   // Reflexão (A10/C2–C10) no mesmo contexto que o Mentor lê: sincroniza
   // dos dados reais completos e as linhas entram no promptBlock. Falha
@@ -7825,7 +8172,9 @@ function neutralMentorFeedback(learned: MentorLearnedPreferences) {
   };
 }
 
-export async function localMentorPolicyDataFor(): Promise<{
+export async function localMentorPolicyDataFor(
+  questionBankMeta?: MentorBankMetaWithReadAt | null,
+): Promise<{
   policyData: MentorPolicyData;
   facts: MentorFactRecord[];
   agenda: MentorAgendaItem[];
@@ -7837,7 +8186,7 @@ export async function localMentorPolicyDataFor(): Promise<{
   proactiveConfig: ReturnType<typeof buildMentorProactiveConfig>;
 }> {
   const unavailableSources: string[] = [];
-  const read = <T,>(id: string, fn: () => Promise<T>, fallback: T) =>
+  const read = <T>(id: string, fn: () => Promise<T>, fallback: T) =>
     readContextSource(unavailableSources, id, fn, fallback);
   const [
     stats,
@@ -7860,11 +8209,10 @@ export async function localMentorPolicyDataFor(): Promise<{
     localMentorAgendaList({ state: "delivered" }),
     read("discursivas", () => localEssayList(), [] as any[]),
     db.users.get(LOCAL_USER_ID),
-    read(
-      "questoes",
-      () => localTopicList(),
-      { topics: [], disciplines: [] } as any,
-    ),
+    read("questoes", () => localTopicList(), {
+      topics: [],
+      disciplines: [],
+    } as any),
     read("simulados", () => localMockExamList(), [] as any[]),
     read("discursivas", () => localGetSubjectiveAnswers(), [] as any[]),
   ]);
@@ -7979,7 +8327,7 @@ export async function localMentorPolicyDataFor(): Promise<{
       )
     : undefined;
   const fullContext = buildMentorFullContext({
-    settings: (user?.settings as any) ?? {},
+    settings: settingsWithFreshBankMeta((user?.settings as any) ?? {}),
     disciplines: catalog.disciplines ?? [],
     topics: catalog.topics ?? [],
     revisions,
@@ -7989,6 +8337,7 @@ export async function localMentorPolicyDataFor(): Promise<{
     essays,
     subjectiveAnswers,
     unavailableSources,
+    questionBank: effectiveQuestionBankMeta(questionBankMeta),
   });
   const revisionDailyCap = Number((user?.settings as any)?.dailyReviewCap);
   const policyData: MentorPolicyData = {
@@ -8475,10 +8824,7 @@ export async function localMentorBeatPlan(): Promise<{
       atMs + 45 * 60 * 1000 <= now ||
       (item.validUntil != null && Date.parse(item.validUntil) <= now);
     const blocked = !intentAllowed(item.intent);
-    if (
-      !expired &&
-      (atMs <= now || (liveIntents.has(item.intent) && !blocked))
-    )
+    if (!expired && (atMs <= now || (liveIntents.has(item.intent) && !blocked)))
       continue;
     const cancelReason = expired
       ? "expirado_suprimido"
@@ -8833,12 +9179,10 @@ export async function localMentorProactiveTurn(input: {
   const fallbacks: Array<{ text: string; formato: MentorRecadoFormato }> = [];
   if (extraSignal) {
     fallbacks.push({
-          text: extraSignal.fact,
-          formato:
-            extraSignal.intent === "checkin_semanal"
-              ? "conversa"
-              : "relatorio",
-        });
+      text: extraSignal.fact,
+      formato:
+        extraSignal.intent === "checkin_semanal" ? "conversa" : "relatorio",
+    });
   } else if (intent) {
     const requestedFallback = mentorIntentFallback(
       intent as MentorIntent,
@@ -9075,7 +9419,10 @@ DADOS:
           fingerprint: signal.fingerprint,
           actionRoute: signal.action.route,
           actionLabel: signal.action.label,
-          ...mentorWhyNow({ intent: signal.intent, fact: (signal as any).fact }),
+          ...mentorWhyNow({
+            intent: signal.intent,
+            fact: (signal as any).fact,
+          }),
         }
       : null,
   });
@@ -9550,7 +9897,11 @@ export async function localMentorProactiveInputs(): Promise<{
     disciplines,
     revisions,
     errors,
-    settings: (user?.settings ?? {}) as unknown as UserSettings,
+    // Ciclo local: meta da base velho/sem readAt não confirma a base —
+    // o catálogo declara ausência em vez de afirmar a versão antiga.
+    settings: settingsWithFreshBankMeta(
+      (user?.settings ?? {}) as unknown as UserSettings,
+    ),
     facts,
     flashcards,
     essays,
@@ -9561,4 +9912,343 @@ export async function localMentorDecisionList(input?: {
   limit?: number;
 }): Promise<MentorOpportunityRecord[]> {
   return localMentorOpportunityList({ limit: input?.limit ?? 50 });
+}
+
+// ---------------------------------------------------------------------------
+// Estado do usuário na base própria (espelho dos procedimentos study.* do
+// servidor): favoritos, revisão SM-2 por questão, cadernos próprios e
+// histórico por questão. Tabelas Dexie v16; chave natural = qid
+// namespaced (`base:<id>`).
+// ---------------------------------------------------------------------------
+
+export async function localToggleQuestionBookmark(input: {
+  questionId: string;
+  snippet?: string;
+  banca?: string;
+  ano?: number;
+  disciplina?: string;
+  assunto?: string;
+  bankRef?: BankRef;
+}): Promise<{ bookmarked: boolean; bookmark: QuestionBookmark | null }> {
+  await ensureLocalUser();
+  const questionId = String(input.questionId || "").trim();
+  if (!questionId) throw new Error("questionId é obrigatório.");
+  const existing = await db.questionBookmarks.get(questionId);
+  if (existing && existing.userId === LOCAL_USER_ID) {
+    await db.questionBookmarks.delete(questionId);
+    return { bookmarked: false, bookmark: null };
+  }
+  const bookmark: QuestionBookmark = {
+    id: questionId,
+    userId: LOCAL_USER_ID,
+    questionId,
+    snippet: input.snippet?.slice(0, 600),
+    banca: input.banca,
+    ano: input.ano,
+    disciplina: input.disciplina,
+    assunto: input.assunto,
+    bankRef: input.bankRef,
+    createdAt: now(),
+  };
+  await db.questionBookmarks.put(bookmark);
+  return { bookmarked: true, bookmark };
+}
+
+export async function localListQuestionBookmarks(): Promise<
+  QuestionBookmark[]
+> {
+  const rows = await db.questionBookmarks
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return rows.sort((a, b) =>
+    String(b.createdAt).localeCompare(String(a.createdAt)),
+  );
+}
+
+export async function localUpsertQuestionReview(input: {
+  questionId: string;
+  correct?: boolean;
+  quality?: number;
+  easeFactor?: number;
+  intervalDays?: number;
+  repetitions?: number;
+  dueAt?: string;
+  lastResult?: "correct" | "wrong" | null;
+  bankRef?: BankRef;
+}): Promise<QuestionReviewState> {
+  await ensureLocalUser();
+  const questionId = String(input.questionId || "").trim();
+  if (!questionId) throw new Error("questionId é obrigatório.");
+  const existing = await db.questionReviewState.get(questionId);
+  const at = now();
+  const fields =
+    typeof input.correct === "boolean" || typeof input.quality === "number"
+      ? nextQuestionReviewFields(
+          existing,
+          {
+            correct: input.correct ?? (input.quality ?? 0) >= 3,
+            quality: input.quality,
+          },
+          at,
+        )
+      : {
+          ...initialQuestionReviewFields(at),
+          ...(existing
+            ? {
+                easeFactor: existing.easeFactor,
+                intervalDays: existing.intervalDays,
+                repetitions: existing.repetitions,
+                dueAt: existing.dueAt,
+                lastResult: existing.lastResult ?? null,
+              }
+            : {}),
+          ...(typeof input.easeFactor === "number"
+            ? { easeFactor: Math.max(1.3, input.easeFactor) }
+            : {}),
+          ...(typeof input.intervalDays === "number"
+            ? { intervalDays: Math.max(0, input.intervalDays) }
+            : {}),
+          ...(typeof input.repetitions === "number"
+            ? { repetitions: Math.max(0, Math.floor(input.repetitions)) }
+            : {}),
+          ...(input.dueAt ? { dueAt: input.dueAt } : {}),
+          ...(input.lastResult !== undefined
+            ? { lastResult: input.lastResult }
+            : {}),
+          updatedAt: at,
+        };
+  const record: QuestionReviewState = {
+    id: questionId,
+    userId: LOCAL_USER_ID,
+    questionId,
+    ...fields,
+    bankRef: input.bankRef ?? existing?.bankRef,
+  };
+  await db.questionReviewState.put(record);
+  return record;
+}
+
+export async function localListQuestionReviewDue(input?: {
+  nowIso?: string;
+  limit?: number;
+}): Promise<QuestionReviewState[]> {
+  const at = input?.nowIso || now();
+  const rows = await db.questionReviewState
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return rows
+    .filter((state) => isQuestionReviewDue(state, at))
+    .sort((a, b) => String(a.dueAt).localeCompare(String(b.dueAt)))
+    .slice(0, Math.min(Math.max(input?.limit ?? 100, 1), 1000));
+}
+
+export async function localQuestionHistory(input: { questionId: string }) {
+  const qid = String(input.questionId || "").trim();
+  const user = await db.users.get(LOCAL_USER_ID);
+  const settings = (user?.settings || {}) as Record<string, any>;
+  const allAttempts: any[] = Array.isArray(settings.questionAttempts)
+    ? settings.questionAttempts
+    : [];
+  const attempts = allAttempts
+    .filter(
+      (attempt) =>
+        attempt?.questionId === qid || attempt?.questionSignature === qid,
+    )
+    .sort((a, b) =>
+      String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
+    );
+  const error =
+    (await db.questionErrors
+      .where("userId")
+      .equals(LOCAL_USER_ID)
+      .filter((item) => item.questionId === qid)
+      .first()) ?? null;
+  const bookmark = (await db.questionBookmarks.get(qid)) ?? null;
+  const review = (await db.questionReviewState.get(qid)) ?? null;
+  const answered = attempts.filter((attempt) => attempt.answered);
+  const correct = answered.filter((attempt) => attempt.correct).length;
+  return {
+    questionId: qid,
+    attempts,
+    error,
+    bookmark: bookmark && bookmark.userId === LOCAL_USER_ID ? bookmark : null,
+    review: review && review.userId === LOCAL_USER_ID ? review : null,
+    totals: {
+      attempts: attempts.length,
+      answered: answered.length,
+      correct,
+      errors: answered.length - correct,
+      accuracy:
+        answered.length > 0 ? Math.round((correct / answered.length) * 100) : 0,
+      lastAttemptAt: attempts[attempts.length - 1]?.createdAt ?? null,
+    },
+  };
+}
+
+/**
+ * Espelho de study.listBaseAttempts: tentativas source="base" do usuário
+ * local, em ordem cronológica (acima do limite, as mais recentes), para a
+ * aba montar status/histórico/estatísticas no aparelho.
+ */
+export async function localListBaseAttempts(input?: {
+  limit?: number;
+  source?: "base";
+}) {
+  const user = await db.users.get(LOCAL_USER_ID);
+  const settings = (user?.settings || {}) as Record<string, any>;
+  const allAttempts: any[] = Array.isArray(settings.questionAttempts)
+    ? settings.questionAttempts
+    : [];
+  const [disciplines, topics] = await Promise.all([
+    db.disciplines.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.topics.where("userId").equals(LOCAL_USER_ID).toArray(),
+  ]);
+  const disciplineName = new Map(
+    disciplines.map((discipline) => [discipline.id, discipline.name]),
+  );
+  const topicDiscipline = new Map(
+    topics.map((topic) => [topic.id, topic.disciplineId]),
+  );
+  const limit = Math.min(Math.max(input?.limit ?? 20000, 1), 20000);
+  return allAttempts
+    .filter(
+      (attempt) =>
+        attempt?.source === "base" &&
+        attempt?.questionId &&
+        (!attempt.userId || attempt.userId === LOCAL_USER_ID),
+    )
+    .sort((a, b) =>
+      String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
+    )
+    .slice(-limit)
+    .map((attempt) => {
+      const disciplineId =
+        attempt.disciplineId ??
+        (attempt.topicId != null
+          ? topicDiscipline.get(attempt.topicId)
+          : undefined);
+      return {
+        id: attempt.id,
+        questionId: String(attempt.questionId),
+        source: "base" as const,
+        correct: attempt.correct === true,
+        chosenAnswer: attempt.chosenAnswer ?? null,
+        createdAt: attempt.createdAt,
+        answeredAt: attempt.createdAt,
+        banca: attempt.banca ?? "",
+        disciplina:
+          disciplineId != null ? (disciplineName.get(disciplineId) ?? "") : "",
+        disciplineId: disciplineId ?? null,
+        topicId: attempt.topicId ?? null,
+        confidence: attempt.confidence ?? null,
+        seconds: attempt.seconds ?? null,
+        bankRef: attempt.bankRef ?? null,
+        statementSignature: attempt.statementSignature ?? null,
+      };
+    });
+}
+
+/**
+ * Espelho de study.listAnsweredSignatures: assinaturas respondidas em
+ * qualquer fonte + caderno, para o "só inéditas" entre fontes.
+ */
+export async function localListAnsweredSignatures(): Promise<{
+  signatures: string[];
+}> {
+  const user = await db.users.get(LOCAL_USER_ID);
+  const settings = (user?.settings || {}) as Record<string, any>;
+  const attempts: any[] = Array.isArray(settings.questionAttempts)
+    ? settings.questionAttempts
+    : [];
+  const signatures = new Set<string>();
+  for (const attempt of attempts) {
+    if (!attempt?.answered) continue;
+    for (const signature of recordStatementSignatures(attempt)) {
+      signatures.add(signature);
+    }
+  }
+  const errors = await db.questionErrors
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  for (const error of errors) {
+    for (const signature of recordStatementSignatures(error)) {
+      signatures.add(signature);
+    }
+  }
+  return { signatures: [...signatures] };
+}
+
+export async function localSaveQuestionSet(input: {
+  id?: number;
+  name: string;
+  questionIds: string[];
+  filterJson?: string;
+}): Promise<QuestionSet> {
+  await ensureLocalUser();
+  const name = String(input.name || "").trim();
+  if (!name) throw new Error("Nome do caderno é obrigatório.");
+  const questionIds = Array.from(
+    new Set(
+      (input.questionIds || [])
+        .map((qid) => String(qid || "").trim())
+        .filter(Boolean),
+    ),
+  );
+  const at = now();
+  if (typeof input.id === "number") {
+    const existing = await db.questionSets.get(input.id);
+    if (existing && existing.userId === LOCAL_USER_ID) {
+      const updated: QuestionSet = {
+        ...existing,
+        name,
+        questionIds,
+        filterJson: input.filterJson,
+        updatedAt: at,
+      };
+      await db.questionSets.put(updated);
+      return updated;
+    }
+  }
+  const counters = await getCounters();
+  const existingSets = await db.questionSets.toArray();
+  const floor = counterFloor(existingSets, counters.questionSets);
+  const id = floor + 1;
+  await db.counters.put({ key: "questionSets", value: id });
+  const record: QuestionSet = {
+    id,
+    userId: LOCAL_USER_ID,
+    name,
+    questionIds,
+    filterJson: input.filterJson,
+    createdAt: at,
+    updatedAt: at,
+  };
+  await db.questionSets.put(record);
+  return record;
+}
+
+export async function localListQuestionSets(): Promise<QuestionSet[]> {
+  const rows = await db.questionSets
+    .where("userId")
+    .equals(LOCAL_USER_ID)
+    .toArray();
+  return rows.sort((a, b) =>
+    String(b.updatedAt || b.createdAt).localeCompare(
+      String(a.updatedAt || a.createdAt),
+    ),
+  );
+}
+
+export async function localDeleteQuestionSet(input: {
+  id: number;
+}): Promise<{ success: boolean }> {
+  const existing = await db.questionSets.get(input.id);
+  if (!existing || existing.userId !== LOCAL_USER_ID) {
+    return { success: false };
+  }
+  await db.questionSets.delete(input.id);
+  return { success: true };
 }

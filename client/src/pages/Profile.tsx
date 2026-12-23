@@ -185,7 +185,7 @@ function SettingsTab() {
   };
 
   const [apiKey, setApiKey] = useState("");
-  const [provider, setProvider] = useState<"gemini" | "openai" | "claude">(
+  const [provider, setProvider] = useState<"gemini" | "openai">(
     "gemini",
   );
   const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
@@ -255,7 +255,8 @@ function SettingsTab() {
     if (stats?.settings) {
       const s = stats.settings as any;
       setApiKey(s.aiApiKey || "");
-      setProvider(s.aiProvider || "gemini");
+      // D8: sem modelo alto (Claude/Sonnet) na configuração; valor antigo cai no padrão barato.
+      setProvider(s.aiProvider === "openai" ? "openai" : "gemini");
       setAutoBackupEnabled(s.autoBackupEnabled || false);
       setAutoBackupDir(s.autoBackupDir || "");
       setBaseDisciplineIds(
@@ -663,7 +664,6 @@ function SettingsTab() {
                 >
                   <option value="gemini">Google Gemini</option>
                   <option value="openai">OpenAI (GPT)</option>
-                  <option value="claude">Anthropic (Claude)</option>
                 </select>
               </div>
               <div className="flex flex-col justify-end gap-3">
