@@ -11,6 +11,8 @@
  * (criação + 1 dia): nada some do caderno por ser legado.
  */
 import { addLocalDays, localDayFrom, localDayISO } from "./localDay";
+import { recordStatementSignatures } from "./officialExamImport";
+import { normalizeString } from "./utils";
 
 export type QuestionErrorReviewState = "pendente" | "revisado" | "superado";
 export type QuestionErrorReviewAction =
@@ -140,10 +142,7 @@ export function normalizeQuestionErrorReview(error: {
     // re-teste volta a existir a partir da criação/última transição.
     const base =
       cleanDay(error?.reviewStateUpdatedAt) ?? createdDay ?? localDayISO();
-    retestDueAt = addLocalDays(
-      base,
-      ERROR_RETEST_INTERVAL_DAYS[reviewState],
-    );
+    retestDueAt = addLocalDays(base, ERROR_RETEST_INTERVAL_DAYS[reviewState]);
   } else {
     retestDueAt =
       cleanDay(error?.retestDueAt) ??
@@ -278,8 +277,7 @@ export function isHighConfidenceError(
 ): boolean {
   const review = normalizeQuestionErrorReview(error);
   return (
-    review.confidence === "certeza" &&
-    review.confidencePhase !== "after_result"
+    review.confidence === "certeza" && review.confidencePhase !== "after_result"
   );
 }
 
@@ -390,7 +388,11 @@ export function mergeQuestionErrorReview(
     ? Date.parse(right.reviewStateUpdatedAt)
     : Number.NaN;
   let winner: NormalizedQuestionErrorReview;
-  if (Number.isFinite(leftAt) && Number.isFinite(rightAt) && leftAt !== rightAt) {
+  if (
+    Number.isFinite(leftAt) &&
+    Number.isFinite(rightAt) &&
+    leftAt !== rightAt
+  ) {
     winner = leftAt > rightAt ? left : right;
   } else if (Number.isFinite(leftAt) !== Number.isFinite(rightAt)) {
     winner = Number.isFinite(leftAt) ? left : right;
@@ -420,4 +422,85 @@ export function mergeQuestionErrorReview(
       ...right.errorInterventions,
     ]),
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Dedupe do caderno entre fontes (base própria × Browser × manual).   */
+/* Mesmo questionId é a mesma questão; sem id comum, a assinatura do   */
+/* enunciado decide: inteira igual = mesma questão. Só o prefixo igual */
+/* (ex.: captura do Browser com alternativas/apoio anexados ao texto)  */
+/* exige banca e gabarito compatíveis, para assertivas distintas com   */
+/* o mesmo preâmbulo longo não fundirem num erro só.                   */
+/* ------------------------------------------------------------------ */
+
+export interface QuestionErrorIdentity {
+  questionId?: string | null;
+  statement?: string | null;
+  statementPending?: boolean;
+  statementSignature?: string | null;
+  banca?: string | null;
+  correctAnswer?: string | null;
+}
+
+function normalizedBanca(value: string | null | undefined): string {
+  return normalizeString(value || "");
+}
+
+function bancasCompatible(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const left = normalizedBanca(a);
+  const right = normalizedBanca(b);
+  if (!left || !right) return true;
+  // "cebraspe" (slug da base) × "CEBRASPE (CESPE)" (Browser).
+  return left === right || left.includes(right) || right.includes(left);
+}
+
+function gabaritosCompatible(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const normalize = (value: string | null | undefined) => {
+    const token = normalizeString(value || "");
+    if (token === "certo") return "c";
+    if (token === "errado") return "e";
+    return token;
+  };
+  const left = normalize(a);
+  const right = normalize(b);
+  return !left || !right || left === right;
+}
+
+/** Os dois registros do caderno são a mesma questão (qualquer fonte)? */
+export function sameQuestionError(
+  a: QuestionErrorIdentity,
+  b: QuestionErrorIdentity,
+): boolean {
+  const aId = String(a.questionId || "")
+    .trim()
+    .toLowerCase();
+  const bId = String(b.questionId || "")
+    .trim()
+    .toLowerCase();
+  if (aId && bId && aId === bId) return true;
+  const aSignatures = recordStatementSignatures(a);
+  if (!aSignatures.length) return false;
+  const bSignatures = new Set(recordStatementSignatures(b));
+  if (!bSignatures.size) return false;
+  const shared = aSignatures.filter((signature) => bSignatures.has(signature));
+  if (!shared.length) return false;
+  if (shared.some((signature) => signature.startsWith("full:"))) return true;
+  return (
+    bancasCompatible(a.banca, b.banca) &&
+    gabaritosCompatible(a.correctAnswer, b.correctAnswer)
+  );
+}
+
+/** Erro já no caderno que é a mesma questão do candidato, se houver. */
+export function findDuplicateQuestionError<T extends QuestionErrorIdentity>(
+  existing: T[],
+  candidate: QuestionErrorIdentity,
+): T | undefined {
+  return existing.find((error) => sameQuestionError(error, candidate));
 }

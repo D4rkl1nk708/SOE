@@ -58,6 +58,13 @@ import {
 } from "@/components/mentor/MentorProactiveActions";
 import { applyMentorIntentControlAction } from "@shared/mentorQuiet";
 import {
+  bankSliceCount,
+  parseMentorQuestionRequest,
+  type MentorBankMeta,
+  type MentorBankPreparedAction,
+} from "@shared/mentorQuestionBank";
+import { getBankMetaForMentor } from "@/lib/questionBankStore";
+import {
   MentorDictationButton,
   MentorSpeakButton,
 } from "@/components/mentor/MentorVoice";
@@ -368,6 +375,35 @@ export default function MentorTab() {
   // 6.10.0: a conversa é do storage; propostas de ação são desta sessão e só
   // viram dado quando o aluno aceita (execução continua sendo clique dele).
   const [liveProposals, setLiveProposals] = useState<any[]>([]);
+  // Base de questões: o pacote vive neste aparelho, então é o cliente quem
+  // lê o resumo e injeta no Mentor (contexto, pedido no chat, cartão de
+  // ação preparada). `bankMetaLoaded` separa "ainda lendo" de "não
+  // importada" — ausência só é afirmada depois da leitura.
+  const [bankMeta, setBankMeta] = useState<MentorBankMeta | null>(null);
+  const [bankMetaLoaded, setBankMetaLoaded] = useState(false);
+  const [bankAction, setBankAction] = useState<MentorBankPreparedAction | null>(
+    null,
+  );
+  const [bankAbsentNotice, setBankAbsentNotice] = useState(false);
+  // Pedido literal do aluno, ecoado no cartão ("Você pediu: …").
+  const [bankRequestText, setBankRequestText] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    getBankMetaForMentor()
+      .then((meta) => {
+        if (cancelled) return;
+        setBankMeta(meta);
+        setBankMetaLoaded(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setBankMeta(null);
+        setBankMetaLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const messages = useMemo<any[]>(() => {
     const base = ((messagesQuery.data ?? []) as any[]).map(toChatMessage);
     return [
@@ -641,6 +677,38 @@ export default function MentorTab() {
   const sendText = (raw: string) => {
     const userMsg = raw.trim();
     if (!userMsg || chatMut.isPending) return;
+    // Pedido de questões da base: extração determinística + cartão de ação
+    // preparada, zero LLM e sem exigir chave de IA. Só intercepta depois
+    // que o resumo da base foi lido neste aparelho; sem base importada, o
+    // cartão declara a ausência em vez de inventar treino.
+    if (bankMetaLoaded) {
+      const request = parseMentorQuestionRequest(userMsg, {
+        disciplinas: Object.keys(bankMeta?.counts?.disciplina ?? {}),
+        bancas: Object.keys(bankMeta?.counts?.banca ?? {}),
+        // Taxonomia real de assuntos da base instalada (manifesto ou
+        // derivada das questões no pacote antigo): é o que faz
+        // "manda 10 de crase" virar fatia de assunto, não genérico.
+        assuntos:
+          bankMeta?.assuntos && bankMeta.assuntos.length > 0
+            ? bankMeta.assuntos
+            : Object.keys(bankMeta?.counts?.assunto ?? {}),
+      });
+      if (request) {
+        setBankRequestText(userMsg);
+        setInput("");
+        setLiveProposals([]);
+        atBottomRef.current = true;
+        setAtBottom(true);
+        if (bankMeta?.installed) {
+          setBankAbsentNotice(false);
+          setBankAction(request);
+        } else {
+          setBankAction(null);
+          setBankAbsentNotice(true);
+        }
+        return;
+      }
+    }
     if (!apiKey.trim()) {
       toast.error(
         "Cadastre sua chave de IA no Perfil para conversar com o Mentor.",
@@ -664,6 +732,11 @@ export default function MentorTab() {
       apiKey,
       provider,
       platform: mentorChatPlatform(),
+      // Resumo da base lido neste aparelho: o servidor (zod) e o
+      // localMentorChat leem questionBankMeta, injetam em
+      // buildMentorFullContext({ questionBank }) e persistem o último
+      // resumo em settings para o ciclo do catálogo enxergar a base.
+      questionBankMeta: bankMetaLoaded ? bankMeta : undefined,
     });
   };
 
@@ -1424,6 +1497,66 @@ export default function MentorTab() {
             </motion.button>
           )}
         </AnimatePresence>
+
+        {(bankAction || bankAbsentNotice) && (
+          <div className="relative z-20 shrink-0 px-3 pb-2 md:px-6">
+            <div className="mx-auto flex w-full max-w-[50rem] flex-wrap items-center gap-2 rounded-2xl border border-border bg-card px-3 py-2 text-[12px] leading-[1.5] text-foreground">
+              <GraduationCap size={14} className="shrink-0 text-primary" />
+              <span className="min-w-0 flex-1">
+                {bankRequestText && (
+                  <span className="block font-medium">
+                    Você pediu: “{bankRequestText}”
+                  </span>
+                )}
+                {bankAction
+                  ? (() => {
+                      const slice = bankSliceCount(bankMeta, bankAction.filter);
+                      return `${bankAction.label} — ${
+                        bankAction.kind === "simulado"
+                          ? "simulado pronto"
+                          : "treino pronto"
+                      } na aba Questões${
+                        slice != null
+                          ? ` (${slice} ${slice === 1 ? "questão" : "questões"} nessa fatia da base)`
+                          : ""
+                      }.`;
+                    })()
+                  : "A base de questões ainda não foi importada neste aparelho. Importe o pacote na aba Questões para treinar por ela; o treino pelo Browser continua disponível."}
+                {bankAction?.filter.assuntos &&
+                  bankAction.filter.assuntos.length > 0 && (
+                    <span className="block text-[11px] text-muted-foreground">
+                      Assunto aproximado (≈79% numa amostra auditada).
+                    </span>
+                  )}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(bankAction ? bankAction.route : "/questoes")
+                }
+                className="min-h-[44px] rounded-full bg-primary px-3 text-[12px] font-semibold text-primary-foreground"
+              >
+                {bankAction
+                  ? bankAction.kind === "simulado"
+                    ? "Começar simulado"
+                    : "Começar treino"
+                  : "Abrir Questões"}
+              </button>
+              <button
+                type="button"
+                aria-label="Fechar aviso da base de questões"
+                onClick={() => {
+                  setBankAction(null);
+                  setBankAbsentNotice(false);
+                  setBankRequestText("");
+                }}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-muted-foreground"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {apiKey && (
           <div className="mentor-composer relative z-20 shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent px-3 pb-3 pt-3 md:px-6 md:pb-5 md:pt-4">

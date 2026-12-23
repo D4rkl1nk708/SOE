@@ -28,7 +28,25 @@ import type {
   MentorOpportunityState,
   StudentFactRecord,
   MentorOpportunityDecision,
+  PerformanceBySource,
+  PerformanceSource,
+  QuestionBookmark,
+  QuestionReviewState,
+  QuestionSet,
 } from "../shared/types";
+import {
+  applyBrowserAbsolute,
+  applyManualTotal,
+  applyPerformanceDelta,
+  ensureBySource,
+  sumBySource,
+  totalsFromBySource,
+} from "../shared/questionPerformance";
+import {
+  initialQuestionReviewFields,
+  isQuestionReviewDue,
+  nextQuestionReviewFields,
+} from "../shared/questionReview";
 import type { MentorMeasureDemand } from "../shared/mentorMeasurement";
 
 export type {
@@ -79,6 +97,7 @@ import {
   summarizeDuplicates,
 } from "../shared/disciplineDuplicates";
 import {
+  findDuplicateQuestionError,
   initialQuestionErrorReview,
   normalizeQuestionErrorReview,
   recordErrorInterventionUse,
@@ -86,6 +105,10 @@ import {
   type ErrorInterventionUse,
   type QuestionErrorReviewAction,
 } from "../shared/errorNotebook";
+import {
+  recordStatementSignatures,
+  statementSignatureOf,
+} from "../shared/officialExamImport";
 import { deriveStudyStreakFromData } from "../shared/studyStreak";
 import * as fs from "fs";
 import * as path from "path";
@@ -358,6 +381,12 @@ export async function recordQuestionAttempt(
       `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     createdAt: attempt.createdAt || now(),
   };
+  // Assinatura normalizada do enunciado (dedupe entre fontes): quem já
+  // traz a sua (base própria) mantém; captura do Browser deriva do
+  // snippet — o prefixo casa com o enunciado completo da base.
+  if (!record.statementSignature && record.statementSnippet) {
+    record.statementSignature = statementSignatureOf(record.statementSnippet);
+  }
 
   if (!Array.isArray(db.questionAttempts)) db.questionAttempts = [];
 
@@ -417,7 +446,8 @@ export async function recordQuestionAttempt(
     const createdMs = Date.parse(record.createdAt);
     const recent = [...db.questionAttempts].reverse().find((existing) => {
       if (existing.confidence) return false;
-      if (existing.source !== "browser" || record.source !== "browser") return false;
+      if (existing.source !== "browser" || record.source !== "browser")
+        return false;
       if (existing.correct !== record.correct) return false;
       if (existing.topicId !== record.topicId) return false;
       const existingMs = Date.parse(String(existing.createdAt || ""));
@@ -478,6 +508,41 @@ export async function recordQuestionAttempt(
     // v6.9.11 (B4/4.7): certeza + erro → cartão corretivo imediato.
     const hyper = ensureHypercorrectionCardInDb(db, userId, record);
     if (hyper) record.hypercorrected = true;
+  }
+
+  // Base própria: a tentativa É o incremento do contador por fonte.
+  // Contrato para o runner da aba Questões: registrar source="base" aqui
+  // e NÃO chamar setPerformance depois (dobraria). As fontes legadas não
+  // incrementam aqui porque os chamadores antigos já ajustam o total por
+  // fora (captura Browser via adjustTopicPerformance, sessão manual via
+  // setPerformance) — incrementar aqui dobraria o histórico existente.
+  if (
+    record.source === "base" &&
+    record.answered &&
+    record.context !== "pretest" &&
+    typeof record.topicId === "number"
+  ) {
+    const topic = db.topics.find(
+      (item) => item.id === record.topicId && item.userId === userId,
+    );
+    if (topic) {
+      const applied = applyPerformanceDelta(
+        topic.performance,
+        "base",
+        record.correct ? 1 : 0,
+        record.correct ? 0 : 1,
+      );
+      topic.performance = {
+        ...(topic.performance ?? {}),
+        questionsResolved: applied.questionsResolved,
+        accuracy: applied.accuracy,
+        correctCount: applied.correctCount,
+        errorCount: applied.errorCount,
+        bySource: applied.bySource,
+        browserAbsolute: applied.browserAbsolute,
+      } as Topic["performance"];
+      topic.updatedAt = now();
+    }
   }
 
   writeDatabase(db);
@@ -568,22 +633,24 @@ export async function updateQuestionAttempt(
 export async function adjustTopicPerformance(
   topicId: number,
   userId: number,
-  delta: { correct?: number; errors?: number },
+  delta: { correct?: number; errors?: number; source?: PerformanceSource },
 ): Promise<void> {
   const db = readDatabase();
   const topic = db.topics.find((t) => t.id === topicId && t.userId === userId);
   if (!topic) return;
-  const correct = Math.max(
-    0,
-    (topic.performance?.correctCount ?? 0) + (delta.correct ?? 0),
-  );
-  const errors = Math.max(
-    0,
-    (topic.performance?.errorCount ?? 0) + (delta.errors ?? 0),
+  // Default browser: os chamadores são a captura/undo do Browser. O delta
+  // entra só no balde da fonte; o total derivado soma os demais baldes.
+  const applied = applyPerformanceDelta(
+    topic.performance,
+    delta.source ?? "browser",
+    delta.correct ?? 0,
+    delta.errors ?? 0,
   );
   await setTopicPerformance(topicId, userId, {
-    correctCount: correct,
-    errorCount: errors,
+    correctCount: applied.correctCount,
+    errorCount: applied.errorCount,
+    bySource: applied.bySource,
+    browserAbsolute: applied.browserAbsolute,
   });
 }
 
@@ -1252,6 +1319,7 @@ export async function mergeDisciplines(
       .pop();
     targetDisc.performance = {
       ...targetPerf,
+      bySource: sumBySource([targetPerf, sourcePerf]),
       questionsResolved: sumResolved,
       correctCount: sumCorrect,
       errorCount: sumErrors,
@@ -1399,6 +1467,7 @@ export function mergeHomonymousTopics(
         questionsResolved: resolved,
         correctCount: correct,
         errorCount: errors,
+        bySource: sumBySource([intoPerf, fromPerf]),
         accuracy: resolved > 0 ? Math.round((correct / resolved) * 100) : 0,
       };
       canonical.studyTimeSeconds =
@@ -1482,6 +1551,7 @@ export async function mergeTopics(
     questionsResolved: newResolved,
     correctCount: newCorrect,
     errorCount: newError,
+    bySource: sumBySource([sPerf, tPerf]),
     accuracy:
       newResolved > 0 ? Math.round((newCorrect / newResolved) * 100) : 0,
     lastStudied:
@@ -1800,7 +1870,9 @@ export async function coalesceReviewDebt(
   const stamp = now();
   const batchId = `coalesce-${today}-${Date.now().toString(36)}`;
   const applied = applyReviewCoalesce(mine, plan, batchId, stamp);
-  const byId = new Map(applied.revisions.map((revision) => [revision.id, revision]));
+  const byId = new Map(
+    applied.revisions.map((revision) => [revision.id, revision]),
+  );
   db.revisions = db.revisions.map((revision) =>
     revision.userId === userId && byId.has(revision.id)
       ? (byId.get(revision.id) as typeof revision)
@@ -1826,7 +1898,9 @@ export async function undoCoalesceReviewDebt(
   }
   backupJsonPayload(getDataDir(), "coalesce-revisoes-desfazer", db);
   const undone = undoReviewCoalesce(mine, batchId, now());
-  const byId = new Map(undone.revisions.map((revision) => [revision.id, revision]));
+  const byId = new Map(
+    undone.revisions.map((revision) => [revision.id, revision]),
+  );
   db.revisions = db.revisions.map((revision) =>
     revision.userId === userId && byId.has(revision.id)
       ? (byId.get(revision.id) as typeof revision)
@@ -2129,10 +2203,7 @@ export async function exportDatabaseForUser(userId: number): Promise<string> {
               .join("::")
           : `raw:${JSON.stringify(row)}`;
       if (!confusionByPair.has(key)) {
-        confusionByPair.set(
-          key,
-          stampUser ? { ...row, userId } : row,
-        );
+        confusionByPair.set(key, stampUser ? { ...row, userId } : row);
       }
     }
   };
@@ -2156,7 +2227,8 @@ export async function exportDatabaseForUser(userId: number): Promise<string> {
       extraCollections.push(extra);
     } else if (Array.isArray(extra.data)) {
       const rows = own(extra.data as any[]);
-      if (rows.length > 0) extraCollections.push({ key: extra.key, data: rows });
+      if (rows.length > 0)
+        extraCollections.push({ key: extra.key, data: rows });
     } else if (
       extra.data &&
       typeof extra.data === "object" &&
@@ -2181,6 +2253,9 @@ export async function exportDatabaseForUser(userId: number): Promise<string> {
     essays: own(db.essays),
     browserSnapshots: own(db.browserSnapshots),
     questionAttempts: own(db.questionAttempts as any[]),
+    questionBookmarks: own(db.questionBookmarks as any[]),
+    questionReviewState: own(db.questionReviewState as any[]),
+    questionSets: own(db.questionSets as any[]),
     mentorThread: own(db.mentorThread as any[]),
     mentorMessage: own(db.mentorMessage as any[]),
     mentorFact: own(db.mentorFact as any[]),
@@ -2508,33 +2583,36 @@ export async function getDashboardStats(userId: number) {
 export async function updateTopicPerformance(
   topicId: number,
   userId: number,
-  data: { correctCount: number; errorCount: number },
+  data: {
+    correctCount: number;
+    errorCount: number;
+    /** Balde do incremento (default manual: mentor/lab somam por aqui). */
+    source?: PerformanceSource;
+  },
 ): Promise<void> {
   const db = readDatabase();
   const index = db.topics.findIndex(
     (t) => t.id === topicId && t.userId === userId,
   );
   if (index >= 0) {
-    const current = db.topics[index].performance || {
-      questionsResolved: 0,
-      accuracy: 0,
-      correctCount: 0,
-      errorCount: 0,
-    };
-    const totalCorrect = current.correctCount + data.correctCount;
-    const totalError = current.errorCount + data.errorCount;
-    // questionsResolved is always derived from counts — never stored independently
-    const totalResolved = totalCorrect + totalError;
-    const accuracy =
-      totalResolved > 0 ? Math.round((totalCorrect / totalResolved) * 100) : 0;
+    const current = db.topics[index].performance;
+    const applied = applyPerformanceDelta(
+      current,
+      data.source ?? "manual",
+      data.correctCount,
+      data.errorCount,
+    );
     db.topics[index] = {
       ...db.topics[index],
       performance: {
-        questionsResolved: totalResolved, // always correct + error, no divergence possible
-        accuracy,
-        correctCount: totalCorrect,
-        errorCount: totalError,
-      },
+        ...(current ?? {}),
+        questionsResolved: applied.questionsResolved,
+        accuracy: applied.accuracy,
+        correctCount: applied.correctCount,
+        errorCount: applied.errorCount,
+        bySource: applied.bySource,
+        browserAbsolute: applied.browserAbsolute,
+      } as Topic["performance"],
       updatedAt: now(),
     };
     writeDatabase(db);
@@ -2556,6 +2634,24 @@ export interface TopicPerformanceData {
   bancaDominante?: string;
   bancaStats?: Record<string, { correct: number; wrong: number }>;
   dificuldade?: number;
+  /**
+   * Contador por fonte já calculado (adjust/record base): os totais de
+   * correctCount/errorCount são o derivado e bySource é gravado como veio.
+   */
+  bySource?: PerformanceBySource;
+  browserAbsolute?: {
+    correctCount: number;
+    errorCount: number;
+    importedAt?: string;
+  };
+  /**
+   * "browser" = correctCount/errorCount são o total ABSOLUTO do caderno
+   * do Browser: max só no balde browser, demais fontes somam por cima.
+   * Ausente = edição manual do total (diferença no balde manual se já
+   * houve importação absoluta; antes dela, semeia no browser —
+   * shared/questionPerformance).
+   */
+  absoluteSource?: "browser";
 }
 
 export async function setTopicPerformance(
@@ -2569,12 +2665,20 @@ export async function setTopicPerformance(
     );
     if (index < 0) return;
 
-    const totalResolved = data.correctCount + data.errorCount;
-    const accuracy =
-      totalResolved > 0
-        ? Math.round((data.correctCount / totalResolved) * 100)
-        : 0;
     const prev = db.topics[index].performance;
+    // Resolução do contador por fonte (shared/questionPerformance):
+    // bySource pronto > absoluto do Browser > total manual.
+    const applied = data.bySource
+      ? {
+          bySource: data.bySource,
+          browserAbsolute: data.browserAbsolute ?? prev?.browserAbsolute,
+          ...totalsFromBySource(ensureBySource({ bySource: data.bySource })),
+        }
+      : data.absoluteSource === "browser"
+        ? applyBrowserAbsolute(prev, data.correctCount, data.errorCount, now())
+        : applyManualTotal(prev, data.correctCount, data.errorCount);
+    const totalResolved = applied.questionsResolved;
+    const accuracy = applied.accuracy;
     const today = localDayISO();
 
     const prevHistory = (prev?.history ?? []).filter((h) => h.date !== today);
@@ -2593,8 +2697,10 @@ export async function setTopicPerformance(
       performance: {
         questionsResolved: totalResolved,
         accuracy,
-        correctCount: data.correctCount,
-        errorCount: data.errorCount,
+        correctCount: applied.correctCount,
+        errorCount: applied.errorCount,
+        bySource: applied.bySource,
+        browserAbsolute: applied.browserAbsolute,
         errorByAttention: data.errorByAttention ?? prev?.errorByAttention ?? 0,
         errorByForgetting:
           data.errorByForgetting ?? prev?.errorByForgetting ?? 0,
@@ -3264,13 +3370,31 @@ function sanitizeQuestionErrorData<T extends Record<string, any>>(data: T): T {
     headerOnly ||
     (data as { statementPending?: boolean }).statementPending === true;
 
+  // Gabarito certo/errado da base vem "Certo"/"Errado": vira letra C/E,
+  // senão o cleanAnswer o descartava e o caderno perdia o gabarito.
+  const asLetter = (value: any) => {
+    const token = String(value || "")
+      .trim()
+      .toLowerCase();
+    if (token === "certo") return "C";
+    if (token === "errado") return "E";
+    return value;
+  };
+
   return {
     ...data,
     statement,
     statementPending,
     alternatives,
-    userAnswer: cleanAnswer(data.userAnswer),
-    correctAnswer: cleanAnswer(data.correctAnswer),
+    userAnswer: cleanAnswer(asLetter(data.userAnswer)),
+    correctAnswer: cleanAnswer(asLetter(data.correctAnswer)),
+    // Assinatura normalizada (inteira+prefixo) para dedup entre fontes;
+    // legado com hash incompatível (hashTexto da coleta) é recalculado
+    // do enunciado em vez de fingir que casa com outra fonte.
+    statementSignature: statementPending
+      ? (data as { statementSignature?: string }).statementSignature
+      : (statementSignatureOf(statement) ??
+        (data as { statementSignature?: string }).statementSignature),
     // Caderno vivo: legado sem estado lê como pendente com re-teste vencido.
     ...normalizeQuestionErrorReview(data as any),
   } as T;
@@ -3286,6 +3410,53 @@ export async function saveQuestionError(
     sanitized.alternatives,
   );
   return await runInTransaction((db) => {
+    // Mesma questão (mesmo questionId OU mesma assinatura de enunciado
+    // vinda de outra fonte — base × Browser): atualiza o snapshot
+    // existente em vez de duplicar o caderno. Preserva id, createdAt e
+    // análises de IA; o erro volta a pendente com re-teste.
+    const existing = findDuplicateQuestionError(
+      (db.questionErrors || []).filter(
+        (error) => error.userId === sanitized.userId,
+      ),
+      sanitized,
+    );
+    if (existing) {
+      const updatedAt = now();
+      Object.assign(existing, {
+        ...sanitized,
+        id: existing.id,
+        createdAt: existing.createdAt,
+        // Mapeamento conhecido vence o "sem tópico" (0) e vice-versa:
+        // erro da base sem tópico que depois casa com o edital adota o
+        // mapeamento; o já mapeado não volta a 0 por uma recaptura.
+        topicId: sanitized.topicId || existing.topicId || 0,
+        disciplineId: sanitized.disciplineId || existing.disciplineId || 0,
+        questionId: sanitized.questionId || existing.questionId,
+        source: sanitized.source || existing.source,
+        bankRef: sanitized.bankRef || existing.bankRef,
+        supportText: sanitized.supportText || existing.supportText,
+        imageName: sanitized.imageName || existing.imageName,
+        bankDisciplina: sanitized.bankDisciplina || existing.bankDisciplina,
+        bankAssunto: sanitized.bankAssunto || existing.bankAssunto,
+        resolution: sanitized.resolution || existing.resolution,
+        distractorRationale:
+          sanitized.distractorRationale || existing.distractorRationale,
+        aiAnalysis: existing.aiAnalysis,
+        aiAnalyzedAt: existing.aiAnalyzedAt,
+        aiRevisionTip: existing.aiRevisionTip,
+        aiRevisionTipAt: existing.aiRevisionTipAt,
+        aiSimilarQuestions: existing.aiSimilarQuestions,
+        aiSimilarQuestionsAt: existing.aiSimilarQuestionsAt,
+        aiFlashcardGenerated: existing.aiFlashcardGenerated,
+        distractorPattern: distractorPattern ?? existing.distractorPattern,
+        ...initialQuestionErrorReview(updatedAt),
+        retestCount: (existing.retestCount ?? 0) + 1,
+        lastRetestAt: updatedAt,
+        lastRetestResult: "errei" as const,
+      });
+      writeDatabase(db);
+      return existing;
+    }
     db.counters.questionErrors++;
     const createdAt = now();
     const record: QuestionError = {
@@ -3303,7 +3474,7 @@ export async function saveQuestionError(
         id: `err-${record.id}`,
         type: "error",
         occurredAt: record.createdAt,
-        title: `Erro registrado: ${context.topicName || "questão"}`,
+        title: `Erro registrado: ${context.topicName || record.bankAssunto || record.bankDisciplina || "questão"}`,
         detail: [record.banca, record.errorOrigin || "não classificado"]
           .filter(Boolean)
           .join(" · "),
@@ -3312,12 +3483,319 @@ export async function saveQuestionError(
         topicName: context.topicName,
         disciplineName: context.disciplineName,
         correct: false,
-        source: "browser",
+        source: record.source || "browser",
       },
     );
     writeDatabase(db);
     return record;
   });
+}
+
+// ---------------------------------------------------------------------------
+// Estado do usuário na base própria: favoritos, revisão SM-2 por questão,
+// cadernos próprios e histórico por questão. Coleções novas do Database
+// (questionBookmarks/questionReviewState/questionSets) — viajam em
+// backup/merge/export como qualquer coleção. Chave natural de
+// favorito/revisão é o qid namespaced (`base:<id>`).
+// ---------------------------------------------------------------------------
+
+export interface ToggleQuestionBookmarkInput {
+  questionId: string;
+  snippet?: string;
+  banca?: string;
+  ano?: number;
+  disciplina?: string;
+  assunto?: string;
+  bankRef?: QuestionBookmark["bankRef"];
+}
+
+export async function toggleQuestionBookmark(
+  userId: number,
+  input: ToggleQuestionBookmarkInput,
+): Promise<{ bookmarked: boolean; bookmark: QuestionBookmark | null }> {
+  const db = readDatabase();
+  if (!Array.isArray(db.questionBookmarks)) db.questionBookmarks = [];
+  const questionId = String(input.questionId || "").trim();
+  if (!questionId) throw new Error("questionId é obrigatório.");
+  const index = db.questionBookmarks.findIndex(
+    (bookmark) =>
+      bookmark.userId === userId &&
+      (bookmark.id === questionId || bookmark.questionId === questionId),
+  );
+  if (index >= 0) {
+    db.questionBookmarks.splice(index, 1);
+    writeDatabase(db);
+    return { bookmarked: false, bookmark: null };
+  }
+  const bookmark: QuestionBookmark = {
+    id: questionId,
+    userId,
+    questionId,
+    snippet: input.snippet?.slice(0, 600),
+    banca: input.banca,
+    ano: input.ano,
+    disciplina: input.disciplina,
+    assunto: input.assunto,
+    bankRef: input.bankRef,
+    createdAt: now(),
+  };
+  db.questionBookmarks.push(bookmark);
+  writeDatabase(db);
+  return { bookmarked: true, bookmark };
+}
+
+export async function listQuestionBookmarks(
+  userId: number,
+): Promise<QuestionBookmark[]> {
+  const db = readDatabase();
+  return (db.questionBookmarks || [])
+    .filter((bookmark) => bookmark.userId === userId)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+export interface UpsertQuestionReviewInput {
+  questionId: string;
+  /** Resultado da revisão: calcula o próximo estado SM-2. */
+  correct?: boolean;
+  quality?: number;
+  /** Estado explícito (import/ajuste): usado quando não há resultado. */
+  easeFactor?: number;
+  intervalDays?: number;
+  repetitions?: number;
+  dueAt?: string;
+  lastResult?: "correct" | "wrong" | null;
+  bankRef?: QuestionReviewState["bankRef"];
+}
+
+export async function upsertQuestionReview(
+  userId: number,
+  input: UpsertQuestionReviewInput,
+): Promise<QuestionReviewState> {
+  const db = readDatabase();
+  if (!Array.isArray(db.questionReviewState)) db.questionReviewState = [];
+  const questionId = String(input.questionId || "").trim();
+  if (!questionId) throw new Error("questionId é obrigatório.");
+  const existing = db.questionReviewState.find(
+    (state) =>
+      state.userId === userId &&
+      (state.id === questionId || state.questionId === questionId),
+  );
+  const at = now();
+  const fields =
+    typeof input.correct === "boolean" || typeof input.quality === "number"
+      ? nextQuestionReviewFields(
+          existing,
+          {
+            correct: input.correct ?? (input.quality ?? 0) >= 3,
+            quality: input.quality,
+          },
+          at,
+        )
+      : {
+          ...initialQuestionReviewFields(at),
+          ...(existing
+            ? {
+                easeFactor: existing.easeFactor,
+                intervalDays: existing.intervalDays,
+                repetitions: existing.repetitions,
+                dueAt: existing.dueAt,
+                lastResult: existing.lastResult ?? null,
+              }
+            : {}),
+          ...(typeof input.easeFactor === "number"
+            ? { easeFactor: Math.max(1.3, input.easeFactor) }
+            : {}),
+          ...(typeof input.intervalDays === "number"
+            ? { intervalDays: Math.max(0, input.intervalDays) }
+            : {}),
+          ...(typeof input.repetitions === "number"
+            ? { repetitions: Math.max(0, Math.floor(input.repetitions)) }
+            : {}),
+          ...(input.dueAt ? { dueAt: input.dueAt } : {}),
+          ...(input.lastResult !== undefined
+            ? { lastResult: input.lastResult }
+            : {}),
+          updatedAt: at,
+        };
+  const record: QuestionReviewState = {
+    id: questionId,
+    userId,
+    questionId,
+    ...fields,
+    bankRef: input.bankRef ?? existing?.bankRef,
+  };
+  if (existing) Object.assign(existing, record);
+  else db.questionReviewState.push(record);
+  writeDatabase(db);
+  return record;
+}
+
+export async function listQuestionReviewDue(
+  userId: number,
+  opts?: { nowIso?: string; limit?: number },
+): Promise<QuestionReviewState[]> {
+  const db = readDatabase();
+  const at = opts?.nowIso || now();
+  return (db.questionReviewState || [])
+    .filter(
+      (state) => state.userId === userId && isQuestionReviewDue(state, at),
+    )
+    .sort((a, b) => String(a.dueAt).localeCompare(String(b.dueAt)))
+    .slice(0, Math.min(Math.max(opts?.limit ?? 100, 1), 1000));
+}
+
+/**
+ * Assinaturas de enunciado já respondidas (qualquer fonte: base,
+ * Browser, manual) + as do caderno de erros. É o conjunto que o
+ * "só inéditas" da base usa para excluir também o que foi respondido
+ * via Browser quando a assinatura casa. Deriva do snippet/statement
+ * quando o registro legado não gravou a assinatura.
+ */
+export async function listAnsweredSignatures(
+  userId: number,
+): Promise<{ signatures: string[] }> {
+  const db = readDatabase();
+  const signatures = new Set<string>();
+  for (const attempt of db.questionAttempts || []) {
+    if (attempt.userId && attempt.userId !== userId) continue;
+    if (!attempt.answered) continue;
+    for (const signature of recordStatementSignatures(attempt)) {
+      signatures.add(signature);
+    }
+  }
+  for (const error of db.questionErrors || []) {
+    if (error.userId !== userId) continue;
+    for (const signature of recordStatementSignatures(error)) {
+      signatures.add(signature);
+    }
+  }
+  return { signatures: [...signatures] };
+}
+
+export async function questionHistory(userId: number, questionId: string) {
+  const db = readDatabase();
+  const qid = String(questionId || "").trim();
+  const attempts = (db.questionAttempts || [])
+    .filter(
+      (attempt) =>
+        (!attempt.userId || attempt.userId === userId) &&
+        (attempt.questionId === qid || attempt.questionSignature === qid),
+    )
+    .sort((a, b) =>
+      String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
+    );
+  const error =
+    (db.questionErrors || []).find(
+      (item) => item.userId === userId && item.questionId === qid,
+    ) ?? null;
+  const bookmark =
+    (db.questionBookmarks || []).find(
+      (item) =>
+        item.userId === userId && (item.id === qid || item.questionId === qid),
+    ) ?? null;
+  const review =
+    (db.questionReviewState || []).find(
+      (item) =>
+        item.userId === userId && (item.id === qid || item.questionId === qid),
+    ) ?? null;
+  const answered = attempts.filter((attempt) => attempt.answered);
+  const correct = answered.filter((attempt) => attempt.correct).length;
+  return {
+    questionId: qid,
+    attempts,
+    error,
+    bookmark,
+    review,
+    totals: {
+      attempts: attempts.length,
+      answered: answered.length,
+      correct,
+      errors: answered.length - correct,
+      accuracy:
+        answered.length > 0 ? Math.round((correct / answered.length) * 100) : 0,
+      lastAttemptAt: attempts[attempts.length - 1]?.createdAt ?? null,
+    },
+  };
+}
+
+export interface SaveQuestionSetInput {
+  id?: number;
+  name: string;
+  questionIds: string[];
+  filterJson?: string;
+}
+
+export async function saveQuestionSet(
+  userId: number,
+  input: SaveQuestionSetInput,
+): Promise<QuestionSet> {
+  const db = readDatabase();
+  if (!Array.isArray(db.questionSets)) db.questionSets = [];
+  const name = String(input.name || "").trim();
+  if (!name) throw new Error("Nome do caderno é obrigatório.");
+  const questionIds = Array.from(
+    new Set(
+      (input.questionIds || [])
+        .map((qid) => String(qid || "").trim())
+        .filter(Boolean),
+    ),
+  );
+  const at = now();
+  if (typeof input.id === "number") {
+    const existing = db.questionSets.find(
+      (set) => set.id === input.id && set.userId === userId,
+    );
+    if (existing) {
+      existing.name = name;
+      existing.questionIds = questionIds;
+      existing.filterJson = input.filterJson;
+      existing.updatedAt = at;
+      writeDatabase(db);
+      return existing;
+    }
+  }
+  db.counters.questionSets = counterFloor(
+    db.questionSets,
+    db.counters.questionSets,
+  );
+  db.counters.questionSets++;
+  const record: QuestionSet = {
+    id: db.counters.questionSets,
+    userId,
+    name,
+    questionIds,
+    filterJson: input.filterJson,
+    createdAt: at,
+    updatedAt: at,
+  };
+  db.questionSets.push(record);
+  writeDatabase(db);
+  return record;
+}
+
+export async function listQuestionSets(userId: number): Promise<QuestionSet[]> {
+  const db = readDatabase();
+  return (db.questionSets || [])
+    .filter((set) => set.userId === userId)
+    .sort((a, b) =>
+      String(b.updatedAt || b.createdAt).localeCompare(
+        String(a.updatedAt || a.createdAt),
+      ),
+    );
+}
+
+export async function deleteQuestionSet(
+  userId: number,
+  id: number,
+): Promise<{ success: boolean }> {
+  const db = readDatabase();
+  if (!Array.isArray(db.questionSets)) db.questionSets = [];
+  const before = db.questionSets.length;
+  db.questionSets = db.questionSets.filter(
+    (set) => !(set.id === id && set.userId === userId),
+  );
+  if (db.questionSets.length !== before) writeDatabase(db);
+  return { success: db.questionSets.length !== before };
 }
 
 export interface QuestionErrorFilters {
@@ -3900,7 +4378,9 @@ export async function saveBrowserSnapshot(
       .sort((a, b) => (a.importedAt || "").localeCompare(b.importedAt || ""))
       .slice(0, userSnaps.length - 60);
     const oldestIds = new Set(oldest.map((s) => s.id));
-    db.browserSnapshots = db.browserSnapshots.filter((s) => !oldestIds.has(s.id));
+    db.browserSnapshots = db.browserSnapshots.filter(
+      (s) => !oldestIds.has(s.id),
+    );
   }
   writeDatabase(db);
   return snapshot;
@@ -4009,7 +4489,9 @@ export async function saveCadernoBrowser(
   writeDatabase(db);
 }
 
-export async function getCadernosBrowser(userId: number): Promise<CadernoBrowser[]> {
+export async function getCadernosBrowser(
+  userId: number,
+): Promise<CadernoBrowser[]> {
   const db = readDatabase();
   return (db.cadernosBrowser?.[userId] ?? []).sort(
     (a: any, b: any) =>

@@ -9,8 +9,33 @@
 // Alias: neste arquivo `MentorAgendaState` já é o estado de um item da
 // agenda de disparos; o da agenda negociável entra com outro nome.
 import type { MentorAgendaState as MentorNegotiableAgendaState } from "./mentorContext";
+import type { MentorBankMeta } from "./mentorQuestionBank";
 import type { MentorDecisionAudit } from "./mentorCycle";
 import type { MentorInterventionRecord } from "./mentorIntervention";
+
+/**
+ * Referência à versão do banco de questões de onde a questão veio.
+ * `contentHash`/`gabaritoHash` detectam correção posterior sob o mesmo id:
+ * o histórico não é reescrito, a UI sinaliza "corrigida desde a resposta".
+ */
+export interface BankRef {
+  bankVersion: string;
+  contentHash: string;
+  gabaritoHash?: string;
+}
+
+/** Fonte de uma tentativa/contador. `base` = banco de questões próprio. */
+export type PerformanceSource = "browser" | "base" | "manual" | "simulado";
+
+export interface SourcePerformance {
+  resolved: number;
+  correct: number;
+  error: number;
+}
+
+export type PerformanceBySource = Partial<
+  Record<PerformanceSource, SourcePerformance>
+>;
 
 export interface Discipline {
   id: number;
@@ -24,6 +49,8 @@ export interface Discipline {
     accuracy: number;
     correctCount: number;
     errorCount: number;
+    /** Breakdown por fonte; total acima é a soma derivada (questionPerformance). */
+    bySource?: PerformanceBySource;
     lastImportedAt?: string;
     [key: string]: any;
   };
@@ -64,6 +91,19 @@ export interface Topic {
     bancaDominante?: string; // banca com mais questões neste assunto (ex: "CESPE")
     bancaStats?: Record<string, { correct: number; wrong: number }>; // desempenho por banca
     dificuldade?: number; // 0.0–1.0 — dificuldade média do assunto no Browser
+    /**
+     * Contador por fonte (browser/base/manual/simulado). Os campos de
+     * total acima são derivados da soma dos baldes; a importação absoluta
+     * do Browser só faz max no balde browser e nunca engole a base
+     * (shared/questionPerformance).
+     */
+    bySource?: PerformanceBySource;
+    /** Último total absoluto importado do Browser (auditoria do balde). */
+    browserAbsolute?: {
+      correctCount: number;
+      errorCount: number;
+      importedAt?: string;
+    };
     lastImportedAt?: string; // ISO datetime da última importação Browser
     lastStudied?: string;
     [key: string]: any;
@@ -107,7 +147,15 @@ export interface SimuladoQuestion {
   alternatives: { letter: string; text: string }[];
   correctAnswer: string;
   explanation?: string;
-  source: "ai" | "bank";
+  source: "ai" | "bank" | "base";
+  /** qid namespaced (`base:<id>`) quando a questão veio da base própria. */
+  bankQuestionId?: string;
+  bankRef?: BankRef;
+  /** Nome do arquivo de imagem no pacote de questões, se houver. */
+  imageName?: string;
+  supportText?: string;
+  /** Assinatura do enunciado da base (dedupe entre fontes na tentativa). */
+  statementSignature?: string;
 }
 
 export interface SimuladoBlueprintItem {
@@ -287,7 +335,7 @@ export interface QuestionAttempt {
    * v6.9.11: contexto da tentativa. `pretest` é diagnóstico — entra como
    * linha de base, NUNCA em acurácia, proficiência ou domínio.
    */
-  context?: "practice" | "pretest" | "simulado" | "browser" | null;
+  context?: "practice" | "pretest" | "simulado" | "browser" | "base" | null;
   /** v6.9.11 (B3): frase do aluno explicando por que a marcada está errada. */
   errorExplanation?: string;
   /** v6.9.11 (A2/4.9): questão nunca vista pelo aluno antes desta tentativa. */
@@ -295,7 +343,11 @@ export interface QuestionAttempt {
   /** v6.9.11 (B4): tentativa corrigida por hipercorreção (certeza + erro). */
   hypercorrected?: boolean;
   seconds?: number;
-  source?: "manual" | "browser" | "simulado";
+  source?: "manual" | "browser" | "simulado" | "base";
+  /** Versão/hashes do pacote da base quando `source === "base"`. */
+  bankRef?: BankRef;
+  /** Assinatura do enunciado normalizado (dedupe entre fontes). */
+  statementSignature?: string;
   /** Assinatura estável da questão no Browser (qid:/stmt:/dom:). */
   questionSignature?: string;
   /** Rótulo ("Assunto:") e disciplina ("Matéria:") brutos vindos do Browser. */
@@ -708,7 +760,7 @@ export interface UserSettings {
   deletedDisciplineNames?: string[];
   /** Disciplinas da rotina base diária (lente independente do edital) */
   baseDisciplineIds?: number[];
-  /** Tentativas com confiança declarada (máx. ~3000) */
+  /** Tentativas (Android: ainda em settings; teto alto, sem evicção silenciosa) */
   questionAttempts?: QuestionAttempt[];
   /** Ledger canônico de eventos de estudo (fonte primária a partir de 6.2.22) */
   studyEvents?: StudyEventRecord[];
@@ -724,6 +776,13 @@ export interface UserSettings {
     detectedAt: string;
     occurrences: number;
   }>;
+  /**
+   * Último resumo da base de questões lido no aparelho (`readAt` = quando
+   * foi lido; com mais de 24h não confirma a base). Regravado pelo
+   * cliente na importação/rollback, na abertura do app e pelo chat do
+   * Mentor; é dele que o ciclo proativo enxerga a base.
+   */
+  questionBankMeta?: (MentorBankMeta & { readAt?: string | null }) | null;
 }
 
 export interface User {
@@ -772,7 +831,9 @@ export interface Flashcard {
 export interface QuestionError {
   id: number;
   userId: number;
+  /** 0 = sem tópico mapeado no edital (erro da base entra mesmo assim). */
   topicId: number;
+  /** 0 = sem disciplina mapeada; `bankDisciplina` guarda o rótulo da base. */
   disciplineId: number;
   questionId?: string; // e.g. "#3872741"
   banca?: string; // e.g. "CEBRASPE (CESPE)"
@@ -800,7 +861,22 @@ export interface QuestionError {
   aiFlashcardGenerated?: boolean;
   resolution?: string; // NOVO: comentário da resolução importado do Browser
   supportText?: string; // NOVO: texto de apoio da questão
-  source?: "manual" | "browser" | "mined"; // NOVO: origem da questão
+  source?: "manual" | "browser" | "mined" | "base"; // origem da questão
+  /** Versão/hashes do pacote da base quando `source === "base"`. */
+  bankRef?: BankRef;
+  /** Arquivo de imagem da questão no pacote (`imagens/<nome>`), se houver. */
+  imageName?: string;
+  /** Assinatura do enunciado normalizado (dedupe entre fontes). */
+  statementSignature?: string;
+  /**
+   * Disciplina/assunto da base própria (snapshot). É o fallback de
+   * exibição quando não há disciplina/tópico correspondente no edital
+   * (`disciplineId`/`topicId` 0): o erro entra no caderno mesmo assim.
+   */
+  bankDisciplina?: string;
+  bankAssunto?: string;
+  /** Racional do distrator vindo da fonte, quando ela o traz. */
+  distractorRationale?: string;
   // IDEA 1: Mapeamento Psicológico de Distratores
   /** Caderno vivo: estado de revisão e re-teste (shared/errorNotebook). */
   reviewState?: "pendente" | "revisado" | "superado";
@@ -828,6 +904,56 @@ export interface QuestionError {
     | "timing"
     | "calculation";
   createdAt: string;
+}
+
+/**
+ * Favorito da base própria: referência estável + snapshot mínimo para a
+ * lista abrir mesmo se a questão sair do pacote. `id` é o próprio qid
+ * namespaced (`base:<id>`) — chave natural, merge nunca remapeia.
+ */
+export interface QuestionBookmark {
+  id: string;
+  userId: number;
+  /** qid namespaced, ex. `base:fgv-2024-...-q12`. */
+  questionId: string;
+  snippet?: string;
+  banca?: string;
+  ano?: number;
+  disciplina?: string;
+  assunto?: string;
+  bankRef?: BankRef;
+  createdAt: string;
+}
+
+/**
+ * Revisão espaçada por questão (SM-2, shared/questionReview). `id` é o
+ * qid namespaced; sem snapshot — resolve na base, cai para o snapshot do
+ * caderno de erros se a questão for expurgada.
+ */
+export interface QuestionReviewState {
+  id: string;
+  userId: number;
+  questionId: string;
+  easeFactor: number;
+  intervalDays: number;
+  repetitions: number;
+  /** ISO datetime (ou dia YYYY-MM-DD legado) do próximo vencimento. */
+  dueAt: string;
+  lastResult?: "correct" | "wrong" | null;
+  bankRef?: BankRef;
+  updatedAt: string;
+}
+
+/** Caderno próprio do aluno: lista de qids e/ou especificação de filtro. */
+export interface QuestionSet {
+  id: number;
+  userId: number;
+  name: string;
+  questionIds: string[];
+  /** Filtro serializado (JSON) que gerou/define o conjunto, se houver. */
+  filterJson?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface EssayCorrection {
@@ -1270,6 +1396,12 @@ export interface Database {
   browserSnapshots: BrowserSnapshot[];
   /** Histórico por questão — coleção própria desde a v6.9.4 (fora de settings). */
   questionAttempts?: QuestionAttempt[];
+  /** Favoritos da base própria (chave natural = qid `base:<id>`). */
+  questionBookmarks?: QuestionBookmark[];
+  /** Revisão SM-2 por questão da base (chave natural = qid). */
+  questionReviewState?: QuestionReviewState[];
+  /** Cadernos próprios (listas de qids/filtros), separados do Browser. */
+  questionSets?: QuestionSet[];
   /**
    * Memória durável do Mentor (6.10.0). Thread é a conversa, mensagem é o que
    * foi dito (inclusive recado proativo), fato é o que o mentor sabe do aluno.

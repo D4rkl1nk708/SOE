@@ -114,6 +114,22 @@ describe("routers.ts — comprehensive procedure coverage", () => {
     await caller.auth.updateSettings({ theme: "dark" });
   });
 
+  it("auth.updateSettings grava questionBankMeta (não descarta no zod)", async () => {
+    const questionBankMeta = {
+      installed: true,
+      version: "1.5.5",
+      total: 12863,
+      counts: { disciplina: { TI: 4970 }, assunto: { crase: 42 } },
+      assuntos: ["crase"],
+      ageDays: 1,
+      readAt: "2026-12-23T04:00:00.000Z",
+    };
+    await caller.auth.updateSettings({ questionBankMeta });
+    expect(storage.updateUserSettings).toHaveBeenCalledWith(1, {
+      questionBankMeta,
+    });
+  });
+
   it("discipline procedures", async () => {
     await caller.discipline.list();
     await caller.discipline.create({ name: "D", color: "#000000", weight: 1 });

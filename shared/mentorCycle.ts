@@ -28,7 +28,10 @@ import {
 import {
   buildCatalogCandidates,
   type MentorCatalogCandidate,
+  type MentorCatalogQuestionBank,
 } from "./mentorCatalog";
+import { mentorBankMetaFromSettings } from "./mentorQuestionBank";
+import { isBankMetaFresh } from "./mentorContext";
 import {
   dedupeMeasureDemands,
   type MentorMeasureDemand,
@@ -1153,6 +1156,16 @@ export function planMentorCycle(input: {
   timingHistory?: MentorInterventionRecord[];
   /** Pedidos recentes do aluno por assunto (B3), sem texto do aluno. */
   studentAsks?: MentorStudentAsk[];
+  /**
+   * Resumo da base de questões injetado pelo chamador. Sem injeção, cai
+   * para o último resumo persistido em `settings.questionBankMeta` pelo
+   * chat — é assim que servidor e celular, que montam o ciclo a partir do
+   * storage, enxergam a base no caminho real. Meta persistido velho
+   * (>24h) ou sem readAt não confirma a base (ausência/não confirmado).
+   * Sem base, catálogo idêntico ao anterior (sinal sem material morre
+   * como sempre).
+   */
+  questionBank?: MentorCatalogQuestionBank;
 }): MentorCyclePlan {
   const declaredAbsences = activeDeclaredAbsences(
     input.declaredFacts,
@@ -1181,6 +1194,38 @@ export function planMentorCycle(input: {
     input.now,
   );
   const measurements: MentorMeasureDemand[] = [];
+  // Freshness do meta da base (24h, função única `isBankMetaFresh`): o
+  // ciclo proativo do servidor lê o resumo persistido em settings — velho
+  // ou sem readAt, ele NÃO afirma base instalada; o catálogo declara
+  // ausência/não confirmado, igual ao chat e ao ciclo local. Injetado
+  // com readAt velho idem; injetado sem readAt é leitura recém-chegada
+  // do chamador e vale como sempre.
+  const injectedBankMeta =
+    input.questionBank && typeof input.questionBank === "object"
+      ? "meta" in input.questionBank
+        ? input.questionBank.meta
+        : input.questionBank
+      : null;
+  const injectedBankReadAt = (
+    injectedBankMeta as { readAt?: unknown } | null
+  )?.readAt;
+  const questionBank: MentorCatalogQuestionBank =
+    input.questionBank !== undefined
+      ? injectedBankReadAt &&
+        !isBankMetaFresh(injectedBankMeta, input.now)
+        ? null
+        : input.questionBank
+      : isBankMetaFresh(
+            (
+              input.settings as unknown as
+                | Record<string, unknown>
+                | null
+                | undefined
+            )?.questionBankMeta,
+            input.now,
+          )
+        ? mentorBankMetaFromSettings(input.settings)
+        : null;
   const candidates = buildCatalogCandidates({
     facts,
     model: input.model,
@@ -1191,6 +1236,7 @@ export function planMentorCycle(input: {
     now: input.now,
     declaredAbsences,
     measurements,
+    questionBank,
   });
   const verdict = decideMentorVerdict({
     cycleId: `cycle:${new Date(input.now).toISOString()}`,

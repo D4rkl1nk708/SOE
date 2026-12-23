@@ -1,0 +1,892 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Clock, Flag, Plus, Trash2 } from "lucide-react";
+import { Card, SectionLabel } from "@/components/apple";
+import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+import { isCorrectAnswer } from "@shared/questionBank";
+import {
+  bankLabel,
+  drawBank,
+  emptyFilter,
+  groupRecorteQuestions,
+  isCertoErrado,
+  loadAllBankQuestions,
+  normalizeName,
+  queryBank,
+  type BankFilterState,
+  type BankQuestion,
+  type BankUserState,
+  type FacetValue,
+} from "./bankApi";
+import {
+  BANK_FOCUS_CLS,
+  BankQuestionCard,
+  BankQuestionImage,
+  ReportQuestionButton,
+  scrollQuestionBankToTop,
+} from "./QuestionRunner";
+
+type Quota = {
+  disciplina: string;
+  banca: string;
+  anoMin: string;
+  anoMax: string;
+  formato: string;
+  quantidade: number;
+};
+
+export type BankMockResult = {
+  name: string;
+  questions: BankQuestion[];
+  answers: Record<string, string>;
+  correct: number;
+  wrong: number;
+  blank: number;
+  netScore: number;
+  durationMinutes: number;
+  recorte: boolean;
+};
+
+const inputCls =
+  "h-11 w-full rounded-[9px] border border-border bg-card px-2.5 text-[12.5px] text-foreground outline-none focus:border-primary md:h-9";
+const labelCls = "text-[11px] font-medium text-muted-foreground";
+
+function formatClock(totalSeconds: number) {
+  const s = Math.max(0, totalSeconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
+    : `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+/**
+ * Simulado montado só da base: quotas por disciplina/banca/ano/formato ou
+ * recorte de prova (concurso+órgão+cargo+banca+ano, por numeroNaProva). Sem
+ * feedback até entregar; fatia insuficiente avisa antes e nunca completa
+ * com outra banca em silêncio. Registro (tentativas + mockExams) é do pai.
+ */
+export function BankSimulado({
+  disciplinas,
+  bancas,
+  orgaos = [],
+  cargos = [],
+  concursos = [],
+  userState,
+  favoriteIds,
+  onToggleFavorite,
+  onFinish,
+}: {
+  disciplinas: FacetValue[];
+  bancas: FacetValue[];
+  /** Datalists do recorte, a partir das questões carregadas (top 200). */
+  orgaos?: FacetValue[];
+  cargos?: FacetValue[];
+  concursos?: FacetValue[];
+  userState: BankUserState;
+  favoriteIds: Set<string>;
+  onToggleFavorite: (q: BankQuestion) => void;
+  onFinish: (result: BankMockResult) => void | Promise<void>;
+}) {
+  const [mode, setMode] = useState<"quotas" | "recorte">("quotas");
+  const [quotas, setQuotas] = useState<Quota[]>([
+    {
+      disciplina: "",
+      banca: "",
+      anoMin: "",
+      anoMax: "",
+      formato: "",
+      quantidade: 10,
+    },
+  ]);
+  const [recorte, setRecorte] = useState({
+    orgao: "",
+    cargo: "",
+    ano: "",
+    concurso: "",
+  });
+  const [durationMinutes, setDurationMinutes] = useState(60);
+  const [netCebraspe, setNetCebraspe] = useState(true);
+  const [building, setBuilding] = useState(false);
+  const [warning, setWarning] = useState("");
+
+  const [exam, setExam] = useState<BankQuestion[] | null>(null);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [current, setCurrent] = useState(0);
+  const [remaining, setRemaining] = useState(0);
+  const [submitted, setSubmitted] = useState<BankMockResult | null>(null);
+  const [confirmBlank, setConfirmBlank] = useState(false);
+  const startedAt = useRef(0);
+  const submittedRef = useRef(false);
+
+  const totalQuota = quotas.reduce((sum, q) => sum + (q.quantidade || 0), 0);
+
+  useEffect(() => {
+    if (!exam || submitted) return;
+    const timer = setInterval(() => {
+      const left =
+        durationMinutes * 60 -
+        Math.floor((Date.now() - startedAt.current) / 1000);
+      setRemaining(left);
+      if (left <= 0) void submit();
+    }, 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exam, submitted, durationMinutes, answers]);
+
+  const quotaFilter = (q: Quota): BankFilterState => ({
+    ...emptyFilter(),
+    disciplinas: q.disciplina ? [q.disciplina] : [],
+    bancas: q.banca ? [q.banca] : [],
+    anoMin: q.anoMin ? Number(q.anoMin) : null,
+    anoMax: q.anoMax ? Number(q.anoMax) : null,
+    formatos: q.formato ? [q.formato] : [],
+  });
+
+  const build = async () => {
+    setBuilding(true);
+    setWarning("");
+    try {
+      let questions: BankQuestion[] = [];
+      if (mode === "recorte") {
+        if (
+          !recorte.orgao.trim() &&
+          !recorte.cargo.trim() &&
+          !recorte.concurso.trim()
+        ) {
+          setWarning(
+            "Informe órgão, cargo e/ou concurso para montar o recorte.",
+          );
+          return;
+        }
+        // I6: base inteira, sem truncar. Órgão/cargo casam por substring
+        // normalizada, mas o recorte é de UMA prova:
+        // concurso+órgão+cargo+banca+ano.
+        // Se a busca mistura concursos, cargos ou anos, recusa com as
+        // contagens pedindo refino em vez de montar uma prova
+        // Frankenstein com questões de provas diferentes.
+        const orgaoNeedle = normalizeName(recorte.orgao);
+        const cargoNeedle = normalizeName(recorte.cargo);
+        const concursoExact = normalizeName(recorte.concurso);
+        const ano = recorte.ano ? Number(recorte.ano) : null;
+        const all = await loadAllBankQuestions();
+        const matched = all.filter(
+          (q) =>
+            (!q.atualidade || q.atualidade === "ok") &&
+            (!orgaoNeedle ||
+              normalizeName(q.orgao ?? "").includes(orgaoNeedle)) &&
+            (!cargoNeedle ||
+              normalizeName(q.cargo ?? "").includes(cargoNeedle)) &&
+            (ano == null || q.ano === ano) &&
+            (!concursoExact ||
+              normalizeName(q.concurso ?? "") === concursoExact),
+        );
+        if (matched.length === 0) {
+          setWarning("Nenhuma questão da base casa com esse recorte.");
+          return;
+        }
+        const recorteGroups = groupRecorteQuestions(matched);
+        if (recorteGroups.length > 1) {
+          const groups = recorteGroups.map(
+            (group) => `${group.label}: ${group.questions.length} questões`,
+          );
+          setWarning(
+            `Esse recorte mistura ${recorteGroups.length} provas (concurso · órgão · cargo · banca · ano): ${groups.slice(0, 8).join("; ")}${groups.length > 8 ? "; …" : ""}. Refine concurso, órgão, cargo e/ou ano até sobrar uma só prova — nada foi misturado.`,
+          );
+          return;
+        }
+        const concursoName = recorteGroups[0].label;
+        questions = [...recorteGroups[0].questions].sort(
+          (a, b) =>
+            (a.numeroNaProva ?? Number.MAX_SAFE_INTEGER) -
+            (b.numeroNaProva ?? Number.MAX_SAFE_INTEGER),
+        );
+        toast.info(
+          `Recorte montado com todas as ${questions.length} questões de "${concursoName}" que estão na base (disciplinas do SOE), ordenadas pelo número na prova.`,
+        );
+      } else {
+        // Confere cada fatia antes de sortear: insuficiente avisa, não completa.
+        const shortages: string[] = [];
+        for (const q of quotas) {
+          const { total } = await queryBank(quotaFilter(q), userState, {
+            limit: 1,
+            offset: 0,
+          });
+          if (total < q.quantidade) {
+            shortages.push(
+              `${q.disciplina || "qualquer disciplina"}${q.banca ? ` · ${q.banca}` : ""}: ${total} disponíveis para ${q.quantidade} pedidas`,
+            );
+          }
+        }
+        if (shortages.length) {
+          setWarning(
+            `Fatia insuficiente — nada foi completado com outra banca/disciplina. ${shortages.join("; ")}. Reduza a quantidade ou relaxe o filtro.`,
+          );
+          return;
+        }
+        const used = new Set<string>();
+        for (const q of quotas) {
+          const drawn = await drawBank(quotaFilter(q), q.quantidade, {
+            excludeIds: [...used],
+            userState,
+          });
+          for (const question of drawn) {
+            if (!used.has(question.id)) {
+              used.add(question.id);
+              questions.push(question);
+            }
+          }
+        }
+        if (questions.length < totalQuota) {
+          setWarning(
+            `O sorteio devolveu ${questions.length} de ${totalQuota} questões (possível sobreposição entre quotas). Ajuste as quotas e tente de novo.`,
+          );
+          return;
+        }
+      }
+      setExam(questions);
+      setConfirmBlank(false);
+      setAnswers({});
+      setCurrent(0);
+      setSubmitted(null);
+      submittedRef.current = false;
+      startedAt.current = Date.now();
+      setRemaining(durationMinutes * 60);
+    } catch (err: any) {
+      toast.error(err?.message || "Falha ao montar o simulado da base.");
+    } finally {
+      setBuilding(false);
+    }
+  };
+
+  const submit = async () => {
+    if (!exam || submittedRef.current) return;
+    submittedRef.current = true;
+    let correct = 0;
+    let wrong = 0;
+    let blank = 0;
+    let net = 0;
+    for (const q of exam) {
+      const chosen = answers[q.id];
+      if (!chosen) {
+        blank++;
+        continue;
+      }
+      if (isCorrectAnswer(q, chosen)) {
+        correct++;
+        net += 1;
+      } else {
+        wrong++;
+        if (netCebraspe && isCertoErrado(q)) net -= 1;
+      }
+    }
+    const result: BankMockResult = {
+      name:
+        mode === "recorte"
+          ? `Recorte da prova (disciplinas do SOE) · ${[recorte.concurso, recorte.orgao, recorte.cargo, recorte.ano].filter(Boolean).join(" · ")}`
+          : "Simulado da base",
+      questions: exam,
+      answers,
+      correct,
+      wrong,
+      blank,
+      netScore: netCebraspe ? net : correct,
+      durationMinutes,
+      recorte: mode === "recorte",
+    };
+    setSubmitted(result);
+    await onFinish(result);
+  };
+
+  // Trocar de questão (grade, Anterior/Próxima) e entregar voltam ao topo:
+  // sem isso a próxima questão nasce no meio da rolagem da anterior.
+  useEffect(() => {
+    if (exam) scrollQuestionBankToTop();
+  }, [current, exam]);
+  useEffect(() => {
+    if (submitted) scrollQuestionBankToTop();
+  }, [submitted]);
+
+  const answeredCount = useMemo(
+    () => (exam ? exam.filter((q) => answers[q.id]).length : 0),
+    [exam, answers],
+  );
+
+  if (submitted) {
+    return (
+      <div className={cn("space-y-4", BANK_FOCUS_CLS)}>
+        <Card className="p-4 sm:p-5">
+          <h3 className="text-[15px] font-semibold text-foreground">
+            {submitted.name}
+          </h3>
+          <p
+            role="status"
+            aria-live="polite"
+            className="mt-1 text-[13px] leading-6 text-muted-foreground"
+          >
+            {submitted.correct} acertos · {submitted.wrong} erros ·{" "}
+            {submitted.blank} em branco de {submitted.questions.length}.
+            {netCebraspe &&
+              ` Nota líquida (Cebraspe, −1 por erro Certo/Errado): ${submitted.netScore}.`}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setExam(null);
+              setSubmitted(null);
+            }}
+            className="mt-3 flex h-11 items-center rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 md:h-9"
+          >
+            Montar outro simulado
+          </button>
+        </Card>
+        <SectionLabel>Revisão pós-prova</SectionLabel>
+        {submitted.questions.map((q, i) => (
+          <div key={q.id} className="space-y-1.5">
+            <p className="text-[12px] font-medium text-muted-foreground">
+              Questão {i + 1} de {submitted.questions.length} · {bankLabel(q)}
+              {submitted.answers[q.id]
+                ? ` · você marcou ${submitted.answers[q.id]}`
+                : " · em branco"}
+            </p>
+            <BankQuestionCard
+              question={q}
+              favorite={favoriteIds.has(q.id)}
+              onToggleFavorite={onToggleFavorite}
+              hideConfidence
+              revealAnswer
+              chosenAnswer={submitted.answers[q.id] ?? null}
+            />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (exam) {
+    const q = exam[current];
+    const blankCount = exam.length - answeredCount;
+    return (
+      <div className={cn("space-y-3", BANK_FOCUS_CLS)}>
+        <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border bg-background/95 px-3 py-2 backdrop-blur">
+          <p className="text-[13px] font-medium text-foreground">
+            Questão {current + 1} de {exam.length} · {answeredCount} respondidas
+          </p>
+          <p
+            className={cn(
+              "flex items-center gap-1.5 text-[13px] font-semibold tabular-nums",
+              remaining < 300 ? "text-[var(--accent-red)]" : "text-foreground",
+            )}
+          >
+            <Clock size={14} /> {formatClock(remaining)}
+          </p>
+        </div>
+        <div
+          className="flex flex-wrap gap-1"
+          role="navigation"
+          aria-label="Navegação das questões da prova"
+        >
+          {exam.map((item, i) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-label={`Questão ${i + 1}${answers[item.id] ? ", respondida" : ", em branco"}`}
+              aria-current={i === current ? "true" : undefined}
+              onClick={() => setCurrent(i)}
+              className={cn(
+                "grid h-11 w-11 place-items-center rounded-[7px] border text-[11px] font-medium tabular-nums",
+                i === current
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : answers[item.id]
+                    ? "border-border bg-secondary text-foreground"
+                    : "border-border text-muted-foreground",
+              )}
+            >
+              {i + 1}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11.5px] text-muted-foreground">
+          Toque de novo na alternativa marcada para desmarcar e deixar a questão
+          em branco.
+        </p>
+        {/* Sem feedback até entregar: o cartão de treino mostraria gabarito,
+            então a prova usa seleção simples e só revela na revisão. */}
+        <ExamQuestion
+          key={q.id}
+          question={q}
+          chosen={answers[q.id] ?? null}
+          onChoose={(letra) =>
+            setAnswers((prev) => {
+              if (prev[q.id] !== letra) return { ...prev, [q.id]: letra };
+              const next = { ...prev };
+              delete next[q.id];
+              return next;
+            })
+          }
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={current === 0}
+              onClick={() => setCurrent((c) => Math.max(0, c - 1))}
+              className="h-11 rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground disabled:opacity-40 md:h-9"
+            >
+              Anterior
+            </button>
+            <button
+              type="button"
+              disabled={current >= exam.length - 1}
+              onClick={() =>
+                setCurrent((c) => Math.min(exam.length - 1, c + 1))
+              }
+              className="h-11 rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground disabled:opacity-40 md:h-9"
+            >
+              Próxima
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (blankCount > 0) setConfirmBlank(true);
+              else void submit();
+            }}
+            className="flex h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground hover:opacity-90 md:h-9"
+          >
+            <Flag size={14} /> Entregar ({answeredCount}/{exam.length})
+          </button>
+        </div>
+        {confirmBlank && blankCount > 0 && (
+          <div
+            role="alertdialog"
+            aria-label="Confirmar entrega com questões em branco"
+            className="rounded-[10px] border border-amber-500/50 bg-amber-500/10 px-3.5 py-3"
+          >
+            <p className="text-[13px] font-medium text-foreground">
+              {blankCount}{" "}
+              {blankCount === 1
+                ? "questão está em branco"
+                : "questões estão em branco"}
+              . Entregar mesmo assim?
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setConfirmBlank(false)}
+                className="flex h-11 items-center rounded-[10px] border border-border bg-card px-4 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 md:h-9"
+              >
+                Continuar respondendo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmBlank(false);
+                  void submit();
+                }}
+                className="flex h-11 items-center rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground hover:opacity-90 md:h-9"
+              >
+                Entregar mesmo assim
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn("space-y-4", BANK_FOCUS_CLS)}>
+      <div
+        className="flex gap-1.5"
+        role="tablist"
+        aria-label="Tipo de simulado"
+      >
+        {(
+          [
+            ["quotas", "Por quotas"],
+            ["recorte", "Recorte de prova"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={mode === id}
+            onClick={() => setMode(id)}
+            className={cn(
+              "flex min-h-11 items-center rounded-full border px-3.5 py-1.5 text-[12.5px] font-medium md:min-h-9",
+              mode === id
+                ? "border-primary bg-primary/10 text-foreground"
+                : "border-border text-muted-foreground hover:bg-secondary/60",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {mode === "quotas" ? (
+        <div className="space-y-2.5">
+          {quotas.map((q, i) => (
+            <Card key={i} className="p-3.5">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+                <label className="space-y-1">
+                  <span className={labelCls}>Disciplina</span>
+                  <select
+                    className={inputCls}
+                    value={q.disciplina}
+                    onChange={(e) =>
+                      setQuotas((prev) =>
+                        prev.map((item, j) =>
+                          j === i
+                            ? { ...item, disciplina: e.target.value }
+                            : item,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="">Qualquer</option>
+                    {disciplinas.map((d) => (
+                      <option key={d.value} value={d.value}>
+                        {d.value} ({d.count})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className={labelCls}>Banca</span>
+                  <select
+                    className={inputCls}
+                    value={q.banca}
+                    onChange={(e) =>
+                      setQuotas((prev) =>
+                        prev.map((item, j) =>
+                          j === i ? { ...item, banca: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="">Qualquer</option>
+                    {bancas.map((b) => (
+                      <option key={b.value} value={b.value}>
+                        {b.value} ({b.count})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className={labelCls}>Ano de</span>
+                  <input
+                    className={inputCls}
+                    inputMode="numeric"
+                    placeholder="2020"
+                    value={q.anoMin}
+                    onChange={(e) =>
+                      setQuotas((prev) =>
+                        prev.map((item, j) =>
+                          j === i ? { ...item, anoMin: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className={labelCls}>Ano até</span>
+                  <input
+                    className={inputCls}
+                    inputMode="numeric"
+                    placeholder="2026"
+                    value={q.anoMax}
+                    onChange={(e) =>
+                      setQuotas((prev) =>
+                        prev.map((item, j) =>
+                          j === i ? { ...item, anoMax: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className={labelCls}>Formato</span>
+                  <select
+                    className={inputCls}
+                    value={q.formato}
+                    onChange={(e) =>
+                      setQuotas((prev) =>
+                        prev.map((item, j) =>
+                          j === i ? { ...item, formato: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="">Qualquer</option>
+                    <option value="multipla_escolha">Múltipla escolha</option>
+                    <option value="certo_errado">Certo/Errado</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className={labelCls}>Quantidade</span>
+                  <input
+                    className={inputCls}
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={q.quantidade}
+                    onChange={(e) =>
+                      setQuotas((prev) =>
+                        prev.map((item, j) =>
+                          j === i
+                            ? {
+                                ...item,
+                                quantidade: Number(e.target.value) || 0,
+                              }
+                            : item,
+                        ),
+                      )
+                    }
+                  />
+                </label>
+              </div>
+              {quotas.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setQuotas((prev) => prev.filter((_, j) => j !== i))
+                  }
+                  className="mt-2 flex min-h-11 items-center gap-1 py-2 text-[12px] font-medium text-[var(--accent-red)] hover:underline md:min-h-9"
+                >
+                  <Trash2 size={13} /> Remover quota
+                </button>
+              )}
+            </Card>
+          ))}
+          <button
+            type="button"
+            onClick={() =>
+              setQuotas((prev) => [
+                ...prev,
+                {
+                  disciplina: "",
+                  banca: "",
+                  anoMin: "",
+                  anoMax: "",
+                  formato: "",
+                  quantidade: 10,
+                },
+              ])
+            }
+            className="flex min-h-11 items-center gap-1.5 rounded-[10px] border border-border px-3.5 py-2 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 md:min-h-9"
+          >
+            <Plus size={14} /> Adicionar quota
+          </button>
+        </div>
+      ) : (
+        <Card className="p-3.5">
+          <p className="text-[12.5px] leading-5 text-muted-foreground">
+            Recorte da prova (disciplinas do SOE): só as questões dessa prova
+            que estão na base, ordenadas pelo número na prova — não é a prova
+            completa.
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="space-y-1">
+              <span className={labelCls}>Órgão</span>
+              <input
+                className={inputCls}
+                list="bank-recorte-orgaos"
+                value={recorte.orgao}
+                onChange={(e) =>
+                  setRecorte({ ...recorte, orgao: e.target.value })
+                }
+                placeholder="Ex.: TCU"
+              />
+              <datalist id="bank-recorte-orgaos">
+                {orgaos.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.count} questões
+                  </option>
+                ))}
+              </datalist>
+            </label>
+            <label className="space-y-1">
+              <span className={labelCls}>Cargo</span>
+              <input
+                className={inputCls}
+                list="bank-recorte-cargos"
+                value={recorte.cargo}
+                onChange={(e) =>
+                  setRecorte({ ...recorte, cargo: e.target.value })
+                }
+              />
+              <datalist id="bank-recorte-cargos">
+                {cargos.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.count} questões
+                  </option>
+                ))}
+              </datalist>
+            </label>
+            <label className="space-y-1">
+              <span className={labelCls}>Concurso (exato)</span>
+              <input
+                className={inputCls}
+                list="bank-recorte-concursos"
+                value={recorte.concurso}
+                onChange={(e) =>
+                  setRecorte({ ...recorte, concurso: e.target.value })
+                }
+                placeholder="Nome exato do concurso"
+              />
+              <datalist id="bank-recorte-concursos">
+                {concursos.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.count} questões
+                  </option>
+                ))}
+              </datalist>
+            </label>
+            <label className="space-y-1">
+              <span className={labelCls}>Ano</span>
+              <input
+                className={inputCls}
+                inputMode="numeric"
+                value={recorte.ano}
+                onChange={(e) =>
+                  setRecorte({ ...recorte, ano: e.target.value })
+                }
+                placeholder="2024"
+              />
+            </label>
+          </div>
+        </Card>
+      )}
+
+      <div className="flex flex-wrap items-end gap-4">
+        <label className="space-y-1">
+          <span className={labelCls}>Tempo total (min)</span>
+          <input
+            className={cn(inputCls, "w-28")}
+            type="number"
+            min={1}
+            max={600}
+            value={durationMinutes}
+            onChange={(e) => setDurationMinutes(Number(e.target.value) || 60)}
+          />
+        </label>
+        <label className="flex items-center gap-2 py-2.5 text-[12.5px] text-foreground">
+          <input
+            type="checkbox"
+            checked={netCebraspe}
+            onChange={(e) => setNetCebraspe(e.target.checked)}
+            className="h-4 w-4 accent-primary"
+          />
+          Nota líquida Cebraspe (−1 por erro Certo/Errado)
+        </label>
+      </div>
+
+      {warning && (
+        <p
+          role="alert"
+          className="flex items-start gap-2 rounded-[10px] border border-amber-500/50 bg-amber-500/10 px-3.5 py-3 text-[12.5px] leading-5 text-foreground"
+        >
+          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-500" />
+          {warning}
+        </p>
+      )}
+
+      <button
+        type="button"
+        disabled={building || (mode === "quotas" && totalQuota === 0)}
+        onClick={() => void build()}
+        className="flex h-11 items-center rounded-[10px] bg-primary px-5 text-[13px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 md:h-10"
+      >
+        {building
+          ? "Montando…"
+          : mode === "quotas"
+            ? `Montar simulado (${totalQuota} questões)`
+            : "Montar recorte"}
+      </button>
+    </div>
+  );
+}
+
+function ExamQuestion({
+  question,
+  chosen,
+  onChoose,
+}: {
+  question: BankQuestion;
+  chosen: string | null;
+  onChoose: (letra: string) => void;
+}) {
+  const [apoioOpen, setApoioOpen] = useState(false);
+  const alternatives = isCertoErrado(question)
+    ? [
+        { letra: "C", texto: "Certo" },
+        { letra: "E", texto: "Errado" },
+      ]
+    : question.alternativas;
+  return (
+    <Card className="p-4 sm:p-5">
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-primary">
+        {bankLabel(question)}
+      </p>
+      <p className="mt-0.5 text-[12px] text-muted-foreground">
+        {[question.orgao, question.cargo].filter(Boolean).join(" · ")}
+        {question.numeroNaProva != null &&
+          ` · Questão ${question.numeroNaProva}`}
+        {` · ${question.disciplina}`}
+      </p>
+      {question.textoApoio && (
+        <div className="mt-3">
+          <button
+            type="button"
+            onClick={() => setApoioOpen((v) => !v)}
+            aria-expanded={apoioOpen}
+            className="flex min-h-11 items-center py-2 text-[12.5px] font-medium text-primary hover:underline md:min-h-9"
+          >
+            {apoioOpen ? "Ocultar texto de apoio" : "Mostrar texto de apoio"}
+          </button>
+          {apoioOpen && (
+            <p className="mt-2 whitespace-pre-wrap rounded-[10px] border border-border bg-secondary/30 px-3 py-2.5 text-[13px] leading-6 text-foreground">
+              {question.textoApoio}
+            </p>
+          )}
+        </div>
+      )}
+      <p className="mt-3 whitespace-pre-wrap text-[14px] leading-6 text-foreground">
+        {question.enunciado}
+      </p>
+      {question.imagem && <BankQuestionImage imageName={question.imagem} />}
+      <div
+        className="mt-4 space-y-2"
+        role="radiogroup"
+        aria-label="Alternativas"
+      >
+        {alternatives.map((alt) => (
+          <button
+            key={alt.letra}
+            type="button"
+            role="radio"
+            aria-checked={chosen === alt.letra}
+            onClick={() => onChoose(alt.letra)}
+            className={cn(
+              "flex min-h-11 w-full items-start gap-2.5 rounded-[10px] border px-3 py-2.5 text-left text-[13.5px] leading-5",
+              chosen === alt.letra
+                ? "border-primary bg-primary/10 text-foreground"
+                : "border-border text-foreground hover:bg-secondary/50",
+            )}
+          >
+            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-secondary text-[11px] font-semibold">
+              {alt.letra}
+            </span>
+            <span className="whitespace-pre-wrap">{alt.texto}</span>
+          </button>
+        ))}
+      </div>
+      <ReportQuestionButton question={question} />
+    </Card>
+  );
+}

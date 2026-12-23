@@ -11,6 +11,24 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.13.0",
+    date: "22/12/2026",
+    title: "Banco de questões próprio: aba Questões completa",
+    categories: [
+      {
+        title: "Questões",
+        type: "feature",
+        items: [
+          "Nova aba Questões com o banco próprio (12.863 questões de provas reais 2020–2026), totalmente separado do seu banco de dados: pacote versionado importado por arquivo ou URL configurável, com verificação de integridade, rollback e uso offline depois de importar.",
+          "Filtros com contagens em tempo real: disciplina, assunto, banca, ano, órgão/cargo, formato certo/errado ou múltipla escolha, atualidade, status, imagem, texto de apoio e busca.",
+          "Treino livre, simulado por quotas e recorte de prova com cronômetro e nota líquida, favoritos, revisão espaçada por questão, cadernos próprios, histórico e estatísticas por fatia — toda resposta registrada desde a primeira.",
+          "O Mentor enxerga a base, monta micro-sessões da fatia certa e entende pedidos no chat sem gastar IA; o Browser continua como estava, ao lado da base.",
+          "Histórico protegido: fim do teto que apagava tentativas antigas, contador por fonte sem dupla contagem e nenhum modelo caro em caminho nenhum do app.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.12.0",
     date: "22/12/2026",
     title: "Tudo ligado: os 48 estudos no caminho real",

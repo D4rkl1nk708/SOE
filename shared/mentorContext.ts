@@ -22,6 +22,12 @@ import {
 } from "./mentorLearnerState";
 import { hashSnapshot } from "./mentorReflection";
 import {
+  buildQuestionBankContextBlock,
+  mentorBankMetaFromSettings,
+  sanitizeMentorBankMeta,
+  type MentorBankMeta,
+} from "./mentorQuestionBank";
+import {
   buildReflectionProvocation,
   buildWeeklyPlan,
   confrontEstimateOutcomeForecast,
@@ -246,6 +252,22 @@ export interface MentorFullContext {
    * contexto antigo/serializado continuar válido.
    */
   agenda?: MentorAgendaContext | null;
+  /**
+   * Base de questões própria (Fase 6): resumo injetado pelo cliente, que é
+   * quem lê o pacote importado no aparelho. Sem injeção (servidor sem
+   * acesso à base, contexto antigo), `installed: false` e o bloco declara
+   * a ausência — nunca afirma contagem que não leu.
+   */
+  questionBank?: {
+    installed: boolean;
+    version: string | null;
+    total: number;
+    ageDays: number | null;
+    /** Resumo completo sanitizado (contagens), para política/catálogo. */
+    meta: MentorBankMeta | null;
+    /** Bloco pronto do prompt, com `[fonte: base_questoes]`. */
+    block: string;
+  };
   promptBlock: string;
 }
 
@@ -375,10 +397,48 @@ export interface MentorContextInput {
   errorsTotal?: number;
   /** Ids de fontes que falharam na leitura (não é o mesmo que vazio). */
   unavailableSources?: string[];
+  /**
+   * Resumo da base de questões (`getBankMetaForMentor` no cliente). Quem
+   * monta o contexto sem acesso ao pacote (servidor) omite: a ausência é
+   * declarada no bloco, não fingida como base vazia. `readAt` (quando o
+   * resumo foi lido do aparelho) presente e velho (>24h) = não confirmado.
+   */
+  questionBank?: (MentorBankMeta & { readAt?: string | null }) | null;
+  /**
+   * Tentativas para desempenho por origem (base × Browser). Sem isto, cai
+   * para `settings.questionAttempts` quando existir; sem nenhum dos dois,
+   * o bloco não inventa desempenho por origem.
+   */
+  questionAttempts?: any[];
   now?: number;
 }
 
 const DAY_MS = 86_400_000;
+
+/** Meta persistido da base vale por 24h; depois é "não confirmado". */
+export const BANK_META_MAX_AGE_MS = 24 * 60 * 60_000;
+
+/**
+ * O meta ainda confirma a base? Função única de freshness (contexto,
+ * ciclo proativo servidor/celular, chat local e router): sem `readAt`
+ * válido, ou lido há mais de 24h (tolerância de relógio de 5 min), não
+ * confirma — quem lê declara ausência/não confirmado em vez de afirmar
+ * a versão antiga. Meta injetado recém-lido sem `readAt` é tratado por
+ * quem chama (leitura deste turno), não aqui: aqui, sem readAt = idade
+ * desconhecida = não confirmado.
+ */
+export function isBankMetaFresh(
+  meta: unknown,
+  now: number = Date.now(),
+): boolean {
+  if (!meta || typeof meta !== "object") return false;
+  const readAt = (meta as { readAt?: unknown }).readAt;
+  if (typeof readAt !== "string") return false;
+  const parsed = Date.parse(readAt);
+  if (Number.isNaN(parsed)) return false;
+  const age = now - parsed;
+  return age >= -5 * 60_000 && age <= BANK_META_MAX_AGE_MS;
+}
 
 function num(value: unknown): number {
   const parsed = Number(value);
@@ -913,6 +973,51 @@ export function buildMentorFullContext(
       .reverse(),
   };
 
+  // Base de questões: o resumo vem injetado pelo cliente (o pacote vive no
+  // aparelho). Sem injeção explícita, cai para o último resumo persistido
+  // em settings pelo chat (`questionBankMeta`); `null` explícito é ausência
+  // declarada pelo aparelho e não é sobrescrito. Sem nenhum dos dois,
+  // ausência declarada — o servidor não lê a base. Freshness (24h): meta
+  // persistido velho ou sem readAt não confirma a base; injetado com
+  // readAt velho idem. Injetado sem readAt é leitura recém-chegada do
+  // aparelho neste turno e vale como sempre valeu no chat.
+  const injectedReadAt =
+    input.questionBank && typeof input.questionBank === "object"
+      ? (input.questionBank as { readAt?: unknown }).readAt
+      : undefined;
+  const bankMeta =
+    input.questionBank !== undefined
+      ? injectedReadAt && !isBankMetaFresh(input.questionBank, now)
+        ? null
+        : sanitizeMentorBankMeta(input.questionBank)
+      : isBankMetaFresh(
+            (settings as Record<string, unknown>).questionBankMeta,
+            now,
+          )
+        ? mentorBankMetaFromSettings(settings)
+        : null;
+  const bankAttempts = Array.isArray(input.questionAttempts)
+    ? input.questionAttempts
+    : Array.isArray(settings.questionAttempts)
+      ? settings.questionAttempts
+      : null;
+  const questionBank: NonNullable<MentorFullContext["questionBank"]> = {
+    installed: Boolean(bankMeta?.installed),
+    version: bankMeta?.version ?? null,
+    total:
+      bankMeta?.installed && typeof bankMeta.total === "number"
+        ? bankMeta.total
+        : 0,
+    ageDays:
+      bankMeta?.installed && typeof bankMeta.ageDays === "number"
+        ? bankMeta.ageDays
+        : null,
+    meta: bankMeta,
+    block: buildQuestionBankContextBlock(bankMeta, performance.weakTopics, {
+      attempts: bankAttempts,
+    }),
+  };
+
   const sources: MentorContextSource[] = [
     {
       id: "edital",
@@ -936,6 +1041,15 @@ export function buildMentorFullContext(
       updatedAt: latestDate(
         topics.map((topic) => topic.performance?.lastImportedAt),
       ),
+    },
+    {
+      id: "base_questoes",
+      label: "Base de questões",
+      count: questionBank.total,
+      detail: questionBank.installed
+        ? `${questionBank.total} questões na base própria${questionBank.version ? ` (versão ${questionBank.version})` : ""}${questionBank.ageDays != null ? `, pacote com ${questionBank.ageDays} ${questionBank.ageDays === 1 ? "dia" : "dias"}` : ""}`
+        : "base de questões não importada neste aparelho",
+      updatedAt: null,
     },
     {
       id: "simulados",
@@ -1143,6 +1257,11 @@ export function buildMentorFullContext(
           forecast: srl.forecast,
         }
       : null,
+    questionBank: {
+      installed: questionBank.installed,
+      version: questionBank.version,
+      total: questionBank.total,
+    },
     agenda: {
       capacityMinutes: agenda.derivedWeeklyCapacityMinutes,
       assumptions: agenda.assumptions.map((row) => [row.id, row.value]),
@@ -1176,6 +1295,7 @@ export function buildMentorFullContext(
     snapshotHash,
     srl,
     agenda,
+    questionBank,
   };
   return { ...partial, promptBlock: mentorContextPromptBlock(partial) };
 }
@@ -1716,6 +1836,14 @@ export function mentorContextPromptBlock(context: PromptInput): string {
       `- Tópicos fracos: ${performance.weakTopics.map((row) => `${row.discipline} > ${row.topic} (${row.accuracy}% em ${row.questionsResolved})`).join("; ")}. [fonte: questoes]`,
     );
   }
+  // Base de questões: bloco pronto do builder; contexto antigo sem o campo
+  // declara a ausência em vez de silenciar a fonte.
+  lines.push(
+    unavailable.has("base_questoes")
+      ? readFailed("base_questoes", "Base de questões")
+      : (context.questionBank?.block ??
+        buildQuestionBankContextBlock(null)),
+  );
   if (unavailable.has("simulados")) {
     lines.push(readFailed("simulados", "Simulados"));
   } else if (mockExams.last) {
@@ -1891,7 +2019,11 @@ export function mentorContextPolicyFragment(
   | "mockAbandoned"
   | "examRegistered"
   | "editalRegistered"
-> & { redacaoTraining: { count: number; daysSinceLast?: number; weakestCriterion?: string } } {
+> & {
+  redacaoTraining: { count: number; daysSinceLast?: number; weakestCriterion?: string };
+  /** Resumo da base de questões (fora de MentorPolicyData: quem lê é o catálogo). */
+  questionBank: MentorBankMeta | null;
+} {
   const last = context.mockExams.last;
   const abandoned = context.mockExams.abandoned;
   return {
@@ -1946,5 +2078,6 @@ export function mentorContextPolicyFragment(
           topPriority: context.plan.weeklyPriorities[0]?.discipline,
         }
       : undefined,
+    questionBank: context.questionBank?.meta ?? null,
   };
 }

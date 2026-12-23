@@ -249,6 +249,43 @@ function syntheticBackup(): any {
         updatedAt: 1000,
       },
     ],
+    // Estado do usuário na base própria (coleções novas da Fase 4).
+    questionBookmarks: [
+      {
+        id: "base:fgv-2024-sintetico-q1",
+        userId: 1,
+        questionId: "base:fgv-2024-sintetico-q1",
+        snippet: "trecho sintético",
+        banca: "FGV",
+        ano: 2024,
+        disciplina: "Disciplina Sintética",
+        assunto: "Tópico Sintético",
+        createdAt: ISO,
+      },
+    ],
+    questionReviewState: [
+      {
+        id: "base:fgv-2024-sintetico-q1",
+        userId: 1,
+        questionId: "base:fgv-2024-sintetico-q1",
+        easeFactor: 2.5,
+        intervalDays: 1,
+        repetitions: 1,
+        dueAt: "2026-01-02T00:00:00.000Z",
+        lastResult: "correct",
+        updatedAt: ISO,
+      },
+    ],
+    questionSets: [
+      {
+        id: 98,
+        userId: 1,
+        name: "Caderno Sintético",
+        questionIds: ["base:fgv-2024-sintetico-q1"],
+        createdAt: ISO,
+        updatedAt: ISO,
+      },
+    ],
     mentorSessions: [
       { id: "sessao-sintetica", userId: 1, messages: [{ role: "user" }] },
     ],

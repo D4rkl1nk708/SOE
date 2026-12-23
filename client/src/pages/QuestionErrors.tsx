@@ -44,6 +44,9 @@ import {
   variantRetestQueue,
 } from "@shared/errorNotebook";
 import { confidenceLabel } from "@shared/feedbackMode";
+import { gabaritoChangedSince } from "@shared/questionBank";
+import { BankQuestionImage } from "@/components/question-bank/QuestionRunner";
+import { getBankQuestion } from "@/components/question-bank/bankApi";
 import { ERROR_INTERVENTIONS } from "@shared/tutorPolicy";
 import { localDayISO } from "@shared/localDay";
 
@@ -52,6 +55,13 @@ const ORIGIN_LABELS: Record<string, { label: string; color: string }> = {
   forgetting: { label: "Esquecimento", color: "#3b82f6" },
   theory: { label: "Teoria", color: "#8b5cf6" },
   trap: { label: "Pegadinha", color: "#ef4444" },
+};
+/** Origem do erro no caderno (snapshot da base se identifica). */
+const SOURCE_LABELS: Record<string, string> = {
+  base: "Base SOE",
+  browser: "Browser",
+  manual: "Manual",
+  mined: "Garimpada",
 };
 const ORIGIN_ICONS: Record<string, any> = {
   attention: AlertTriangle,
@@ -121,9 +131,11 @@ function AIActionButton({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       disabled={loading}
-      className={`group flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider transition-all ${done ? "border-transparent" : "border-border/70"}`}
+      aria-busy={loading}
+      className={`group flex min-h-11 items-center justify-center gap-1.5 rounded-md border px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider transition-all md:min-h-9 ${done ? "border-transparent" : "border-border/70"}`}
       style={{
         background: done ? `${color}15` : "var(--stat-bg)",
         color: done ? color : "var(--muted-text)",
@@ -160,8 +172,10 @@ function AIResultPanel({
       style={{ borderColor: `${color}30`, background: `${color}05` }}
     >
       <button
+        type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="w-full flex items-center gap-3 p-4 hover:bg-secondary/40 transition-colors"
+        className="flex min-h-11 w-full items-center gap-3 p-4 transition-colors hover:bg-secondary/40 md:min-h-9"
       >
         <Icon size={16} style={{ color }} className="shrink-0" />
         <span
@@ -204,6 +218,16 @@ export default function QuestionErrors() {
   const [filterTopic, setFilterTopic] = useState<number | "">("");
   const [filterOrigin, setFilterOrigin] = useState<string>("");
   const [expanded, setExpanded] = useState<number | null>(null);
+  // Refazer com gabarito oculto: escolha local até conferir.
+  const [redo, setRedo] = useState<{
+    id: number;
+    chosen: string | null;
+    revealed: boolean;
+  } | null>(null);
+  // Erros da base cujo gabarito atual difere do gravado (selo A3).
+  const [gabaritoCorrigidoIds, setGabaritoCorrigidoIds] = useState<Set<number>>(
+    new Set(),
+  );
   const [deleting, setDeleting] = useState<number | null>(null);
   const [lessonFor, setLessonFor] = useState<{
     topicName: string;
@@ -219,11 +243,11 @@ export default function QuestionErrors() {
   const utils = trpc.useUtils();
   const { data: stats } = trpc.dashboard.getStats.useQuery();
   const { data: disciplines } = trpc.discipline.list.useQuery();
-  const { data: topicsData } = trpc.topic.list.useQuery(
-    { disciplineId: filterDisc || undefined },
-    { enabled: !!filterDisc },
-  );
+  const { data: topicsData } = trpc.topic.list.useQuery({});
   const topics = (topicsData as any)?.topics ?? [];
+  const filterTopics = filterDisc
+    ? topics.filter((t: any) => t.disciplineId === filterDisc)
+    : topics;
 
   const {
     data: errorsPage,
@@ -277,11 +301,10 @@ export default function QuestionErrors() {
     }
   }, []);
 
-  const recordIntervention =
-    trpc.questionError.recordIntervention.useMutation({
-      onSuccess: () => utils.questionError.list.invalidate(),
-      onError: (error) => toast.error(error.message),
-    });
+  const recordIntervention = trpc.questionError.recordIntervention.useMutation({
+    onSuccess: () => utils.questionError.list.invalidate(),
+    onError: (error) => toast.error(error.message),
+  });
 
   const deleteError = trpc.questionError.delete.useMutation({
     onSuccess: () => {
@@ -360,6 +383,38 @@ export default function QuestionErrors() {
     (disciplines as any[])?.find((d: any) => d.id === id)?.name ?? "Disciplina";
   const topicName = (id: number) =>
     topics.find((t: any) => t.id === id)?.name ?? "Tema";
+  // Erro da base sem mapeamento (ids 0): disciplina/assunto do snapshot.
+  const discLabel = (e: any) =>
+    e.disciplineId > 0
+      ? discName(e.disciplineId)
+      : e.bankDisciplina || "Base SOE";
+  const topicLabel = (e: any) =>
+    e.topicId > 0 ? topicName(e.topicId) : e.bankAssunto || "";
+
+  // Selo A3: ao abrir um erro da base, confere o gabarito vigente no
+  // pacote contra o hash gravado na resposta.
+  useEffect(() => {
+    if (!expanded) return;
+    const error: any = errors.find((e: any) => e.id === expanded);
+    const storedHash = error?.bankRef?.gabaritoHash;
+    const qid = String(error?.questionId ?? "");
+    if (!storedHash || !qid.startsWith("base:")) return;
+    let cancelled = false;
+    void getBankQuestion(qid.replace(/^base:/, ""))
+      .then((question) => {
+        if (cancelled || !question) return;
+        if (gabaritoChangedSince(storedHash, question)) {
+          setGabaritoCorrigidoIds((prev) => new Set(prev).add(expanded));
+        }
+      })
+      .catch(() => {
+        /* base indisponível: sem selo, sem quebrar o caderno */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded]);
 
   const callAI = (
     id: number,
@@ -415,9 +470,11 @@ export default function QuestionErrors() {
             </span>
           </div>
           <button
+            type="button"
             onClick={() => bulkFlashcards.mutate({})}
             disabled={bulkFlashcards.isPending || errors.length === 0}
-            className="flex items-center gap-2 rounded-md border border-border bg-secondary/30 px-3 py-2 text-[9px] font-bold uppercase tracking-wider text-foreground hover:bg-secondary/60 disabled:opacity-40"
+            aria-busy={bulkFlashcards.isPending}
+            className="flex min-h-11 items-center gap-2 rounded-md border border-border bg-secondary/30 px-3 py-2 text-[9px] font-bold uppercase tracking-wider text-foreground hover:bg-secondary/60 disabled:opacity-40 md:min-h-9"
             title="Um card por erro: frente = assertiva curta; verso = gabarito + resolução"
           >
             <Layers size={13} />
@@ -439,10 +496,10 @@ export default function QuestionErrors() {
                 key={row.error.id}
                 type="button"
                 onClick={() => setExpanded(row.error.id)}
-                className="flex w-full flex-wrap items-center gap-2 rounded-md border border-border bg-secondary/20 px-3 py-2 text-left text-[11px]"
+                className="flex min-h-11 w-full flex-wrap items-center gap-2 rounded-md border border-border bg-secondary/20 px-3 py-2 text-left text-[11px] md:min-h-9"
               >
                 <span className="font-bold">
-                  {topicName(row.error.topicId)}
+                  {topicLabel(row.error) || discLabel(row.error)}
                 </span>
                 {row.highConfidence && (
                   <span className="rounded-full border border-rose-500/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-rose-500">
@@ -458,16 +515,20 @@ export default function QuestionErrors() {
 
       <div className="soe-card grid grid-cols-1 gap-3 p-4 md:grid-cols-4">
         <div className="md:col-span-1 space-y-2">
-          <label className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
+          <label
+            htmlFor="question-errors-filter-disc"
+            className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground"
+          >
             Disciplina
           </label>
           <select
+            id="question-errors-filter-disc"
             value={filterDisc}
             onChange={(e) => {
               setFilterDisc(e.target.value ? Number(e.target.value) : "");
               setFilterTopic("");
             }}
-            className="h-10 w-full rounded-md border border-border bg-secondary/30 px-3 text-xs font-semibold text-foreground outline-none focus:border-primary"
+            className="h-11 w-full rounded-md border border-border bg-secondary/30 px-3 text-xs font-semibold text-foreground outline-none focus:border-primary md:h-9"
           >
             <option value="">Todas as Matérias</option>
             {(disciplines as any[])?.map((d: any) => (
@@ -482,19 +543,23 @@ export default function QuestionErrors() {
           </select>
         </div>
         <div className="md:col-span-1 space-y-2">
-          <label className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
+          <label
+            htmlFor="question-errors-filter-topic"
+            className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground"
+          >
             Assunto
           </label>
           <select
+            id="question-errors-filter-topic"
             value={filterTopic}
             onChange={(e) =>
               setFilterTopic(e.target.value ? Number(e.target.value) : "")
             }
             disabled={!filterDisc}
-            className="h-10 w-full rounded-md border border-border bg-secondary/30 px-3 text-xs font-semibold text-foreground outline-none focus:border-primary disabled:opacity-40"
+            className="h-11 w-full rounded-md border border-border bg-secondary/30 px-3 text-xs font-semibold text-foreground outline-none focus:border-primary disabled:opacity-40 md:h-9"
           >
             <option value="">Todos os Temas</option>
-            {topics.map((t: any) => (
+            {filterTopics.map((t: any) => (
               <option
                 key={t.id}
                 value={t.id}
@@ -506,13 +571,17 @@ export default function QuestionErrors() {
           </select>
         </div>
         <div className="md:col-span-1 space-y-2">
-          <label className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
+          <label
+            htmlFor="question-errors-filter-origin"
+            className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground"
+          >
             Natureza do Erro
           </label>
           <select
+            id="question-errors-filter-origin"
             value={filterOrigin}
             onChange={(e) => setFilterOrigin(e.target.value)}
-            className="h-10 w-full rounded-md border border-border bg-secondary/30 px-3 text-xs font-semibold text-foreground outline-none focus:border-primary"
+            className="h-11 w-full rounded-md border border-border bg-secondary/30 px-3 text-xs font-semibold text-foreground outline-none focus:border-primary md:h-9"
           >
             <option value="">Qualquer Origem</option>
             {Object.entries(ORIGIN_LABELS).map(([id, info]) => (
@@ -524,12 +593,13 @@ export default function QuestionErrors() {
         </div>
         <div className="flex items-end pb-1 px-1">
           <button
+            type="button"
             onClick={() => {
               setFilterDisc("");
               setFilterTopic("");
               setFilterOrigin("");
             }}
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-md border border-border bg-secondary/30 text-[9px] font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground"
+            className="flex min-h-11 w-full items-center justify-center gap-2 rounded-md border border-border bg-secondary/30 text-[9px] font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground md:min-h-9"
           >
             <RefreshCw size={14} /> Limpar Filtros
           </button>
@@ -609,6 +679,23 @@ export default function QuestionErrors() {
                               {e.year}
                             </span>
                           )}
+                          {(e as any).source &&
+                            SOURCE_LABELS[(e as any).source] && (
+                              <span
+                                className={`px-3 py-1 rounded-xl border text-[9px] font-black uppercase tracking-widest ${
+                                  (e as any).source === "base"
+                                    ? "border-primary/40 bg-primary/10 text-primary"
+                                    : "border-border/70 bg-secondary/40 opacity-60"
+                                }`}
+                              >
+                                {SOURCE_LABELS[(e as any).source]}
+                              </span>
+                            )}
+                          {gabaritoCorrigidoIds.has(e.id) && (
+                            <span className="px-3 py-1 rounded-xl border border-amber-500/40 bg-amber-500/10 text-[9px] font-black uppercase tracking-widest text-amber-600">
+                              gabarito corrigido desde sua resposta
+                            </span>
+                          )}
                           {originInfo && OriginIcon && (
                             <span
                               className="px-3 py-1 rounded-xl flex items-center gap-2 text-[9px] font-black uppercase tracking-widest border"
@@ -633,16 +720,22 @@ export default function QuestionErrors() {
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center gap-2 text-[10px] font-black uppercase tracking-widest">
                           <span className="text-[var(--primary)]">
-                            {discName(e.disciplineId)}
+                            {discLabel(e)}
                           </span>
-                          {e.topicId > 0 && (
+                          {topicLabel(e) && (
                             <>
                               <ArrowRight size={10} className="opacity-20" />
                               <span className="opacity-60">
-                                {topicName(e.topicId)}
+                                {topicLabel(e)}
                               </span>
                             </>
                           )}
+                          {e.disciplineId === 0 &&
+                            (e as any).source === "base" && (
+                              <span className="normal-case tracking-normal opacity-50">
+                                (sem tópico correspondente no seu edital)
+                              </span>
+                            )}
                         </div>
                         <p className="line-clamp-3 text-sm font-semibold leading-relaxed">
                           {e.statement}
@@ -662,18 +755,23 @@ export default function QuestionErrors() {
                       )}
                       {(() => {
                         const review = normalizeQuestionErrorReview(e as any);
-                        const due = questionErrorRetestDue(e as any, localDayISO());
+                        const due = questionErrorRetestDue(
+                          e as any,
+                          localDayISO(),
+                        );
                         const stateButton = (
                           action: "pendente" | "revisado" | "superado",
                           label: string,
                         ) => (
                           <button
                             key={action}
+                            type="button"
+                            aria-pressed={review.reviewState === action}
                             onClick={() =>
                               setReviewState.mutate({ id: e.id, action })
                             }
                             disabled={setReviewState.isPending}
-                            className="rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider transition-colors disabled:opacity-40"
+                            className="inline-flex min-h-11 items-center rounded-full border px-3 py-0.5 text-[9px] font-bold uppercase tracking-wider transition-colors md:min-h-9 disabled:opacity-40"
                             style={{
                               borderColor:
                                 review.reviewState === action
@@ -693,7 +791,11 @@ export default function QuestionErrors() {
                           </button>
                         );
                         return (
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <div
+                            className="flex flex-wrap items-center gap-1.5"
+                            role="group"
+                            aria-label="Estado do erro"
+                          >
                             <span className="text-[9px] font-black uppercase tracking-widest opacity-40">
                               Estado:
                             </span>
@@ -712,6 +814,7 @@ export default function QuestionErrors() {
                             {due && (
                               <>
                                 <button
+                                  type="button"
                                   onClick={() =>
                                     setReviewState.mutate({
                                       id: e.id,
@@ -719,11 +822,12 @@ export default function QuestionErrors() {
                                     })
                                   }
                                   disabled={setReviewState.isPending}
-                                  className="rounded-full border border-emerald-500/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-600 disabled:opacity-40"
+                                  className="inline-flex min-h-11 items-center rounded-full border px-3 py-0.5 text-[9px] font-bold uppercase tracking-wider transition-colors md:min-h-9 border-emerald-500/40 text-emerald-600 disabled:opacity-40"
                                 >
                                   Acertei no re-teste
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() =>
                                     setReviewState.mutate({
                                       id: e.id,
@@ -731,7 +835,7 @@ export default function QuestionErrors() {
                                     })
                                   }
                                   disabled={setReviewState.isPending}
-                                  className="rounded-full border border-rose-500/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-rose-500 disabled:opacity-40"
+                                  className="inline-flex min-h-11 items-center rounded-full border px-3 py-0.5 text-[9px] font-bold uppercase tracking-wider transition-colors md:min-h-9 border-rose-500/40 text-rose-500 disabled:opacity-40"
                                 >
                                   Errei de novo
                                 </button>
@@ -740,7 +844,11 @@ export default function QuestionErrors() {
                           </div>
                         );
                       })()}
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        role="group"
+                        aria-label="Causa do erro"
+                      >
                         <span className="text-[9px] font-black uppercase tracking-widest opacity-40">
                           Causa:
                         </span>
@@ -755,10 +863,12 @@ export default function QuestionErrors() {
                         ).map(([value, label]) => (
                           <button
                             key={value}
+                            type="button"
+                            aria-pressed={(e as any).cause === value}
                             onClick={() =>
                               setCause.mutate({ id: e.id, cause: value })
                             }
-                            className="rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider transition-colors"
+                            className="inline-flex min-h-11 items-center rounded-full border px-3 py-0.5 text-[9px] font-bold uppercase tracking-wider transition-colors md:min-h-9"
                             style={{
                               borderColor:
                                 (e as any).cause === value
@@ -792,10 +902,8 @@ export default function QuestionErrors() {
                         )}
                         {(e as any).confidence && (
                           <span className="text-[9px] font-semibold uppercase tracking-wider opacity-50">
-                            confiança:{" "}
-                            {confidenceLabel((e as any).confidence)}
-                            {(e as any).chosenDistractor ||
-                            e.userAnswer
+                            confiança: {confidenceLabel((e as any).confidence)}
+                            {(e as any).chosenDistractor || e.userAnswer
                               ? ` · distrator ${(e as any).chosenDistractor ?? e.userAnswer}`
                               : ""}
                           </span>
@@ -822,7 +930,7 @@ export default function QuestionErrors() {
                                   callAI(e.id, "revisionTip");
                                 }
                               }}
-                              className="rounded-full border border-border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+                              className="inline-flex min-h-11 items-center rounded-full border px-3 py-0.5 text-[9px] font-bold uppercase tracking-wider transition-colors md:min-h-9 border-border text-muted-foreground hover:text-foreground disabled:opacity-40"
                             >
                               {item.label}
                               {used > 0 ? ` (${used})` : ""}
@@ -831,19 +939,21 @@ export default function QuestionErrors() {
                         })}
                       </div>
 
-                      {e.userAnswer && e.correctAnswer && (
-                        <div className="flex w-fit flex-wrap items-center gap-3 rounded-md border border-border bg-secondary/20 p-2.5">
-                          <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-rose-500">
-                            <div className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                            Você: {e.userAnswer}
+                      {e.userAnswer &&
+                        e.correctAnswer &&
+                        !(redo?.id === e.id && !redo.revealed) && (
+                          <div className="flex w-fit flex-wrap items-center gap-3 rounded-md border border-border bg-secondary/20 p-2.5">
+                            <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-rose-500">
+                              <div className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                              Você: {e.userAnswer}
+                            </div>
+                            <div className="w-px h-3 bg-secondary/60" />
+                            <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-emerald-500">
+                              <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                              Gabarito: {e.correctAnswer}
+                            </div>
                           </div>
-                          <div className="w-px h-3 bg-secondary/60" />
-                          <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-emerald-500">
-                            <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                            Gabarito: {e.correctAnswer}
-                          </div>
-                        </div>
-                      )}
+                        )}
                     </div>
                   </div>
 
@@ -880,11 +990,8 @@ export default function QuestionErrors() {
                         type="button"
                         onClick={() =>
                           setLessonFor({
-                            topicName:
-                              e.topicId > 0
-                                ? topicName(e.topicId)
-                                : discName(e.disciplineId),
-                            disciplineName: discName(e.disciplineId),
+                            topicName: topicLabel(e) || discLabel(e),
+                            disciplineName: discLabel(e),
                             context: [
                               e.statement,
                               e.userAnswer ? `Eu marquei ${e.userAnswer}.` : "",
@@ -897,7 +1004,7 @@ export default function QuestionErrors() {
                               .slice(0, 600),
                           })
                         }
-                        className="flex h-9 items-center justify-center gap-1.5 rounded-md border border-primary/20 bg-primary/5 px-2 text-[9px] font-bold uppercase tracking-wider text-primary transition-all hover:bg-primary/10"
+                        className="flex min-h-11 items-center justify-center gap-1.5 rounded-md border border-primary/20 bg-primary/5 px-2 text-[9px] font-bold uppercase tracking-wider text-primary transition-all hover:bg-primary/10 md:min-h-9"
                       >
                         <Sparkles size={12} />
                         Aula
@@ -916,9 +1023,32 @@ export default function QuestionErrors() {
                     </div>
 
                     <div className="flex items-center gap-3 w-full sm:w-auto">
+                      {e.alternatives?.length > 0 && e.correctAnswer && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpanded(e.id);
+                            setRedo({
+                              id: e.id,
+                              chosen: null,
+                              revealed: false,
+                            });
+                          }}
+                          className="flex min-h-11 items-center justify-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-4 text-[9px] font-bold uppercase tracking-wider text-primary transition-all hover:bg-primary/10 md:min-h-9"
+                        >
+                          <RefreshCw size={13} /> Refazer
+                        </button>
+                      )}
                       <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        aria-label={
+                          isExpanded
+                            ? "Recolher detalhes da questão errada"
+                            : "Ver detalhes da questão errada"
+                        }
                         onClick={() => setExpanded(isExpanded ? null : e.id)}
-                        className={`flex h-9 items-center justify-center gap-2 rounded-md border px-4 text-[9px] font-bold uppercase tracking-wider transition-all ${isExpanded ? "border-primary bg-primary text-primary-foreground" : "border-border bg-secondary/30 text-muted-foreground hover:text-foreground"}`}
+                        className={`flex min-h-11 items-center justify-center gap-2 rounded-md border px-4 text-[9px] font-bold uppercase tracking-wider transition-all md:min-h-9 ${isExpanded ? "border-primary bg-primary text-primary-foreground" : "border-border bg-secondary/30 text-muted-foreground hover:text-foreground"}`}
                       >
                         {isExpanded ? (
                           <ChevronUp size={18} />
@@ -929,6 +1059,12 @@ export default function QuestionErrors() {
                         )}
                       </button>
                       <button
+                        type="button"
+                        aria-label={
+                          deleting === e.id
+                            ? "Confirmar remoção da questão errada"
+                            : "Remover questão errada"
+                        }
                         onClick={() => {
                           if (deleting === e.id) {
                             deleteError.mutate({ id: e.id });
@@ -937,9 +1073,9 @@ export default function QuestionErrors() {
                             setTimeout(() => setDeleting(null), 3000);
                           }
                         }}
-                        className={`flex h-9 w-9 items-center justify-center rounded-md border transition-all ${deleting === e.id ? "border-rose-500 bg-rose-500 text-white animate-pulse" : "border-rose-500/10 bg-rose-500/5 text-rose-500 hover:bg-rose-500/10"}`}
+                        className={`flex h-11 w-11 items-center justify-center rounded-md border transition-all md:h-9 md:w-9 ${deleting === e.id ? "border-rose-500 bg-rose-500 text-white animate-pulse" : "border-rose-500/10 bg-rose-500/5 text-rose-500 hover:bg-rose-500/10"}`}
                       >
-                        <Trash2 size={15} />
+                        <Trash2 size={15} aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -958,6 +1094,16 @@ export default function QuestionErrors() {
                           <p className="text-[10px] font-black uppercase tracking-widest opacity-30 flex items-center gap-2">
                             <Info size={12} /> Contexto do Enunciado
                           </p>
+                          {(e as any).supportText && (
+                            <div className="rounded-md border border-border bg-secondary/30 p-4">
+                              <p className="mb-1.5 flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest opacity-50">
+                                <BookOpen size={12} /> Texto de apoio
+                              </p>
+                              <p className="whitespace-pre-wrap text-[13px] leading-6">
+                                {(e as any).supportText}
+                              </p>
+                            </div>
+                          )}
                           <div className="rounded-md border border-border bg-card p-4">
                             <p
                               className="text-sm font-medium leading-relaxed whitespace-pre-wrap"
@@ -965,6 +1111,11 @@ export default function QuestionErrors() {
                             >
                               {e.statement}
                             </p>
+                            {(e as any).imageName && (
+                              <BankQuestionImage
+                                imageName={(e as any).imageName}
+                              />
+                            )}
                             {e.statementPending && (
                               <p className="mt-2 inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-600">
                                 Enunciado pendente — abra a questão no Browser e
@@ -974,52 +1125,159 @@ export default function QuestionErrors() {
                           </div>
                         </div>
 
-                        {e.alternatives?.length > 0 && (
-                          <div className="space-y-4">
-                            <p className="text-[10px] font-black uppercase tracking-widest opacity-30">
-                              Análise das Alternativas
+                        {redo?.id === e.id && (
+                          <div className="space-y-3 rounded-md border border-primary/30 bg-primary/5 p-4">
+                            <p className="text-[10px] font-black uppercase tracking-widest text-primary">
+                              Refazer com gabarito oculto
                             </p>
-                            <div className="grid grid-cols-1 gap-3">
-                              {e.alternatives.map((a: any) => {
-                                const isUser = a.letter === e.userAnswer;
-                                const isCorrect = a.letter === e.correctAnswer;
+                            <div className="grid grid-cols-1 gap-2">
+                              {(e.alternatives ?? []).map((a: any) => {
+                                const selected = redo.chosen === a.letter;
+                                const isCorrect =
+                                  redo.revealed && a.letter === e.correctAnswer;
+                                const isWrong =
+                                  redo.revealed &&
+                                  selected &&
+                                  a.letter !== e.correctAnswer;
                                 return (
-                                  <div
+                                  <button
                                     key={a.letter}
-                                    className={`flex gap-4 rounded-md border p-4 transition-all ${isCorrect ? "bg-emerald-500/5 border-emerald-500/20 shadow-lg shadow-emerald-500/5" : isUser ? "bg-rose-500/5 border-rose-500/20" : "bg-secondary/40 border-border/70 opacity-40"}`}
+                                    type="button"
+                                    aria-pressed={selected}
+                                    disabled={redo.revealed}
+                                    onClick={() =>
+                                      setRedo({ ...redo, chosen: a.letter })
+                                    }
+                                    className={`flex min-h-11 items-start gap-3 rounded-md border p-3 text-left transition-all md:min-h-9 ${
+                                      isCorrect
+                                        ? "border-emerald-500/50 bg-emerald-500/10"
+                                        : isWrong
+                                          ? "border-rose-500/50 bg-rose-500/10"
+                                          : selected
+                                            ? "border-primary bg-primary/10"
+                                            : "border-border bg-card hover:bg-secondary/50"
+                                    }`}
                                   >
-                                    <div
-                                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xs font-bold ${isCorrect ? "bg-emerald-500 text-white shadow-lg shadow-emerald-500/20" : isUser ? "bg-rose-500 text-white shadow-lg shadow-rose-500/20" : "bg-secondary/60 text-muted-foreground"}`}
-                                    >
+                                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-secondary text-[11px] font-bold">
                                       {a.letter}
-                                    </div>
-                                    <div className="flex-1 pt-1">
-                                      <p
-                                        className="text-sm font-semibold leading-relaxed"
-                                        style={{ color: "var(--app-fg)" }}
-                                      >
-                                        {a.text}
-                                      </p>
-                                      <div className="mt-3 flex items-center gap-3">
-                                        {isCorrect && (
-                                          <span className="text-[9px] font-black uppercase tracking-widest text-emerald-500 flex items-center gap-1.5">
-                                            <CheckCircle2 size={12} /> Gabarito
-                                            Correto
-                                          </span>
-                                        )}
-                                        {isUser && !isCorrect && (
-                                          <span className="text-[9px] font-black uppercase tracking-widest text-rose-500 flex items-center gap-1.5">
-                                            <XCircle size={12} /> Sua Escolha
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </div>
+                                    </span>
+                                    <span className="pt-1 text-sm font-medium leading-relaxed">
+                                      {a.text}
+                                    </span>
+                                  </button>
                                 );
                               })}
                             </div>
+                            {!redo.revealed ? (
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={!redo.chosen}
+                                  onClick={() =>
+                                    setRedo({ ...redo, revealed: true })
+                                  }
+                                  className="flex min-h-11 items-center rounded-md bg-primary px-4 text-[11px] font-bold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40 md:min-h-9"
+                                >
+                                  Conferir
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setRedo(null)}
+                                  className="flex min-h-11 items-center rounded-md border border-border px-4 text-[11px] font-bold text-muted-foreground hover:text-foreground md:min-h-9"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`text-[12px] font-bold ${
+                                    redo.chosen === e.correctAnswer
+                                      ? "text-emerald-600"
+                                      : "text-rose-500"
+                                  }`}
+                                >
+                                  {redo.chosen === e.correctAnswer
+                                    ? "Acertou no refazer."
+                                    : `Errou de novo. Gabarito: ${e.correctAnswer}.`}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={setReviewState.isPending}
+                                  onClick={() => {
+                                    setReviewState.mutate({
+                                      id: e.id,
+                                      action:
+                                        redo.chosen === e.correctAnswer
+                                          ? "acertei"
+                                          : "errei",
+                                    });
+                                    setRedo(null);
+                                  }}
+                                  className="flex min-h-11 items-center rounded-md border border-primary/40 px-4 text-[11px] font-bold text-primary hover:bg-primary/10 disabled:opacity-40 md:min-h-9"
+                                >
+                                  Registrar re-teste
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setRedo(null)}
+                                  className="flex min-h-11 items-center rounded-md border border-border px-4 text-[11px] font-bold text-muted-foreground hover:text-foreground md:min-h-9"
+                                >
+                                  Fechar
+                                </button>
+                              </div>
+                            )}
                           </div>
                         )}
+
+                        {e.alternatives?.length > 0 &&
+                          !(redo?.id === e.id && !redo.revealed) && (
+                            <div className="space-y-4">
+                              <p className="text-[10px] font-black uppercase tracking-widest opacity-30">
+                                Análise das Alternativas
+                              </p>
+                              <div className="grid grid-cols-1 gap-3">
+                                {e.alternatives.map((a: any) => {
+                                  const isUser = a.letter === e.userAnswer;
+                                  const isCorrect =
+                                    a.letter === e.correctAnswer;
+                                  return (
+                                    <div
+                                      key={a.letter}
+                                      className={`flex gap-4 rounded-md border p-4 transition-all ${isCorrect ? "bg-emerald-500/5 border-emerald-500/20 shadow-lg shadow-emerald-500/5" : isUser ? "bg-rose-500/5 border-rose-500/20" : "bg-secondary/40 border-border/70 opacity-40"}`}
+                                    >
+                                      <div
+                                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xs font-bold ${isCorrect ? "bg-emerald-500 text-white shadow-lg shadow-emerald-500/20" : isUser ? "bg-rose-500 text-white shadow-lg shadow-rose-500/20" : "bg-secondary/60 text-muted-foreground"}`}
+                                      >
+                                        {a.letter}
+                                      </div>
+                                      <div className="flex-1 pt-1">
+                                        <p
+                                          className="text-sm font-semibold leading-relaxed"
+                                          style={{ color: "var(--app-fg)" }}
+                                        >
+                                          {a.text}
+                                        </p>
+                                        <div className="mt-3 flex items-center gap-3">
+                                          {isCorrect && (
+                                            <span className="text-[9px] font-black uppercase tracking-widest text-emerald-500 flex items-center gap-1.5">
+                                              <CheckCircle2 size={12} />{" "}
+                                              Gabarito Correto
+                                            </span>
+                                          )}
+                                          {isUser && !isCorrect && (
+                                            <span className="text-[9px] font-black uppercase tracking-widest text-rose-500 flex items-center gap-1.5">
+                                              <XCircle size={12} /> Sua Escolha
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
 
                         <div className="grid grid-cols-1 gap-6 pt-6 border-t border-border/70">
                           {hasAnalysis && (

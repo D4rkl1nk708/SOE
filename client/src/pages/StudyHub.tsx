@@ -209,11 +209,11 @@ export default function StudyHub() {
             count="ativo"
           />
           <HubTile
-            to="/lab"
+            to="/questoes"
             icon={Target}
-            title="Treino adaptativo"
-            description="Uma sessão feita para o seu momento."
-            count="10 questões"
+            title="Questões"
+            description="Questões oficiais offline da base própria: filtrar por disciplina, banca e assunto, treinar e simular."
+            count="base própria"
           />
           <HubTile
             to="/revisions"
@@ -314,7 +314,8 @@ export default function StudyHub() {
             { href: "/ler", label: "Ler PDF" },
             { href: "/history", label: "Histórico" },
             { href: "/statistics", label: "Estatísticas" },
-            { href: "/simulado", label: "Simulado rápido" },
+            { href: "/simulado?legado=1", label: "Simulado rápido (legado)" },
+            { href: "/lab", label: "Lab (legado)" },
             { href: "/profile", label: "Configurações" },
           ].map((item) => (
             <Link

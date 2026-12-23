@@ -84,7 +84,9 @@
   --radius: 0.5rem;
   --accent-green: #10b981;
   --accent-amber: #b45309;
-  --accent-red: #ef4444;
+  /* #b91c1c: >=4.5:1 sobre card/fundo claros (o #ef4444 anterior dava
+     ~3.5:1); o tema escuro mantém o #f87171 próprio abaixo. */
+  --accent-red: #b91c1c;
 
   /* Aliases legados usados por várias telas antes do design system.
      Sem isto, var(--card-bg), var(--muted-text) etc. ficavam inválidos

@@ -27,6 +27,39 @@ import { addLocalDays, localDayISO } from "./localDay";
 import { suppressesAbsenceCandidate } from "./mentorDeclaredAbsence";
 import { buildMentorRevisionBatch } from "./mentorProactiveV2";
 import type { MentorDeclaredAbsence } from "./types";
+import {
+  bankSliceCount,
+  planBankMicroSession,
+  type MentorBankMeta,
+} from "./mentorQuestionBank";
+import type { BankTaxonomy } from "./questionBank";
+
+/**
+ * Base de questões injetada pelo chamador (o pacote vive no aparelho; o
+ * ciclo recebe o resumo de `getBankMetaForMentor`). Sem base, o catálogo
+ * se comporta exatamente como antes — nenhum sinal novo, nenhum brake novo.
+ */
+export type MentorCatalogQuestionBank =
+  | MentorBankMeta
+  | {
+      meta: MentorBankMeta | null;
+      taxonomy?: Partial<BankTaxonomy> | null;
+      n?: number;
+    }
+  | null
+  | undefined;
+
+function normalizeCatalogQuestionBank(
+  input: MentorCatalogQuestionBank,
+): { meta: MentorBankMeta; taxonomy?: Partial<BankTaxonomy> | null; n?: number } | null {
+  if (!input) return null;
+  if ("meta" in input) {
+    return input.meta?.installed
+      ? { meta: input.meta, taxonomy: input.taxonomy, n: input.n }
+      : null;
+  }
+  return input.installed ? { meta: input } : null;
+}
 
 export type MentorPattern =
   | "limiar"
@@ -577,6 +610,7 @@ function candidateFor(
     topics?: Topic[];
     now: number;
     measurements?: MentorMeasureDemand[];
+    questionBank?: MentorCatalogQuestionBank;
   },
 ): MentorCatalogCandidate | null {
   const numberFact = spec.numberAttribute
@@ -672,6 +706,9 @@ function candidateFor(
   const prepared = prepareAction({
     action: spec.action,
     topicId: topic?.topicId,
+    topicName: topic?.topicName,
+    disciplineName: discipline?.disciplineName,
+    questionBank: raw.questionBank,
     topicIds:
       topic && spec.group === "discipline"
         ? model.topics
@@ -961,6 +998,7 @@ function aggregateCandidateFor(
     topics?: Topic[];
     now: number;
     measurements?: MentorMeasureDemand[];
+    questionBank?: MentorCatalogQuestionBank;
   },
 ): MentorCatalogCandidate | null {
   const built = facts
@@ -1054,6 +1092,9 @@ function prepareAction(input: {
   action: MentorActionKind;
   topicId?: number;
   topicIds?: number[];
+  topicName?: string;
+  disciplineName?: string;
+  questionBank?: MentorCatalogQuestionBank;
   revisions: Revision[];
   errors: QuestionError[];
   attempts?: QuestionAttempt[];
@@ -1141,13 +1182,68 @@ function prepareAction(input: {
           !attempt.createdAt ||
           attempt.createdAt >= windowStart),
     );
-    if (wrong.length === 0) return null;
-    return {
-      type: "questoes",
-      questionErrorIds: [],
-      count: wrong.length,
-      route,
-    };
+    if (wrong.length > 0) {
+      return {
+        type: "questoes",
+        questionErrorIds: [],
+        count: wrong.length,
+        route,
+      };
+    }
+    // Sem material do tópico (nem caderno, nem tentativa errada): a base
+    // própria destrava o sinal com uma micro-sessão da fatia, quando
+    // instalada e com contagem conhecida positiva. Fatia de assunto sem
+    // contagem no resumo relaxa para a disciplina antes de desistir.
+    // Sem base, o sinal morre como sempre morreu — nada muda.
+    const bank = normalizeCatalogQuestionBank(input.questionBank);
+    if (!bank) return null;
+    const session = planBankMicroSession({
+      topicName: input.topicName,
+      disciplineName: input.disciplineName,
+      n: bank.n,
+      taxonomy: bank.taxonomy,
+    });
+    const sliceCount = bankSliceCount(bank.meta, session.filter);
+    if (sliceCount != null && sliceCount > 0) {
+      return {
+        type: "questoes",
+        questionErrorIds: [],
+        count: session.n,
+        route: session.route,
+      };
+    }
+    if (sliceCount == null && session.filter.assuntos?.length) {
+      const relaxed = planBankMicroSession({
+        disciplineName: input.disciplineName,
+        disciplina: session.filter.disciplinas?.[0],
+        n: bank.n,
+        taxonomy: bank.taxonomy,
+      });
+      const relaxedCount = bankSliceCount(bank.meta, relaxed.filter);
+      if (relaxedCount == null || relaxedCount > 0) {
+        // Contagem combinada desconhecida, mas a disciplina tem material
+        // (ou o resumo não a conta): a fatia específica é a ação honesta.
+        if (relaxedCount == null && !(bank.meta.total && bank.meta.total > 0)) {
+          return null;
+        }
+        return {
+          type: "questoes",
+          questionErrorIds: [],
+          count: session.n,
+          route: session.route,
+        };
+      }
+      return null;
+    }
+    if (sliceCount == null && bank.meta.total && bank.meta.total > 0) {
+      return {
+        type: "questoes",
+        questionErrorIds: [],
+        count: session.n,
+        route: session.route,
+      };
+    }
+    return null;
   }
   if (open.length === 0) return null;
   return {
@@ -1184,6 +1280,12 @@ export function buildCatalogCandidates(input: {
   declaredAbsences?: MentorDeclaredAbsence[];
   /** Trilha de "medir a seguir": descartes do ciclo (sem campo, sem ação). */
   measurements?: MentorMeasureDemand[];
+  /**
+   * Resumo da base de questões injetado pelo chamador. Com base instalada,
+   * sinal de questões sem material do tópico ganha micro-sessão da fatia;
+   * sem base, comportamento idêntico ao anterior.
+   */
+  questionBank?: MentorCatalogQuestionBank;
 }): MentorCatalogCandidate[] {
   const candidates: MentorCatalogCandidate[] = [];
   for (const spec of MENTOR_SIGNAL_CATALOG) {

@@ -9,8 +9,11 @@ export const questionErrorRouter = router({
   save: protectedProcedure
     .input(
       z.object({
-        topicId: z.number(),
-        disciplineId: z.number(),
+        // Ausente/0 = sem tópico/disciplina mapeados no edital: o erro
+        // da base entra no caderno mesmo assim (fallback bankDisciplina/
+        // bankAssunto), em vez de sumir até existir mapeamento.
+        topicId: z.number().optional(),
+        disciplineId: z.number().optional(),
         questionId: z.string().optional(),
         banca: z.string().optional(),
         year: z.number().optional(),
@@ -48,10 +51,30 @@ export const questionErrorRouter = router({
           )
           .max(50)
           .optional(),
+        /** Origem: base própria grava snapshot completo no caderno. */
+        source: z.enum(["manual", "browser", "mined", "base"]).optional(),
+        bankRef: z
+          .object({
+            bankVersion: z.string().min(1).max(64),
+            contentHash: z.string().min(1).max(128),
+            gabaritoHash: z.string().min(1).max(128).optional(),
+          })
+          .optional(),
+        supportText: z.string().max(30000).optional(),
+        imageName: z.string().max(256).optional(),
+        statementSignature: z.string().max(256).optional(),
+        /** Disciplina/assunto da base (fallback sem mapeamento). */
+        bankDisciplina: z.string().max(200).optional(),
+        bankAssunto: z.string().max(200).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      return storage.saveQuestionError({ ...input, userId: ctx.user.id });
+      return storage.saveQuestionError({
+        ...input,
+        topicId: input.topicId ?? 0,
+        disciplineId: input.disciplineId ?? 0,
+        userId: ctx.user.id,
+      });
     }),
 
   /** Registra o uso de uma intervenção de 1 toque neste erro. */
@@ -93,7 +116,13 @@ export const questionErrorRouter = router({
     .input(
       z.object({
         id: z.number(),
-        action: z.enum(["pendente", "revisado", "superado", "acertei", "errei"]),
+        action: z.enum([
+          "pendente",
+          "revisado",
+          "superado",
+          "acertei",
+          "errei",
+        ]),
       }),
     )
     .mutation(async ({ ctx, input }) => {

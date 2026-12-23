@@ -20,6 +20,20 @@ import {
 export type AiProvider = "gemini" | "openai" | "claude";
 
 /**
+ * D8 (veto a modelo alto no SOE): "claude" mapeia só para o modelo
+ * barato da Anthropic, inclusive settings antigos salvos com esse
+ * provedor. Espelho de server/aiProviders.CLAUDE_CHEAP_MODEL.
+ */
+export const CLAUDE_CHEAP_MODEL = "claude-3-5-haiku-20241022";
+
+/**
+ * Mesmo veto para a OpenAI: só o modelo barato, inclusive com imagem
+ * (ele enxerga imagem; nada de subir de tier por causa de foto).
+ * Espelho de server/aiProviders.
+ */
+export const OPENAI_CHEAP_MODEL = "gpt-4o-mini";
+
+/**
  * Estado do rodízio no celular (6.10.2): mesma regra do servidor, persistida na
  * camada de storage (só fingerprint). O import do localDb é dinâmico porque o
  * localDb importa este arquivo.
@@ -73,8 +87,8 @@ export function __resetAiRotationForTests() {
 
 function rotationModelFor(provider: AiProvider): string {
   if (provider === "gemini") return GEMINI_MODELS[0];
-  if (provider === "openai") return "gpt-4o-mini";
-  return "claude-3-5-sonnet-20241022";
+  if (provider === "openai") return OPENAI_CHEAP_MODEL;
+  return CLAUDE_CHEAP_MODEL;
 }
 
 const GEMINI_MODELS = [
@@ -170,7 +184,8 @@ async function callOpenAI(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: imageBase64 ? "gpt-4o" : "gpt-4o-mini",
+      // Com ou sem imagem: modelo barato (veto a modelo alto no SOE).
+      model: OPENAI_CHEAP_MODEL,
       messages,
       max_tokens: maxTokens,
     }),
@@ -210,7 +225,7 @@ async function callClaude(
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify({
-      model: "claude-3-5-sonnet-20241022",
+      model: CLAUDE_CHEAP_MODEL,
       max_tokens: maxTokens,
       messages: [{ role: "user", content }],
     }),
