@@ -1,0 +1,585 @@
+# SOE — contexto completo para IAs
+
+> Documento de contexto para qualquer IA (ou humano) que for trabalhar neste
+> repositório. Escrito em 2026-12-23, com o SOE na **v6.13.0 publicada**
+> (PR #19 mergeado, release com APK/exe/AppImage). Se algo aqui divergir do
+> código, o código vence — e corrija este arquivo no mesmo commit.
+> Itens marcados **[não confirmado]** não foram verificados em execução ou
+> aparelho; são leitura de código/registro.
+
+## 1. O que é o SOE
+
+O SOE é a plataforma pessoal de estudos adaptativos do **Patrick** para
+concursos públicos. Nas palavras dele: _"é a merda do app que vai mudar a
+minha vida"_. O objetivo de longo prazo é elevar o desempenho em Analista de
+TI e construir base para Auditoria em até ~5 anos, com estudos
+questions-first (Português/TI primeiro, teoria guiada por erro, revisão
+espaçada, simulados).
+
+O requisito principal, também nas palavras dele: **"o principal é garantir
+que o meu mentor de estudos seja um agente proativo"** — um Mentor que
+enxerga os dados reais do aluno (edital, gabaritos, questões, discursivas,
+simulados, revisões, erros), decide sozinho o que vale dizer e chama o
+aluno mesmo com o app fechado, sem esperar prompt.
+
+Plataformas: **Android** (Capacitor, canal principal no celular),
+**desktop** (Electron: Windows NSIS, Linux AppImage; mac existe no build mas
+não entra na release), **web/PWA** (mesma UI servida pelo servidor local).
+iOS não é plataforma ativa (scripts existem, pasta `ios/` não).
+
+Usuário único, sem autenticação de fato: o servidor força modo local com um
+usuário admin. OAuth/Supabase são legado desativado (sync em nuvem não
+existe; sync é LAN + backup JSON).
+
+## 2. Arquitetura do sistema inteiro
+
+Monorepo TypeScript único, sem workspaces. Três camadas:
+
+- **`client/src/`** — React 19 + Vite + Tailwind 4 + Radix/shadcn, wouter
+  (rotas), TanStack Query + tRPC client, Dexie 4.
+- **`server/`** — Express 4 + tRPC 11 + Zod. Entrypoints em
+  `server/_core/` (`index.ts` dev, `index.prod.ts` bundle esbuild →
+  `dist/index.cjs`, app em `appFactory.ts`). Lógica de domínio em
+  `server/jsonStorage.ts` (~7 mil linhas, nome legado) e routers por área
+  (`mentorRouter.ts`, `studyRouter.ts`, `editalRouter.ts`,
+  `browserRouter.ts`, `essayRouter.ts`, `officialExamRouter.ts`,
+  `learningRouter.ts`…).
+- **`shared/`** — lógica pura compartilhada cliente/servidor (tipos,
+  agendamento, merge, Mentor, base de questões). **É a camada mais
+  importante**: a mesma regra roda no servidor e no Android. Decisão do
+  Mentor é determinística e pura aqui (zero LLM, zero I/O); LLM só escreve
+  conversa/análises.
+
+A decisão de plataforma fica em `client/src/main.tsx`:
+`Capacitor.isNativePlatform()` → link tRPC **local**
+(`client/src/lib/localLink.ts` despacha para `client/src/lib/localDb.ts`,
+~10,2 mil linhas, espelho local das procedures sobre Dexie); senão, HTTP
+para `/api/trpc`. Ou seja: **a mesma UI fala tRPC nas duas pontas; no
+Android não há servidor, a "API" é o Dexie local.** Consequência prática:
+toda procedure nova precisa de espelho em `localDb.ts` (e vice-versa);
+`shared/` é o contrato. Arquivos gigantes (`localDb.ts`, `jsonStorage.ts`,
+`mentorRouter.ts`, `mentorQuestionBank.ts`) concentram o risco de
+divergência servidor×Android.
+
+- **Electron** (`electron/main.cjs`): janela, tray ("minimizar para
+  bandeja"), single-instance, electron-updater (check a cada 6h), sobe o
+  Express como processo filho com `DATA_DIR=<userData>/data` e
+  `HOST=0.0.0.0` (para sync LAN), janela do Browser com preload de captura,
+  IPC de PDF de prova.
+- **Android** (Capacitor 8, `appId com.soe.estudos`): plugins próprios em
+  Java (`android/app/src/main/java/com/soe/estudos/`): `BrowserPlugin`
+  (WebView + bridge), `MentorBeatPlugin`/`MentorScheduler`/
+  `MentorAlarmReceiver`/`MentorDecisionReceiver`/`MentorDecision`/
+  `MentorBootReceiver` (proatividade com app fechado), `ExamPdfPlugin`.
+  Permissões: `POST_NOTIFICATIONS`, `SCHEDULE_EXACT_ALARM` (nunca
+  `USE_EXACT_ALARM`), `RECEIVE_BOOT_COMPLETED`. `allowBackup=false` —
+  backup é o export do app.
+
+### Telas/rotas principais (`client/src/App.tsx`)
+
+`/` Dashboard · `/study` StudyHub · `/plan` Plano · `/guided` sessão guiada ·
+`/disciplines` · `/topics` · `/revisions` Revisões · `/statistics` ·
+`/calendar` · `/mock-exams` simulados registrados · `/notes` ·
+`/flashcards` (acervo + lei seca) · `/simulado-inteligente` ·
+`/edital` (edital/ciclos) · `/history` · `/sync` ·
+`/question-session` Treinos (Browser/Erros/Subjetivas/Redações) ·
+`/question-errors` caderno de erros · **`/questoes` base própria** ·
+`/ler` Caderno Vivo · `/sessions` · `/profile` configurações ·
+`/ciencia-dos-estudos` · `/intercalacao` · `/mentor`.
+
+Legados mantidos e rotulados: `/lab` (banner "Lab é legado", fora do fluxo)
+e `/simulado` (redireciona para `/questoes`; tela antiga só via
+`?legado=1`).
+
+### Banco do usuário (onde vive cada dado)
+
+- Modelo canônico `Database` em `shared/types.ts`; lista canônica de
+  coleções em `shared/databaseCollections.ts` (27 coleções + `counters`).
+  **Coleção nova entra nessa lista** e passa a viajar em backup/merge/SQLite
+  automaticamente. Coleções incluem disciplinas, tópicos, revisões,
+  simulados, notas, flashcards, erros, redações, tentativas de questões
+  (`questionAttempts`, teto 100.000), favoritos/revisão/cadernos da base
+  (`questionBookmarks`, `questionReviewState`, `questionSets`), coleções do
+  Mentor (thread/mensagens/fatos/agenda/oportunidades/findings…),
+  `aiKeyStat` (só fingerprint de chave, nunca a chave).
+- **`users[0].settings` é um blob grande** e guarda muito além de
+  preferência: concursos/editais (`exams[]` com `editalRows`,
+  `activeExamId`), streak, estado do Mentor (pausa, cap, janelas, plano do
+  beat, feedback), logs, aliases do Browser, `pushToken`,
+  `aiApiKey`/`aiProvider`, `questionBankMeta` e legados
+  (`questionAttempts`/`studyEvents` em settings). **[Não confirmado]** qual
+  caminho cada leitor usa hoje para tentativas no Android (coleção vs
+  settings) — área de risco conhecida.
+- **Desktop/servidor**: `server/storage/` com dois motores — SQLite
+  (`node:sqlite`, `soe.sqlite`) quando disponível (padrão no Electron),
+  senão JSON único (`database.json`); `SOE_STORAGE=json|sqlite` força.
+  Diretório `DATA_DIR` ou `./data` (Electron: `<userData>/data`).
+  Banco corrompido **nunca** vira vazio: preserva cópia `.corrupt-<ts>` e
+  falha alto; migrações/reparos com backup prévio em `data/backups/`.
+- **Android**: Dexie `SOE_Local` (IndexedDB da WebView), schema versionado
+  v1→v16 em `localDb.ts`, tabelas espelham as coleções.
+- **Backup/sync**: export/import JSON do banco inteiro (segredos removidos
+  do backup — `aiApiKey`/`pushToken` não viajam; na importação os segredos
+  locais são preservados). Merge PC↔celular em `shared/merge.ts`
+  (`smartMergeDatabases`: dedupe canônico, remapeamento de ids, volume de
+  questões preservado por fonte). Sync LAN por QR (IP+token; fronteira em
+  `server/_core/lanSecurity.ts`: loopback livre, rede só com
+  `X-SOE-Token`). Auto-backup desktop na abertura. Feed iCal de revisões.
+  **Não há sync em nuvem.**
+
+### Base de questões própria — Dexie `SOE_Questoes` (separada, sempre)
+
+- **Separação total do banco do usuário** (decisão de arquitetura do
+  Patrick): banco Dexie próprio (`client/src/lib/questionBankStore.ts`),
+  nas duas plataformas (renderer Electron e WebView Android). Nunca entra
+  em backup/merge/export do usuário; pode ser apagado e reimportado sem
+  tocar tentativas/favoritos/revisão, que vivem no banco do usuário
+  referenciando `base:<id>`.
+- **Pacote**: `.zip` somente-leitura e versionado (`manifest.json` +
+  `questoes.ndjson` + `imagens/*.png`), gerado fora do app por
+  `scripts/build-question-package.mjs`. Contrato em
+  `shared/questionBank.ts` (`BankQuestion`, `BankManifest` com
+  formatVersion/schemaVersion/minAppVersion, counts por
+  disciplina/banca/ano/assunto, sha256 por parte, audit, tombstones, diff).
+  Disciplinas: TI, Português, Matemática, Raciocínio Lógico, Direito
+  Administrativo, Direito Constitucional, Inglês. Bancas: Cebraspe,
+  Cesgranrio, FCC, FGV, IBFC, Quadrix, Vunesp.
+- **Importação manual** (arquivo ou URL que o usuário fornece), staging por
+  versão (`_v`), conferência de contagens/hash, troca atômica por ponteiro
+  `meta.activeVersion`, rollback mantendo ativa + anterior, recusa de
+  pacote corrompido/zip-slip, checagem de espaço, `storage.persist()`
+  pedido após importar. **O pacote não vai no repo nem na release pública**
+  (ver §7 — o `.gitignore` não cobre `*.zip`, cuidado com `git add .`).
+- **Leitura/filtros**: versão ativa carregada em memória e filtrada pela
+  camada pura `shared/questionBank.ts` (`filterQuestions`, `facetCounts`,
+  `drawQuestions` com seed). Filtros: disciplinas, assuntos, bancas, faixa
+  de ano, formatos (certo/errado, múltipla escolha), órgão/cargo/concurso,
+  somente atualizadas (padrão), com imagem/apoio, busca textual, status
+  (todas/não respondidas/respondidas/erradas/favoritas) e "só inéditas"
+  cruzando assinatura de enunciado com o que já foi respondido no Browser.
+- **UI**: `client/src/pages/QuestionBank.tsx` (abas
+  explorar/simulado/favoritas/revisão/estatísticas),
+  `components/question-bank/QuestionRunner.tsx` (texto de apoio, imagem com
+  zoom, confiança antes do gabarito, gabarito só após responder),
+  `bankApi.ts` (filas locais de tentativas/revisões pendentes com dedupe),
+  reportar questão com lista local exportável.
+- **Estado do usuário na base**: favoritos, revisão espaçada por questão
+  (SM-2 em `shared/questionReview.ts`, nasce em **toda** resposta da base),
+  cadernos próprios (snapshot de ids ou filtro serializado), tentativas com
+  `bankRef` (versão do pacote + hashes, para o selo "gabarito corrigido
+  desde sua resposta"). Erro na base alimenta o caderno de erros.
+- **Simulado da base sem LLM** (`BankSimulado.tsx`): quotas por
+  disciplina/banca/ano/formato ou recorte de prova real
+  (órgão+cargo+concurso+ano, ordenado por número na prova), cronômetro, sem
+  feedback até entregar, nota líquida estilo Cebraspe opcional, aviso quando
+  a fatia é insuficiente (nunca completa com outra banca em silêncio).
+  Questão adaptativa sorteia da base antes de caderno/LLM.
+
+### Mentor (o coração do app)
+
+Maior subsistema (~54 mil linhas somando server/shared/client).
+**Decisão é determinística e pura em `shared/` — zero LLM, zero I/O. LLM só
+escreve conversa/análises.** Zero chamadas LLM novas no caminho padrão.
+
+- **Contexto**: `shared/mentorContext.ts` monta uma fotografia única dos
+  dados reais (edital/cobertura, revisões, tentativas por fonte, erros,
+  simulados, discursivas, flashcards, base de questões, memória), igual no
+  servidor e no celular; **sem dado, declara ausência** — nunca inventa.
+  Alimenta o prompt do chat, o painel visível **"O que o Mentor vê"** e os
+  sinais proativos. Bloco da base em `shared/mentorQuestionBank.ts`: meta
+  vem de `settings.questionBankMeta` com validade de 24h; meta velho =
+  ausência declarada. Questão aberta no contexto tem gabarito redigido
+  (`shared/tutorPolicy.ts`).
+- **Chat e memória**: `server/mentorRouter.ts` + espelho `localMentorChat`
+  no Android. Memória durável em coleções + regras puras
+  (`shared/mentorMemory.ts`, reflexão offline determinística). Voz opcional
+  via Web Speech API. **O Mentor não apelida o aluno** (ver §3).
+- **Proatividade (motor)**: catálogo de sinais → fatos → candidatos →
+  veredito puro (`shared/mentorCatalog.ts`, `mentorFacts.ts`,
+  `mentorCycle.ts`, `mentorDecision.ts`, `mentorVerdict.ts`,
+  `mentorProactiveV2.ts`, `mentorPolicy.ts`). Orquestradores:
+  `server/mentorProactive.ts` e `client/src/lib/mentorProactiveLocal.ts`,
+  mesma sequência. Itens viram `mentorOpportunity` (evidência, decisão
+  auditável, texto determinístico); feedback/reações aprendem timing;
+  planejamento em `shared/mentorBeat.ts` (plano persistente com aging);
+  agenda/follow-ups próprios.
+- **Ações preparadas e micro-sessões**: trabalho já montado (revisões,
+  questões de erros, bloco guiado) com rota. Da base:
+  `planBankMicroSession` e `parseMentorQuestionRequest` — pedido no chat
+  ("manda 10 de crase") vira filtro+rota `/questoes?...`
+  deterministicamente, zero LLM, usando a taxonomia real do manifesto.
+- **App aberto**: `MentorBeatBoot` roda o ciclo na abertura, no retorno ao
+  primeiro plano e em tick de 5 min; ignição diagnosticável persiste o
+  motivo de cada silêncio. Comportamento com janela na bandeja
+  **[não confirmado]**.
+- **App fechado/morto (Android)**: snapshot persistido (SharedPreferences,
+  gravado a cada escrita relevante com debounce) + worker nativo. Regras em
+  `shared/mentorNativeSnapshot.ts` (12 intents) portadas para
+  `MentorDecision.java`. Alarme periódico de 30 min acorda com app
+  fechado/morto e **decide na hora** (notifica ou silencia com razão
+  registrada; motivo morto cala, fato mais forte troca). Reagenda a si
+  mesmo e no boot. Entregas/feedback voltam por ledger único importado no
+  JS. Force-stop do Android cancela alarmes por design do sistema — limite
+  da plataforma, não bug. **[Não confirmado em aparelho]** — só código.
+- **Sem freios impostos**: sem teto/cooldown/silêncio padrão. Limite só se
+  o aluno configurar (cap, pausa, janelas em settings). Ver §3 — isso já
+  foi implementado uma vez e removido por ordem direta; não reintroduzir.
+- **Modelos LLM baratos, sempre**: provedores `gemini` (default), `openai`,
+  `claude` — chave do próprio usuário em settings, rodízio/cooldown por
+  chave+modelo. Gemini com cadeia de fallback de modelos flash/lite;
+  OpenAI `gpt-4o-mini`; "claude" mapeia sempre para
+  `claude-3-5-haiku-20241022` (**veto a modelo caro em qualquer caminho**,
+  decisão D8; na UI o provider é gemini/openai, claude só sobrevive como
+  compatibilidade de settings antigos). Implementação duplicada por
+  necessidade: `server/aiProviders.ts` e `client/src/lib/aiHelpers.ts` —
+  mexeu num, confira o outro.
+
+### Browser (integração externa de questões)
+
+- **Nome na UI: sempre "Browser"** ("Treino Browser", "Abrir Browser",
+  extensão "SOE — Sync Browser"). O nome real do serviço (TEC) **nunca**
+  aparece na interface; só em código interno (domínio, allowlists, aliases
+  legados, tabela antiga `tecSnapshots`). Rotas legadas `/api/tec*` são
+  reescritas para `/api/browser*`.
+- **A integração fica como está** por decisão do Patrick ("por enquanto
+  deixa assim"): não auditar, não generalizar, não remover sem ele reabrir.
+  Ela é útil e coexiste com a base própria, com origem rotulada e dedup por
+  assinatura entre fontes.
+- Canais: Electron = janela nativa com preload de captura; Android =
+  `BrowserPlugin.java` (WebView + bridge); web = iframe via proxy com
+  allowlist estrita anti-SSRF; extensão Chrome em `chrome-extension/`.
+  Núcleo de captura em `shared/browserCaptureCore.ts`, sincronizado para
+  Electron/Android/extensão por `scripts/sync-browser-core.mjs` — **bloco
+  gerado, não editar à mão**; mexeu no core, rode o sync e commite os 4
+  alvos juntos (há teste que falha se divergir).
+- Captura de acerto/erro classificada por disciplina/tópico (ambiguidade
+  vira classificação pendente para o usuário resolver); modos
+  manual/assisted/import em settings; importação de relatório XLSX/HTML;
+  tentativas do Browser e da base convivem com volume por fonte.
+
+### Demais módulos
+
+- **Flashcards**: SM-2, acervo + **lei seca** (deck de texto legal, cap
+  diário configurável), geração por IA a partir de texto/erros.
+- **Discursivas**: redações (`essays`: OCR de manuscrito por IA, correção,
+  itens acionáveis) e respostas subjetivas (`subjectiveAnswers`), ambas em
+  Treinos; sinal entra no Mentor e no edital.
+- **Edital/plano/concursos**: concursos em `settings.exams[]` com edital
+  próprio por concurso; cobertura em `shared/editalCoverage.ts`; plano do
+  dia por lente (rotina/edital/revisão). Revisões: método 25/50 dias +
+  testes, camada de retenção com alvo — **explicitamente não é FSRS
+  completo** (existe prévia `fsrsPreview`); backlog/coalescência de dívida
+  de revisão com prévia/backup/undo.
+- **Estatísticas**: visão geral/por tema/análise, heatmap, calibração,
+  retenção, mastery, matriz de confusão, platô.
+- **Caderno Vivo (`/ler`)**: leitura de PDF/documentos com
+  micro-recuperações por seção e lições geradas por IA com jobs.
+- **Simulados registrados** (`/mock-exams`, inclusive importação de prova
+  oficial PDF+gabarito com prévia e confirmação) e
+  `/simulado-inteligente` — distintos do simulado da base e do legado
+  `/simulado`.
+- **Configurações** (`/profile`): aparência, IA (provider/chaves), estudo
+  (meta, intervalos, captura, pausa/janelas do Mentor), dados & sync.
+
+## 3. Regras invioláveis do Patrick
+
+Estas regras vieram de ordens diretas e de erros já cometidos. Não são
+preferências de estilo; violá-las já gerou retrabalho e bronca merecida.
+
+1. **"Fazer tudo" = tudo, na mesma rodada, até commit/release.** Cada item
+   ligado no caminho real: chamador + dado real + persistência + efeito
+   visível. Módulo testado mas órfão/sem dado/invisível é **parcial**, e
+   parcial com plano para "próxima rodada" **não é entrega** quando ele
+   ordenou tudo. (Origem: v6.11.0, §4.)
+2. **Sem freios impostos ao Mentor.** Nada de cooldown, silêncio noturno,
+   cap diário ou janelas que calem. _"Ele vai me falar a hora que ele
+   quiser e quanto quiser."_ Limite só se o aluno configurar; pausa pedida
+   pelo aluno continua valendo. Só evitar rajada de texto idêntico no mesmo
+   ciclo. Não reintroduzir nem defender freio "da literatura".
+3. **Sem modelo alto no SOE.** Nada de Sonnet/Opus-class em nenhum caminho
+   (default, opção de UI ou fallback). _"Não vou botar modelo alto tipo
+   sonnet nisso."_ Chamadas LLM ficam baratas; custo adicional de tokens
+   deve ser medido e declarado, com teto configurável pelo aluno; prefira
+   zero LLM novo no caminho padrão.
+4. **Compreensão geral, sem frases prontas.** Nada de patch para a string
+   exata que o Patrick escreveu, nem exceção por frase. Corrigir a regra
+   composicional (tempo incl. segundos/extenso/abreviações, conteúdo
+   literal em qualquer posição natural, negação, anáfora, ambiguidade →
+   perguntar) e provar em **variantes que ele nunca escreveu**.
+5. **Testes verdes não provam pronto.** Mudança do Mentor se testa em
+   conversa real (transcrição) antes de declarar pronta; comportamento em
+   aparelho (app fechado/morto, notificação, layout real, volume real) só
+   o aparelho dele prova — dizer isso plainamente, com checklist curto, e
+   **não ficar cobrando teste**.
+6. **Banco pessoal jamais sobe.** O banco pessoal do SOE do Patrick é só
+   validação local isolada: nunca GitHub/produção, commits, testes ou logs.
+   Fixtures de regressão são **sintéticas**; relatórios só com agregados.
+   Confira a árvore antes de qualquer push.
+7. **TEC nunca na UI; integração fica.** Nome visível é "Browser". A
+   conexão subjacente permanece como está até ele reabrir o assunto.
+8. **Mentor não apelida aluno.** Nada de vocativo inventado ("Arquiteto"
+   etc.). Segunda pessoa direta; nome/forma de tratamento só se o aluno
+   pedir explicitamente.
+9. **Mentor vê tudo, visivelmente.** Edital, gabarito, questões,
+   discursivas, simulados etc. entram no contexto e no painel "O que o
+   Mentor vê". Sem dado, declara ausência — nunca inventa número, nome de
+   concurso ou meta.
+10. **Apresentar gaps proativamente.** Plano ordenado do que falta vem
+    junto da proposta/entrega, sem ele precisar perguntar. Roadmap privado
+    lê como esconder o que falta.
+11. **Pré-requisitos antes da decisão.** Hospedagem, endereço público,
+    conta, custo, permissão e limite de plataforma entram na oferta, não
+    depois da aprovação. (Origem: PWA iOS aprovado e cancelado no ato ao
+    saber que exigia hospedagem HTTPS pública — não reviver sem ele pedir.)
+12. **Estimativa não é ordem.** Pergunta de estimativa/planejamento não
+    autoriza executar. E fronteira de staging que ele define (ex.: "não
+    integrar até eu mandar") é respeitada mesmo dentro de um "faz tudo".
+13. **Nada que mude direção de produto, custo, hospedagem ou conta nova**
+    sem decisão dele — isso vai como proposta, não como código.
+14. **Comentários/emoji com cara de IA fora do código** (reações de chat e
+    emoji de UI são feature e ficam). README bem resumido.
+15. **Base de questões: fontes limpas.** PDFs oficiais de prova; PDF de
+    cursinho só quando a banca não tem o arquivo; **nunca** banco de
+    questões de terceiros. Pacote fora do repo e da release pública;
+    importação manual até ele decidir hospedagem.
+16. **Aprovações pré-limpas.** Antes de trabalho sem supervisão (madrugada),
+    percorrer a cadeia inteira e dizer o que pode parar em cartão de
+    aprovação. Nunca prometer "sem permissão" sem essa volta. Cartão
+    aprovado sozinho pode não executar — conferir o head remoto antes de
+    repetir o passo.
+
+## 4. Histórico do que o Muse fez até hoje
+
+Contexto: dossiês de proatividade foram entregues em 2026-12-10/12 e
+agentes anteriores implementaram, mas no Android o Mentor não
+agendava/chamava. Em **2026-12-17** o Patrick entregou o histórico completo
+
+- repo ao Muse e pediu para fazer funcionar de verdade (clone partiu de
+  v6.10.15). Daí em diante:
+
+| Versão  | Data  | O que foi                                                                                                                                                                                                                                        |
+| ------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 6.10.16 | 17/12 | Diagnóstico da ignição one-shot silenciosa do Mentor; ignição repetível, status/motivos persistidos, diagnósticos no Perfil. PR #6.                                                                                                              |
+| 6.10.17 | 17/12 | Follow-ups literais/lembrete (palavra literal era ignorada), reações de chat estilo Muse, layout de chat redesenhado. PR #7, suíte 1.505.                                                                                                        |
+| 6.10.18 | 17/12 | Extrator literal robusto, follow-ups em fila de alarme nativa própria (sobrevive a boot), proatividade sem chave de IA/permissão, composer livre da barra inferior. PR #8, 1.523 testes.                                                         |
+| 6.10.19 | 18/12 | Mentor proativo v2: decisão fresca no dispatch, sinais mais ricos, aprendizado por feedback, recados acionáveis, fingerprints. **TEC → Browser** em tudo que é visível. PR #9, 1.556 testes. Java não compilado localmente.                      |
+| 6.10.20 | 18/12 | Decisão nativa em background a cada 30 min com app fechado/morto (snapshot de sinais), compreensão composicional geral, painel "O que o Mentor vê", sem apelidos, caderno de erros vivo, voz, importador de prova oficial. PR #10, 1.646 testes. |
+| 6.10.21 | 19/12 | Simulação de 14 dias expôs três motores sem vocabulário comum; vocabulário unificado de 12 intents, ledger único, plano ancorado, intents positivos, fixes gerais (crash, XSS, UTC-vs-local). PR #11, 1.720 testes.                              |
+| 6.10.22 | 20/12 | O caminho real com app fechado tinha furos que a simulação não media: segurança LAN (token, proxy/SSRF, CORS, XSS), orçamento/fingerprint únicos, compreensão de 39% → bateria 245/245. PR #12, 1.781 testes.                                    |
+| 6.10.23 | 20/12 | Varredura científica de proatividade/estudo implementada (FSRS completo explicitamente fora). PR #13; build Android do CI quebrou (Java), corrigido no PR #14. 1.865 testes.                                                                     |
+| 6.10.24 | 20/12 | **Remoção de todos os freios impostos** (cooldown, silêncio, cap, janelas) em JS/server/Dexie/desktop/Android, por ordem direta. Bugs de dados reais corrigidos. PR #15, 1.881 testes.                                                           |
+| 6.10.25 | 20/12 | No aparelho só chegava calendário: backlog de revisões saturava o sinal. Força dessaturada, rotação com memória do já dito, notificação também no chat, coalescer dívida com prévia/backup/undo. PR #16.                                         |
+| 6.11.0  | 22/12 | Big release dos **48 estudos novos** de proatividade + limpeza de ~568 comentários com cara de IA (118 arquivos, sem tocar lógica). **Só 13 itens no caminho real; 31 parciais** com plano para depois. PR #17, 2.047 testes. Ver §4.1.          |
+| 6.12.0  | 22/12 | Patrick rejeitou os parciais; os 31 itens ligados no caminho real na mesma sessão. **Todos os 48 estudos com destino real**, zero LLM novo, zero freio, zero modelo alto. PR #18, 2.174 testes, verificador aprovou na 3ª passada.               |
+| 6.13.0  | 23/12 | **Banco de questões fases 0–7 + auditoria de completude/UI-UX** (§4.2). PR #19 mergeado, release publicada com APK/exe/AppImage conferidos.                                                                                                      |
+
+### 4.1 O erro da 6.11.0 (lição permanente)
+
+A ordem era implementar **todos** os 48 estudos naquela noite. A 6.11.0
+saiu com 13 no caminho real, ~31 parciais/órfãos e um plano para a próxima
+rodada — reportado com honestidade, mas mesmo assim **não era o que foi
+ordenado**. O Patrick rejeitou no mesmo dia ("quando eu disser que quero
+que faça tudo é pra fazer tudo até o commit"), tudo foi ligado na mesma
+sessão e a 6.12.0 fechou os 48. Daí a regra nº 1 do §3 e o verificador
+independente item a item traçando cada item do gatilho ao efeito — contar
+arquivo/teste/mecanismo não prova nada.
+
+Outras lições registradas: declarar pronto por teste verde falhou
+repetidamente (6.10.16–6.10.25, cada uma reprovada no uso real de um jeito
+novo); simulação ≠ caminho real com app fechado; freios "da literatura"
+foram removidos e não voltam; push/PR travando em cartão de aprovação com
+o Patrick dormindo aconteceu mais de uma vez (regra nº 16); merge sem bump
+não gera release (o workflow pula build se a tag já existe).
+
+### 4.2 Base de questões e integração (6.13.0)
+
+**Coleta** (ordenada em 2026-12-22, primeiro só estimativa/planejamento,
+execução só após o "pode executar"): base própria de PDFs oficiais de prova
+2020–2026, fatiada por banca/ano/disciplina/tema; PDF de cursinho autorizado
+quando a banca não tem o arquivo; nunca banco de terceiros. Patrick mandou
+não integrar até ele dizer, manter tudo coletado e recuperar as disciplinas
+fracas. **v1.5.5 aprovada em re-auditoria independente (2026-12-22):**
+
+- **12.863 questões** — TI 4.970, Português 2.417, Direito Administrativo
+  1.690, Direito Constitucional 1.326, Inglês 984, Matemática 932,
+  Raciocínio Lógico 544 (RL 500+ aceito por ora, sem mais coleta de RL).
+- Por banca: Cebraspe 9.846, FCC 1.001, FGV 640, Quadrix 595, IBFC 513,
+  Cesgranrio 244, Vunesp 24.
+- Auditoria: **quebradas 1,5%** (meta <2%), **disciplina 99,5%**,
+  **gabarito 0 erro**, **assunto específico 78,9% — fraco, usar com
+  cautela** (a UI diz isso, não vende precisão).
+- Pacote local de ~36 MB (12.863 questões, 363 imagens), **fora do repo e
+  da release pública**, importação manual.
+
+**Integração** (ordem "Faz tudo, fases 0 a 7", 2026-12-22 22:53; arquitetura
+do Patrick: banco constantemente atualizado, totalmente separado do banco
+do usuário, app recebe/lê, Browser fica, filtros facetados + aba Questões
+para resolver a qualquer hora):
+
+- Desvio justificado do plano: **Dexie `SOE_Questoes` separado nas duas
+  plataformas** em vez de SQLite desktop + leitura Android duplicada —
+  paridade real, zero dependência nativa; desempenho no aparelho só o
+  aparelho prova.
+- Defaults onde ele não decidiu: importação manual v1 sem hospedagem
+  pública, confirmação em atualização mobile, Lab legado, opção de modelo
+  caro removida, sem seed embutido, sem explicação por LLM na v1.
+- **F0** decisões + remover defaults de modelo alto. **F1** pacote
+  (manifest/sha256/tombstones/changelog), importação validada, staging,
+  troca atômica, rollback. **F2** mesmo store no Android, offline, file
+  picker. **F3** aba Questões completa + registro desde o 1º uso + teto de
+  tentativas 3.000→100.000 + contador por fonte. **F4** favoritos, revisão
+  SM-2, histórico, cadernos. **F5** simulado da base sem LLM; adaptativo
+  prefere a base. **F6** Mentor enxerga/usa a base, zero LLM padrão.
+  **F7** atualização por fonte configurável com confirmação, sem publicar o
+  pacote.
+- **Auditoria de completude + UI/UX** (ordem de 2026-12-23 02:49: verificar
+  o que ficou de fora / o que daria para adicionar de bom **e fazer**;
+  interface agradável ou aprimorar): entraram dedup Browser×base, selo de
+  gabarito corrigido, reportar questão, `storage.persist()` com aviso,
+  toque de 44px no mobile, chips de filtro, estados
+  loading/erro/vazio distintos, progresso de importação, contraste e
+  acessibilidade. Descartado com motivo: explicação por LLM (v1 sem),
+  assinatura criptográfica (sha256 basta na importação manual), hospedagem
+  pública (decisão dele), seed/SQLite nativo/FTS, apagar o Lab de vez.
+
+**Verificação:** verificador independente item a item, **22 passadas**. A 1ª
+reprovou com 3 bloqueios reais (toda questão certo/errado corrigida como
+errada; Mentor órfão sem enxergar a base; revisão SM-2 nunca nascia) —
+corrigidos e reconfirmados. O gargalo virou a compreensão do chat,
+fechando classe a classe (negação, recusa, cleft, aversão, relato…) até a
+intervenção de escopo: corrigir a classe atual, **uma** re-verificação
+realista, resíduo exótico vira limite conhecido, seguir para
+suíte/commit/ship — lição: teto no perfeccionismo do verificador para não
+comer a entrega. Bateria realista: **119/124** pedidos coloquiais. Suíte:
+**260 arquivos, 2.420 testes, 2.417 verdes** (2 falhas corrigidas depois;
+1 timeout sob carga tratado como flaky — atribuição **[não confirmada]** por
+re-execução limpa). O e2e do PR #19 falhou porque o teste ainda esperava a
+tela antiga em `/simulado`; corrigido para provar o comportamento novo,
+checks verdes, merge e release publicados.
+
+## 5. Estado atual verificado
+
+- **v6.13.0 publicada** (2026-12-23): PR #19 mergeado, `build-and-test` e
+  `e2e` verdes, release com `Android-SOE-v6.13.0.apk`,
+  `Windows-SOE-v6.13.0.exe`, `Linux-SOE-v6.13.0.AppImage` + metadados de
+  auto-update conferidos. Pacote de questões fora da release.
+- Funciona (provado em código/teste/conversa simulada): Mentor com contexto
+  real e decisão determinística, proatividade com app aberto, snapshot +
+  worker Android de 30 min, aba Questões completa com filtros/treino/
+  favoritos/revisão/cadernos/simulado da base, Mentor usando a base sem
+  LLM, Browser coexistindo com dedup, backup/merge/sync LAN, flashcards,
+  discursivas, edital/plano, estatísticas, Caderno Vivo.
+- **Limites conhecidos:** assunto específico da base ~78,9%; questões
+  antigas de Direito/TI podem estar desatualizadas (flag de atualidade,
+  fora do padrão de simulado sério); compreensão do chat falha em
+  construções exóticas de aversão/anáfora (cai para conversa, sem treino
+  errado); force-stop do Android cancela alarmes (plataforma); decisão
+  fresca perfeita com dado de outro aparelho não sincronizado exigiria
+  servidor/push.
+- **Só o aparelho do Patrick prova** (pendente, não declarar pronto):
+  importar os 36 MB no celular e no desktop, persistência/evicção do
+  IndexedDB, uso offline, imagem na tela, confirmação de atualização,
+  micro-sessão da base e proatividade com app fechado/morto, volume e
+  variedade reais de mensagens, notificação aparecendo no chat, layout
+  real (composer, safe-area, Concursos no Plano), voz no WebView.
+
+## 6. O que ainda falta fazer (ordenado)
+
+1. **Validação no aparelho** (item acima) — é do Patrick; o que quebrar
+   vira correção geral, não patch.
+2. **Decisão de hospedagem do pacote de questões**: hoje importação manual;
+   download automático existe como mecanismo (manifesto + confirmação +
+   sha256 + troca atômica), mas publicar o banco em algum lugar é decisão
+   dele, com o risco de republicação no radar. Nunca no repo do app.
+3. **Melhorias mapeadas na auditoria e não feitas**: anotação/
+   autoexplicação pós-erro, embaralhar alternativas, estatísticas por
+   assunto/formato/tempo, retomada de simulado interrompido, teclado no
+   runner, imprimir/exportar, fila mista de um toque + cobertura da base.
+4. **Pré-teste e micro-sessão da sessão antiga ainda fora da base**;
+   tentativas Android em settings (confirmar caminho único); checagem de
+   atualização da base só manual.
+5. **Base de questões v1.5.6+**: RL em 544, Vunesp quase zerada e FCC
+   recente travadas por gabarito definitivo atrás de login, assunto
+   específico em 78,9% — coleta/atualização contínua quando ele mandar,
+   sempre das fontes limpas do §3.15.
+6. **Achados da auditoria read-only de 2026-12-23** (rodada da madrugada
+   cancelada por ele para priorizar o banco; nada implementado; reconferir
+   contra o código pós-6.13.0 antes de corrigir): perda de dado primeiro
+   (importar XLSX inválido apaga edital com toast de sucesso; Notes perde
+   edição ao trocar de nota; Sync aceita QR arbitrário **[sem
+   reprodução]**), compreensão do Mentor (dia da semana/data ignorados em
+   silêncio, declaração com tempo relativo virando agendamento, pedido
+   composto executando só o primeiro tempo), números errados (meta diária
+   por `updatedAt` UTC, origem de erros em dobro, gráfico de simulados um
+   dia antes), erro de query virando vazio/zero em várias telas, UI/UX.
+   Decisões dele pendentes ali: tetos de follow-up, snapshot velho sem
+   abrir o app, volume diário sem freio.
+7. **Rodada da madrugada diária (~02:33)**: caçar bugs no app inteiro +
+   melhorias de Mentor/proatividade, implementar e shippar via
+   PR/merge/release quando verificado; sem release vazia; bloqueio de
+   aprovação vira checkpoint reportado. A agenda continua ativa (só a
+   execução de 2026-12-23 foi cancelada).
+
+## 7. Como trabalhar neste repo
+
+Ambiente: Node ≥ 22.12 (`.nvmrc`), npm ≥ 10, único lockfile.
+
+```bash
+npm ci                  # instala exatamente o lockfile
+npm run dev             # servidor dev em http://127.0.0.1:3000
+npm run desktop:dev     # dev + janela Electron
+npm run check           # tsc do app + tsc dos testes
+npm run lint            # eslint
+npm run test            # vitest (suíte principal)
+npm run test:journeys   # jornadas + tz (portão do release, não do PR)
+npx playwright test     # e2e (2 specs; sobe dev server se preciso)
+npm run build           # vite + esbuild → dist/ (com seed de exemplo)
+npm run build:clean     # idem, seed limpo (é o que o release usa)
+npm run format          # prettier
+npm run audit:mentor    # auditoria do Mentor
+```
+
+- **Testes**: Vitest principal (`tests/**/*.test.*` + `server/**/*.test.*`,
+  happy-dom, timeout 20s); jornadas em node com SQLite e
+  `TZ=America/Sao_Paulo`; Playwright e2e (Chromium). Husky pre-commit roda
+  lint-staged **e a suíte inteira** — commit local é lento por desenho.
+  Fixtures sintéticas em `tests/fixtures/`; banco pessoal nunca entra.
+- **Versão**: fonte única é `package.json` → `version` (Android e Electron
+  derivam). Notas em `client/src/constants/changelog.ts` (mais recente
+  primeiro) — **bump sem entrada no changelog quebra a suíte**
+  (`tests/changelogVersion.test.ts`). Feature grande = minor, correção =
+  patch. Bump + changelog entram **antes** do merge, no mesmo pacote.
+- **Branch/commit**: `feat/<slug>` ou `fix/<slug>` a partir de `main`;
+  commits em português, conventional (`feat(questoes): … (6.13.0)`).
+  Merge via PR com merge commit (não squash). Conferir o head remoto antes
+  de trabalhar — clone local pode estar atrás.
+- **Cadeia de ship**: branch → commits → bump/changelog → push → PR com
+  descrição honesta (ligado no caminho real × parcial) → checks verdes
+  (`build-and-test`: check+lint+test+build+scan de segredos+smoke;
+  `e2e`: produção + Playwright) → merge na `main` → workflow
+  `release.yml` automático (portão `quality` incl. jornadas; **se a tag
+  `v<versão>` já existe, builds são pulados** — merge sem bump não gera
+  release) → builds Android (Java 21, keystore via secrets; sem secret o
+  APK sai debug com warning) / Linux AppImage / Windows NSIS → publica só
+  com os 5 arquivos obrigatórios (APK, exe, AppImage, `latest.yml`,
+  `latest-linux.yml`) → **conferir a release publicada e os assets**.
+  Documento puro não cria release nova.
+- **Push pelo conector GitHub (Muse)**: lote grande toma 403 na criação
+  da árvore; o que funciona é **lotes de ~15 arquivos**. Cartão de
+  aprovação aprovado não executa sozinho — conferir o head remoto e
+  reenviar se não mudou. Bloqueio de aprovação = checkpoint commitado +
+  passo exato reportado, sem loop.
+- **Cuidados**: pacote de questões fora do repo/release (gerador
+  `scripts/build-question-package.mjs`, saída sempre fora do repo;
+  `.gitignore` não cobre `*.zip`); `data/` e backups ignorados, nunca
+  commitar banco; `.env*` ignorado (exceto `.env.example`), CI varre o
+  bundle por segredo; bloco `SOE_BROWSER_CORE` é gerado — rodar
+  `scripts/sync-browser-core.mjs` e commitar os 4 alvos juntos; toda
+  procedure nova precisa de espelho servidor×Android via `shared/`.
+- **Fora do repo** (contexto de trabalho do Muse, não versionado):
+  checklists e logs em
+  `~/workspace/goals/soe-proactivity-implementation/hidden_files/`
+  (`banco-questoes-fases-checklist.md`,
+  `big-release-checklist-2026-12-22.md`, `mentor-nightly-log.md` — registrar
+  cada rodada da madrugada aqui); coleta/extração/relatórios/pacote da base
+  em `~/workspace/goals/soe-proactivity-implementation/work/base-questoes/`.
