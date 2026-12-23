@@ -54,6 +54,7 @@ export type BankStatus = {
    * ser evictada sob pressão de espaço. `undefined` = desconhecido.
    */
   storagePersisted?: boolean;
+  bundledInstallError?: string;
   raw?: any;
 };
 
@@ -196,11 +197,13 @@ function pickFn(store: any, names: string[]): ((...a: any[]) => any) | null {
   return null;
 }
 
-export async function bankStatus(): Promise<BankStatus> {
+export async function bankStatus(options?: {
+  retryBundledInstall?: boolean;
+}): Promise<BankStatus> {
   const store = await loadBankStore();
   const fn = pickFn(store, ["getBankStatus", "bankStatus", "getStatus"]);
   if (!fn) return { installed: false, hasRollback: false };
-  const raw = await fn();
+  const raw = await fn(options);
   if (!raw) return { installed: false, hasRollback: false };
   const total = raw.total ?? raw.count ?? raw.totalQuestoes ?? raw.questions;
   const importedAt =
@@ -235,6 +238,7 @@ export async function bankStatus(): Promise<BankStatus> {
       typeof raw.storagePersisted === "boolean"
         ? raw.storagePersisted
         : undefined,
+    bundledInstallError: raw.bundledInstallError,
     raw,
   };
 }

@@ -46,6 +46,7 @@ import {
 // (vite.config.ts `define`), mesmo padrão de hooks/useAutoUpdate.ts. Fora do
 // bundler (vitest) fica indefinido e a checagem de minAppVersion é pulada.
 declare const __APP_VERSION__: string;
+declare const __QUESTION_BANK_PACKAGE_URL__: string;
 
 export const QUESTION_BANK_DB_NAME = "SOE_Questoes";
 
@@ -68,6 +69,7 @@ export interface BankStatus {
    * aparelho; `false` = o navegador recusou (risco de evicção do Dexie).
    */
   storagePersisted?: boolean;
+  bundledInstallError?: string;
 }
 
 export interface BankUpdateCheck {
@@ -273,7 +275,7 @@ async function readPointers(): Promise<{
   return { activeVersion, previousVersion };
 }
 
-export async function getBankStatus(): Promise<BankStatus> {
+async function readBankStatus(): Promise<BankStatus> {
   const { activeVersion, previousVersion } = await readPointers();
   if (!activeVersion) return { installed: false, total: 0 };
   const [versionMeta, storagePersisted] = await Promise.all([
@@ -287,6 +289,37 @@ export async function getBankStatus(): Promise<BankStatus> {
     storagePersisted:
       typeof storagePersisted === "boolean" ? storagePersisted : undefined,
   });
+}
+
+let bundledInstall: Promise<BankStatus> | undefined;
+let bundledInstallFailed = false;
+
+export async function getBankStatus({
+  retryBundledInstall = false,
+}: { retryBundledInstall?: boolean } = {}): Promise<BankStatus> {
+  const status = await readBankStatus();
+  const packageUrl =
+    typeof __QUESTION_BANK_PACKAGE_URL__ === "string"
+      ? __QUESTION_BANK_PACKAGE_URL__
+      : "";
+  if (status.installed || !packageUrl) return status;
+
+  if (!bundledInstall || (retryBundledInstall && bundledInstallFailed)) {
+    bundledInstallFailed = false;
+    bundledInstall = importBankPackageFromUrl(packageUrl, {
+      onlyIfMissing: true,
+    }).catch((error: unknown) => {
+      bundledInstallFailed = true;
+      return {
+        ...status,
+        bundledInstallError:
+          error instanceof Error
+            ? error.message
+            : "Falha ao preparar o pacote.",
+      };
+    });
+  }
+  return bundledInstall;
 }
 
 /**
@@ -476,7 +509,8 @@ function invalidateQuestionCache(): void {
  * invalidado em importação/rollback. Sem base instalada: lista vazia.
  */
 export async function loadAllBankQuestions(): Promise<BankQuestion[]> {
-  const { activeVersion } = await readPointers();
+  let { activeVersion } = await readPointers();
+  if (!activeVersion) activeVersion = (await getBankStatus()).version;
   if (!activeVersion) return [];
   if (cachedQuestions?.version === activeVersion) {
     return cachedQuestions.items;
@@ -637,6 +671,7 @@ export function revokeBankImageUrls(): void {
 
 export interface ImportBankOptions {
   onProgress?: (stage: string) => void;
+  onlyIfMissing?: boolean;
 }
 
 let importInFlight = false;
@@ -715,6 +750,27 @@ export async function importBankPackageFile(
     );
   }
   importInFlight = true;
+  try {
+    const install = () => installBankPackage(file, options);
+    const locks = globalThis.navigator?.locks;
+    // Duas janelas do mesmo app podem iniciar com a base vazia.
+    return locks
+      ? await locks.request(QUESTION_BANK_DB_NAME, install)
+      : await install();
+  } finally {
+    importInFlight = false;
+  }
+}
+
+async function installBankPackage(
+  file: File | Blob,
+  options?: ImportBankOptions,
+): Promise<BankStatus> {
+  if (options?.onlyIfMissing) {
+    const status = await readBankStatus();
+    if (status.installed) return status;
+  }
+
   const progress = (stage: string) => options?.onProgress?.(stage);
   let stagingVersion: string | null = null;
   try {
@@ -869,7 +925,7 @@ export async function importBankPackageFile(
     progress("Limpando versões antigas…");
     await cleanupOldVersions(newVersion, activeVersion);
 
-    return getBankStatus();
+    return readBankStatus();
   } catch (err) {
     // Falha no meio: apaga o staging, ativa intacta.
     if (stagingVersion) {
@@ -881,14 +937,12 @@ export async function importBankPackageFile(
     }
     if (isQuotaError(err)) throw new Error(quotaMessage());
     throw err;
-  } finally {
-    importInFlight = false;
   }
 }
 
 /**
- * Baixa o pacote de uma URL configurável e importa pelo mesmo fluxo.
- * Nenhuma URL pública é embutida no app (Fase 7: fonte é escolha do usuário).
+ * Lê o pacote incluído na instalação ou baixa de uma URL escolhida pelo
+ * usuário. Ambos passam pelo mesmo importador e pelas mesmas validações.
  */
 export async function importBankPackageFromUrl(
   url: string,

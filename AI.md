@@ -5,8 +5,8 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.14.0 em desenvolvimento. **Última release publicada
-verificada:** 6.13.0, PR #19, com APK, instalador Windows e AppImage.
+**Versão do checkout:** 6.14.1. **Última release publicada
+verificada:** 6.14.0, com APK, instalador Windows e AppImage.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
 O código é a referência quando houver divergência.
@@ -146,12 +146,20 @@ e `/simulado` (redireciona para `/questoes`; tela antiga só via
   Disciplinas: TI, Português, Matemática, Raciocínio Lógico, Direito
   Administrativo, Direito Constitucional, Inglês. Bancas: Cebraspe,
   Cesgranrio, FCC, FGV, IBFC, Quadrix, Vunesp.
-- **Importação manual** (arquivo ou URL que o usuário fornece), staging por
-  versão (`_v`), conferência de contagens/hash, troca atômica por ponteiro
+- **Instalação automática** quando o app é gerado com o pacote
+  `soe-question-bank.zip` na raiz do checkout. O Vite copia o ZIP para
+  `dist/public`, que já é empacotado pelo Electron e pelo Capacitor.
+  Na primeira abertura, o app instala a base do próprio instalador,
+  inclusive offline, se o aparelho ainda estiver sem versão ativa.
+  Instalações sem ZIP informam isso na aba Questões e oferecem importação
+  manual por arquivo ou URL em **Opções de importação**.
+- **Importador compartilhado** com staging por versão (`_v`),
+  conferência de contagens/hash, troca atômica por ponteiro
   `meta.activeVersion`, rollback mantendo ativa + anterior, recusa de
   pacote corrompido/zip-slip, checagem de espaço, `storage.persist()`
-  pedido após importar. **O pacote não vai no repo nem na release pública**
-  (ver §7 — o `.gitignore` não cobre `*.zip`, cuidado com `git add .`).
+  pedido após importar. A instalação automática preserva uma base já
+  ativa e a versão anterior. O ZIP da base é versionado na raiz desde o SOE 6.14.1. Ver §7
+  para distribuição.
 - **Leitura/filtros**: versão ativa carregada em memória e filtrada pela
   camada pura `shared/questionBank.ts` (`filterQuestions`, `facetCounts`,
   `drawQuestions` com seed). Filtros: disciplinas, assuntos, bancas, faixa
@@ -344,8 +352,9 @@ retrabalho.
     emoji de UI são feature e ficam). README bem resumido.
 15. **Base de questões: fontes limpas.** PDFs oficiais de prova; PDF de
     cursinho só quando a banca não tem o arquivo; **nunca** banco de
-    questões de terceiros. Pacote fora do repo e da release pública;
-    importação manual até decisão expressa sobre hospedagem.
+    questões de terceiros. Pacote de distribuição em `soe-question-bank.zip`. Incluir em uma
+    distribuição pública depende de autorização para redistribuir o
+    conteúdo. O carregamento automático usa o pacote incluído no instalador.
 16. **Aprovações pré-limpas.** Antes de trabalho sem supervisão,
     percorrer a cadeia inteira e dizer o que pode parar em cartão de
     aprovação. Nunca prometer "sem permissão" sem essa volta. Cartão
@@ -521,8 +530,8 @@ Implementada a partir das duas auditorias da 6.13.0 nesta branch:
 
 ## 6. Próximas validações e decisões
 
-1. **Android e Electron com o pacote completo.** Importação dos aproximadamente
-   36 MB, funcionamento offline após importar, imagens e textos de apoio,
+1. **Android e Electron com o pacote completo.** Instalação automática dos
+   aproximadamente 36 MB, funcionamento offline, imagens e textos de apoio,
    reabertura, atualização confirmada e recuperação da versão anterior.
    No Android, testar notificações em aparelho com o app em segundo plano
    e fechado, retorno ao chat, safe-area e teclado. Respeitar o comportamento
@@ -592,13 +601,17 @@ npm run audit:mentor    # auditoria do Mentor
   aprovação aprovado não executa sozinho — conferir o head remoto e
   reenviar se não mudou. Bloqueio de aprovação = checkpoint commitado +
   passo exato reportado, sem loop.
-- **Cuidados**: pacote de questões fora do repo/release (gerador
-  `scripts/build-question-package.mjs`, saída sempre fora do repo;
-  `.gitignore` não cobre `*.zip`); `data/` e backups ignorados, nunca
+- **Distribuição da base**: a versão 1.5.5 está em `soe-question-bank.zip`
+  na raiz, com 12.863 questões e 363 imagens. O Vite disponibiliza esse
+  arquivo em desenvolvimento e o copia para os builds. A release inclui
+  o ZIP avulso e a base dentro dos instaladores. Para atualizar o pacote,
+  substitua o ZIP pelo gerado com o novo manifesto. Aparelhos com base
+  ativa podem atualizar em Questões → Gerenciar.
+- **Cuidados**: `data/` e backups ignorados, nunca
   commitar banco; `.env*` ignorado (exceto `.env.example`), CI varre o
   bundle por segredo; bloco `SOE_BROWSER_CORE` é gerado — rodar
   `scripts/sync-browser-core.mjs` e commitar os 4 alvos juntos; toda
   procedure nova precisa de espelho servidor×Android via `shared/`.
 - **Fora do repo**: checklists, logs de rodadas de manutenção e os
-  artefatos de coleta/extração/relatórios/pacote da base de questões são
+  artefatos intermediários de coleta/extração/relatórios da base de questões são
   material de trabalho não versionado e não devem ser commitados.

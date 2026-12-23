@@ -11,6 +11,20 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.14.1",
+    date: "23/12/2026",
+    title: "Base de questões incluída no instalador",
+    categories: [
+      {
+        title: "Questões",
+        type: "improvement",
+        items: [
+          "Na primeira abertura, o SOE prepara automaticamente as 12.863 questões da base 1.5.5 para uso offline. Quem já tem uma base instalada mantém a versão ativa.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.14.0",
     date: "23/12/2026",
     title: "Treino da base, retomada e histórico mais leve",

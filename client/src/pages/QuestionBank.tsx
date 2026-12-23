@@ -267,9 +267,10 @@ export default function QuestionBank() {
       window.removeEventListener(QUESTION_REPORTS_CHANGED_EVENT, refresh);
   }, []);
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async (retryBundledInstall = false) => {
+    if (retryBundledInstall) setStatus(null);
     try {
-      setStatus(await bankStatus());
+      setStatus(await bankStatus({ retryBundledInstall }));
     } catch {
       setStatus({ installed: false, hasRollback: false });
     }
@@ -1163,8 +1164,8 @@ export default function QuestionBank() {
           title="Questões"
           subtitle="Base própria de questões do SOE."
         />
-        <p className="mt-6 text-[13px] text-muted-foreground">
-          Verificando a base instalada…
+        <p role="status" className="mt-6 text-[13px] text-muted-foreground">
+          Preparando a base de questões…
         </p>
       </div>
     );
@@ -1234,16 +1235,7 @@ export default function QuestionBank() {
 
       <BankInstallPanel status={status} onChanged={refreshStatus} />
 
-      {!installed ? (
-        <Card className="p-5">
-          <p className="text-[13.5px] leading-6 text-foreground">
-            Nenhuma base instalada ainda. Importe o pacote de questões (arquivo
-            ou URL) acima para filtrar, treinar e montar simulados sem depender
-            de conexão. Suas respostas entram no mesmo histórico do restante do
-            SOE, rotuladas como Base SOE.
-          </p>
-        </Card>
-      ) : queue ? (
+      {!installed ? null : queue ? (
         <div className="space-y-3">
           <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border bg-background/95 px-3 py-2 backdrop-blur">
             <p className="text-[13px] font-medium text-foreground">
@@ -1736,7 +1728,7 @@ function BankInstallPanel({
   onChanged,
 }: {
   status: BankStatus;
-  onChanged: () => Promise<void>;
+  onChanged: (retryBundledInstall?: boolean) => Promise<void>;
 }) {
   const [packageUrl, setPackageUrl] = useState(
     () => localStorage.getItem(PACKAGE_URL_KEY) ?? "",
@@ -1749,8 +1741,7 @@ function BankInstallPanel({
     pct: number | null;
     label: string;
   } | null>(null);
-  // Base instalada: painel nasce colapsado (resumo + Gerenciar); importar/
-  // atualizar é ação rara e não pode empurrar o treino para baixo da dobra.
+  // Importação manual e atualização ficam no painel de gerenciamento.
   const [expanded, setExpanded] = useState(false);
   const [update, setUpdate] = useState<BankUpdateInfo | null>(null);
   const [updatePackageUrl, setUpdatePackageUrl] = useState("");
@@ -1799,7 +1790,7 @@ function BankInstallPanel({
     }
   };
 
-  const showBody = !status.installed || expanded || Boolean(busy);
+  const showBody = expanded || Boolean(busy);
   return (
     <Card className="space-y-3.5 p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1810,7 +1801,9 @@ function BankInstallPanel({
           <p className="mt-0.5 text-[12.5px] leading-5 text-muted-foreground">
             {status.installed
               ? `Versão ${status.version ?? "—"}${status.total != null ? ` · ${status.total.toLocaleString("pt-BR")} questões` : ""}${status.importedAt ? ` · importada em ${new Date(status.importedAt).toLocaleDateString("pt-BR")}` : ""}${status.ageDays != null ? ` · há ${status.ageDays} dia(s)` : ""}.`
-              : "Nenhuma versão instalada."}
+              : status.bundledInstallError
+                ? "Não foi possível preparar a base incluída no SOE."
+                : "Esta instalação do SOE não inclui um pacote de questões."}
             {status.installed &&
               status.ageDays != null &&
               status.ageDays > 90 &&
@@ -1835,22 +1828,40 @@ function BankInstallPanel({
               <RotateCcw size={13} /> Reverter versão
             </button>
           )}
-          {status.installed && (
+          {status.bundledInstallError && (
             <button
               type="button"
-              aria-expanded={showBody}
-              onClick={() => setExpanded((v) => !v)}
+              disabled={Boolean(busy)}
+              onClick={() => void onChanged(true)}
               className="flex h-11 items-center gap-1.5 rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-8"
             >
-              {showBody ? "Recolher" : "Gerenciar"}
-              <ChevronDown
-                size={13}
-                className={cn("transition-transform", showBody && "rotate-180")}
-              />
+              <RefreshCw size={13} /> Tentar novamente
             </button>
           )}
+          <button
+            type="button"
+            aria-expanded={showBody}
+            onClick={() => setExpanded((v) => !v)}
+            className="flex h-11 items-center gap-1.5 rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-8"
+          >
+            {showBody
+              ? "Recolher"
+              : status.installed
+                ? "Gerenciar"
+                : "Opções de importação"}
+            <ChevronDown
+              size={13}
+              className={cn("transition-transform", showBody && "rotate-180")}
+            />
+          </button>
         </div>
       </div>
+
+      {status.bundledInstallError && (
+        <p role="alert" className="text-[12.5px] text-muted-foreground">
+          {status.bundledInstallError}
+        </p>
+      )}
 
       {status.installed && status.storagePersisted === false && (
         <p

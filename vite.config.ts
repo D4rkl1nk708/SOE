@@ -2,10 +2,45 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import fs from "node:fs";
 import path from "path";
+import { pipeline } from "node:stream";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import { vitePluginManusRuntime } from "vite-plugin-manus-runtime";
 import { VitePWA } from "vite-plugin-pwa";
 import packageJson from "./package.json";
+
+const questionBankFilename = "soe-question-bank.zip";
+const questionBankFile = path.join(import.meta.dirname, questionBankFilename);
+
+function bundledQuestionBank(): Plugin {
+  return {
+    name: "soe-bundled-question-bank",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (
+          req.url?.split("?")[0] !== `/${questionBankFilename}` ||
+          (req.method !== "GET" && req.method !== "HEAD")
+        ) {
+          next();
+          return;
+        }
+        void fs.promises.stat(questionBankFile).then(({ size }) => {
+          res.setHeader("Content-Type", "application/zip");
+          res.setHeader("Content-Length", size);
+          if (req.method === "HEAD") res.end();
+          else pipeline(fs.createReadStream(questionBankFile), res, () => {});
+        }, next);
+      });
+    },
+    async writeBundle({ dir }) {
+      if (dir) {
+        await fs.promises.copyFile(
+          questionBankFile,
+          path.join(dir, questionBankFilename),
+        );
+      }
+    },
+  };
+}
 
 // Mantém só woff2 do KaTeX: woff/ttf ocupam ~800 KB e nenhum navegador alvo usa.
 const katexWoff2Only = (): Plugin => ({
@@ -54,9 +89,15 @@ const manualChunks = (id: string): string | undefined => {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
+  const hasQuestionBank = fs
+    .statSync(questionBankFile, {
+      throwIfNoEntry: false,
+    })
+    ?.isFile();
   const plugins = [
     react(),
     tailwindcss(),
+    ...(hasQuestionBank ? [bundledQuestionBank()] : []),
     // só em dev: em produção o runtime injeta ~300 KB inline no index.html
     ...(mode === "development" ? [vitePluginManusRuntime()] : []),
     VitePWA({
@@ -137,6 +178,9 @@ export default defineConfig(({ mode }) => {
     },
     define: {
       __APP_VERSION__: JSON.stringify(packageJson.version),
+      __QUESTION_BANK_PACKAGE_URL__: JSON.stringify(
+        hasQuestionBank ? `/${questionBankFilename}` : "",
+      ),
       "import.meta.env.VITE_SUPABASE_URL": JSON.stringify(
         env.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_URL || "",
       ),

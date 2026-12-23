@@ -239,6 +239,68 @@ describe("questionBankStore — Dexie SOE_Questoes (fake-indexeddb)", () => {
     await expect(store.rollbackBank()).rejects.toThrow(/versão anterior/);
   });
 
+  it("usa o pacote incluído na instalação uma vez mesmo com consultas simultâneas", async () => {
+    vi.stubGlobal("__QUESTION_BANK_PACKAGE_URL__", "/soe-question-bank.zip");
+    const fetchPackage = vi.fn(
+      async () => new Response(makePackage("1.5.5", [question("incluida-q1")])),
+    );
+    vi.stubGlobal("fetch", fetchPackage);
+
+    const [status, questions] = await Promise.all([
+      store.getBankStatus(),
+      store.loadAllBankQuestions(),
+    ]);
+
+    expect(status).toMatchObject({
+      installed: true,
+      total: 1,
+      version: "1.5.5",
+    });
+    expect(questions.map((item) => item.id)).toEqual(["incluida-q1"]);
+    expect(fetchPackage).toHaveBeenCalledExactlyOnceWith(
+      "/soe-question-bank.zip",
+    );
+    expect(await store.getBankStatus()).toMatchObject({ version: "1.5.5" });
+    expect(fetchPackage).toHaveBeenCalledTimes(1);
+  });
+
+  it("mantém a base e a versão anterior que já estavam instaladas", async () => {
+    await store.importBankPackageFile(makePackage("1.5.5", [question("q1")]));
+    await store.importBankPackageFile(makePackage("1.5.6", [question("q2")]));
+    vi.stubGlobal("__QUESTION_BANK_PACKAGE_URL__", "/soe-question-bank.zip");
+    const fetchPackage = vi.fn();
+    vi.stubGlobal("fetch", fetchPackage);
+
+    expect(await store.getBankStatus()).toMatchObject({
+      installed: true,
+      version: "1.5.6",
+      previousVersion: "1.5.5",
+    });
+    expect(fetchPackage).not.toHaveBeenCalled();
+  });
+
+  it("permite tentar de novo se o pacote incluído falhar sem repetir a falha a cada consulta", async () => {
+    vi.stubGlobal("__QUESTION_BANK_PACKAGE_URL__", "/soe-question-bank.zip");
+    const fetchPackage = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(makePackage("1.5.5", [question("incluida-q1")])),
+      );
+    vi.stubGlobal("fetch", fetchPackage);
+
+    expect(await store.getBankStatus()).toMatchObject({
+      installed: false,
+      bundledInstallError: expect.stringContaining("404"),
+    });
+    expect(await store.loadAllBankQuestions()).toEqual([]);
+    expect(fetchPackage).toHaveBeenCalledTimes(1);
+    expect(
+      await store.getBankStatus({ retryBundledInstall: true }),
+    ).toMatchObject({ installed: true, total: 1 });
+    expect(fetchPackage).toHaveBeenCalledTimes(2);
+  });
+
   it("importa, ativa e consulta (filtro, página, sorteio, imagem, tombstone)", async () => {
     const questions = [
       question("fgv-2024-a-q1", "TI", "FGV"),
@@ -548,9 +610,7 @@ describe("questionBankStore — meta em settings + storage persistente", () => {
     expect(ok).toBe(true);
     expect(payloads).toHaveLength(1);
     expect(payloads[0]).toMatchObject({ installed: false });
-    expect(
-      typeof (payloads[0] as { readAt?: unknown }).readAt,
-    ).toBe("string");
+    expect(typeof (payloads[0] as { readAt?: unknown }).readAt).toBe("string");
 
     const failed = await store.refreshBankMetaInSettings(async () => {
       throw new Error("servidor fora do ar");
@@ -559,7 +619,9 @@ describe("questionBankStore — meta em settings + storage persistente", () => {
   });
 
   it("requestBankStoragePersistence: sem API ou com erro é undefined; recusa grava flag false", async () => {
-    expect(await store.requestBankStoragePersistence(undefined)).toBeUndefined();
+    expect(
+      await store.requestBankStoragePersistence(undefined),
+    ).toBeUndefined();
     expect(
       await store.requestBankStoragePersistence({
         persist: async () => {
