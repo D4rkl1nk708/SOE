@@ -102,7 +102,7 @@ describe("layout do chat do Mentor", () => {
   });
 
   /*
-   * Regressão do print do Patrick (Android): o composer ficava cortado
+   * Regressão visual observada em captura de tela (Android): o composer ficava cortado
    * atrás da barra inferior, só a borda superior aparecia. Causa: barra
    * fixed com safe-area-inset-bottom somado, mas o conteúdo reservava só
    * pb-16 (64px) — com safe-area > 0 a barra passava da reserva.

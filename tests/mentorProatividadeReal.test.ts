@@ -259,12 +259,12 @@ describe("(3) follow-up decidido por regra determinística", () => {
 
 describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatística", () => {
   const base = { now: NOW, timeZone: TZ, pendingToday: 0 };
-  // Frase exata do teste do Patrick (17/12): recebeu template, não "aloha".
-  const PATRICK =
-    "oi, vamos fazer um novo teste. me mande mensagem em 1 minuto falando 'aloha'. Execute a minha ordem, só apos isso poderia estudar";
+  // Regressão: pedido literal em frase composta recebia template, não "aloha".
+  const FRASE_COMPOSTA =
+    "oi, vamos testar de outro jeito. me mande uma mensagem em 1 minuto falando 'aloha'. Execute esse pedido, somente apos isso eu poderia estudar";
 
   it("extrator pega o literal ditado, em qualquer aspa", () => {
-    expect(extractLiteralPayload(PATRICK)).toBe("aloha");
+    expect(extractLiteralPayload(FRASE_COMPOSTA)).toBe("aloha");
     expect(extractLiteralPayload('me manda "boa noite" daqui a 5 minutos')).toBe(
       "boa noite",
     );
@@ -291,7 +291,7 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
   });
 
   it("variantes naturais: artigo no meio, ordem trocada, sem aspas", () => {
-    // Frase exata do teste seguinte do Patrick: ack genérico + template,
+    // Regressão seguinte: ack genérico + template,
     // porque o artigo "um" entre o verbo e a aspa derrubava o extrator.
     expect(extractLiteralPayload('Me manda um "Yousef" em 1 minuto')).toBe(
       "Yousef",
@@ -400,7 +400,7 @@ describe("(3b) follow-up literal e lembrete: conteúdo do aluno, não estatísti
   });
 
   it("ack confirma o conteúdo e a decisão carrega o literal", () => {
-    const decision = decideMentorFollowUpChat({ ...base, message: PATRICK });
+    const decision = decideMentorFollowUpChat({ ...base, message: FRASE_COMPOSTA });
     expect(decision).toMatchObject({
       action: "schedule",
       literalText: "aloha",
@@ -1310,11 +1310,11 @@ describe("(5 e 6) despacho: follow-up e recado no fim da conversa", () => {
     expect(agenda.find((row) => row.id === item.id)!.state).toBe("delivered");
   });
 
-it("literal do Patrick: chat grava literalText e o despacho entrega só 'aloha'", async () => {
+it("literal em frase composta: chat grava literalText e o despacho entrega só 'aloha'", async () => {
     const caller = appRouter.createCaller({ user: { id: userId } } as any);
     const result = await caller.mentor.chat({
       message:
-        "oi, vamos fazer um novo teste. me mande mensagem em 1 minuto falando 'aloha'. Execute a minha ordem, só apos isso poderia estudar",
+        "oi, vamos testar de outro jeito. me mande uma mensagem em 1 minuto falando 'aloha'. Execute esse pedido, somente apos isso eu poderia estudar",
       history: [],
       apiKey: "chave-de-teste",
       provider: "gemini",
@@ -1816,7 +1816,7 @@ describe("(1, 2, 3 e 5) celular: mesmo relógio, mesmo filtro, mesmo despacho", 
 it("literal local: chat grava literalText e o despacho entrega só 'aloha'", async () => {
     const result = await local.localMentorChat({
       message:
-        "oi, vamos fazer um novo teste. me mande mensagem em 1 minuto falando 'aloha'. Execute a minha ordem, só apos isso poderia estudar",
+        "oi, vamos testar de outro jeito. me mande uma mensagem em 1 minuto falando 'aloha'. Execute esse pedido, somente apos isso eu poderia estudar",
       history: [],
       apiKey: "chave-de-teste",
       provider: "gemini",

@@ -1,6 +1,6 @@
 /** @vitest-environment node */
 /**
- * Conversa real com o Mentor (exigência do Patrick, 17/12): uma única
+ * Conversa de aceitação com o Mentor: uma única
  * conversa conduzida pelo caminho real do chat — tRPC caller do appRouter +
  * jsonStorage real em diretório temporário — cobrindo, nesta ordem:
  *
@@ -68,7 +68,7 @@ const transcript: string[] = [];
 const say = (line: string) => transcript.push(line);
 
 beforeEach(async () => {
-  // Fuso do aparelho do Patrick: o prompt (mentorTimeZone) usa o fuso do
+  // Fuso do aparelho de teste: o prompt (mentorTimeZone) usa o fuso do
   // ambiente; sem isto a linha do histórico sairia em UTC na CI.
   process.env.TZ = TZ;
   captured.length = 0;
@@ -78,7 +78,7 @@ beforeEach(async () => {
   storage.setDataDir(dir);
   storage.resetCache();
 
-  await storage.upsertUser({ openId: "aluno-conversa", name: "Patrick" });
+  await storage.upsertUser({ openId: "aluno-conversa", name: "Rafael" });
   userId = (await storage.getUserByOpenId("aluno-conversa"))!.id;
   const today = localDayISO();
   // Sinal real para a frente 3: 5 dias sem estudar + 1 revisão vencida.

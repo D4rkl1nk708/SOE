@@ -25,9 +25,9 @@ function factFrom(message: string, now = NOW) {
 
 describe("forma de tratamento: pedido explícito no chat", () => {
   it("reconhece as formas de pedir, com variantes que o aluno nunca escreveu aqui", () => {
-    expect(parseMentorAddressRequest("me chama de Patrick")).toEqual({
+    expect(parseMentorAddressRequest("me chama de Rafael")).toEqual({
       type: "set",
-      name: "Patrick",
+      name: "Rafael",
       standalone: true,
     });
     expect(
@@ -64,11 +64,11 @@ describe("forma de tratamento: pedido explícito no chat", () => {
     });
     expect(
       parseMentorAddressRequest(
-        "não me chama de Arquiteto, me chama de Patrick",
+        "não me chama de Arquiteto, me chama de Rafael",
       ),
-    ).toMatchObject({ type: "set", name: "Patrick", standalone: true });
+    ).toMatchObject({ type: "set", name: "Rafael", standalone: true });
     expect(
-      parseMentorAddressRequest("me chama de Patrick. Não, sem vocativo."),
+      parseMentorAddressRequest("me chama de Rafael. Não, sem vocativo."),
     ).toMatchObject({ type: "clear" });
   });
 
@@ -85,18 +85,18 @@ describe("forma de tratamento: pedido explícito no chat", () => {
         "o arquiteto de software projeta sistemas distribuídos",
       ),
     ).toBeNull();
-    expect(parseMentorAddressRequest("meu nome é Patrick")).toBeNull();
+    expect(parseMentorAddressRequest("meu nome é Rafael")).toBeNull();
   });
 });
 
 describe("forma de tratamento: persistência como fato durável", () => {
   it("pedido vira fato e é lido de volta; remoção volta ao sem-vocativo", () => {
-    let facts = mergeFacts([], [factFrom("me chama de Patrick")], NOW);
-    expect(mentorAddressFromFacts(facts as MentorFact[])).toBe("Patrick");
+    let facts = mergeFacts([], [factFrom("me chama de Rafael")], NOW);
+    expect(mentorAddressFromFacts(facts as MentorFact[])).toBe("Rafael");
 
     facts = mergeFacts(
       facts,
-      [factFrom("não me chama de Patrick", NOW + 1000)],
+      [factFrom("não me chama de Rafael", NOW + 1000)],
       NOW + 1000,
     );
     expect(mentorAddressFromFacts(facts as MentorFact[])).toBeNull();
@@ -122,11 +122,11 @@ describe("forma de tratamento: persistência como fato durável", () => {
   it("a preferência não decai com o tempo", () => {
     const facts = mergeFacts(
       [],
-      [factFrom("me chama de Patrick")],
+      [factFrom("me chama de Rafael")],
       NOW,
     ) as MentorFact[];
     const later = decayFacts(facts, NOW + 365 * 24 * 60 * 60 * 1000);
-    expect(mentorAddressFromFacts(later)).toBe("Patrick");
+    expect(mentorAddressFromFacts(later)).toBe("Rafael");
   });
 
   it("confirmação determinística usa a forma pedida ou o sem-vocativo", () => {
@@ -148,8 +148,8 @@ describe("forma de tratamento: prompt, recado e fallback sem apelido padrão", (
   });
 
   it("o bloco com preferência manda usar só a forma pedida", () => {
-    const block = mentorAddressPromptBlock("Patrick");
-    expect(block).toContain('"Patrick"');
+    const block = mentorAddressPromptBlock("Rafael");
+    expect(block).toContain('"Rafael"');
     expect(block).toContain("sem inventar apelido");
   });
 
@@ -160,8 +160,8 @@ describe("forma de tratamento: prompt, recado e fallback sem apelido padrão", (
       data: { pendingRevisions: 3 },
     };
     expect(mentorIntentPrompt(base)).toContain("sem vocativo");
-    expect(mentorIntentPrompt({ ...base, address: "Patrick" })).toContain(
-      '"Patrick"',
+    expect(mentorIntentPrompt({ ...base, address: "Rafael" })).toContain(
+      '"Rafael"',
     );
   });
 
@@ -220,8 +220,8 @@ describe("forma de tratamento: prompt, recado e fallback sem apelido padrão", (
       "Olá! Vamos ao plano.",
     );
     expect(
-      stripInventedVocative("Patrick, suas revisões venceram.", "Patrick"),
-    ).toBe("Patrick, suas revisões venceram.");
+      stripInventedVocative("Rafael, suas revisões venceram.", "Rafael"),
+    ).toBe("Rafael, suas revisões venceram.");
   });
 });
 

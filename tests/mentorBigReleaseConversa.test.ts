@@ -5,7 +5,7 @@ import { scoreTutorResponse, evaluateMemoryClaim } from "../shared/mentorRubric"
 import { buildPresenceStatus } from "../shared/mentorPresence";
 import { buildReviewSession } from "../shared/reviewDose";
 
-// Conversa real simulada com variantes não escritas por Patrick + distribuição:
+// Conversa simulada com variantes não previstas + distribuição:
 // o Mentor cita o estado estruturado, não inventa fato, a rubrica barra
 // entrega de resposta e nenhum sinal morre de fome nem domina a fila.
 describe("big release: conversa e distribuição", () => {

@@ -1,6 +1,6 @@
 /** @vitest-environment node */
 /**
- * Conversa real v3: erros dos prints do Patrick + Mentor vendo tudo.
+ * Conversa de aceitação v3: erros observados em capturas de tela + Mentor vendo tudo.
  * REAL: tRPC, storage, agenda, despacho, contexto, guard/template.
  * MOCK/INJETADO: IA (prompt capturado) e relógio do despacho.
  */
@@ -52,7 +52,7 @@ beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-conversa-v3-"));
   storage.setDataDir(dir);
   storage.resetCache();
-  await storage.upsertUser({ openId: "aluno-v3", name: "Patrick" });
+  await storage.upsertUser({ openId: "aluno-v3", name: "Rafael" });
   userId = (await storage.getUserByOpenId("aluno-v3"))!.id;
   const today = localDayISO();
   const { id: disciplineId } = await storage.createDiscipline({
@@ -162,7 +162,7 @@ afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("conversa real v3 — prints do Patrick + Mentor vendo tudo", () => {
+describe("conversa de aceitação v3 — capturas de tela + Mentor vendo tudo", () => {
   it("20 segundos, anáfora, contexto completo e recado de simulado", async () => {
     const caller = appRouter.createCaller({ user: { id: userId } } as any);
     say("=== TRANSCRIÇÃO v3 — conversa real com o Mentor SOE ===");

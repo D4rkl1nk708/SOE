@@ -62,7 +62,7 @@ beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-conversa-v4-"));
   storage.setDataDir(dir);
   storage.resetCache();
-  await storage.upsertUser({ openId: "aluno-v4", name: "Patrick" });
+  await storage.upsertUser({ openId: "aluno-v4", name: "Rafael" });
   userId = (await storage.getUserByOpenId("aluno-v4"))!.id;
   const today = localDayISO();
   const { id: disciplineId } = await storage.createDiscipline({
