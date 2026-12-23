@@ -6,7 +6,7 @@ import { retryWithBackoff } from "./retryWithBackoff";
 export type AiProvider = "gemini" | "openai" | "claude";
 
 /**
- * D8 (veto de Patrick a modelo alto no SOE): o provedor "claude" nunca
+ * D8 (regra do projeto: veto a modelo alto no SOE): o provedor "claude" nunca
  * mapeia para modelo caro. Settings antigos com provider "claude" caem
  * neste modelo barato da Anthropic — compatibilidade de leitura sem
  * * modelo caro em nenhum caminho, default ou manual.

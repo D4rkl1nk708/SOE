@@ -1,6 +1,6 @@
 /** @vitest-environment node */
 /**
- * Conversa real v2 (exigência do Patrick): Mentor proativo de verdade pelo
+ * Conversa de aceitação v2: Mentor proativo de verdade pelo
  * caminho real (tRPC + jsonStorage real), nesta ordem:
  *   1. sinal semeado (revisão vencida + sequência + erros) → beatPlan mostra
  *      os motivos novos e o Mentor chama por iniciativa, com ação de um toque;
@@ -71,7 +71,7 @@ beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-conversa-v2-"));
   storage.setDataDir(dir);
   storage.resetCache();
-  await storage.upsertUser({ openId: "aluno-v2", name: "Patrick" });
+  await storage.upsertUser({ openId: "aluno-v2", name: "Rafael" });
   userId = (await storage.getUserByOpenId("aluno-v2"))!.id;
   const today = localDayISO();
   await storage.updateUserSettings(userId, {

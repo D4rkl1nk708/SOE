@@ -729,7 +729,7 @@ describe("conversa real: compreensão composicional de ponta a ponta", () => {
     storage.resetCache();
     await storage.upsertUser({
       openId: "aluno-composicional",
-      name: "Patrick",
+      name: "Rafael",
     });
     userId = (await storage.getUserByOpenId("aluno-composicional"))!.id;
     await storage.updateUserSettings(userId, { exams: [] } as any);

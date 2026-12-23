@@ -923,7 +923,7 @@ export interface MentorRankedCandidate {
   score: number;
   /**
    * Sempre true. Este módulo não conhece supressão: ranking ordena a fila,
-   * não decide quem pode falar. (Anti-supressão, regra de Patrick.)
+   * não decide quem pode falar. (Anti-supressão, regra do projeto.)
    */
   speakable: true;
   reasons: string[];
