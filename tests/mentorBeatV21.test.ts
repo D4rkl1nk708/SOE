@@ -171,9 +171,21 @@ describe("ignore por intent não vira cooldown", () => {
     // menos pausa a intenção explicitamente.
     const now = Date.parse("2026-12-19T12:00:00");
     const events = [
-      { type: "ignored" as const, at: new Date(now - 3 * DAY).toISOString(), intent: "simulado" },
-      { type: "dismissed" as const, at: new Date(now - DAY).toISOString(), intent: "simulado" },
-      { type: "ignored" as const, at: new Date(now - DAY).toISOString(), intent: "erro_recorrente" },
+      {
+        type: "ignored" as const,
+        at: new Date(now - 3 * DAY).toISOString(),
+        intent: "simulado",
+      },
+      {
+        type: "dismissed" as const,
+        at: new Date(now - DAY).toISOString(),
+        intent: "simulado",
+      },
+      {
+        type: "ignored" as const,
+        at: new Date(now - DAY).toISOString(),
+        intent: "erro_recorrente",
+      },
     ];
     const cooldowns = mentorIntentCooldowns(events, now);
     expect(cooldowns.size).toBe(0);
@@ -333,7 +345,7 @@ describe("ignição: rodízio por dia e fila sob teto explícito", () => {
   });
 
   test("fila final corta só o excesso do teto explícito, não o encosto", async () => {
-    const now = Date.now();
+    const now = new Date(2026, 11, 19, 9).getTime();
     const item = (id: number, offsetMin: number) => ({
       id,
       messageId: id,
@@ -349,6 +361,7 @@ describe("ignição: rodízio por dia e fila sob teto explícito", () => {
       nextAt: items[0]?.at ?? null,
     }));
     const status = await runMentorBeatIgnition({
+      now: () => now,
       plan: {
         today: new Date(now).toISOString().slice(0, 10),
         window: "v21:x:7",
