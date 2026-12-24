@@ -19,6 +19,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "Questões",
         type: "improvement",
         items: [
+          "Filtros com painel no celular e resumo do recorte antes de iniciar o treino.",
           "Volte à lista sem encerrar o treino e retome pelo mapa de questões.",
           "Use as setas nas alternativas sem pular a questão. O seletor mostra a quantidade solicitada pelo link.",
         ],

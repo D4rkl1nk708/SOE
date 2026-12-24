@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -24,11 +31,20 @@ import {
 } from "lucide-react";
 import { Card, PageTitle, SectionLabel } from "@/components/apple";
 import { cn } from "@/lib/utils";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { trpc } from "@/lib/trpc";
 import { invalidateStudyState } from "@/lib/studyState";
 import { toast } from "sonner";
 import {
   gabaritoChangedSince,
+  normalizeBankText,
   gabaritoHashOf,
   isCorrectAnswer,
   makeBankRef,
@@ -470,8 +486,8 @@ export default function QuestionBank() {
   useEffect(() => {
     if (!installed) return;
     let cancelled = false;
+    setLoadingList(true);
     const timer = setTimeout(async () => {
-      setLoadingList(true);
       try {
         const [facetResult, listResult] = await Promise.all([
           facetsBank(filter, userState).catch(() => ({})),
@@ -1421,21 +1437,22 @@ export default function QuestionBank() {
     : facet(facets, ["concurso", "concursos"]);
   const reviewDueCount = normalizeIdList(reviewDueQuery.data).length;
   const wrongCount = userState.wrongIds.length;
-  const activeFilterCount =
-    filter.disciplinas.length +
-    filter.assuntos.length +
-    filter.bancas.length +
-    filter.formatos.length +
-    (filter.anoMin != null ? 1 : 0) +
-    (filter.anoMax != null ? 1 : 0) +
-    (filter.status !== "todas" ? 1 : 0) +
-    (filter.orgao.trim() ? 1 : 0) +
-    (filter.cargo.trim() ? 1 : 0) +
-    (filter.concurso.trim() ? 1 : 0) +
-    (!filter.somenteAtualizadas ? 1 : 0) +
-    (filter.comImagem ? 1 : 0) +
-    (filter.comApoio ? 1 : 0) +
-    (filter.busca.trim() ? 1 : 0);
+  const filterChips = getFilterChips(filter);
+  const activeFilterCount = filterChips.length;
+  const filtersPanel = (
+    <FiltersPanel
+      filter={filter}
+      disciplinaFacets={disciplinaFacets}
+      assuntoFacets={assuntoFacets}
+      bancaFacets={bancaFacets}
+      formatoFacets={formatoFacets}
+      orgaoFacets={orgaoFacets}
+      cargoFacets={cargoFacets}
+      concursoFacets={concursoFacets}
+      onChange={updateFilter}
+      onToggle={toggleInList}
+    />
+  );
   const heroDisciplina =
     filter.disciplinas.length > 1
       ? "__multiple__"
@@ -1736,11 +1753,40 @@ export default function QuestionBank() {
                 Só inéditas
               </label>
             </div>
-            <p aria-live="polite" className="text-[12px] text-muted-foreground">
-              {loadingList
-                ? "Consultando a base…"
-                : `${list.total.toLocaleString("pt-BR")} questões na fatia atual dos filtros.`}
-            </p>
+            <section
+              aria-label="Recorte do treino"
+              className="rounded-lg border border-border bg-secondary/25 px-3 py-2.5"
+            >
+              <p className="text-xs font-semibold">Recorte do treino</p>
+              {activeFilterCount > 0 || onlyNew ? (
+                <ActiveFilterChips
+                  chips={
+                    onlyNew
+                      ? [
+                          ...filterChips,
+                          {
+                            label: "Só inéditas no treino",
+                            clear: {},
+                            trainingOnly: true,
+                          },
+                        ]
+                      : filterChips
+                  }
+                  onRemove={(chip) => {
+                    if (chip.trainingOnly) setOnlyNew(false);
+                    else updateFilter(chip.clear);
+                  }}
+                  onClear={() => {
+                    updateFilter({ ...emptyFilter(), onlyIds: undefined });
+                    setOnlyNew(false);
+                  }}
+                />
+              ) : (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Todas as disciplinas e bancas · só atualizadas
+                </p>
+              )}
+            </section>
             <div className="flex flex-wrap gap-1.5 border-t border-border pt-3">
               <button
                 type="button"
@@ -1897,41 +1943,81 @@ export default function QuestionBank() {
                     placeholder="Buscar no enunciado, apoio e alternativas"
                   />
                 </label>
-                <button
-                  type="button"
-                  aria-expanded={filtersOpen}
-                  onClick={() => setFiltersOpen((v) => !v)}
-                  className="flex h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-border px-3.5 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 lg:hidden"
-                >
-                  <SlidersHorizontal size={14} /> Filtros
-                  {activeFilterCount > 0 && (
-                    <span className="grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1 text-[11px] font-semibold text-primary-foreground">
-                      {activeFilterCount}
-                    </span>
-                  )}
-                </button>
+                <Dialog open={filtersOpen} onOpenChange={setFiltersOpen}>
+                  <DialogTrigger asChild>
+                    <button
+                      type="button"
+                      className="flex h-11 shrink-0 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-semibold lg:hidden"
+                    >
+                      <SlidersHorizontal size={16} aria-hidden="true" /> Filtros
+                      {activeFilterCount > 0 && (
+                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
+                          {activeFilterCount}
+                        </span>
+                      )}
+                    </button>
+                  </DialogTrigger>
+                  <DialogContent className="top-auto bottom-0 z-[60] max-h-[min(90dvh,48rem)] w-full max-w-xl translate-y-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden rounded-t-2xl rounded-b-none p-0">
+                    <header className="border-b border-border px-5 py-4 pr-14">
+                      <DialogTitle>Filtrar questões</DialogTitle>
+                      <DialogDescription className="mt-1 text-xs">
+                        Os filtros atualizam a lista conforme você ajusta.
+                      </DialogDescription>
+                    </header>
+                    <div className="min-h-0 overflow-y-auto overscroll-contain px-1">
+                      {filtersPanel}
+                    </div>
+                    <div className="flex items-center justify-between gap-3 border-t border-border px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                      <button
+                        type="button"
+                        className="min-h-11 text-sm font-medium text-muted-foreground"
+                        disabled={!activeFilterCount}
+                        onClick={() =>
+                          updateFilter({ ...emptyFilter(), onlyIds: undefined })
+                        }
+                      >
+                        Limpar
+                      </button>
+                      <DialogClose asChild>
+                        <button
+                          type="button"
+                          className="min-h-11 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground"
+                          aria-live="polite"
+                        >
+                          {listError
+                            ? "Voltar à lista"
+                            : loadingList
+                              ? "Buscando questões…"
+                              : `Ver ${list.total.toLocaleString("pt-BR")} ${list.total === 1 ? "questão" : "questões"}`}
+                        </button>
+                      </DialogClose>
+                    </div>
+                  </DialogContent>
+                </Dialog>
               </div>
 
-              <div className="grid items-start gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+              <div className="grid items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
                 <aside
-                  className={cn(
-                    "min-w-0 lg:sticky lg:top-2",
-                    filtersOpen ? "block" : "hidden lg:block",
-                  )}
+                  className="hidden min-w-0 rounded-xl border border-border bg-card lg:block"
                   aria-label="Filtros de questões"
                 >
-                  <FiltersPanel
-                    filter={filter}
-                    disciplinaFacets={disciplinaFacets}
-                    assuntoFacets={assuntoFacets}
-                    bancaFacets={bancaFacets}
-                    formatoFacets={formatoFacets}
-                    orgaoFacets={orgaoFacets}
-                    cargoFacets={cargoFacets}
-                    concursoFacets={concursoFacets}
-                    onChange={updateFilter}
-                    onToggle={toggleInList}
-                  />
+                  <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+                    <h2 className="flex items-center gap-2 text-sm font-semibold">
+                      <SlidersHorizontal size={15} aria-hidden="true" /> Filtros
+                    </h2>
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        className="text-xs font-medium text-primary"
+                        onClick={() =>
+                          updateFilter({ ...emptyFilter(), onlyIds: undefined })
+                        }
+                      >
+                        Limpar filtros
+                      </button>
+                    )}
+                  </div>
+                  {filtersPanel}
                 </aside>
                 <div className="min-w-0 space-y-4">
                   <SectionLabel
@@ -2665,23 +2751,49 @@ function BankInstallPanel({
 
 function ChipGroup({
   title,
+  searchable = false,
   values,
   selected,
   onToggle,
   formatValue,
 }: {
   title: string;
+  searchable?: boolean;
   values: { value: string; count: number }[];
   selected: string[];
   onToggle: (value: string) => void;
   formatValue?: (value: string) => string;
 }) {
+  const [search, setSearch] = useState("");
+  const normalizedSearch = normalizeBankText(search);
+  const shown = values.filter(({ value }) =>
+    normalizeBankText(formatValue?.(value) ?? value).includes(normalizedSearch),
+  );
   if (!values.length) return null;
   return (
-    <div>
-      <p className={labelCls}>{title}</p>
-      <div className="mt-1.5 flex flex-wrap gap-1.5">
-        {values.map((item) => {
+    <fieldset className="min-w-0">
+      <legend className="mb-2 text-sm font-semibold">{title}</legend>
+      {searchable && values.length > 8 && (
+        <input
+          aria-label="Buscar assunto"
+          placeholder="Buscar assunto"
+          className={inputCls}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+      )}
+      <div
+        className={cn(
+          "mt-1.5 grid gap-1.5",
+          searchable ? "max-h-40 overflow-y-auto p-1" : "grid-cols-2",
+        )}
+      >
+        {!shown.length && (
+          <p className="text-xs text-muted-foreground">
+            Nenhum assunto encontrado.
+          </p>
+        )}
+        {shown.map((item) => {
           const active = selected.includes(item.value);
           const disabled = item.count === 0 && !active;
           return (
@@ -2692,7 +2804,7 @@ function ChipGroup({
               aria-pressed={active}
               onClick={() => onToggle(item.value)}
               className={cn(
-                "flex min-h-11 items-center rounded-full border px-3 py-1.5 text-[12px] font-medium md:min-h-9",
+                "flex min-h-11 items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-left text-xs font-medium md:min-h-9",
                 active
                   ? "border-primary bg-primary/10 text-foreground"
                   : "border-border text-muted-foreground hover:bg-secondary/60",
@@ -2700,15 +2812,17 @@ function ChipGroup({
                   "cursor-not-allowed opacity-40 hover:bg-transparent",
               )}
             >
-              {formatValue ? formatValue(item.value) : item.value}
-              <span className="tabular-nums opacity-70">
-                &nbsp;({item.count.toLocaleString("pt-BR")})
+              <span className="min-w-0 break-words">
+                {formatValue ? formatValue(item.value) : item.value}
+              </span>
+              <span className="shrink-0 tabular-nums opacity-70">
+                {item.count.toLocaleString("pt-BR")}
               </span>
             </button>
           );
         })}
       </div>
-    </div>
+    </fieldset>
   );
 }
 
@@ -2716,14 +2830,14 @@ function ChipGroup({
  * Filtros ativos como chips removíveis + Limpar: a fatia atual fica
  * legível sem caçar o que está ligado em cada grupo.
  */
-function ActiveFilterChips({
-  filter,
-  onChange,
-}: {
-  filter: BankFilterState;
-  onChange: (patch: Partial<BankFilterState>) => void;
-}) {
-  const chips: { label: string; clear: Partial<BankFilterState> }[] = [];
+type FilterChip = {
+  label: string;
+  clear: Partial<BankFilterState>;
+  trainingOnly?: boolean;
+};
+
+function getFilterChips(filter: BankFilterState): FilterChip[] {
+  const chips: FilterChip[] = [];
   for (const v of filter.disciplinas)
     chips.push({
       label: v,
@@ -2747,10 +2861,16 @@ function ActiveFilterChips({
       label: v.includes("certo") ? "Certo/Errado" : "Múltipla escolha",
       clear: { formatos: filter.formatos.filter((f) => f !== v) },
     });
-  if (filter.anoMin != null)
-    chips.push({ label: `desde ${filter.anoMin}`, clear: { anoMin: null } });
-  if (filter.anoMax != null)
-    chips.push({ label: `até ${filter.anoMax}`, clear: { anoMax: null } });
+  if (filter.anoMin != null || filter.anoMax != null)
+    chips.push({
+      label:
+        filter.anoMin != null && filter.anoMax != null
+          ? `${filter.anoMin}–${filter.anoMax}`
+          : filter.anoMin != null
+            ? `Desde ${filter.anoMin}`
+            : `Até ${filter.anoMax}`,
+      clear: { anoMin: null, anoMax: null },
+    });
   if (filter.status !== "todas")
     chips.push({
       label:
@@ -2781,28 +2901,40 @@ function ActiveFilterChips({
   if (filter.busca.trim())
     chips.push({ label: `“${filter.busca.trim()}”`, clear: { busca: "" } });
 
-  if (!chips.length) return null;
+  if (filter.onlyIds?.length)
+    chips.push({ label: "Questões do caderno", clear: { onlyIds: undefined } });
+  return chips;
+}
+
+function ActiveFilterChips({
+  chips,
+  onRemove,
+  onClear,
+}: {
+  chips: FilterChip[];
+  onRemove: (chip: FilterChip) => void;
+  onClear: () => void;
+}) {
   return (
     <div
-      className="flex flex-wrap items-center gap-1.5"
+      className="mt-2 flex flex-wrap items-center gap-1.5"
       aria-label="Filtros ativos"
     >
-      <span className={labelCls}>Filtros ativos:</span>
       {chips.map((chip, i) => (
         <button
           key={`${chip.label}-${i}`}
           type="button"
           aria-label={`Remover filtro ${chip.label}`}
-          onClick={() => onChange(chip.clear)}
-          className="flex min-h-11 items-center gap-1 rounded-full border border-primary bg-primary/10 px-3 text-[12px] font-medium text-foreground md:min-h-9"
+          onClick={() => onRemove(chip)}
+          className="flex min-h-10 max-w-full items-center gap-1 rounded-lg border border-border bg-card px-2.5 text-xs font-medium hover:border-primary"
         >
-          {chip.label}
-          <X size={12} aria-hidden="true" />
+          <span className="min-w-0 break-words text-left">{chip.label}</span>
+          <X className="shrink-0" size={12} aria-hidden="true" />
         </button>
       ))}
       <button
         type="button"
-        onClick={() => onChange({ ...emptyFilter() })}
+        onClick={onClear}
         className="flex min-h-11 items-center rounded-full border border-border px-3 text-[12px] font-medium text-muted-foreground hover:bg-secondary/60 md:min-h-9"
       >
         Limpar filtros
@@ -2837,6 +2969,7 @@ function FiltersPanel({
     value: string,
   ) => void;
 }) {
+  const panelId = useId();
   const formatoValues = formatoFacets.length
     ? formatoFacets
     : [
@@ -2844,19 +2977,25 @@ function FiltersPanel({
         { value: "certo_errado", count: 0 },
       ];
   return (
-    <Card className="space-y-4 p-4">
-      <ActiveFilterChips filter={filter} onChange={onChange} />
-
+    <div className="space-y-4 p-4">
       <ChipGroup
         title="Disciplina"
         values={disciplinaFacets}
         selected={filter.disciplinas}
         onToggle={(v) => onToggle("disciplinas", v)}
       />
-      {filter.disciplinas.length > 0 && (
+      <ChipGroup
+        title="Banca"
+        values={bancaFacets}
+        selected={filter.bancas}
+        onToggle={(v) => onToggle("bancas", v)}
+        formatValue={(v) => v.toUpperCase()}
+      />
+      {filter.disciplinas.length > 0 ? (
         <div>
           <ChipGroup
             title="Assunto"
+            searchable
             values={assuntoFacets}
             selected={filter.assuntos}
             onToggle={(v) => onToggle("assuntos", v)}
@@ -2870,156 +3009,167 @@ function FiltersPanel({
             use para treinar a fatia, não como diagnóstico fino.
           </p>
         </div>
+      ) : (
+        <div aria-label="Assunto">
+          <h3 className="text-sm font-semibold">Assunto</h3>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Escolha uma disciplina para ver os assuntos.
+          </p>
+        </div>
       )}
-      <ChipGroup
-        title="Banca"
-        values={bancaFacets}
-        selected={filter.bancas}
-        onToggle={(v) => onToggle("bancas", v)}
-        formatValue={(v) => v.toUpperCase()}
-      />
-      <ChipGroup
-        title="Formato"
-        values={formatoValues}
-        selected={filter.formatos}
-        onToggle={(v) => onToggle("formatos", v)}
-        formatValue={(v) =>
-          v.includes("certo") ? "Certo/Errado" : "Múltipla escolha"
-        }
-      />
+      <details className="border-t border-border pt-2">
+        <summary className="cursor-pointer py-2 text-sm font-semibold">
+          Mais filtros
+        </summary>
+        <div className="mt-3 space-y-4">
+          <ChipGroup
+            title="Formato"
+            values={formatoValues}
+            selected={filter.formatos}
+            onToggle={(v) => onToggle("formatos", v)}
+            formatValue={(v) =>
+              v.includes("certo") ? "Certo/Errado" : "Múltipla escolha"
+            }
+          />
 
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-1">
-        <label className="space-y-1">
-          <span className={labelCls}>Ano de</span>
-          <input
-            className={inputCls}
-            inputMode="numeric"
-            placeholder="2020"
-            value={filter.anoMin ?? ""}
-            onChange={(e) =>
-              onChange({
-                anoMin: e.target.value ? Number(e.target.value) : null,
-              })
-            }
-          />
-        </label>
-        <label className="space-y-1">
-          <span className={labelCls}>Ano até</span>
-          <input
-            className={inputCls}
-            inputMode="numeric"
-            placeholder="2026"
-            value={filter.anoMax ?? ""}
-            onChange={(e) =>
-              onChange({
-                anoMax: e.target.value ? Number(e.target.value) : null,
-              })
-            }
-          />
-        </label>
-        <label className="space-y-1">
-          <span className={labelCls}>Status</span>
-          <select
-            className={inputCls}
-            value={filter.status}
-            onChange={(e) =>
-              onChange({ status: e.target.value as BankFilterState["status"] })
-            }
-          >
-            <option value="todas">Todas</option>
-            <option value="nao_respondidas">Não respondidas</option>
-            <option value="respondidas">Respondidas</option>
-            <option value="erradas">Erradas</option>
-            <option value="favoritas">Favoritas</option>
-          </select>
-        </label>
-        <label className="space-y-1">
-          <span className={labelCls}>Órgão</span>
-          <input
-            className={inputCls}
-            list="bank-orgaos"
-            value={filter.orgao}
-            onChange={(e) => onChange({ orgao: e.target.value })}
-          />
-          <datalist id="bank-orgaos">
-            {orgaoFacets.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.count} questões
-              </option>
-            ))}
-          </datalist>
-        </label>
-        <label className="space-y-1">
-          <span className={labelCls}>Cargo</span>
-          <input
-            className={inputCls}
-            list="bank-cargos"
-            value={filter.cargo}
-            onChange={(e) => onChange({ cargo: e.target.value })}
-          />
-          <datalist id="bank-cargos">
-            {cargoFacets.map((c) => (
-              <option key={c.value} value={c.value}>
-                {c.count} questões
-              </option>
-            ))}
-          </datalist>
-        </label>
-        <label className="space-y-1">
-          <span className={labelCls}>Concurso</span>
-          <input
-            className={inputCls}
-            list="bank-concursos"
-            value={filter.concurso}
-            onChange={(e) => onChange({ concurso: e.target.value })}
-          />
-          <datalist id="bank-concursos">
-            {concursoFacets.map((c) => (
-              <option key={c.value} value={c.value}>
-                {c.count} questões
-              </option>
-            ))}
-          </datalist>
-        </label>
-      </div>
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-1">
+            <label className="space-y-1">
+              <span className={labelCls}>Ano de</span>
+              <input
+                className={inputCls}
+                inputMode="numeric"
+                placeholder="2020"
+                value={filter.anoMin ?? ""}
+                onChange={(e) =>
+                  onChange({
+                    anoMin: e.target.value ? Number(e.target.value) : null,
+                  })
+                }
+              />
+            </label>
+            <label className="space-y-1">
+              <span className={labelCls}>Ano até</span>
+              <input
+                className={inputCls}
+                inputMode="numeric"
+                placeholder="2026"
+                value={filter.anoMax ?? ""}
+                onChange={(e) =>
+                  onChange({
+                    anoMax: e.target.value ? Number(e.target.value) : null,
+                  })
+                }
+              />
+            </label>
+            <label className="space-y-1">
+              <span className={labelCls}>Status</span>
+              <select
+                className={inputCls}
+                value={filter.status}
+                onChange={(e) =>
+                  onChange({
+                    status: e.target.value as BankFilterState["status"],
+                  })
+                }
+              >
+                <option value="todas">Todas</option>
+                <option value="nao_respondidas">Não respondidas</option>
+                <option value="respondidas">Respondidas</option>
+                <option value="erradas">Erradas</option>
+                <option value="favoritas">Favoritas</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className={labelCls}>Órgão</span>
+              <input
+                className={inputCls}
+                list={`${panelId}-orgaos`}
+                value={filter.orgao}
+                onChange={(e) => onChange({ orgao: e.target.value })}
+              />
+              <datalist id={`${panelId}-orgaos`}>
+                {orgaoFacets.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.count} questões
+                  </option>
+                ))}
+              </datalist>
+            </label>
+            <label className="space-y-1">
+              <span className={labelCls}>Cargo</span>
+              <input
+                className={inputCls}
+                list={`${panelId}-cargos`}
+                value={filter.cargo}
+                onChange={(e) => onChange({ cargo: e.target.value })}
+              />
+              <datalist id={`${panelId}-cargos`}>
+                {cargoFacets.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.count} questões
+                  </option>
+                ))}
+              </datalist>
+            </label>
+            <label className="space-y-1">
+              <span className={labelCls}>Concurso</span>
+              <input
+                className={inputCls}
+                list={`${panelId}-concursos`}
+                value={filter.concurso}
+                onChange={(e) => onChange({ concurso: e.target.value })}
+              />
+              <datalist id={`${panelId}-concursos`}>
+                {concursoFacets.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.count} questões
+                  </option>
+                ))}
+              </datalist>
+            </label>
+          </div>
 
-      <div className="flex flex-wrap gap-x-5 gap-y-2">
-        <label className="flex min-h-11 items-center gap-2 text-[12.5px] text-foreground">
-          <input
-            type="checkbox"
-            checked={filter.somenteAtualizadas}
-            onChange={(e) => onChange({ somenteAtualizadas: e.target.checked })}
-            className="h-4 w-4 accent-primary"
-          />
-          Só atualizadas
-        </label>
-        <label className="flex min-h-11 items-center gap-2 text-[12.5px] text-foreground">
-          <input
-            type="checkbox"
-            checked={filter.comImagem}
-            onChange={(e) => onChange({ comImagem: e.target.checked })}
-            className="h-4 w-4 accent-primary"
-          />
-          Com imagem
-        </label>
-        <label className="flex min-h-11 items-center gap-2 text-[12.5px] text-foreground">
-          <input
-            type="checkbox"
-            checked={filter.comApoio}
-            onChange={(e) => onChange({ comApoio: e.target.checked })}
-            className="h-4 w-4 accent-primary"
-          />
-          Com texto de apoio
-        </label>
-      </div>
-      {!filter.somenteAtualizadas && (
-        <p className="flex items-start gap-1.5 text-[11.5px] leading-4 text-muted-foreground">
-          <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-          Incluindo questões marcadas para revisão de atualidade: gabarito pode
-          refletir lei ou entendimento antigo.
-        </p>
-      )}
-    </Card>
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            <label className="flex min-h-11 items-center gap-2 text-[12.5px] text-foreground">
+              <input
+                type="checkbox"
+                checked={filter.somenteAtualizadas}
+                onChange={(e) =>
+                  onChange({ somenteAtualizadas: e.target.checked })
+                }
+                className="h-4 w-4 accent-primary"
+              />
+              Só atualizadas
+            </label>
+            <label className="flex min-h-11 items-center gap-2 text-[12.5px] text-foreground">
+              <input
+                type="checkbox"
+                checked={filter.comImagem}
+                onChange={(e) => onChange({ comImagem: e.target.checked })}
+                className="h-4 w-4 accent-primary"
+              />
+              Com imagem
+            </label>
+            <label className="flex min-h-11 items-center gap-2 text-[12.5px] text-foreground">
+              <input
+                type="checkbox"
+                checked={filter.comApoio}
+                onChange={(e) => onChange({ comApoio: e.target.checked })}
+                className="h-4 w-4 accent-primary"
+              />
+              Com texto de apoio
+            </label>
+          </div>
+          {!filter.somenteAtualizadas && (
+            <p className="flex items-start gap-1.5 text-[11.5px] leading-4 text-muted-foreground">
+              <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+              Incluindo questões marcadas para revisão de atualidade: gabarito
+              pode refletir lei ou entendimento antigo.
+            </p>
+          )}
+        </div>
+      </details>
+    </div>
   );
 }
 
