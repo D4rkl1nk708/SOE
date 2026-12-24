@@ -1,5 +1,5 @@
 import { Check, Clock3, Play, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 export type MentorOpportunityReaction = "start" | "snooze" | "dismiss";
 export type MentorOpportunityState =
@@ -21,7 +21,7 @@ export interface MentorOpportunityMeta {
 interface Props {
   opportunity: MentorOpportunityMeta;
   /** A tela devolve a reação; gravar é do fluxo do Mentor. */
-  onReact: (reaction: MentorOpportunityReaction) => void;
+  onReact: (reaction: MentorOpportunityReaction) => void | Promise<boolean>;
 }
 
 const STATUS: Record<
@@ -40,17 +40,29 @@ const STATUS: Record<
  */
 export function MentorOpportunityActions({ opportunity, onReact }: Props) {
   const [reacted, setReacted] = useState<MentorOpportunityState | null>(null);
-  const state = reacted ?? opportunity.state ?? "offered";
+  const state = opportunity.state && opportunity.state !== "offered" && opportunity.state !== "ignored"
+    ? opportunity.state : reacted ?? opportunity.state ?? "offered";
+  const busyRef = useRef(false);
+  const [pending, setPending] = useState(false);
 
   const react = (reaction: MentorOpportunityReaction) => {
-    setReacted(
-      reaction === "start"
-        ? "accepted"
-        : reaction === "snooze"
-          ? "snoozed"
-          : "dismissed",
-    );
-    onReact(reaction);
+    if (busyRef.current) return;
+    const next = reaction === "start" ? "accepted" : reaction === "snooze" ? "snoozed" : "dismissed";
+    busyRef.current = true;
+    try {
+      const result = onReact(reaction);
+      if (result) {
+        setPending(true);
+        void result.then((saved) => { if (saved) setReacted(next); })
+          .catch(() => { /* A operação não confirmou: mantém a ação disponível. */ })
+          .finally(() => { busyRef.current = false; setPending(false); });
+      } else {
+        setReacted(next);
+        busyRef.current = false;
+      }
+    } catch {
+      busyRef.current = false;
+    }
   };
 
   if (state !== "offered" && state !== "ignored") {
@@ -70,16 +82,18 @@ export function MentorOpportunityActions({ opportunity, onReact }: Props) {
     <div className="mt-2.5 space-y-2 border-t border-border/60 pt-2.5">
       <button
         type="button"
+        disabled={pending}
         onClick={() => react("start")}
         aria-label={`Começar ${opportunity.label}`}
         className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-[13px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
       >
         <Play size={14} aria-hidden="true" />
-        Começar
+        {pending ? "Salvando..." : "Começar"}
       </button>
       <div className="flex gap-2">
         <button
           type="button"
+          disabled={pending}
           onClick={() => react("snooze")}
           className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         >
@@ -88,6 +102,7 @@ export function MentorOpportunityActions({ opportunity, onReact }: Props) {
         </button>
         <button
           type="button"
+          disabled={pending}
           onClick={() => react("dismiss")}
           className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         >
