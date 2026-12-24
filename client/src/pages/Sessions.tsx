@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import {
   ArrowRight,
+  BookOpen,
   CalendarDays,
   CheckCircle2,
   Clock,
@@ -132,8 +133,8 @@ export default function Sessions() {
       hint: `últimos ${days} dias`,
     },
     {
-      label: "Minutos",
-      value: String(summary.minutes),
+      label: "Tempo total",
+      value: summary.minutes < 60 ? `${summary.minutes} min` : `${Math.floor(summary.minutes / 60)}h${String(summary.minutes % 60).padStart(2, "0")}`,
       icon: Clock,
       hint: "tempo estudado",
     },
@@ -182,7 +183,7 @@ export default function Sessions() {
           placeholder="Buscar por tópico" value={search} onChange={(event) => setSearch(event.target.value)} />
       </div>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="soe-session-stat-strip grid grid-cols-2 gap-3 md:grid-cols-4">
         {stats.map((stat) => (
           <div key={stat.label} className="soe-card p-4">
             <div className="flex items-center justify-between gap-2">
@@ -293,15 +294,18 @@ export default function Sessions() {
                   {firstOfDay && <p className="modern-only soe-session-day">
                     {sessionDate(session)?.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" }) ?? session.date}
                   </p>}
-                  <div className="soe-card p-4">
+                  <div className="soe-card soe-session-item p-4">
                   <div className="soe-session-details flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="modern-only soe-session-icon" aria-hidden><BookOpen size={16} /></span>
+                      <div className="min-w-0">
                       <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
                         {formatWhen(session)}
                       </p>
                       <p className="mt-0.5 truncate text-sm font-medium text-foreground">
                         {session.topicName || "Sessão livre"}
                       </p>
+                      </div>
                     </div>
 
                     <div className="soe-session-data flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">

@@ -918,7 +918,7 @@ export default function MentorTab() {
 
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <header
-          className="relative z-20 flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/85 px-2 py-1 backdrop-blur-md md:h-14 md:px-5 md:py-0"
+          className="soe-mentor-header relative z-20 flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/85 px-2 py-1 backdrop-blur-md md:h-14 md:px-5 md:py-0"
           style={{ paddingTop: "max(0.25rem, env(safe-area-inset-top, 0px))" }}
         >
           <div className="flex min-w-0 items-center gap-2.5">
@@ -937,7 +937,7 @@ export default function MentorTab() {
             </div>
             <div className="min-w-0">
               <h1 className="truncate text-[16px] font-semibold tracking-[-0.01em] text-foreground md:text-[15px]">
-                Mentor SOE
+                <span className="previous-only">Mentor SOE</span><span className="modern-only">Mentor IA</span>
               </h1>
               <p className="hidden truncate text-[11.5px] text-muted-foreground sm:block">
                 Plano, revisões e erros no contexto

@@ -28,6 +28,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         title: "Filtros",
         type: "improvement",
         items: [
+          "Estatísticas tem gráfico diário de acertos, filtro de período e barras por disciplina.",
           "No celular, o layout Novo ganha cabeçalho com marca e perfil, destaque na barra inferior e o painel Mais com destinos em lista.",
           "Busque e combine temas de cada disciplina separadamente. Também é possível escolher o tema no treino rápido e no simulado por cotas.",
         ],

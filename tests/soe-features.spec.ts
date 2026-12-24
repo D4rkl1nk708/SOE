@@ -268,3 +268,37 @@ test("O menu móvel Novo abre o painel Mais e indica a seção ativa", async ({
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(360);
 });
+
+test("Estatísticas usa resultados reais no gráfico e muda o período", async ({
+  page,
+  request,
+}) => {
+  const body = {
+    json: {
+      topicId: null,
+      questionId: "base:amostra-grafico",
+      source: "base",
+      bankDisciplina: "TI",
+      answered: true,
+      correct: true,
+      confidence: null,
+      attemptId: "base-grafico-" + Date.now(),
+      answeredAt: new Date().toISOString(),
+    },
+  };
+  const saved = await request.post("/api/trpc/study.recordAttempt", {
+    data: body,
+  });
+  expect(saved.ok()).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/statistics?no-splash");
+  const chart = page.getByRole("region", { name: "Taxa de acertos" });
+  await expect(chart).toBeVisible();
+  await chart.getByText("Ver valores por dia").click();
+  await expect(chart.getByRole("listitem").last()).toContainText(/acertos/);
+  await page.getByLabel("Período das estatísticas").selectOption("30");
+  await expect(chart.getByText("30 dias")).toBeVisible();
+  await expect(
+    page.getByRole("progressbar", { name: "Taxa de acertos em TI" }),
+  ).toBeVisible();
+});

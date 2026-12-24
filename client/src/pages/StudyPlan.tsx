@@ -1,3 +1,4 @@
+import { useAppearanceLayout } from "@/contexts/ThemeContext";
 import { addDays, format, isSameDay, startOfWeek } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { localDayISO } from "@shared/localDay";
@@ -127,6 +128,7 @@ function formatMinutes(minutes: number): string {
 }
 
 export default function StudyPlan() {
+  const appearanceLayout = useAppearanceLayout();
   const [, navigate] = useLocation();
   const [minutes, setMinutes] = useState<number | undefined>(undefined);
   const { data, isLoading, isError, refetch } = trpc.study.overview.useQuery(
@@ -185,7 +187,7 @@ export default function StudyPlan() {
     <div className="space-y-6 w-full pb-10">
       <PageHeader
         eyebrow="Decisão"
-        title="Plano de aprovação"
+        title={appearanceLayout === "modern" ? "Plano de estudos" : "Plano de aprovação"}
         description="Concursos, cobertura do edital, domínio real e o que estudar agora."
         actions={
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
@@ -210,6 +212,24 @@ export default function StudyPlan() {
       />
 
       <PlanWeek openDay={(date) => navigate(`/calendar?dia=${localDayISO(date)}`)} />
+
+      {plan?.blocks?.length ? (
+        <section className="modern-only soe-card soe-plan-agenda space-y-2 p-4" aria-label="Agenda do plano">
+          <h2 className="text-sm font-semibold">Plano de hoje</h2>
+          <ol className="divide-y divide-border">
+            {plan.blocks.slice(0, 4).map((block, index) => (
+              <li key={index}>
+                <button type="button" onClick={() => startBlock(block)} className="flex min-h-12 w-full items-center gap-2.5 py-2 text-left">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><Layers size={16} aria-hidden /></span>
+                  <span className="min-w-0 flex-1 text-xs font-medium">{block.disciplineName ?? block.title}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{block.minutes} min</span>
+                </button>
+              </li>
+            ))}
+          </ol>
+          <Button onClick={() => startBlock(plan.blocks[0])} className="w-full">Começar sessão</Button>
+        </section>
+      ) : null}
 
       <ConcursosPlano />
 

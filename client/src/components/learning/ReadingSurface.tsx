@@ -139,11 +139,11 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
         }}
       />
 
-      <header className="mb-4 flex items-end justify-between gap-3">
+      <header className="soe-reader-header mb-4 flex items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="apple-label">Leitura ativa</p>
           <h1 className="mt-0.5 text-[22px] font-semibold leading-7 tracking-tight text-foreground">
-            Caderno Vivo
+            <span className="previous-only">Caderno Vivo</span><span className="modern-only">Ler</span>
           </h1>
         </div>
         <Button

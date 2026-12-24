@@ -542,6 +542,12 @@ mostram os critérios aplicados e permitem removê-los.
 - No celular, o layout Novo segue as artes no cabeçalho, na barra inferior,
   no painel Mais e na grade Estudar. O painel usa diálogo acessível. A aba
   Estudar segue indicada durante a navegação pelas suas ferramentas.
+- A visão geral de Estatísticas tem período selecionável, gráfico de área por
+  dia e barras por disciplina, com base nos registros. Dias sem respostas
+  deixam lacunas. Sessões antigas com totais suprem dias sem tentativas.
+  Relatórios detalhados, impressão e análise permanecem acessíveis.
+- O padrão visual também foi revisto nas telas de Plano, Calendário, Ler,
+  Mentor, Sessões, Sincronizar, Perfil e Simulados em desktop e celular.
 - O backup pode ser feito mesmo para quem só usa a Base SOE. A restauração
   no Android separa as tentativas pelo dono, independentemente da ordem dos
   usuários no arquivo.

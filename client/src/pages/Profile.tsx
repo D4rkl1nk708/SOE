@@ -417,8 +417,8 @@ function SettingsTab() {
               Customize a experiência visual do seu ecossistema SOE.
             </p>
           </div>
-          <div className="lg:col-span-2 space-y-6">
-            <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
+          <div className="soe-appearance-controls lg:col-span-2 space-y-6">
+            <div className="soe-layout-choice rounded-2xl border border-border bg-card p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <Layout size={16} className="text-primary" />
                 <p className="text-xs font-semibold">Layout do aplicativo</p>
@@ -447,10 +447,11 @@ function SettingsTab() {
                 ))}
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="soe-theme-choice grid grid-cols-2 gap-4">
               {(["light", "dark"] as const).map((m) => (
                 <button
                   key={m}
+                  aria-pressed={theme === m}
                   onClick={() => {
                     if (theme !== m) toggleTheme();
                   }}

@@ -17,13 +17,13 @@ export function PageHeader({
   return (
     <div
       className={cn(
-        "flex flex-col gap-4 md:flex-row md:items-end md:justify-between",
+        "soe-page-header flex flex-col gap-4 md:flex-row md:items-end md:justify-between",
         className,
       )}
     >
       <div className="min-w-0 space-y-1">
         {eyebrow && (
-          <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-primary/70">
+          <p className="soe-page-eyebrow text-[10px] font-bold uppercase tracking-[0.18em] text-primary/70">
             {eyebrow}
           </p>
         )}
@@ -31,7 +31,7 @@ export function PageHeader({
           {title}
         </h1>
         {description && (
-          <p className="max-w-2xl text-xs text-muted-foreground md:text-sm">
+          <p className="soe-page-description max-w-2xl text-xs text-muted-foreground md:text-sm">
             {description}
           </p>
         )}

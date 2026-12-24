@@ -1,3 +1,4 @@
+import { useAppearanceLayout } from "@/contexts/ThemeContext";
 import QRCode from "qrcode";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { toast } from "sonner";
@@ -174,6 +175,7 @@ type BackupEntry = {
 };
 
 export default function Sync() {
+  const appearanceLayout = useAppearanceLayout();
   const trpcUtils = trpc.useUtils();
   const { data: dataHealth, isError: healthError } =
     trpc.study.dataHealth.useQuery(undefined, { enabled: !isAndroid });
@@ -963,10 +965,10 @@ Erros: ${errors}
   };
 
   return (
-    <div className="w-full max-w-6xl mx-auto space-y-8 pb-12">
+    <div className="soe-sync-page w-full max-w-6xl mx-auto space-y-8 pb-12">
       <PageHeader
         eyebrow="Continuidade"
-        title="Sync & Backup"
+        title={appearanceLayout === "modern" ? "Sincronizar" : "Sync & Backup"}
         description="Transfira entre desktop e celular, exporte arquivos e mantenha cópias de segurança."
         actions={
           <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-secondary/40 border border-border/70">
@@ -978,11 +980,11 @@ Erros: ${errors}
         }
       />
 
-      <section className="modern-only soe-card soe-backup-heading p-5">
+      <section className="modern-only soe-card soe-backup-heading p-5" data-backed-up={Boolean(latestBackup)}>
         <div className="flex items-center gap-3">
           <ShieldCheck className="shrink-0 text-primary" size={23} />
           <div>
-            <h2 className="font-semibold">Cópias de segurança</h2>
+            <h2 className="font-semibold">{latestBackup ? "Backup local salvo" : "Cópias de segurança"}</h2>
             <p className="text-sm text-muted-foreground">
               {latestBackup
                 ? `Última cópia encontrada em ${new Date(latestBackup.date).toLocaleString("pt-BR")}`
@@ -1107,7 +1109,7 @@ Erros: ${errors}
       {/* v6.9.8 (item 2.4): saúde dos dados — cartão de correções seguras */}
       {!isAndroid && <DataHealthCard className="mx-2" />}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 px-2">
+      <div className="soe-sync-tools grid grid-cols-1 lg:grid-cols-12 gap-8 px-2">
         <div className="lg:col-span-8 space-y-8">
           <div className="soe-card p-8 relative overflow-hidden">
             <Smartphone className="absolute -right-8 -bottom-8 w-48 h-48 opacity-[0.02] -rotate-12 pointer-events-none" />
@@ -1121,7 +1123,7 @@ Erros: ${errors}
                   className="text-xl font-black"
                   style={{ color: "var(--app-fg)" }}
                 >
-                  Sincronização Direta
+                  Transferência direta
                 </h2>
                 <p className="text-xs opacity-50">
                   Transfira dados instantaneamente via Wi-Fi.

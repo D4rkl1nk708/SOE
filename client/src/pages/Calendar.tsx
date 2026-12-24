@@ -631,13 +631,23 @@ export default function Calendar() {
                 return (
                   <div
                     key={day.toString()}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={format(day, "d 'de' MMMM", { locale: ptBR })}
+                    aria-pressed={Boolean(isSelected)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        event.currentTarget.click();
+                      }
+                    }}
                     onClick={() => {
                       setSelectedDay(day);
                       setDayFilter("all");
                       if (isFocus) setDayPeekOpen(true);
                       else setIsDayDetailOpen(true);
                     }}
-                    className={`flex min-h-[58px] cursor-pointer flex-col gap-1 overflow-hidden border-b border-r border-border p-1 transition-colors last:border-r-0 md:min-h-[92px] md:p-1.5
+                    className={`soe-calendar-day flex min-h-[58px] cursor-pointer flex-col gap-1 overflow-hidden border-b border-r border-border p-1 transition-colors last:border-r-0 md:min-h-[92px] md:p-1.5
                       ${!isCurrentMonth ? "bg-secondary/20 text-muted-foreground/40" : "hover:bg-secondary/30"}
                       ${isSelected && isCurrentMonth ? "bg-[var(--primary-bg-subtle)]" : ""}
                     `}
@@ -655,7 +665,7 @@ export default function Calendar() {
                         {format(day, "d")}
                       </span>
                       {dayActivities.length > 0 && (
-                        <span className="text-[9.5px] tabular-nums text-muted-foreground/70">
+                        <span className="soe-calendar-day-count text-[9.5px] tabular-nums text-muted-foreground/70">
                           {dayActivities.length - pending.length}/
                           {dayActivities.length}
                         </span>
