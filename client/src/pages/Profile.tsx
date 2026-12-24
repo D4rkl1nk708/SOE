@@ -476,7 +476,7 @@ function SettingsTab() {
               <div className="flex items-center gap-2">
                 <Layout size={14} className="text-primary" />
                 <p className="text-[10px] font-bold uppercase tracking-wider">
-                  Layout da interface
+                  Navegação
                 </p>
               </div>
               <p className="text-[11px] text-muted-foreground">
@@ -487,12 +487,12 @@ function SettingsTab() {
                 {[
                   {
                     id: "focused" as const,
-                    title: "Novo · focado",
+                    title: "Focada",
                     desc: "Sidebar curta e hub Estudar.",
                   },
                   {
                     id: "complete" as const,
-                    title: "Clássico · completo",
+                    title: "Completa",
                     desc: "Menu completo, como antes.",
                   },
                 ].map((option) => (
@@ -531,7 +531,7 @@ function SettingsTab() {
               <div className="flex items-center gap-2">
                 <Layout size={14} className="text-primary" />
                 <p className="text-[10px] font-bold uppercase tracking-wider">
-                  Layout do Início
+                  Conteúdo do Início
                 </p>
               </div>
               <p className="text-[11px] text-muted-foreground">
@@ -542,12 +542,12 @@ function SettingsTab() {
                 {[
                   {
                     id: "v2" as const,
-                    title: "Layout novo",
+                    title: "Roteiro do dia",
                     desc: "Missão guiada, roteiro do dia e atalhos.",
                   },
                   {
                     id: "classic" as const,
-                    title: "Layout antigo",
+                    title: "Painel de widgets",
                     desc: "Dashboard atual, com todos os widgets.",
                   },
                 ].map((option) => (
@@ -1658,7 +1658,10 @@ export default function Profile() {
     <div className="mx-auto w-full max-w-[1160px] space-y-5 pb-12">
       {isFocus ? (
         <div className="min-w-0">
-          <h1 className="apple-title text-foreground">Mais</h1>
+          <h1 className="apple-title text-foreground">
+            <span className="modern-only">Perfil</span>
+            <span className="previous-only">Mais</span>
+          </h1>
           <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
             Sua conta, aparência e dados em um só lugar.
           </p>

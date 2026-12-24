@@ -1,3 +1,4 @@
+import { SESSION_KEY, readSavedTrainSession, readMockDraftSummary, type SavedTrainSession } from "@/lib/questionDrafts";
 import {
   useCallback,
   useEffect,
@@ -109,60 +110,6 @@ import {
 const PAGE_SIZE = 50;
 const MANIFEST_URL_KEY = "soe-bank-manifest-url";
 const PACKAGE_URL_KEY = "soe-bank-package-url";
-const SESSION_KEY = "soe-bank-train-session";
-const MOCK_DRAFT_KEY = "soe-bank-mock-draft";
-
-type SavedTrainSession = {
-  ids: string[];
-  index: number;
-  kind: "treino" | "revisao" | "avulsa" | "caderno";
-  score: { correct: number; answered: number };
-  answeredCurrentId?: string | null;
-  skippedIds?: string[];
-  /** Respostas já registradas na sessão (revisitar não duplica). */
-  results?: Record<string, { chosen: string; correct: boolean }>;
-};
-
-export function readSavedTrainSession(): SavedTrainSession | null {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
-    if (
-      raw &&
-      Array.isArray(raw.ids) &&
-      raw.ids.length > 0 &&
-      Number.isInteger(raw.index) &&
-      raw.index >= 0 &&
-      raw.index < raw.ids.length
-    )
-      return raw as SavedTrainSession;
-  } catch {
-    /* sessão corrompida não trava a aba */
-  }
-  return null;
-}
-
-export function readMockDraftSummary(): {
-  total: number;
-  answered: number;
-} | null {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MOCK_DRAFT_KEY) ?? "null");
-    if (
-      raw?.exam?.length &&
-      raw.submissionId &&
-      raw.startedAt &&
-      !raw.submission
-    )
-      return {
-        total: raw.exam.length,
-        answered: Object.keys(raw.answers ?? {}).length,
-      };
-  } catch {
-    /* rascunho corrompido não trava a aba */
-  }
-  return null;
-}
-
 type Tab = "explorar" | "simulado" | "favoritas" | "revisao" | "estatisticas";
 
 const inputCls =
@@ -221,7 +168,11 @@ function normalizeIdList(raw: any): string[] {
 
 export default function QuestionBank() {
   const [initial] = useState(initialFilterFromUrl);
-  const [tab, setTab] = useState<Tab>("explorar");
+  const [tab, setTab] = useState<Tab>(() =>
+    new URLSearchParams(window.location.search).get("retomar") === "simulado"
+      ? "simulado"
+      : "explorar",
+  );
   const [status, setStatus] = useState<BankStatus | null>(null);
   const [filter, setFilter] = useState<BankFilterState>(initial.filter);
   const [facets, setFacets] = useState<BankFacets>({});
@@ -1020,6 +971,19 @@ export default function QuestionBank() {
     scrollQuestionBankToTop();
     void loadHistory(questions[index]);
   };
+
+  const resumeAction = useRef(resumeSavedSession);
+  resumeAction.current = resumeSavedSession;
+  useEffect(() => {
+    if (!installed) return;
+    const url = new URL(window.location.href);
+    const draft = url.searchParams.get("retomar");
+    if (draft !== "treino" && draft !== "simulado") return;
+    url.searchParams.delete("retomar");
+    window.history.replaceState(window.history.state, "", url);
+    if (draft === "treino") void resumeAction.current();
+    else setTab("simulado");
+  }, [installed]);
 
   const startTraining = useCallback(async () => {
     const drawn = await drawBank(filter, trainCount, {

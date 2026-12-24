@@ -1576,12 +1576,13 @@ export default function MentorTab() {
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                       event.preventDefault();
                       handleSend();
                     }
                   }}
                   aria-label="Mensagem para o Mentor SOE"
+                  data-mentor-composer
                   placeholder="Pergunte ao mentor…"
                   rows={1}
                   className="max-h-[132px] min-h-[48px] flex-1 resize-none bg-transparent px-3 py-3 text-[16px] leading-[1.45] text-foreground outline-none placeholder:text-muted-foreground custom-scrollbar sm:text-[15px] md:min-h-[44px] md:py-2.5"

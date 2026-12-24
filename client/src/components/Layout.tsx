@@ -337,7 +337,6 @@ const FOCUSED_MOBILE_PRIMARY = [
 ];
 
 const FOCUSED_MOBILE_SECONDARY = [
-  { path: "/sessions", label: "Sessões", icon: History, color: "#bc9eff" },
   {
     path: "/calendar",
     label: "Calendário",
@@ -415,8 +414,9 @@ function NavItem({
     <Link
       href={path}
       id={`tour-nav-${path.replace("/", "") || "home"}`}
+      aria-current={active ? "page" : undefined}
       title={collapsed ? label : undefined}
-      className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-200 group relative ${collapsed ? "justify-center mx-1" : "mx-2"} ${
+      className={`flex items-center gap-3 soe-nav-item px-3 py-2 rounded-lg transition-all duration-200 group relative ${collapsed ? "justify-center mx-1" : "mx-2"} ${
         active
           ? "bg-[color-mix(in_srgb,var(--primary)_9%,var(--card))] text-primary border border-[color-mix(in_srgb,var(--primary)_22%,var(--border))]"
           : "text-muted-foreground hover:bg-secondary/40 hover:text-foreground border border-transparent"
@@ -427,7 +427,7 @@ function NavItem({
       />
       {!collapsed && (
         <span
-          className={`text-xs ${active ? "font-semibold" : "font-medium"}`}
+          className={`soe-nav-label text-[11px] uppercase tracking-wider ${active ? "font-bold" : "font-semibold"}`}
         >
           {label}
         </span>
@@ -704,6 +704,9 @@ export function Layout({ children }: { children: ReactNode }) {
     navMode === "focused" ? FOCUSED_MOBILE_PRIMARY : MOBILE_PRIMARY;
   const mobileSecondary =
     navMode === "focused" ? FOCUSED_MOBILE_SECONDARY : MOBILE_SECONDARY;
+  const moreItems = appearanceLayout === "modern" && navMode === "focused"
+    ? [...mobileSecondary, { path: "/sessions", label: "Sessões", icon: History, color: "#bc9eff" }]
+    : mobileSecondary;
   const currentLabel =
     allItems.find((n) => isActivePath(location, n.path))?.label ||
     (isActivePath(location, "/profile")
@@ -1099,7 +1102,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 side="top"
                 align="end"
                 sideOffset={12}
-                className="z-[100] w-[92vw] max-w-[400px] rounded-3xl p-4 animate-in slide-in-from-bottom-4 duration-200"
+                className="z-[100] max-h-[var(--radix-dropdown-menu-content-available-height)] w-[92vw] max-w-[400px] overflow-y-auto rounded-3xl p-4 animate-in slide-in-from-bottom-4 duration-200"
                 style={{
                   background: "var(--card-bg)",
                   border: "1px solid var(--card-border)",
@@ -1107,15 +1110,18 @@ export function Layout({ children }: { children: ReactNode }) {
                   backdropFilter: "blur(20px)",
                 }}
               >
-                <div className="grid grid-cols-2 gap-2">
-                  {mobileSecondary.map((item) => {
+                <div className={appearanceLayout === "modern" ? "grid grid-cols-1 gap-1.5" : "grid grid-cols-4 gap-4"}>
+                  {moreItems.map((item) => {
                     const Icon = item.icon;
                     const active = isActivePath(location, item.path);
                     return (
                       <DropdownMenu.Item key={item.path} asChild>
                         <Link
                           href={item.path}
-                          className={`flex items-center gap-3 p-2.5 rounded-xl transition-colors outline-none ${active ? "bg-primary/10" : "hover:bg-secondary/60"}`}
+                          className={appearanceLayout === "modern"
+                            ? `flex items-center gap-3 p-2 rounded-xl transition-colors outline-none ${active ? "bg-primary/10" : "hover:bg-secondary/60"}`
+                            : "flex flex-col items-center gap-2 p-2 rounded-2xl outline-none"}
+                          aria-current={active ? "page" : undefined}
                         >
                           <div
                             className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center"

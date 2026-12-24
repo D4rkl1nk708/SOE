@@ -6107,11 +6107,13 @@ export async function localStudyRecordSession(input: {
 }
 
 /** Histórico de sessões no perfil local do Android. */
-export async function localStudyRecentSessions(input?: { limit?: number }) {
+export async function localStudyRecentSessions(input?: { limit?: number; since?: string; until?: string }) {
   const user = await ensureLocalUser();
-  const limit = Math.max(1, Math.min(100, Math.floor(input?.limit ?? 20)));
-  return settingsList<Record<string, unknown>>(user, "studySessionLog")
-    .slice()
+  const limit = Math.max(1, Math.min(500, Math.floor(input?.limit ?? 20)));
+  return settingsList<{ date: string }>(user, "studySessionLog")
+    .filter(({ date }) =>
+      (!input?.since || date >= input.since) && (!input?.until || date <= input.until),
+    )
     .reverse()
     .slice(0, limit);
 }

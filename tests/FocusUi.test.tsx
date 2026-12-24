@@ -46,8 +46,8 @@ vi.mock("@/lib/trpc", () => ({
 describe("StudyHub focado", () => {
   test("Questões abre as ferramentas e Browser continua acessível", () => {
     render(<StudyHub />);
-    expect(screen.getByText("Treino Browser")).toBeTruthy();
-    expect(screen.getByText("5 ferramentas")).toBeTruthy();
+    expect(screen.getAllByText("Treino Browser")).toBeTruthy();
+    expect(screen.getByText("6 ferramentas")).toBeTruthy();
     expect(screen.getByText("4 áreas")).toBeTruthy();
     expect(screen.getAllByText("Questões").length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText("Ler PDF").length).toBeGreaterThanOrEqual(2);

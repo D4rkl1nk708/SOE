@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   readMockDraftSummary,
   readSavedTrainSession,
-} from "../client/src/pages/QuestionBank";
+} from "../client/src/lib/questionDrafts";
 
 describe("sessão de treino persistida da aba Questões", () => {
   beforeEach(() => localStorage.clear());

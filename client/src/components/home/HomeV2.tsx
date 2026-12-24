@@ -1,3 +1,4 @@
+import { StudyResume } from "@/components/home/StudyResume";
 import { useEffect, useMemo, useState } from "react";
 import { RetentionCard } from "@/components/apple/RetentionCard";
 import { formatDateForDb } from "@shared/scheduling";
@@ -323,9 +324,10 @@ export function HomeV2() {
           }
         />
 
+        <StudyResume />
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_356px]">
           <div className="min-w-0 space-y-4">
-            <Card className="p-5">
+            <Card className="soe-mission p-5">
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <SectionLabel>Próxima missão</SectionLabel>
@@ -345,12 +347,11 @@ export function HomeV2() {
               </div>
 
               <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
-                <Pill>{focusBlock?.minutes || 25} min</Pill>
-                <Pill>10 questões</Pill>
+                {focusBlock?.minutes && <Pill>{focusBlock.minutes} min</Pill>}
                 {focusBlock?.disciplineName && (
                   <Pill>{focusBlock.disciplineName}</Pill>
                 )}
-                <Pill tone="primary">Revisão</Pill>
+
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-3">

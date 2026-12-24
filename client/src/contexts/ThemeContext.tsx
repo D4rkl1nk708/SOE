@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useLayoutEffect, useState } from "react";
 
 export type ColorTheme = "mono" | "gold" | "ocean" | "forest" | "rose" | "violet" | "amber" | "slate";
 export type DarkMode = "light" | "dark";
@@ -94,24 +94,31 @@ function applyTheme(colorTheme: ColorTheme, darkMode: DarkMode) {
   }
 }
 
+function getThemePreference(key: string): string | null {
+  try { return localStorage.getItem(key); }
+  catch { return null; }
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [appearanceLayout, setAppearanceLayoutState] = useState<AppearanceLayout>(readAppearanceLayout);
   const [darkMode, setDarkMode] = useState<DarkMode>(() =>
-    (localStorage.getItem("soe_dark") as DarkMode) || "light"
+    getThemePreference("soe_dark") === "dark" ? "dark" : "light"
   );
-  const [colorTheme, setColorThemeState] = useState<ColorTheme>(() =>
-    (localStorage.getItem("soe_color") as ColorTheme) || "gold"
-  );
+  const [colorTheme, setColorThemeState] = useState<ColorTheme>(() => {
+    const saved = getThemePreference("soe_color");
+    if (saved && Object.hasOwn(COLOR_THEMES, saved)) return saved as ColorTheme;
+    return "gold";
+  });
 
-  useEffect(() => {
-    applyTheme(colorTheme, darkMode);
-    localStorage.setItem("soe_dark", darkMode);
-    localStorage.setItem("soe_color", colorTheme);
-  }, [colorTheme, darkMode]);
+  const [colorSelected, setColorSelected] = useState(() => Boolean(getThemePreference("soe_color")));
+  const effectiveColor = appearanceLayout === "modern" && !colorSelected ? "slate" : colorTheme;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.soeLayout = appearanceLayout;
-  }, [appearanceLayout]);
+    applyTheme(effectiveColor, darkMode);
+    try { localStorage.setItem("soe_dark", darkMode); }
+    catch { /* A aparência ainda vale para esta sessão. */ }
+  }, [appearanceLayout, effectiveColor, darkMode]);
 
   const setAppearanceLayout = (layout: AppearanceLayout) => {
     setAppearanceLayoutState(layout);
@@ -123,12 +130,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   };
 
   const toggleDarkMode = () => setDarkMode(p => p === "light" ? "dark" : "light");
-  const setColorTheme = (t: ColorTheme) => setColorThemeState(t);
+  const setColorTheme = (value: ColorTheme) => {
+    setColorThemeState(value);
+    setColorSelected(true);
+    try { localStorage.setItem("soe_color", value); }
+    catch { /* A cor ainda vale para esta sessão. */ }
+  };
 
   return (
     <ThemeContext.Provider value={{
       appearanceLayout, setAppearanceLayout,
-      darkMode, colorTheme, toggleDarkMode, setColorTheme,
+      darkMode, colorTheme: effectiveColor, toggleDarkMode, setColorTheme,
       theme: darkMode, toggleTheme: toggleDarkMode, setTheme: setDarkMode,
     }}>
       {children}
@@ -140,4 +152,8 @@ export function useTheme() {
   const ctx = useContext(ThemeContext);
   if (!ctx) throw new Error("useTheme must be used within ThemeProvider");
   return ctx;
+}
+
+export function useAppearanceLayout(): AppearanceLayout {
+  return useContext(ThemeContext)?.appearanceLayout ?? "modern";
 }

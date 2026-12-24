@@ -21,7 +21,9 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         items: [
           "A nova aparência é o padrão e pode ser alternada com a interface anterior em Configurações → Aparência.",
           "A preferência visual fica neste dispositivo e não altera o menu, a página inicial ou o modo claro e escuro.",
-          "Sessões agora consulta o histórico local no Android, além da versão web.",
+          "Retome treinos e simulados pela tela inicial. O menu Estudar coloca questões, revisões e materiais ao alcance.",
+          "Abra a agenda de qualquer dia pela semana do Plano e use as ferramentas de leitura em um painel no celular.",
+          "Sessões passou a ter busca, filtros por período e histórico offline no Android.",
         ],
       },
     ],

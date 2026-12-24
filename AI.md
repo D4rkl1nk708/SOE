@@ -532,9 +532,21 @@ cores modernas são escopadas por atributo e o CSS anterior segue separado.
 O Android mantém a barra inferior no fluxo flex. O mapa local tRPC também
 expõe `study.recentSessions` a partir de `studySessionLog`.
 
-v6.16.0 é trabalho em branch até haver validação de telas, testes web e
-Android e revisão. Os prints de conceito em `/workspace/soe-conceitos` usam
-dados fictícios e são referências, não telas implementadas.
+No visual Novo, Hoje, Estudar e Simulados leem os rascunhos existentes
+em `questionDrafts.ts`. Os links de retomada levam à Base SOE, que
+consome o parâmetro `retomar` após a instalação da base e reutiliza o
+fluxo original. Plano abre a data correspondente na agenda por `dia`.
+No móvel, as ferramentas de Ler abrem num painel sobre o leitor.
+Sessões filtra por data no servidor e no Dexie, busca por tópico e
+apresenta acurácia ponderada quando há contagens. Sync informa quando
+o diagnóstico completo só está disponível no computador. Uma cópia
+de segurança só é anunciada quando consta na lista local.
+
+Os conceitos em `/workspace/soe-conceitos` guiaram a aparência. As
+capturas da implementação em `/workspace/soe-616-prints` usam dados
+sintéticos. A revisão visual do Android no Chromium cobre o tamanho
+móvel. A geração do APK depende do download do Gradle e a validação de
+teclado, gesto Voltar e câmera requer o aplicativo nativo.
 
 ## 5. Estado atual verificado
 

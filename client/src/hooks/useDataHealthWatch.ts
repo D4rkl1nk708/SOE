@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { useEffect } from "react";
 import { trpc } from "@/lib/trpc";
 import { notify } from "@/lib/notify";
@@ -13,6 +14,7 @@ export const DATA_HEALTH_STORAGE_KEY = "soe_data_health";
  */
 export function useDataHealthWatch(): void {
   const { data } = trpc.study.dataHealth.useQuery(undefined, {
+    enabled: !Capacitor.isNativePlatform(),
     staleTime: 30 * 60_000,
     refetchOnWindowFocus: false,
   });
