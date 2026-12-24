@@ -160,6 +160,10 @@ vi.mock("@/lib/trpc", () => {
           },
           { message: { id: 1 } },
         ),
+        messageForNotice: {
+          useQuery: () => ({ data: null, refetch: vi.fn() }),
+        },
+        messageMarkRead: mockMutation(),
         proactiveFeedback: mockMutation(),
         threadDelete: mockMutation(null, { deleted: true }),
         messageAppend: mockMutation(null, { message: { id: 1 } }),
@@ -248,6 +252,7 @@ vi.mock("@/lib/trpc", () => {
             refetch: vi.fn(),
           }),
         },
+        memoryUpsert: mockMutation(null, { facts: [], changed: 1 }),
         memoryDelete: mockMutation(mocks.mockMemoryDelete, { deleted: true }),
         memoryExtract: mockMutation(null, { facts: [] }),
         proactiveTurn: mockMutation(null, { delivered: false }),

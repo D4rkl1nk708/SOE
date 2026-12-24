@@ -1,3 +1,4 @@
+import { mentorEpisodeKey } from "../shared/mentorEpisode";
 /**
  * Orquestrador do motor de proatividade no servidor (P0).
  *
@@ -45,7 +46,11 @@ import type { MentorCatalogCandidate } from "../shared/mentorCatalog";
 import { localDayFrom, localDayISO } from "../shared/localDay";
 import * as storage from "./jsonStorage";
 
-export type MentorProactiveOrigin = "abertura" | "fim_de_sessao" | "retorno";
+export type MentorProactiveOrigin =
+  | "abertura"
+  | "fim_de_sessao"
+  | "retorno"
+  | "estudo";
 
 export interface MentorProactiveCycleResult {
   prepared: number;
@@ -53,6 +58,8 @@ export interface MentorProactiveCycleResult {
   delivered: number;
   skipped: Array<{ key: string; reason: string }>;
   deliveredKeys: string[];
+  progressUpdated?: number;
+  notices?: Array<{ messageId: number; text: string; at: number }>;
   /** Trilha da decisão em duas etapas deste ciclo (A6/A8), quando houve ciclo. */
   decisionAudit?: MentorDecisionAudit;
 }
@@ -232,7 +239,25 @@ function questionsToday(
   );
 }
 
-export async function runMentorProactiveCycle(
+const activeCycles = new Map<number, Promise<unknown>>();
+
+export function runMentorProactiveCycle(
+  userId: number,
+  input: Parameters<typeof runCycle>[1],
+) {
+  const prior = activeCycles.get(userId);
+  const next = (prior ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => runCycle(userId, input));
+  activeCycles.set(userId, next);
+  const clear = () => {
+    if (activeCycles.get(userId) === next) activeCycles.delete(userId);
+  };
+  void next.then(clear, clear);
+  return next;
+}
+
+async function runCycle(
   userId: number,
   input: {
     now?: number;
@@ -291,6 +316,10 @@ export async function runMentorProactiveCycle(
   const today = localDayISO(new Date(now));
   const turns = await storage.getMentorTurnsForLocalDay(userId, today);
   const messages = await storage.listMentorMessagesForUser(userId, 200);
+  const progressUpdated = await storage.observeMentorOpportunityProgress(
+    userId,
+    now,
+  );
   const history: MentorOpportunityRecord[] =
     await storage.listMentorOpportunities(userId, { limit: 500 });
   let deliveredToday = turns.filter(
@@ -329,11 +358,12 @@ export async function runMentorProactiveCycle(
       delivered: 0,
       skipped: [{ key: pauseReason, reason: pauseReason }],
       deliveredKeys: [],
+      progressUpdated,
     };
   }
 
   // 24 h sem reação: o item mostrado vira dispensa automática.
-  for (const id of mentorOfferedToIgnore(history, now)) {
+  for (const id of mentorOfferedToIgnore(history.filter((row) => !row.candidateKey), now)) {
     await storage.setMentorOpportunityState(userId, id, "ignored", {
       reactionAt: new Date(now).toISOString(),
     });
@@ -392,7 +422,9 @@ export async function runMentorProactiveCycle(
   await persistMentorDecisionAudit(userId, userSettings, plan.decisionAudit);
   await storage.upsertStudentFacts(userId, plan.facts);
   const measurements = plan.measurements.length ? plan.measurements : null;
-  const freshKeys = new Set(plan.candidates.map((row) => row.key));
+  const freshKeys = new Set(
+    plan.candidates.flatMap((row) => [row.key, mentorEpisodeKey(row)]),
+  );
   for (const row of history) {
     if (row.state === "prepared" && !freshKeys.has(row.key)) {
       await storage.setMentorOpportunityState(userId, row.id, "moot");
@@ -409,6 +441,8 @@ export async function runMentorProactiveCycle(
     })),
     deliveredKeys: [],
     decisionAudit: plan.decisionAudit,
+    progressUpdated,
+    notices: [],
   };
   const declaredSkip = result.skipped.find(
     (row) => row.reason === "ausencia_declarada",
@@ -448,7 +482,8 @@ export async function runMentorProactiveCycle(
     }
     const opportunity: MentorOpportunityRecord =
       await storage.upsertMentorOpportunity(userId, {
-        key: candidate.key,
+        key: mentorEpisodeKey(candidate),
+        candidateKey: candidate.key,
         kind: catalogActionKind(candidate),
         state: "prepared",
         topicId: candidate.topicId ?? null,
@@ -574,36 +609,35 @@ export async function runMentorProactiveCycle(
     }
 
     const iso = new Date(now).toISOString();
-    const message: MentorMessage = await storage.appendMentorMessage(userId, {
-      role: "assistant",
-      content: verdict.text,
-      kind: MENTOR_OPPORTUNITY_KIND,
-      citations: candidate.evidence,
-      opportunityId: opportunity.id,
-      opportunity: {
-        id: opportunity.id,
-        label:
-          candidate.topicName?.trim() ||
-          mentorOpportunityLabel(catalogActionKind(candidate)),
-        route: candidate.prepared.route,
-        state: "offered",
-      },
-      createdAt: iso,
-    });
-    // Forma real da etapa 2 (decisionAudit) registrada na entrega: é esse
-    // registro que a memória de resposta (A9) lê para aprender o formato.
     const auditChoice = plan.decisionAudit.choices.find(
       (row) => row.candidateKey === candidate.key,
     );
-    await storage.markMentorOpportunityOffered(userId, opportunity.id, {
-      text: verdict.text,
-      format: mentorOpportunityFormatForDeliveryForm(
-        auditChoice?.delivery.form,
-      ),
+    const message = await storage.deliverMentorOpportunity(
+      userId,
+      opportunity.id,
+      {
+        role: "assistant",
+        content: verdict.text,
+        kind: MENTOR_OPPORTUNITY_KIND,
+        citations: candidate.evidence,
+        opportunityId: opportunity.id,
+        opportunity: {
+          id: opportunity.id,
+          label:
+            candidate.topicName?.trim() ||
+            mentorOpportunityLabel(catalogActionKind(candidate)),
+          route: candidate.prepared.route,
+          state: "offered",
+        },
+        createdAt: iso,
+      },
+      mentorOpportunityFormatForDeliveryForm(auditChoice?.delivery.form),
+    );
+    if (!message) continue;
+    result.notices?.push({
       messageId: message.id,
-      offeredAt: iso,
-      signalCount:
-        candidate.form === "aggregated" ? candidate.numberValue : null,
+      text: message.content,
+      at: now,
     });
     await storage.recordMentorTurn(userId, {
       kind: "proactive",

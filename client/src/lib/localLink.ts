@@ -267,6 +267,10 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
   // 6.10.0: memória durável do Mentor (IndexedDB, nunca localStorage).
   "mentor.threadOpen": (i) =>
     loadDb().then((db) => db.localMentorThreadOpen(i as any)),
+  "mentor.messageForNotice": (i) =>
+    loadDb().then((db) =>
+      db.localMentorMessageForNotice((i as { id: string }).id),
+    ),
   "mentor.threadMessages": (i) =>
     loadDb()
       .then((db) => db.localMentorThreadOpen(i as any))
@@ -307,6 +311,8 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     import("./mentorFollowUpLocal").then((m) =>
       m.dispatchMentorAgendaLocal(i as any),
     ),
+  "mentor.currentMission": () =>
+    loadDb().then((db) => db.localMentorCurrentMission()),
   "mentor.decisionList": (i) =>
     loadDb().then(async (db) => {
       const items = await db.localMentorDecisionList(i as any);
@@ -321,10 +327,12 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
       const input = i as {
         opportunityId: number;
         reaction: "accepted" | "snoozed" | "dismissed";
+        hours?: number;
       };
       const opportunity = await db.localMentorOpportunityReact({
         id: input.opportunityId,
         reaction: input.reaction,
+        hours: input.hours,
       });
       return { updated: Boolean(opportunity), opportunity };
     }),

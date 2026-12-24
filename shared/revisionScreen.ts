@@ -30,7 +30,12 @@ export function buildRevisionScreen<
   settings: Parameters<typeof examPriorityFromSettings>[0] & {
     dailyReviewCap?: number;
   },
-  options: { topicId?: number; pages: RevisionPages; now?: Date },
+  options: {
+    topicId?: number;
+    revisionIds?: number[];
+    pages: RevisionPages;
+    now?: Date;
+  },
 ) {
   const now = options.now ?? new Date();
   const today = localDayISO(now);
@@ -40,9 +45,12 @@ export function buildRevisionScreen<
   );
   const focused =
     options.topicId !== undefined ? topicMap.get(options.topicId) : undefined;
-  const visible = focused
-    ? revisions.filter((revision) => revision.topicId === focused.id)
-    : revisions;
+  const requested = options.revisionIds ? new Set(options.revisionIds) : null;
+  const visible = revisions.filter(
+    (revision) =>
+      (!focused || revision.topicId === focused.id) &&
+      (!requested || requested.has(revision.id)),
+  );
   const cap = Number.isFinite(settings?.dailyReviewCap)
     ? Number(settings.dailyReviewCap)
     : DEFAULT_DAILY_REVIEW_CAP;

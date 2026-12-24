@@ -101,6 +101,25 @@ export function HomeV2() {
     window.addEventListener("soe-guided-finished", refresh);
     return () => window.removeEventListener("soe-guided-finished", refresh);
   }, []);
+  const missionQuery = trpc.mentor.currentMission.useQuery();
+  const opportunity = missionQuery.data;
+  const reactOpportunity = trpc.mentor.reactOpportunity.useMutation();
+  const startOpportunity = async () => {
+    if (!opportunity || reactOpportunity.isPending) return;
+    try {
+      const result = await reactOpportunity.mutateAsync({
+        opportunityId: opportunity.id,
+        reaction: "accepted",
+      });
+      if (result.opportunity?.prepared.route)
+        navigate(result.opportunity.prepared.route);
+      else toast.error("A sugestão perdeu a validade ou o material mudou.");
+      void missionQuery.refetch();
+      void utils.mentor.threadMessages.invalidate();
+    } catch {
+      toast.error("Não consegui abrir a sugestão agora.");
+    }
+  };
   const overviewQuery = trpc.study.overview.useQuery({
     minutes: Number((stats?.settings as any)?.dailyGoalMinutes) || 240,
   });
@@ -212,6 +231,10 @@ export function HomeV2() {
     navigate("/guided");
   };
 
+  const startMission = opportunity ? () => void startOpportunity() : startGuided;
+  const missionMinutes = opportunity ? opportunity.minutes : focusBlock?.minutes;
+  const missionDiscipline = opportunity ? opportunity.disciplineName : focusBlock?.disciplineName;
+  const missionLabel = opportunity ? "Sugestão do Mentor" : "Próxima missão";
   const explain = () => {
     const title = focusBlock?.title || "meu próximo passo";
     sessionStorage.setItem(
@@ -221,14 +244,16 @@ export function HomeV2() {
     navigate("/mentor");
   };
 
-  const title =
-    focusBlock?.title || "Defina sua próxima missão";
+  const title = opportunity
+    ? opportunity.title
+    : focusBlock?.title || "Defina sua próxima missão";
   const subtitle =
+    opportunity?.reason ||
     focusBlock?.reason ||
     "Ainda não há um bloco de estudo preparado. Abra o plano para definir o próximo passo.";
   const editalPct = coverage?.weightedCoveragePct ?? 0;
   const basePct = base?.coveragePct ?? 0;
-  const readiness = coverage?.readiness ?? 0;
+  const readiness = coverage?.studiedRows ? `${coverage.readiness}%` : "—";
   const todayMinutes = week[6]?.minutes || 0;
   const goalMinutes = Number(settings.dailyGoalMinutes) || 240;
   const weeklyGoalMinutes = goalMinutes * (Number(settings.studyStreak?.weeklyGoalDays) || 5);
@@ -244,6 +269,7 @@ export function HomeV2() {
   const questionSummary = `${totalCorrect} ${totalCorrect === 1 ? "acerto" : "acertos"} em ${totalQuestions} ${totalQuestions === 1 ? "questão" : "questões"}`;
   const overallAccuracy =
     totalQuestions > 0 ? Math.round((totalCorrect / totalQuestions) * 100) : 0;
+  const accuracyLabel = totalQuestions > 0 ? `${overallAccuracy}%` : "—";
 
   if (
     (statsQuery.isLoading && !stats) ||
@@ -313,7 +339,7 @@ export function HomeV2() {
               </button>
               <button
                 type="button"
-                onClick={startGuided}
+                onClick={startMission}
                 className="flex min-h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
               >
                 <Play size={14} /> Começar sessão
@@ -325,19 +351,29 @@ export function HomeV2() {
         <StudyResume />
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_356px]">
           <div className="min-w-0 space-y-4">
-            {weekly && <Card className="p-3 lg:hidden">
-              <div className="flex justify-between gap-2 text-xs">
-                <h2 className="font-semibold">Meta semanal</h2>
-                <span className="text-muted-foreground">{Math.round((weekly.minutes ?? 0) / 60)}h de {Math.round(weeklyGoalMinutes / 60)}h</span>
-              </div>
-              <progress className="soe-stat-progress mt-2" aria-label="Progresso da meta semanal"
-                value={Math.min(weekly.minutes ?? 0, weeklyGoalMinutes)}
-                max={weeklyGoalMinutes} />
-            </Card>}
+            {weekly && (
+              <Card className="p-3 lg:hidden">
+                <div className="flex justify-between gap-2 text-xs">
+                  <h2 className="font-semibold">Meta semanal</h2>
+                  <span className="text-muted-foreground">
+                    {Math.round((weekly.minutes ?? 0) / 60)}h de{" "}
+                    {Math.round(weeklyGoalMinutes / 60)}h
+                  </span>
+                </div>
+                <progress
+                  className="soe-stat-progress mt-2"
+                  aria-label="Progresso da meta semanal"
+                  value={Math.min(weekly.minutes ?? 0, weeklyGoalMinutes)}
+                  max={weeklyGoalMinutes}
+                />
+              </Card>
+            )}
             <Card className="soe-mission p-5">
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">
-                  <SectionLabel>Próxima missão</SectionLabel>
+                  <SectionLabel>
+                    {missionLabel}
+                  </SectionLabel>
                   <h2 className="mt-2 text-[19px] font-semibold leading-6 tracking-[-0.02em] text-foreground">
                     {title}
                   </h2>
@@ -347,34 +383,44 @@ export function HomeV2() {
                 </div>
                 <div className="shrink-0 text-right">
                   <p className="apple-num text-[26px] font-semibold leading-8 text-foreground">
-                    {readiness}%
+                    {readiness}
                   </p>
                   <p className="apple-label mt-0.5">Prontidão</p>
                 </div>
               </div>
 
               <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
-                {focusBlock?.minutes && <Pill>{focusBlock.minutes} min</Pill>}
-                {focusBlock?.disciplineName && (
-                  <Pill>{focusBlock.disciplineName}</Pill>
-                )}
-
+                {missionMinutes && <Pill>{missionMinutes} min</Pill>}
+                {missionDiscipline && <Pill>{missionDiscipline}</Pill>}
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={startGuided}
+                  disabled={reactOpportunity.isPending}
+                  onClick={startMission}
                   className="flex min-h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
                 >
-                  <Play size={14} /> {focusBlock ? "Começar" : "Montar plano"}
+                  <Play size={14} />{" "}
+                  {opportunity || focusBlock ? "Começar" : "Montar plano"}
                 </button>
                 <button
                   type="button"
-                  onClick={explain}
+                  onClick={
+                    opportunity
+                      ? () => navigate(`/mentor?m=${opportunity.messageId}`)
+                      : focusBlock
+                        ? explain
+                        : () => navigate("/edital")
+                  }
                   className="text-[12.5px] font-medium text-primary hover:underline"
                 >
-                  Conversar com Mentor ›
+                  {opportunity
+                    ? "Ver recado"
+                    : focusBlock
+                      ? "Conversar com Mentor"
+                      : "Configurar edital"}{" "}
+                  ›
                 </button>
               </div>
 
@@ -522,7 +568,7 @@ export function HomeV2() {
                 </div>
                 <div className="border-x border-border">
                   <p className="apple-num text-[19px] font-semibold leading-6">
-                    {overallAccuracy}%
+                    {accuracyLabel}
                   </p>
                   <p className="text-[10.5px] text-muted-foreground">acerto</p>
                 </div>
@@ -547,7 +593,7 @@ export function HomeV2() {
                 <div className="min-w-0">
                   <SectionLabel>Seu estado</SectionLabel>
                   <p className="apple-num mt-1 text-[28px] font-semibold leading-8 text-foreground">
-                    {overallAccuracy}%
+                    {accuracyLabel}
                   </p>
                   <p className="mt-0.5 text-[11.5px] leading-4 text-muted-foreground">
                     {totalQuestions > 0
@@ -586,7 +632,7 @@ export function HomeV2() {
               <div className="mt-3 divide-y divide-border border-t border-border">
                 <MetricRow label="Rotina base" value={`${basePct}%`} />
                 <MetricRow label="Edital" value={`${editalPct}%`} />
-                <MetricRow label="Acerto geral" value={`${overallAccuracy}%`} />
+                <MetricRow label="Acerto geral" value={accuracyLabel} />
               </div>
 
               <div className="mt-3 grid grid-cols-7 gap-1">
@@ -688,7 +734,7 @@ export function HomeV2() {
       <div className="grid items-start gap-3 lg:grid-cols-[1fr_280px]">
         <section className="rounded-lg border border-[color-mix(in_srgb,var(--primary)_28%,var(--border))] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--primary)_7%,var(--card)),var(--card))] p-5">
           <div className="flex items-center gap-2 text-[9px] font-bold uppercase tracking-[0.14em] text-primary">
-            <Sparkles size={13} /> Próxima missão
+            <Sparkles size={13} /> {missionLabel}
           </div>
           <div className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 flex-1">
@@ -697,24 +743,25 @@ export function HomeV2() {
                 {subtitle}
               </p>
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {focusBlock?.minutes && <Pill>{focusBlock.minutes} min</Pill>}
-                {focusBlock?.lens && (
+                {missionMinutes && <Pill>{missionMinutes} min</Pill>}
+                {!opportunity && focusBlock?.lens && (
                   <span className="rounded border border-border bg-secondary/40 px-2 py-1 text-[9px] capitalize text-muted-foreground">
                     {focusBlock.lens === "base"
                       ? "rotina base"
                       : focusBlock.lens}
                   </span>
                 )}
-                {focusBlock?.disciplineName && (
+                {missionDiscipline && (
                   <span className="rounded border border-border bg-secondary/40 px-2 py-1 text-[9px] text-muted-foreground">
-                    {focusBlock.disciplineName}
+                    {missionDiscipline}
                   </span>
                 )}
               </div>
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
-                  onClick={startGuided}
+                  disabled={reactOpportunity.isPending}
+                  onClick={startMission}
                   className="min-h-11 text-[11px]"
                 >
                   <Play size={12} className="mr-1.5" /> Começar sessão
@@ -722,10 +769,10 @@ export function HomeV2() {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={explain}
+                  onClick={opportunity ? () => navigate(`/mentor?m=${opportunity.messageId}`) : explain}
                   className="min-h-11 text-[11px]"
                 >
-                  <Sparkles size={12} className="mr-1.5" /> Me explicar
+                  <Sparkles size={12} className="mr-1.5" /> {opportunity ? "Ver recado" : "Me explicar"}
                 </Button>
                 <button
                   onClick={() => navigate("/plan")}
@@ -740,7 +787,7 @@ export function HomeV2() {
                 Prontidão
               </span>
               <span className="mt-1 text-2xl font-semibold tabular-nums text-primary">
-                {readiness}%
+                {readiness}
               </span>
               <span className="text-[8px] uppercase tracking-wider text-muted-foreground">
                 no edital
@@ -758,7 +805,7 @@ export function HomeV2() {
           </div>
           <div className="mt-2 flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-full border border-[color-mix(in_srgb,var(--primary)_30%,var(--border))] bg-[color-mix(in_srgb,var(--primary)_10%,var(--card))] text-xs font-bold text-primary">
-              {overallAccuracy}%
+              {accuracyLabel}
             </div>
             <div>
               <p className="text-xs font-semibold">Desempenho geral</p>

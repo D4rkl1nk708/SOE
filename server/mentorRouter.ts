@@ -1,3 +1,5 @@
+import { declaredStudyPreference } from "../shared/mentorMemory";
+import { selectMentorMission } from "../shared/mentorEpisode";
 /**
  * Mentor Router — SOE v10
  * Features: Perfil de Pontos Fracos, Briefing Diário, Sessão Adaptativa, Diagnóstico Pós-Erro
@@ -2495,8 +2497,12 @@ Sua tarefa é transcrever INTEGRALMENTE e FIELMENTE o texto contido na imagem.
           };
         }
         deterministicPrefix = deterministicReply;
-      } else if (!hasApiKey) {
-        const honest = deterministicPrefix
+      } else if (!hasApiKey || declaredStudyPreference(input.message)) {
+        const preference = declaredStudyPreference(input.message);
+        if (preference) await storage.upsertMentorFacts(ctx.user.id, [preference]);
+        const honest = preference
+          ? `Guardei sua preferência: ${preference.value}. Você pode corrigir na memória do Mentor.`
+          : deterministicPrefix
           ? `${deterministicPrefix} Cadastre sua chave de IA no Perfil para eu conseguir responder o restante. Sua mensagem ficou guardada aqui.`
           : "Cadastre sua chave de IA no Perfil para eu conseguir responder. Sua mensagem ficou guardada aqui.";
         const savedReply = await storage.appendMentorMessage(ctx.user.id, {
@@ -4018,6 +4024,10 @@ Retorne um JSON:
       return { thread, messages };
     }),
 
+  messageForNotice: protectedProcedure
+    .input(z.object({ id: z.string().regex(/^(?:n-)?[1-9]\d{0,14}$/) }))
+    .query(({ ctx, input }) => storage.findMentorNotice(ctx.user.id, input.id)),
+
   threadMessages: protectedProcedure
     .input(
       z.object({
@@ -4100,6 +4110,8 @@ Retorne um JSON:
         content: z.string().min(1).max(8000),
         createdAt: z.string().optional(),
         kind: z.string().max(40).optional(),
+        notificationId: z.number().int().positive().optional(),
+        workerKey: z.string().max(512).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => ({
@@ -5235,7 +5247,7 @@ DADOS:
         .object({
           now: z.number().int().optional(),
           origem: z
-            .enum(["abertura", "fim_de_sessao", "retorno"])
+            .enum(["abertura", "fim_de_sessao", "retorno", "estudo"])
             .default("abertura"),
           questionBankMeta: questionBankMetaSchema,
         })
@@ -5260,6 +5272,12 @@ DADOS:
         policyData,
       });
     }),
+
+  currentMission: protectedProcedure.query(async ({ ctx }) =>
+    selectMentorMission(
+      await storage.listMentorOpportunities(ctx.user.id, { state: "offered" }),
+    ),
+  ),
 
   /** Consulta de auditoria do time. Sem tela, por decisão do CTO. */
   decisionList: protectedProcedure
@@ -5286,6 +5304,7 @@ DADOS:
       z.object({
         opportunityId: z.number().int(),
         reaction: z.enum(["accepted", "snoozed", "dismissed"]),
+        hours: z.union([z.literal(1), z.literal(24), z.literal(72)]).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -5293,6 +5312,8 @@ DADOS:
         ctx.user.id,
         input.opportunityId,
         input.reaction,
+        undefined,
+        input.hours,
       );
       if (opportunity) {
         await recordMentorFeedback(ctx.user.id, {
@@ -5302,8 +5323,8 @@ DADOS:
               : input.reaction === "snoozed"
                 ? "snoozed"
                 : "dismissed",
-          intent: (opportunity as any).kind ?? null,
-        });
+          intent: opportunity.kind,
+        }).catch(() => undefined);
       }
       return { updated: Boolean(opportunity), opportunity };
     }),

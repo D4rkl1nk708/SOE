@@ -1082,6 +1082,7 @@ export interface MentorMessage {
   /** preenchido quando a mensagem nasceu de um recado proativo */
   recadoId?: number;
   notificationId?: number;
+  workerKey?: string;
   /** kind do recado: briefing, revisao, padrao_de_erro, meta... */
   kind?: string;
   /** de onde o mentor tirou aquilo (bloco "de onde eu tirei isso") */
@@ -1097,6 +1098,8 @@ export interface MentorMessage {
     label: string;
     route: string;
     state: MentorOpportunityState;
+    progress?: MentorOpportunityRecord["progress"];
+    snoozedUntil?: string;
   } | null;
   read?: boolean;
   /** Recado proativo v2: motivo, fato e ação de um toque (botão no chat). */
@@ -1256,7 +1259,7 @@ export type MentorPreparedAction =
       revisionIds: number[];
       count: number;
       minutes: number;
-      route: "/guided";
+      route: string;
     };
 
 /** Decisão auditável de um item (card ou push). */
@@ -1283,8 +1286,9 @@ export interface MentorOpportunityDecision {
 export interface MentorOpportunityRecord {
   id: number;
   userId: number;
-  /** Dedupe determinístico: kind|topicId|localDay. */
+  /** Identidade do episódio baseada nas evidências. Registros antigos mantêm sua chave. */
   key: string;
+  candidateKey?: string;
   kind: MentorOpportunityKind;
   state: MentorOpportunityState;
   topicId?: number | null;
@@ -1315,6 +1319,18 @@ export interface MentorOpportunityRecord {
   /** Avaliação de push gravada na F1 só para medir a janela e o teto. */
   pushDecision?: MentorOpportunityDecision | null;
   reactionAt?: string | null;
+  snoozedUntil?: string;
+  progress?: {
+    acceptedAt?: string;
+    startedAt?: string;
+    completedAt?: string;
+    evaluatedAt?: string;
+    completedCount?: number;
+    comparison?: {
+      before: { total: number; correct: number };
+      after: { total: number; correct: number };
+    };
+  };
   /** F2: quando o item entrou na conversa (base do "24 h sem ação"). */
   offeredAt?: string | null;
 }

@@ -45,8 +45,10 @@ describe("MentorOpportunityActions", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Depois/ }));
 
-    expect(onReact).toHaveBeenCalledWith("snooze");
-    expect(screen.getByRole("status").textContent).toMatch(/Volta amanhã/);
+    expect(onReact).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "1 hora" }));
+    expect(onReact).toHaveBeenCalledWith("snooze", 1);
+    expect(screen.getByRole("status").textContent).toMatch(/Adiada/);
   });
 
   test("falha de persistência não confirma a reação e permite tentar de novo", async () => {
@@ -67,8 +69,10 @@ describe("MentorOpportunityActions", () => {
     fireEvent.click(button);
     expect(onReact).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("status")).toBeNull();
-    await act(async () => { finish(true); });
-    expect(screen.getByRole("status").textContent).toMatch(/Aberto para você/);
+    await act(async () => {
+      finish(true);
+    });
+    expect(screen.getByRole("status").textContent).toMatch(/Ação aceita/);
   });
 
   test("item que já veio decidido do storage não mostra botões", () => {

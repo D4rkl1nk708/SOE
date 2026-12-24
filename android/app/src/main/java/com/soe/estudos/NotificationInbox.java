@@ -36,7 +36,7 @@ final class NotificationInbox {
                     .put("title", title)
                     .put("body", body)
                     .put("at", at);
-            if (messageId > 0) entry.put("messageId", Long.toString(messageId));
+            entry.put("messageId", messageId > 0 ? Long.toString(messageId) : "n-" + notificationId);
             JSONArray rows = new JSONArray().put(entry);
             JSONArray existing = read(context);
             for (int index = 0; index < existing.length() && rows.length() < LIMIT; index++) {

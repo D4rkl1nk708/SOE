@@ -233,6 +233,23 @@ export default function MentorTab() {
   const activeThreadId = Number(activeSessionId) || undefined;
   // Leva A+: com a tela aberta a conversa recarrega sozinha; recado vencido
   // aparece no fim sem o aluno tocar em nada (em segundo plano não consulta).
+  const noticeQuery = trpc.mentor.messageForNotice.useQuery(
+    { id: focusedMessageId ?? "" },
+    { enabled: /^(?:n-)?[1-9]\d{0,14}$/.test(focusedMessageId ?? "") },
+  );
+  const notice = noticeQuery.data;
+  const refetchNoticeRef = useRef(noticeQuery.refetch);
+  refetchNoticeRef.current = noticeQuery.refetch;
+  useEffect(() => {
+    if (notice?.threadId) setActiveSessionId(String(notice.threadId));
+  }, [notice?.threadId]);
+  const markOpened = trpc.mentor.messageMarkRead.useMutation();
+  const markOpenedRef = useRef(markOpened.mutate);
+  markOpenedRef.current = markOpened.mutate;
+  useEffect(() => {
+    if (notice && !notice.read)
+      markOpenedRef.current({ messageIds: [notice.id] });
+  }, [notice]);
   const messagesQuery = trpc.mentor.threadMessages.useQuery(
     { threadId: activeThreadId, limit: 120 },
     {
@@ -245,6 +262,7 @@ export default function MentorTab() {
   const toChatMessage = (m: any) => ({
     id: m.id,
     messageId: m.id,
+    notificationId: m.notificationId,
     role: m.role,
     content: m.content,
     createdAt: m.createdAt,
@@ -400,6 +418,12 @@ export default function MentorTab() {
   }, []);
   const messages = useMemo<any[]>(() => {
     const base = ((messagesQuery.data ?? []) as any[]).map(toChatMessage);
+    if (
+      notice &&
+      activeThreadId === notice.threadId &&
+      !base.some((message) => message.messageId === notice.id)
+    )
+      base.unshift(toChatMessage(notice));
     return [
       ...base,
       ...liveProposals.map((action) => ({
@@ -408,12 +432,8 @@ export default function MentorTab() {
         action,
       })),
     ];
-  }, [messagesQuery.data, liveProposals]);
+  }, [messagesQuery.data, liveProposals, notice, activeThreadId]);
   const [input, setInput] = useState("");
-  // F2: reação do aluno ao item do motor, por id de oportunidade.
-  const [opportunityReactions, setOpportunityReactions] = useState<
-    Record<string, MentorOpportunityReaction>
-  >({});
   // Estado "sem rede": o recado já gravado continua visível, a resposta espera.
   const [offline, setOffline] = useState(false);
   // 6.10.0: no celular a memória abre pelo cabeçalho. Mesmo conteúdo da lateral.
@@ -456,7 +476,10 @@ export default function MentorTab() {
 
   // Deep link do recado: rola até a mensagem e destaca (sem mexer no foco do campo).
   useEffect(() => {
-    const sync = () => setFocusedMessageId(readFocusedMessageId());
+    const sync = () => {
+      setFocusedMessageId(readFocusedMessageId());
+      if (readFocusedMessageId()) void refetchNoticeRef.current();
+    };
     window.addEventListener("popstate", sync);
     window.addEventListener(MENTOR_RECADO_EVENT, sync);
     return () => {
@@ -597,20 +620,23 @@ export default function MentorTab() {
   const handleOpportunityReact = async (
     opportunity: MentorOpportunityMeta,
     reaction: MentorOpportunityReaction,
+    hours?: number,
   ): Promise<boolean> => {
     const state = toOpportunityState(reaction);
     try {
       const data = await reactOpportunity.mutateAsync({
         opportunityId: opportunity.id,
         reaction: state,
+        ...(hours === 1 || hours === 24 || hours === 72 ? { hours } : {}),
       });
       if (!data || data.updated === false) {
-        toast.error("Esse item já foi encerrado.");
+        toast.error("Esta ação perdeu a validade ou o material mudou.");
         void messagesQuery.refetch();
         return false;
       }
-      setOpportunityReactions((prev) => ({ ...prev, [String(opportunity.id)]: reaction }));
-      if (reaction === "start" && opportunity.route) navigate(opportunity.route);
+      const route = data.opportunity?.prepared?.route ?? opportunity.route;
+      void messagesQuery.refetch();
+      if (reaction === "start" && route) navigate(route);
       return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Não consegui salvar a reação.");
@@ -1206,7 +1232,9 @@ export default function MentorTab() {
                   const isFocused =
                     focusedMessageId &&
                     m.messageId &&
-                    String(m.messageId) === focusedMessageId;
+                    (String(m.messageId) === focusedMessageId ||
+                      (m.notificationId &&
+                        `n-${m.notificationId}` === focusedMessageId));
                   const reactions =
                     m.messageId && String(m.messageId) in reactionOverrides
                       ? reactionOverrides[String(m.messageId)]
@@ -1243,20 +1271,13 @@ export default function MentorTab() {
 
                       {!isUser && m.opportunity && (
                         <MentorOpportunityActions
-                          opportunity={{
-                            ...m.opportunity,
-                            state: opportunityReactions[
-                              String(m.opportunity.id)
-                            ]
-                              ? toOpportunityState(
-                                  opportunityReactions[
-                                    String(m.opportunity.id)
-                                  ],
-                                )
-                              : m.opportunity.state,
-                          }}
-                          onReact={(reaction) =>
-                            handleOpportunityReact(m.opportunity, reaction)
+                          opportunity={m.opportunity}
+                          onReact={(reaction, hours) =>
+                            handleOpportunityReact(
+                              m.opportunity,
+                              reaction,
+                              hours,
+                            )
                           }
                         />
                       )}
@@ -1322,7 +1343,13 @@ export default function MentorTab() {
                         initial={{ opacity: 0, y: 6 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.18 }}
-                        id={m.messageId ? `msg-${m.messageId}` : undefined}
+                        id={
+                          isFocused
+                            ? `msg-${focusedMessageId}`
+                            : m.messageId
+                              ? `msg-${m.messageId}`
+                              : undefined
+                        }
                         className={cn(
                           "group/message scroll-mt-24",
                           sameAuthor ? "mt-2" : "mt-6",

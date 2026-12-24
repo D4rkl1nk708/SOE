@@ -365,19 +365,6 @@ export function decideMentorVerdict(input: MentorVerdictInput): MentorVerdict {
       reject("sem_fato", rejectionDemand(candidate, "sem_fato", day));
       continue;
     }
-    // Reação explícita do aluno (aceitou/dispensou) é ordem dele, não
-    // freio imposto: esse grupo espera a janela da reação.
-    if (
-      (input.reactions ?? []).some(
-        (row) =>
-          row.group === candidate.group &&
-          ((row.kind === "accepted" && ageMs(row.at, input.now) <= 7 * DAY) ||
-            (row.kind === "dismissed" && ageMs(row.at, input.now) <= 30 * DAY)),
-      )
-    ) {
-      reject("repetido");
-      continue;
-    }
     valid.push({
       candidate,
       score: mentorVerdictScore(candidate, input.deliveries, input.now),

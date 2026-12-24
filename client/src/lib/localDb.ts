@@ -1,3 +1,10 @@
+import { declaredStudyPreference } from "@shared/mentorMemory";
+import {
+  availableMentorAction,
+  mentorResumeAt,
+  nextMentorOpportunity,
+  selectMentorMission,
+} from "@shared/mentorEpisode";
 import { bankOutsideTopics, recentSessionsWithBank } from "@shared/bankActivity";
 import type { QuestionAttempt } from "@shared/types";
 import {
@@ -2871,6 +2878,7 @@ export async function localCalendarSaveLink(input: {
 
 export async function localRevisionScreen(options: {
   topicId?: number;
+  revisionIds?: number[];
   pages: RevisionPages;
 }) {
   const [revisions, { topics }, disciplines, user] = await Promise.all([
@@ -4954,8 +4962,12 @@ export async function localMentorChat(input: {
       };
     }
     deterministicPrefix = deterministicReply;
-  } else if (!hasApiKey) {
-    const honest = deterministicPrefix
+  } else if (!hasApiKey || declaredStudyPreference(input.message)) {
+    const preference = declaredStudyPreference(input.message);
+    if (preference) await localMentorFactUpsert({ facts: [preference] });
+    const honest = preference
+      ? `Guardei sua preferência: ${preference.value}. Você pode corrigir na memória do Mentor.`
+      : deterministicPrefix
       ? `${deterministicPrefix} Cadastre sua chave de IA no Perfil para eu conseguir responder o restante. Sua mensagem ficou guardada aqui.`
       : "Cadastre sua chave de IA no Perfil para eu conseguir responder. Sua mensagem ficou guardada aqui.";
     const saved = await localMentorMessageAppend({
@@ -7135,6 +7147,19 @@ export async function localMentorVisibleMessages(input: {
 }
 
 /** Total real de mensagens da thread (sem paginação), para a migração. */
+export async function localMentorMessageForNotice(identity: string) {
+  const native = identity.startsWith("n-");
+  const id = Number(native ? identity.slice(2) : identity);
+  const row = native
+    ? await db.mentorMessage
+        .where("userId")
+        .equals(LOCAL_USER_ID)
+        .filter((message) => message.notificationId === id)
+        .first()
+    : await db.mentorMessage.get(id);
+  return row?.userId === LOCAL_USER_ID ? row : null;
+}
+
 export async function localMentorMessageCount(input: {
   threadId?: number;
 }): Promise<{ threadId: number; total: number }> {
@@ -7152,6 +7177,7 @@ export async function localMentorMessageAppend(input: {
   content: string;
   recadoId?: number;
   notificationId?: number;
+  workerKey?: string;
   kind?: string;
   citations?: Array<{ field: string; label: string; value: string }>;
   opportunityId?: number;
@@ -7172,6 +7198,7 @@ export async function localMentorMessageAppend(input: {
   };
   if (input.recadoId) message.recadoId = input.recadoId;
   if (input.notificationId) message.notificationId = input.notificationId;
+  if (input.workerKey) message.workerKey = input.workerKey;
   if (input.kind) message.kind = input.kind;
   if (input.citations?.length) message.citations = input.citations;
   if (input.opportunityId) message.opportunityId = input.opportunityId;
@@ -7347,39 +7374,41 @@ export async function localMentorFactUpsert(input: {
     }
   >;
 }): Promise<{ facts: MentorFactRecord[]; changed: number }> {
-  const existing = await localMentorFactList();
-  let state = existing.map((fact) => ({ ...fact }));
-  let nextId = Math.max(
-    await currentCounter("mentorFact"),
-    ...state.map((fact) => fact.id),
-  );
-  let changed = 0;
-
-  for (const fact of input?.facts ?? []) {
-    if (!fact?.kind || !fact.key || !fact.value) continue;
-    const result = upsertFact(
-      state as any,
-      { ...fact, userId: LOCAL_USER_ID } as any,
+  return db.transaction("rw", [db.mentorFact, db.counters], async () => {
+    const existing = await localMentorFactList();
+    let state = existing.map((fact) => ({ ...fact }));
+    let nextId = Math.max(
+      await currentCounter("mentorFact"),
+      ...state.map((fact) => fact.id),
     );
-    state = result.facts as MentorFactRecord[];
-    (result.fact as MentorFactRecord).userId = LOCAL_USER_ID;
-    if (result.action === "created") {
-      nextId += 1;
-      result.fact.id = nextId;
-      changed++;
-    } else if (
-      result.action === "confirmed" ||
-      result.action === "contradicted"
-    ) {
-      changed++;
-    }
-  }
+    let changed = 0;
 
-  if (changed > 0) {
-    await db.mentorFact.bulkPut(state);
-    await db.counters.put({ key: "mentorFact", value: nextId });
-  }
-  return { facts: state, changed };
+    for (const fact of input?.facts ?? []) {
+      if (!fact?.kind || !fact.key || !fact.value) continue;
+      const result = upsertFact(
+        state as any,
+        { ...fact, userId: LOCAL_USER_ID } as any,
+      );
+      state = result.facts as MentorFactRecord[];
+      (result.fact as MentorFactRecord).userId = LOCAL_USER_ID;
+      if (result.action === "created") {
+        nextId += 1;
+        result.fact.id = nextId;
+        changed++;
+      } else if (
+        result.action === "confirmed" ||
+        result.action === "contradicted"
+      ) {
+        changed++;
+      }
+    }
+
+    if (changed > 0) {
+      await db.mentorFact.bulkPut(state);
+      await db.counters.put({ key: "mentorFact", value: nextId });
+    }
+    return { facts: state, changed };
+  });
 }
 
 /** "Já fiz por fora" no aparelho: grava o fato declarado, não a medição. */
@@ -9794,9 +9823,23 @@ export async function localMentorMessageAppendProc(input: {
   content: string;
   createdAt?: string;
   kind?: string;
+  notificationId?: number;
+  workerKey?: string;
 }): Promise<{ message: MentorMessage }> {
-  const message = await localMentorMessageAppend(input);
-  return { message };
+  if (!input.workerKey)
+    return { message: await localMentorMessageAppend(input) };
+  return db.transaction(
+    "rw",
+    [db.mentorMessage, db.mentorThread, db.counters],
+    async () => {
+      const existing = await db.mentorMessage
+        .where("userId")
+        .equals(LOCAL_USER_ID)
+        .filter((item) => item.workerKey === input.workerKey)
+        .first();
+      return { message: existing ?? (await localMentorMessageAppend(input)) };
+    },
+  );
 }
 
 //
@@ -9822,6 +9865,12 @@ export async function localMentorOpportunityList(input?: {
     .slice(0, Math.max(1, Math.min(1000, input?.limit ?? 500)));
 }
 
+export async function localMentorCurrentMission() {
+  return selectMentorMission(
+    await localMentorOpportunityList({ state: "offered" }),
+  );
+}
+
 export async function localMentorOpportunityUpsert(
   draft: MentorOpportunityDraft,
 ): Promise<MentorOpportunityRecord> {
@@ -9829,10 +9878,7 @@ export async function localMentorOpportunityUpsert(
     .where("key")
     .equals(draft.key)
     .first();
-  if (
-    existing &&
-    (existing.state === "prepared" || existing.state === "offered")
-  ) {
+  if (existing && existing.state === "prepared") {
     const next: MentorOpportunityRecord = {
       ...existing,
       kind: draft.kind,
@@ -9874,7 +9920,12 @@ export async function localMentorOpportunitySetState(
   } = {},
 ): Promise<MentorOpportunityRecord | null> {
   const row = await db.mentorOpportunity.get(id);
-  if (!row || row.userId !== LOCAL_USER_ID) return null;
+  if (
+    !row ||
+    row.userId !== LOCAL_USER_ID ||
+    (patch.decision && row.state !== "prepared")
+  )
+    return null;
   const next: MentorOpportunityRecord = {
     ...row,
     state,
@@ -9920,37 +9971,156 @@ export async function localMentorOpportunityMarkOffered(
 }
 
 /** Reação do aluno: item e mensagem, num put só para cada tabela. */
+
+export async function localDeliverMentorOpportunity(
+  id: number,
+  input: Parameters<typeof localMentorMessageAppend>[0],
+  format: "relatorio" | "conversa",
+) {
+  return db.transaction(
+    "rw",
+    [db.mentorOpportunity, db.mentorMessage, db.mentorThread, db.counters],
+    async () => {
+      const row = await db.mentorOpportunity.get(id);
+      if (
+        !row ||
+        row.state !== "prepared" ||
+        row.userId !== LOCAL_USER_ID ||
+        row.messageId != null
+      )
+        return null;
+      const message = await localMentorMessageAppend(input);
+      await localMentorOpportunityMarkOffered(id, {
+        text: message.content,
+        format,
+        messageId: message.id,
+        offeredAt: message.createdAt,
+        signalCount: row.signalCount,
+      });
+      return message;
+    },
+  );
+}
+
 export async function localMentorOpportunityReact(input: {
   id: number;
   reaction: "accepted" | "snoozed" | "dismissed";
   at?: string;
+  hours?: number;
 }): Promise<MentorOpportunityRecord | null> {
-  const row = await db.mentorOpportunity.get(input.id);
-  if (!row || row.userId !== LOCAL_USER_ID) return null;
-  if (row.state !== "offered") return null;
-  const at = input.at ?? new Date().toISOString();
-  const next: MentorOpportunityRecord = {
-    ...row,
-    state: input.reaction,
-    reactionAt: at,
-  };
-  await db.mentorOpportunity.put(next);
-  await localMentorFeedbackRecord({
-    type: input.reaction,
-    intent: (row as any).kind ?? null,
-  });
-  const messages = await db.mentorMessage
-    .where("userId")
-    .equals(LOCAL_USER_ID)
-    .toArray();
-  for (const message of messages) {
-    if (message.opportunityId !== input.id || !message.opportunity) continue;
-    await db.mentorMessage.put({
-      ...message,
-      opportunity: { ...message.opportunity, state: input.reaction },
-    });
-  }
-  return next;
+  const result = await db.transaction(
+    "rw",
+    [
+      db.mentorOpportunity,
+      db.mentorMessage,
+      db.revisions,
+      db.questionErrors,
+      db.users,
+    ],
+    async () => {
+      const row = await db.mentorOpportunity.get(input.id);
+      if (!row || row.userId !== LOCAL_USER_ID) return null;
+      if (row.state !== "offered") return null;
+      const at = input.at ?? new Date().toISOString();
+      const prepared =
+        input.reaction === "accepted"
+          ? availableMentorAction(row, {
+              now: Date.parse(at),
+              revisions: await db.revisions
+                .where("userId")
+                .equals(LOCAL_USER_ID)
+                .toArray(),
+              errors: await db.questionErrors
+                .where("userId")
+                .equals(LOCAL_USER_ID)
+                .toArray(),
+              settings: (await db.users.get(LOCAL_USER_ID))?.settings ?? {},
+            })
+          : row.prepared;
+      if (!prepared) return null;
+      const next: MentorOpportunityRecord = {
+        ...row,
+        state: input.reaction,
+        reactionAt: at,
+        prepared,
+        ...(input.reaction === "accepted"
+          ? { progress: { acceptedAt: at } }
+          : {}),
+        ...(input.reaction === "snoozed"
+          ? { snoozedUntil: mentorResumeAt(Date.parse(at), input.hours) }
+          : {}),
+      };
+      await db.mentorOpportunity.put(next);
+      const messages = await db.mentorMessage
+        .where("userId")
+        .equals(LOCAL_USER_ID)
+        .toArray();
+      for (const message of messages) {
+        if (message.opportunityId !== input.id || !message.opportunity)
+          continue;
+        await db.mentorMessage.put({
+          ...message,
+          opportunity: {
+            ...message.opportunity,
+            state: input.reaction,
+            route: prepared.route,
+            progress: next.progress,
+            snoozedUntil: next.snoozedUntil,
+          },
+        });
+      }
+      return next;
+    },
+  );
+  if (result)
+    await localMentorFeedbackRecord({
+      type: input.reaction,
+      intent: result.kind,
+    }).catch(() => undefined);
+  return result;
+}
+
+export async function localObserveMentorOpportunityProgress(
+  revisions: Revision[],
+  attempts: QuestionAttempt[],
+  now: number,
+  errors: QuestionError[],
+  settings: UserSettings,
+) {
+  return db.transaction(
+    "rw",
+    [db.mentorOpportunity, db.mentorMessage],
+    async () => {
+      const rows = await db.mentorOpportunity
+        .where("userId")
+        .equals(LOCAL_USER_ID)
+        .toArray();
+      let updated = 0;
+      for (const row of rows) {
+        const patch = nextMentorOpportunity(row, { revisions, attempts, errors, settings, now });
+        if (!patch) continue;
+        Object.assign(row, patch);
+        updated++;
+        await db.mentorOpportunity.put(row);
+        if (row.messageId == null) continue;
+        const message = await db.mentorMessage.get(row.messageId);
+        if (
+          message?.userId === LOCAL_USER_ID &&
+          message.opportunity?.id === row.id
+        ) {
+          await db.mentorMessage.update(message.id, {
+            opportunity: {
+              ...message.opportunity,
+              state: row.state,
+              progress: row.progress,
+              route: row.prepared.route,
+            },
+          });
+        }
+      }
+      return updated;
+    },
+  );
 }
 
 export async function localMentorOpportunityPrune(

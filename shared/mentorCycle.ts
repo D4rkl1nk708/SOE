@@ -585,6 +585,7 @@ function decisionCandidate(input: {
   model: MentorStudentModel;
   errors: QuestionError[];
   attempts: QuestionAttempt[];
+  history: MentorOpportunityRecord[];
   boundary: MentorTaskBoundary;
   boundarySubjects: Set<string>;
   now: number;
@@ -655,6 +656,15 @@ function decisionCandidate(input: {
         attempt.correct &&
         (attempt.confidence === "chute" || attempt.confidence === "acho"),
     );
+  const comparisons = input.history.filter((row) =>
+    row.signalId === candidate.signalId && row.topicId === candidate.topicId &&
+    row.progress?.comparison,
+  ).map((row) => row.progress!.comparison!);
+  const observedAdjustment = comparisons.length >= 2
+    ? comparisons.reduce((sum, { before, after }) =>
+        sum + (after.correct / after.total - before.correct / before.total), 0
+      ) / comparisons.length * 0.1
+    : 0;
   return {
     id: candidate.key,
     signalType: candidate.signalId,
@@ -685,7 +695,7 @@ function decisionCandidate(input: {
     gain: {
       expectedGain: decisionClamp01(
         (candidate.urgency * 0.6 + materialityRatio * 0.4) *
-          (0.5 + 0.5 * evidenceConfidence),
+          (0.5 + 0.5 * evidenceConfidence) + Math.max(-0.1, Math.min(0.1, observedAdjustment)),
       ),
       // Heurística de ordenação, não previsão causal de aprendizagem.
       baselineGain: decisionClamp01(mastery * 0.5),
@@ -916,6 +926,7 @@ function applyMentorDecisionStages(input: {
       model: input.model,
       errors: input.errors,
       attempts: input.attempts,
+      history: input.history,
       boundary: boundaryInfo.boundary,
       boundarySubjects: boundaryInfo.subjectKeys,
       now: input.now,

@@ -217,12 +217,12 @@ describe("card na conversa (P0)", () => {
     ]);
 
     const order: string[] = [];
-    const append = storage.appendMentorMessage;
+    const deliver = storage.deliverMentorOpportunity;
     const cancel = storage.updateMentorAgendaState;
-    vi.spyOn(storage, "appendMentorMessage").mockImplementation(
-      async (...args: any[]) => {
+    vi.spyOn(storage, "deliverMentorOpportunity").mockImplementation(
+      async (...args) => {
         order.push("message");
-        return (append as any)(...args);
+        return deliver(...args);
       },
     );
     vi.spyOn(storage, "updateMentorAgendaState").mockImplementation(
@@ -270,7 +270,50 @@ describe("card na conversa (P0)", () => {
     ).toHaveLength(1);
   });
 
-  it("item mostrado há 24 h sem reação vira ignored", async () => {
+  it("persiste uma única entrega concorrente e acompanha as revisões aceitas", async () => {
+    const api = caller();
+    const now = Date.now();
+    await Promise.all([
+      api.mentor.proactiveCycle({ now, origem: "abertura" }),
+      api.mentor.proactiveCycle({ now, origem: "estudo" }),
+    ]);
+    const delivered = await cards();
+    expect(
+      new Set(delivered.map((message) => message.opportunityId)).size,
+    ).toBe(delivered.length);
+    const rows = await storage.listMentorOpportunities(userId);
+    const row = rows.find(
+      (item) => item.state === "offered" && item.prepared.type === "revisao",
+    )!;
+    expect(row).toBeDefined();
+    if (!("revisionIds" in row.prepared))
+      throw new Error("Sugestão sem revisões");
+    const accepted = await api.mentor.reactOpportunity({
+      opportunityId: row.id,
+      reaction: "accepted",
+    });
+    expect(accepted.opportunity?.prepared.route).toContain("revisoes=");
+    expect(accepted.opportunity?.progress?.startedAt).toBeUndefined();
+    for (const id of row.prepared.revisionIds)
+      await storage.markRevisionCompleted(id, userId, true);
+    await api.mentor.proactiveCycle({
+      now: Date.now() + 1000,
+      origem: "estudo",
+    });
+    const updated = (await storage.listMentorOpportunities(userId)).find(
+      (item) => item.id === row.id,
+    )!;
+    expect(updated.progress?.completedCount).toBe(
+      row.prepared.revisionIds.length,
+    );
+    expect(updated.progress?.completedAt).toBeTruthy();
+    expect(
+      (await cards()).find((message) => message.opportunityId === row.id)
+        .opportunity.progress,
+    ).toEqual(updated.progress);
+  });
+
+  it("tempo de leitura de 24 h não conta como dispensa no novo episódio", async () => {
     const api = caller();
     await api.mentor.proactiveCycle({ now: atNoon() });
     const [message] = await cards();
@@ -283,7 +326,7 @@ describe("card na conversa (P0)", () => {
     await api.mentor.proactiveCycle({ now: atNoon() });
     const rows = await storage.listMentorOpportunities(userId, { limit: 50 });
     expect(rows.find((row) => row.id === message.opportunityId)?.state).toBe(
-      "ignored",
+      "offered",
     );
   });
 

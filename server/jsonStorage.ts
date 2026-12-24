@@ -1,3 +1,8 @@
+import {
+  availableMentorAction,
+  mentorResumeAt,
+  nextMentorOpportunity,
+} from "../shared/mentorEpisode";
 import { recentSessionsWithBank } from "../shared/bankActivity";
 import { studyMinutesOn } from "../shared/studyMinutes";
 import type {
@@ -4712,6 +4717,18 @@ export async function getOrCreateMentorThread(
 }
 
 /** Mensagens do aluno sem criar thread (o ciclo F1 não pode escrever nada). */
+export async function findMentorNotice(userId: number, identity: string) {
+  const native = identity.startsWith("n-");
+  const id = Number(native ? identity.slice(2) : identity);
+  return (
+    mentorDb(readDatabase()).mentorMessage!.find(
+      (message) =>
+        message.userId === userId &&
+        (native ? message.notificationId === id : message.id === id),
+    ) ?? null
+  );
+}
+
 export async function listMentorMessagesForUser(
   userId: number,
   limit = 200,
@@ -4738,6 +4755,7 @@ export async function listMentorMessages(
 }
 
 /** Grava uma fala (do aluno ou do mentor). É a fonte da verdade do chat. */
+
 export async function appendMentorMessage(
   userId: number,
   input: {
@@ -4746,6 +4764,7 @@ export async function appendMentorMessage(
     content: string;
     recadoId?: number;
     notificationId?: number;
+    workerKey?: string;
     kind?: string;
     citations?: Array<{ field: string; label: string; value: string }>;
     opportunityId?: number;
@@ -4756,6 +4775,22 @@ export async function appendMentorMessage(
   },
 ): Promise<MentorMessage> {
   const db = mentorDb(readDatabase());
+  if (input.workerKey) {
+    const existing = db.mentorMessage!.find(
+      (item) => item.userId === userId && item.workerKey === input.workerKey,
+    );
+    if (existing) return existing;
+  }
+  const result = buildMentorMessage(db, userId, input);
+  writeDatabase(db);
+  return result;
+}
+
+function buildMentorMessage(
+  db: ReturnType<typeof mentorDb>,
+  userId: number,
+  input: Parameters<typeof appendMentorMessage>[1],
+): MentorMessage {
   const thread = input.threadId
     ? db.mentorThread!.find(
         (t) => t.id === input.threadId && t.userId === userId,
@@ -4785,6 +4820,7 @@ export async function appendMentorMessage(
     createdAt: input.createdAt ?? new Date().toISOString(),
     ...(input.recadoId ? { recadoId: input.recadoId } : {}),
     ...(input.notificationId ? { notificationId: input.notificationId } : {}),
+    ...(input.workerKey ? { workerKey: input.workerKey } : {}),
     ...(input.kind ? { kind: input.kind } : {}),
     ...(input.citations?.length ? { citations: input.citations } : {}),
     ...(input.opportunityId ? { opportunityId: input.opportunityId } : {}),
@@ -4797,6 +4833,29 @@ export async function appendMentorMessage(
   const target = db.mentorThread!.find((t) => t.id === threadId);
   if (target) target.updatedAt = message.createdAt;
 
+  return message;
+}
+
+export async function deliverMentorOpportunity(
+  userId: number,
+  id: number,
+  input: Parameters<typeof appendMentorMessage>[1],
+  format: "relatorio" | "conversa",
+): Promise<MentorMessage | null> {
+  const db = mentorDb(readDatabase());
+  const row = db.mentorOpportunity!.find(
+    (item) => item.id === id && item.userId === userId,
+  );
+  if (!row || row.state !== "prepared" || row.messageId != null) return null;
+  const message = buildMentorMessage(db, userId, input);
+  Object.assign(row, {
+    state: "offered",
+    text: message.content,
+    format,
+    messageId: message.id,
+    offeredAt: message.createdAt,
+    reactionAt: null,
+  });
   writeDatabase(db);
   return message;
 }
@@ -5030,7 +5089,10 @@ export async function upsertMentorFacts(
   }
 
   if (changed > 0) {
-    db.mentorFact = state;
+    db.mentorFact = [
+      ...db.mentorFact!.filter((fact) => fact.userId !== userId),
+      ...state,
+    ];
     db.counters.mentorFact = nextId;
     writeDatabase(db);
   }
@@ -5414,10 +5476,7 @@ export async function upsertMentorOpportunity(
   const existing = db.mentorOpportunity!.find(
     (row) => row.userId === userId && row.key === draft.key,
   );
-  if (
-    existing &&
-    (existing.state === "prepared" || existing.state === "offered")
-  ) {
+  if (existing && existing.state === "prepared") {
     existing.kind = draft.kind;
     existing.topicId = draft.topicId ?? null;
     existing.disciplineId = draft.disciplineId ?? null;
@@ -5465,7 +5524,7 @@ export async function setMentorOpportunityState(
   const row = db.mentorOpportunity!.find(
     (item) => item.id === id && item.userId === userId,
   );
-  if (!row) return null;
+  if (!row || (patch.decision && row.state !== "prepared")) return null;
   row.state = state;
   if ("decision" in patch) row.decision = patch.decision ?? null;
   if ("pushDecision" in patch) row.pushDecision = patch.pushDecision ?? null;
@@ -5518,6 +5577,7 @@ export async function reactMentorOpportunity(
   id: number,
   reaction: "accepted" | "snoozed" | "dismissed",
   at: string = new Date().toISOString(),
+  hours?: number,
 ): Promise<MentorOpportunityRecord | null> {
   const db = mentorDb(readDatabase());
   const row = db.mentorOpportunity!.find(
@@ -5525,15 +5585,72 @@ export async function reactMentorOpportunity(
   );
   if (!row) return null;
   if (row.state !== "offered") return null;
+  if (reaction === "accepted") {
+    const prepared = availableMentorAction(row, {
+      now: Date.parse(at),
+      revisions: db.revisions.filter((item) => item.userId === userId),
+      errors: (db.questionErrors ?? []).filter(
+        (item) => item.userId === userId,
+      ),
+      settings: db.users.find((user) => user.id === userId)?.settings ?? {},
+    });
+    if (!prepared) return null;
+    row.prepared = prepared;
+    row.progress = { acceptedAt: at };
+  }
   row.state = reaction;
   row.reactionAt = at;
+  if (reaction === "snoozed")
+    row.snoozedUntil = mentorResumeAt(Date.parse(at), hours);
   for (const message of db.mentorMessage ?? []) {
     if (message.userId !== userId || message.opportunityId !== id) continue;
     if (!message.opportunity) continue;
-    message.opportunity = { ...message.opportunity, state: reaction };
+    message.opportunity = {
+      ...message.opportunity,
+      state: reaction,
+      route: row.prepared.route,
+      progress: row.progress,
+      snoozedUntil: row.snoozedUntil,
+    };
   }
   writeDatabase(db);
   return row;
+}
+
+export async function observeMentorOpportunityProgress(
+  userId: number,
+  now: number,
+) {
+  const db = mentorDb(readDatabase());
+  const revisions = db.revisions.filter((item) => item.userId === userId);
+  const attempts = (db.questionAttempts ?? []).filter((item) =>
+    ownsAttempt(db, item, userId),
+  );
+  const errors = (db.questionErrors ?? []).filter((item) => item.userId === userId);
+  const settings = db.users.find((user) => user.id === userId)?.settings ?? {};
+  let updated = 0;
+  for (const row of db.mentorOpportunity!) {
+    if (row.userId !== userId) continue;
+    const patch = nextMentorOpportunity(row, { revisions, attempts, errors, settings, now });
+    if (!patch) continue;
+    Object.assign(row, patch);
+    updated++;
+    for (const message of db.mentorMessage!) {
+      if (
+        message.userId === userId &&
+        message.opportunityId === row.id &&
+        message.opportunity
+      )
+        message.opportunity = {
+          ...message.opportunity,
+          state: row.state,
+          progress: row.progress,
+          route: row.prepared.route,
+        };
+    }
+  }
+  if (updated) writeDatabase(db);
+  return updated;
 }
 
 /** Poda de 30 dias + teto de 500 linhas. Devolve quantas saíram. */

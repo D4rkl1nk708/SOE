@@ -83,7 +83,7 @@ public class MentorDecisionReceiver extends BroadcastReceiver {
                 String fingerprint = decision.optString("fingerprint", "");
                 boolean posted = false;
                 int notificationId =
-                        MentorScheduler.decisionNotificationIdFor(mentorIntent);
+                        MentorScheduler.decisionNotificationIdFor(fingerprint + ":" + now);
                 if (!fact.isEmpty()) {
                     posted = MentorScheduler.notifyNow(
                             context,

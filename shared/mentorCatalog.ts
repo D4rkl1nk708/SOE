@@ -51,7 +51,11 @@ export type MentorCatalogQuestionBank =
 
 function normalizeCatalogQuestionBank(
   input: MentorCatalogQuestionBank,
-): { meta: MentorBankMeta; taxonomy?: Partial<BankTaxonomy> | null; n?: number } | null {
+): {
+  meta: MentorBankMeta;
+  taxonomy?: Partial<BankTaxonomy> | null;
+  n?: number;
+} | null {
   if (!input) return null;
   if ("meta" in input) {
     return input.meta?.installed
@@ -648,7 +652,7 @@ function candidateFor(
       : undefined;
   const queueRevision =
     spec.id === "prazo.overdue_queue.student.day"
-      ? raw.revisions.find(
+      ? (raw.revisions.find(
           (revision) => revision.topicId === queueBatch?.topTopicId,
         ) ??
         raw.revisions
@@ -663,7 +667,7 @@ function candidateFor(
               a.scheduledDate.localeCompare(b.scheduledDate) ||
               a.topicId - b.topicId ||
               a.id - b.id,
-          )[0]
+          )[0])
       : undefined;
   if (spec.id === "prazo.overdue_queue.student.day" && !queueRevision) {
     return null;
@@ -1208,7 +1212,7 @@ function prepareAction(input: {
       return {
         type: "questoes",
         questionErrorIds: [],
-        count: session.n,
+        count: Math.min(session.n, sliceCount),
         route: session.route,
       };
     }
@@ -1220,28 +1224,15 @@ function prepareAction(input: {
         taxonomy: bank.taxonomy,
       });
       const relaxedCount = bankSliceCount(bank.meta, relaxed.filter);
-      if (relaxedCount == null || relaxedCount > 0) {
-        // Contagem combinada desconhecida, mas a disciplina tem material
-        // (ou o resumo não a conta): a fatia específica é a ação honesta.
-        if (relaxedCount == null && !(bank.meta.total && bank.meta.total > 0)) {
-          return null;
-        }
+      if (relaxedCount != null && relaxedCount > 0) {
         return {
           type: "questoes",
           questionErrorIds: [],
-          count: session.n,
+          count: Math.min(relaxed.n, relaxedCount),
           route: session.route,
         };
       }
       return null;
-    }
-    if (sliceCount == null && bank.meta.total && bank.meta.total > 0) {
-      return {
-        type: "questoes",
-        questionErrorIds: [],
-        count: session.n,
-        route: session.route,
-      };
     }
     return null;
   }

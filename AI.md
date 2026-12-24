@@ -5,8 +5,9 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.16.2. **Última release publicada
-verificada:** 6.16.0, com APK, instalador Windows e AppImage.
+**Versão do checkout:** 6.17.0. **Última release publicada
+verificada:** 6.16.2, com APK, instalador Windows, AppImage, metadados
+de atualização e pacote da base.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
 O código é a referência quando houver divergência.
@@ -718,12 +719,11 @@ npm run audit:mentor    # auditoria do Mentor
 
 ## 8. Plano de evolução — Mentor como núcleo do SOE e aparência Monocromática
 
-**Estado:** implementação parcial no PR #27; plano original publicado na main pelo PR #26. Ver checkpoint 8.9 para evidências e pendências. Baseline
-documental: 6.16.2. Publicar este plano em commit separado antes do código;
-atualizar esta seção por evidência após cada etapa, sem apagar o histórico.
-Escopo autorizado: centralidade do Mentor, proatividade agêntica, integração
-das ferramentas, redução da carga cognitiva e terceira aparência opcional.
-Não autoriza nova hospedagem, conta, modelo caro ou alteração da integração Browser.
+**Estado:** implementação da seção 8 sobre a branch
+`feat/mentor-agente-implementacao`. O plano entrou na main pelo PR #26.
+O PR #27, já fechado, deixou a aparência e partes do Mentor no caminho real.
+Os checkpoints abaixo preservam essa trilha e a validação da 6.17.0.
+A entrega atual é um PR para revisão. Merge e release seguem a seção 7.
 
 ### 8.1. Resultado de produto e invariantes
 
@@ -739,7 +739,7 @@ não subir dados pessoais; zero LLM adicional no fluxo padrão, modelos baratos
 e nenhuma nova infraestrutura. Autonomia não equivale a modificar dados
 do aluno sem autorização.
 
-### 8.2. Fase A — auditoria e contratos (pendente)
+### 8.2. Fase A — auditoria e contratos
 
 - Inventariar chamadores reais, gatilhos, estado, persistência e resultados
   de mentorContext, mentorFacts, mentorSignals, mentorCatalog, mentorCycle,
@@ -757,7 +757,7 @@ do aluno sem autorização.
   latência, chamadas/tokens, falhas e paridade. Não usar volume de avisos
   como proxy de inteligência. Identificar o que já existe antes de criar.
 
-### 8.3. Fase B — ciclo agêntico compartilhado (pendente)
+### 8.3. Fase B — ciclo agêntico compartilhado
 
 - Evoluir contrato puro existente: observar eventos e snapshot → extrair
   evidências → gerar candidatos → avaliar benefício, urgência, confiança,
@@ -787,7 +787,7 @@ do aluno sem autorização.
   ações e avisos úteis continuam. Conteúdo externo é dado, não instrução.
   Nenhuma ferramenta invocada por texto não validado do modelo.
 
-### 8.4. Fase C — ações e aprendizagem longitudinal (pendente)
+### 8.4. Fase C — ações e aprendizagem longitudinal
 
 - Reusar catálogo de capacidades e rotas: revisão, micro-sessão de questões
   com recorte real, caderno de erros, teoria guiada, flashcards, redação,
@@ -813,7 +813,7 @@ do aluno sem autorização.
   servidor/SQLite/JSON e Android/Dexie; coleções novas só se indispensáveis,
   incluídas no catálogo, migração, backup e merge. Testar registros antigos.
 
-### 8.5. Fase D — experiência integrada e comunicação (pendente)
+### 8.5. Fase D — experiência integrada e comunicação
 
 - Hoje: uma próxima ação principal com motivo, CTA funcional e alternativa;
   plano/retomada, progresso e próximas atividades em segundo plano.
@@ -837,7 +837,7 @@ do aluno sem autorização.
   contraste WCAG AA, alvos de toque adequados, teclado, zoom, modo
   leitura focada, redução de movimento, safe-area e composer com teclado.
 
-### 8.6. Fase E — aparência Monocromática opcional (pendente)
+### 8.6. Fase E — aparência Monocromática opcional
 
 - Terceira opção em Perfil → Aparência: Monocromático, identificador
   estável monocromático (usar `monochrome` no código). Persistir pela
@@ -864,7 +864,7 @@ do aluno sem autorização.
   três layouts, cores anteriores intactas, 360/390/768/1280 px, zoom,
   foco, menus, scroll, gráficos e estados vazio/carregando/erro.
 
-### 8.7. Fase F — testes, publicação e registro (pendente)
+### 8.7. Fase F — testes, publicação e registro
 
 - Unitários: prioridade, incerteza, dedup, ausência de dados, mudança de
   objetivo, reavaliação, autorização, resultado, fuso/dia civil, regras
@@ -895,16 +895,16 @@ do aluno sem autorização.
 
 | Entrega | Critério observável | Estado |
 | --- | --- | --- |
-| Motor integrado | Evidência real até resultado persistido, sem duplicação | Planejado |
-| Proatividade | Iniciativa útil, silêncio justificado e seguimento contextual | Planejado |
-| Autonomia | Ação preparada e confirmação/delegação verificável | Parcial: reação confirmada antes de navegar |
-| Memória e eficácia | Continuidade, correção e avaliação sem causalidade inventada | Planejado |
-| Hoje e ferramentas | Próximo passo executável e acesso preservado | Parcial: recomendação alinhada ao bloco real |
-| Comunicação | Aviso e conversa ligados, preferências respeitadas | Planejado |
-| Monocromático | Terceira opção persistente, responsiva, claro/escuro | Implementação inicial; CI do primeiro lote verde |
-| Paridade e qualidade | Suítes, conversa e build comprovados | Planejado |
-| Android/Electron | Validação em ambiente real registrada separadamente | Planejado |
-| Release | PR/checks/versão/assets conferidos | Planejado |
+| Motor integrado | Evidência real até resultado persistido, sem duplicação | Ver checkpoint 8.10 |
+| Proatividade | Iniciativa útil, silêncio justificado e seguimento contextual | Ver checkpoint 8.10 |
+| Autonomia | Ação preparada e confirmação/delegação verificável | Aceite e recorte revalidados no storage |
+| Memória e eficácia | Continuidade, correção e avaliação sem causalidade inventada | Ver checkpoint 8.10 |
+| Hoje e ferramentas | Próximo passo executável e acesso preservado | Sugestão registrada em Hoje com abertura do material |
+| Comunicação | Aviso e conversa ligados, preferências respeitadas | Ver checkpoint 8.10 |
+| Monocromático | Terceira opção persistente, responsiva, claro/escuro | Terceira opção integrada com teste de troca e persistência |
+| Paridade e qualidade | Suítes, conversa e build comprovados | Ver checkpoint 8.10 |
+| Android/Electron | Validação em ambiente real registrada separadamente | Ver checkpoint 8.10 |
+| Release | PR/checks/versão/assets conferidos | Ver checkpoint 8.10 |
 
 Checkpoint inicial: arquivo de planejamento antes de qualquer mudança
 funcional desta iniciativa. Auditoria de implementação e testes ainda
@@ -920,3 +920,74 @@ são propostas de implementação dentro do escopo autorizado.
 - Fase B: `016c1cd` usa confiança das fontes citadas para prontidão e ganho esperado, sem novo portão de entrega; ausência de questões não equivale a domínio zero. A referência neutra é hipótese de ranking, não medida. Alteração compartilhada pelos dois orquestradores TS; paridade nativa não verificada.
 - Fase C: `c2ab156`, `add5a2b` e `a1c99bf` confirmam a reação no storage antes de iniciar a ação ou exibir sucesso, impedem clique duplo no card e adicionam casos de teste de recusa e confirmação. O registro de aceite ainda não prova início/conclusão da sessão.
 - Validação: checks do SHA `a1c99bf` estavam em execução/filas quando consultados. Não houve teste em dispositivo físico, release, bump de versão ou merge do PR #27. Fases B–D e F não concluídas. Não declarar entrega integral com base neste checkpoint.
+
+
+### 8.10. Implementação e validação na 6.17.0
+
+**Caminho de dados.** `mentorContext.ts` monta a visão exibida em “O que o
+Mentor vê”. `mentorFacts.ts` transforma registros em atributos com janela,
+unidade, instante de observação e confiança. O `mentorCatalog.ts` cruza
+esses atributos com pré-condições de ação. `mentorCycle.ts`,
+`mentorVerdict.ts`, `mentorDecision.ts` e `mentorDelivery.ts` ordenam,
+explicam e validam a entrega. Os chamadores efetivos são
+`server/mentorProactive.ts` e `client/src/lib/mentorProactiveLocal.ts`.
+A agenda e os compromissos passam por `mentorAgendaDispatch.ts`,
+`mentorAgendaStore.ts`, `mentorFollowUp*.ts` e, no Android, pelo agendador
+nativo. `mentorBeat.ts`, `mentorBeatV21.ts` e `mentorNativeSnapshot.ts`
+sustentam a proatividade em segundo plano. `mentorPresence.ts`,
+`mentorReflection.ts`, `mentorMemory.ts` e `mentorEfficacy.ts` mantêm
+apresentação, memória e medidas separadas da escolha.
+
+| Origem | Uso e verificação |
+| --- | --- |
+| Edital ativo, objetivos e concursos | `settings` e tópicos entram no contexto, nos prazos e na cobertura. Sem edital mapeado, Hoje oferece configuração e plano. |
+| Tentativas, erros e revisões | Tentativas pertencem ao perfil e têm fonte e data. Preteste fica fora da comparação. Revisões usam dia civil e IDs existentes. Os erros do caderno são identificados por ID e o re-teste pelo instante gravado. |
+| Sessões, metas e disponibilidade | Log de sessões e configurações alimentam planejamento e medições, preservando ausência de dados. Fim de sessão, retorno, abertura e escritas do estudo acionam reavaliação. |
+| Flashcards, provas e discursivas | As coleções alimentam os fatos e a fotografia do Mentor. Seleção só oferece material disponível e cita a fonte. |
+| Conversas, memória e compromissos | Histórico e agenda se mantêm no banco do aluno. Preferência declarada pode ser registrada sem IA e corrigida no mesmo cartão. Fatos declarados e observados recebem rótulos próprios. |
+| Base SOE | Meta conhecida e recente sustenta ação de questões. O catálogo tenta uma disciplina verificável quando o cruzamento de assunto tem tamanho desconhecido. |
+
+**Ações e resultado.** `mentorEpisode.ts` distingue a identidade do episódio
+da chave do candidato. Leva em conta assunto, recorte e valores observados.
+Os dois motores serializam ciclos e gravam oferta e mensagem juntas. Uma
+reação usa o aluno do storage e confirma o material vigente antes de abrir.
+O aceite é registrado no próprio item. Conclusões de revisões e re-testes
+são ligadas por IDs. Tentativas sem ajuda no tópico podem mostrar uma
+comparação de sete dias antes/depois, com pelo menos cinco de cada lado.
+A comparação descreve o histórico e modula levemente a ordenação quando
+há mais de uma observação mensurável. A memória de resposta usa também as
+reações. O backup e o merge conservam os registros da mesma coleção e
+remapeiam os IDs do material.
+
+**Comunicação.** Hoje usa a sugestão oferecida com maior prioridade e
+oferece plano como alternativa. A ação abre as revisões ou os erros que
+foram preparados, ou o treino da base. Na conversa, o aluno aceita, adia
+por uma hora, até amanhã ou três dias, ou dispensa. Ao vencer o
+adiamento, o motor revalida o material e a mesma mensagem volta a poder
+ser aberta. O sino e o chat compartilham a identidade da mensagem e
+preservam a leitura. Avisos do worker importados voltam ao histórico no
+retorno, com o identificador do aviso disponível para o link do Android.
+O sino consulta a permissão real e oferece o pedido de permissão no Android.
+
+**Aparência.** Monocromático é uma terceira opção local. Usa a estrutura
+do Novo e mantém tema claro, escuro e sistema. A paleta escolhida para as
+outras aparências permanece guardada. As áreas de Estudar, Plano,
+Estatísticas, Perfil, Ler e Mentor continuam acessíveis.
+
+**Validação de plataforma.** O fluxo local Android foi executado com
+Dexie e os testes de decisão nativa continuam no repositório. Verificar
+em aparelho aberto, em segundo plano, morto pelo sistema e após reboot,
+permissões, toque, duplicidade, teclado e safe-area. Force-stop cancela
+alarmes do Android. Conferir bandeja, offline e update em Electron com
+a distribuição instalada. Um navegador fechado não executa o ciclo.
+Recados de avisos antigos já descartados pelo sistema podem estar fora da
+central. A 6.17.0 fica na branch de PR até revisão, merge e release.
+
+**Resultados locais.** A suíte principal passou com 2.453 testes em 264
+arquivos. As jornadas com SQLite e o fuso do Brasil passaram com 39
+testes. O Chromium passou com 16 cenários e houve capturas em 360, 390,
+768 e 1.280 px. `audit:mentor` foi executado em um SQLite sintético.
+A conversa sem chave confirmou agendamento literal, cancelamento por
+referência e memória de preferência. A decisão recorrente mantém zero
+chamadas novas de LLM. `build:clean` passou na varredura de segredos.
+O Gradle compilou e o APK 6.17.0 de depuração teve assinatura conferida.

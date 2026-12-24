@@ -14,6 +14,8 @@ import type { trpc } from "./trpc";
 
 type TrpcUtils = ReturnType<typeof trpc.useUtils>;
 
+export const MENTOR_STUDY_CHANGED = "soe:mentor-study-changed";
+
 export type StudyStateScope = "revision" | "attempt" | "session" | "all";
 
 /** Caches que SEMPRE precisam ser invalidados quando o estado de estudo muda. */
@@ -52,5 +54,8 @@ export function invalidateStudyState(
     jobs.push(utils.study.recentSessions.invalidate());
   }
 
-  return Promise.all(jobs).then(() => undefined);
+  return Promise.all(jobs).then(() => {
+    if (typeof window !== "undefined")
+      window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
+  });
 }

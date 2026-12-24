@@ -1,3 +1,5 @@
+import { useSearch } from "wouter";
+import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
 import { useState, useEffect } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
@@ -258,7 +260,14 @@ export default function QuestionErrors() {
     topicId: filterTopic || undefined,
     limit: 200,
   });
-  const errors = errorsPage?.items ?? [];
+  const search = useSearch();
+  const mentorErrorIds = new URLSearchParams(search)
+    .get("erros")
+    ?.split(",")
+    .map(Number);
+  const errors = (errorsPage?.items ?? []).filter(
+    (error) => !mentorErrorIds || mentorErrorIds.includes(error.id),
+  );
 
   const aiSettings = (stats?.settings as any) || {};
   const dbApiKey = aiSettings.aiApiKey || "";
@@ -277,6 +286,7 @@ export default function QuestionErrors() {
   const setReviewState = trpc.questionError.setReviewState.useMutation({
     onSuccess: (result) => {
       utils.questionError.list.invalidate();
+      window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
       const state = result.error?.reviewState;
       toast.success(
         state === "superado"

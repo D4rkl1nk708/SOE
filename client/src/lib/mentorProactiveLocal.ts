@@ -1,3 +1,4 @@
+import { mentorEpisodeKey } from "@shared/mentorEpisode";
 /**
  * Orquestrador local do motor de proatividade (P0).
  *
@@ -41,10 +42,10 @@ import {
 import { localDayFrom, localDayISO } from "@shared/localDay";
 import {
   localMentorDecisionList,
-  localMentorMessageAppend,
+  localDeliverMentorOpportunity,
+  localObserveMentorOpportunityProgress,
   localMentorMessagesForUser,
   localMentorOpportunityList,
-  localMentorOpportunityMarkOffered,
   localMentorOpportunityPrune,
   localMentorOpportunitySetState,
   localMentorOpportunityUpsert,
@@ -57,7 +58,11 @@ import {
   localStudentFactUpsert,
 } from "./localDb";
 
-export type MentorProactiveOrigin = "abertura" | "fim_de_sessao" | "retorno";
+export type MentorProactiveOrigin =
+  | "abertura"
+  | "fim_de_sessao"
+  | "retorno"
+  | "estudo";
 
 export interface MentorProactiveCycleResult {
   prepared: number;
@@ -65,6 +70,8 @@ export interface MentorProactiveCycleResult {
   delivered: number;
   skipped: Array<{ key: string; reason: string }>;
   deliveredKeys: string[];
+  progressUpdated?: number;
+  notices?: Array<{ messageId: number; text: string; at: number }>;
   /** Trilha da decisão em duas etapas deste ciclo (A6/A8), quando houve ciclo. */
   decisionAudit?: MentorDecisionAudit;
 }
@@ -131,7 +138,20 @@ export function mentorStudentAsksFromMessages(input: {
   return asks.slice(-50);
 }
 
-export async function runMentorProactiveLocalCycle(input?: {
+let activeCycle: Promise<unknown> = Promise.resolve();
+
+export function runMentorProactiveLocalCycle(
+  input?: Parameters<typeof runLocalCycle>[0],
+) {
+  const next = activeCycle.then(
+    () => runLocalCycle(input),
+    () => runLocalCycle(input),
+  );
+  activeCycle = next;
+  return next;
+}
+
+async function runLocalCycle(input?: {
   now?: number;
   origem?: MentorProactiveOrigin;
 }): Promise<MentorProactiveCycleResult> {
@@ -147,6 +167,13 @@ export async function runMentorProactiveLocalCycle(input?: {
   const today = localDayISO(new Date(now));
   const turns = await localMentorTurnList({ limit: 200 });
   const messages = await localMentorMessagesForUser({ limit: 200 });
+  const progressUpdated = await localObserveMentorOpportunityProgress(
+    raw.revisions,
+    settings.questionAttempts ?? [],
+    now,
+    raw.errors,
+    settings,
+  );
   const history: MentorOpportunityRecord[] = await localMentorDecisionList({
     limit: 500,
   });
@@ -185,10 +212,11 @@ export async function runMentorProactiveLocalCycle(input?: {
       delivered: 0,
       skipped: [{ key: pauseReason, reason: pauseReason }],
       deliveredKeys: [],
+      progressUpdated,
     };
   }
 
-  for (const id of mentorOfferedToIgnore(history, now)) {
+  for (const id of mentorOfferedToIgnore(history.filter((row) => !row.candidateKey), now)) {
     await localMentorOpportunitySetState(id, "ignored", {
       reactionAt: new Date(now).toISOString(),
     });
@@ -243,7 +271,9 @@ export async function runMentorProactiveLocalCycle(input?: {
   recordMentorDecisionAudit(plan.decisionAudit);
   await localStudentFactUpsert(plan.facts);
   const measurements = plan.measurements.length ? plan.measurements : null;
-  const freshKeys = new Set(plan.candidates.map((row) => row.key));
+  const freshKeys = new Set(
+    plan.candidates.flatMap((row) => [row.key, mentorEpisodeKey(row)]),
+  );
   for (const row of history) {
     if (row.state === "prepared" && !freshKeys.has(row.key)) {
       await localMentorOpportunitySetState(row.id, "moot");
@@ -260,6 +290,8 @@ export async function runMentorProactiveLocalCycle(input?: {
     })),
     deliveredKeys: [],
     decisionAudit: plan.decisionAudit,
+    progressUpdated,
+    notices: [],
   };
   const declaredSkip = result.skipped.find(
     (row) => row.reason === "ausencia_declarada",
@@ -284,190 +316,191 @@ export async function runMentorProactiveLocalCycle(input?: {
   // explícito do aluno, se houver, é a única conta que segura.
   const cycleTexts: string[] = [];
   for (const chosen of plan.verdict.choices) {
-  const candidate = chosen.candidate;
-  if (explicitCap != null && deliveredToday >= explicitCap) {
-    await localMentorTurnRecord({
-      kind: "proactive",
-      contextHash: chosen.candidateKey,
-      skipReason: "teto_atingido",
-      breakerTripped: false,
-      measurements,
-      delivered: false,
-      at: new Date(now).toISOString(),
+    const candidate = chosen.candidate;
+    if (explicitCap != null && deliveredToday >= explicitCap) {
+      await localMentorTurnRecord({
+        kind: "proactive",
+        contextHash: chosen.candidateKey,
+        skipReason: "teto_atingido",
+        breakerTripped: false,
+        measurements,
+        delivered: false,
+        at: new Date(now).toISOString(),
+      });
+      result.skipped.push({ key: candidate.key, reason: "teto_atingido" });
+      break;
+    }
+    const opportunity = await localMentorOpportunityUpsert({
+      key: mentorEpisodeKey(candidate),
+      candidateKey: candidate.key,
+      kind: catalogActionKind(candidate),
+      state: "prepared",
+      topicId: candidate.topicId ?? null,
+      disciplineId: candidate.disciplineId ?? null,
+      topicName: candidate.topicName ?? null,
+      disciplineName: candidate.disciplineName ?? null,
+      signalId: candidate.signalId,
+      groupKey: candidate.group,
+      attribute: candidate.attribute,
+      factKeys: candidate.factKeys,
+      materialityValue: candidate.materialityValue,
+      signalCount:
+        candidate.form === "aggregated" ? candidate.numberValue : null,
+      reasonCode: candidate.reason,
+      createdAt: new Date(now).toISOString(),
+      validUntil: new Date(candidate.validUntil).toISOString(),
+      urgency: candidate.urgency,
+      evidence: candidate.evidence,
+      prepared: candidate.prepared,
+      text: null,
+      notificationBody: null,
+      format: null,
+      messageId: null,
+      decision: null,
+      pushDecision: null,
+      reactionAt: null,
+      offeredAt: null,
     });
-    result.skipped.push({ key: candidate.key, reason: "teto_atingido" });
-    break;
-  }
-  const opportunity = await localMentorOpportunityUpsert({
-    key: candidate.key,
-    kind: catalogActionKind(candidate),
-    state: "prepared",
-    topicId: candidate.topicId ?? null,
-    disciplineId: candidate.disciplineId ?? null,
-    topicName: candidate.topicName ?? null,
-    disciplineName: candidate.disciplineName ?? null,
-    signalId: candidate.signalId,
-    groupKey: candidate.group,
-    attribute: candidate.attribute,
-    factKeys: candidate.factKeys,
-    materialityValue: candidate.materialityValue,
-    signalCount: candidate.form === "aggregated" ? candidate.numberValue : null,
-    reasonCode: candidate.reason,
-    createdAt: new Date(now).toISOString(),
-    validUntil: new Date(candidate.validUntil).toISOString(),
-    urgency: candidate.urgency,
-    evidence: candidate.evidence,
-    prepared: candidate.prepared,
-    text: null,
-    notificationBody: null,
-    format: null,
-    messageId: null,
-    decision: null,
-    pushDecision: null,
-    reactionAt: null,
-    offeredAt: null,
-  });
 
-  // Fase 0: o breakdown é o veredito real, o mesmo nos dois motores.
-  const components = mentorVerdictBreakdown(
-    candidate,
-    deliveryHistory(history),
-    now,
-  );
-  const decision: MentorOpportunityDecision = {
-    action: "send",
-    reason: chosen.reason,
-    channel: "card",
-    score: components.score,
-    breakdown: {
-      value: components.materiality,
-      urgency: components.urgency,
-      novelty: components.novelty,
-      timing: components.reasonWeight,
-      penalty: components.penalty,
-      materiality: components.materiality,
-      reasonWeight: components.reasonWeight,
-    },
-    at: now,
-  };
-  await localMentorOpportunitySetState(opportunity.id, opportunity.state, {
-    decision,
-    pushDecision: null,
-  });
-
-  const skip = mentorDeliverySkipReason({
-    enabled: deliveryEnabled,
-    record: opportunity,
-    decision,
-    now,
-    daysToExam: model.daysToExam,
-  });
-  if (skip) {
-    result.skipped.push({ key: candidate.key, reason: skip });
-    await localMentorTurnRecord({
-      kind: "proactive",
-      contextHash: chosen.candidateKey,
-      skipReason: skip,
-      breakerTripped: false,
-      measurements,
-      delivered: false,
-      at: new Date(now).toISOString(),
+    // Fase 0: o breakdown é o veredito real, o mesmo nos dois motores.
+    const components = mentorVerdictBreakdown(
+      candidate,
+      deliveryHistory(history),
+      now,
+    );
+    const decision: MentorOpportunityDecision = {
+      action: "send",
+      reason: chosen.reason,
+      channel: "card",
+      score: components.score,
+      breakdown: {
+        value: components.materiality,
+        urgency: components.urgency,
+        novelty: components.novelty,
+        timing: components.reasonWeight,
+        penalty: components.penalty,
+        materiality: components.materiality,
+        reasonWeight: components.reasonWeight,
+      },
+      at: now,
+    };
+    await localMentorOpportunitySetState(opportunity.id, opportunity.state, {
+      decision,
+      pushDecision: null,
     });
-    continue;
-  }
 
-  const ctx: MentorPolicyContext = {
-    now,
-    data: catalogPolicyData(policyData, candidate),
-    facts: candidateFactLites(candidate),
-    // 0 = sem limite no veredito compartilhado.
-    dailyCap: explicitCap ?? 0,
-    deliveredToday,
-    recentTexts,
-    contextSalt: chosen.candidateKey,
-    formato: "relatorio",
-    allowedNumbers: candidateNumbers(candidate),
-    intent: candidate.signalId,
-    factNumbers: candidateNumbers(candidate),
-    cycleTexts,
-  };
-  const specificity = assertRecado(chosen.text, ctx, "relatorio");
-  const verdict = specificity.ok
-    ? decideMentorDelivery({ text: chosen.text }, ctx)
-    : null;
-  if (
-    !verdict ||
-    verdict.action !== "deliver" ||
-    verdict.usedTemplate ||
-    verdict.text !== chosen.text.trim()
-  ) {
-    const reason =
-      verdict && verdict.action !== "deliver"
-        ? verdict.skipReason
-        : (specificity.reason ?? "sem_dado_verificavel");
-    result.skipped.push({ key: candidate.key, reason: String(reason) });
-    await localMentorTurnRecord({
-      kind: "proactive",
-      contextHash: chosen.candidateKey,
-      skipReason: String(reason),
-      breakerTripped: false,
-      measurements,
-      delivered: false,
-      at: new Date(now).toISOString(),
+    const skip = mentorDeliverySkipReason({
+      enabled: deliveryEnabled,
+      record: opportunity,
+      decision,
+      now,
+      daysToExam: model.daysToExam,
     });
-    continue;
-  }
+    if (skip) {
+      result.skipped.push({ key: candidate.key, reason: skip });
+      await localMentorTurnRecord({
+        kind: "proactive",
+        contextHash: chosen.candidateKey,
+        skipReason: skip,
+        breakerTripped: false,
+        measurements,
+        delivered: false,
+        at: new Date(now).toISOString(),
+      });
+      continue;
+    }
 
-  const iso = new Date(now).toISOString();
-  const message = await localMentorMessageAppend({
-    role: "assistant",
-    content: verdict.text,
-    kind: MENTOR_OPPORTUNITY_KIND,
-    citations: candidate.evidence,
-    opportunityId: opportunity.id,
-    opportunity: {
-      id: opportunity.id,
-      label:
-        candidate.topicName?.trim() ||
-        mentorOpportunityLabel(catalogActionKind(candidate)),
-      route: candidate.prepared.route,
-      state: "offered",
-    },
-    createdAt: iso,
-  });
-  // Forma da etapa 2 registrada na entrega: pergunta/explicação é conversa,
-  // status/lote/chamada é relatório. É esse registro que a memória de
-  // resposta (A9) lê depois para aprender o formato preferido.
-  const auditChoice = plan.decisionAudit.choices.find(
-    (row) => row.candidateKey === candidate.key,
-  );
-  await localMentorOpportunityMarkOffered(opportunity.id, {
-    text: verdict.text,
-    format:
+    const ctx: MentorPolicyContext = {
+      now,
+      data: catalogPolicyData(policyData, candidate),
+      facts: candidateFactLites(candidate),
+      // 0 = sem limite no veredito compartilhado.
+      dailyCap: explicitCap ?? 0,
+      deliveredToday,
+      recentTexts,
+      contextSalt: chosen.candidateKey,
+      formato: "relatorio",
+      allowedNumbers: candidateNumbers(candidate),
+      intent: candidate.signalId,
+      factNumbers: candidateNumbers(candidate),
+      cycleTexts,
+    };
+    const specificity = assertRecado(chosen.text, ctx, "relatorio");
+    const verdict = specificity.ok
+      ? decideMentorDelivery({ text: chosen.text }, ctx)
+      : null;
+    if (
+      !verdict ||
+      verdict.action !== "deliver" ||
+      verdict.usedTemplate ||
+      verdict.text !== chosen.text.trim()
+    ) {
+      const reason =
+        verdict && verdict.action !== "deliver"
+          ? verdict.skipReason
+          : (specificity.reason ?? "sem_dado_verificavel");
+      result.skipped.push({ key: candidate.key, reason: String(reason) });
+      await localMentorTurnRecord({
+        kind: "proactive",
+        contextHash: chosen.candidateKey,
+        skipReason: String(reason),
+        breakerTripped: false,
+        measurements,
+        delivered: false,
+        at: new Date(now).toISOString(),
+      });
+      continue;
+    }
+
+    const iso = new Date(now).toISOString();
+    const auditChoice = plan.decisionAudit.choices.find(
+      (row) => row.candidateKey === candidate.key,
+    );
+    const message = await localDeliverMentorOpportunity(
+      opportunity.id,
+      {
+        role: "assistant",
+        content: verdict.text,
+        kind: MENTOR_OPPORTUNITY_KIND,
+        citations: candidate.evidence,
+        opportunityId: opportunity.id,
+        opportunity: {
+          id: opportunity.id,
+          label:
+            candidate.topicName?.trim() ||
+            mentorOpportunityLabel(catalogActionKind(candidate)),
+          route: candidate.prepared.route,
+          state: "offered",
+        },
+        createdAt: iso,
+      },
       auditChoice?.delivery.form === "pergunta_curta" ||
-      auditChoice?.delivery.form === "explicacao"
+        auditChoice?.delivery.form === "explicacao"
         ? "conversa"
         : "relatorio",
-    messageId: message.id,
-    offeredAt: iso,
-    signalCount: candidate.form === "aggregated" ? candidate.numberValue : null,
-  });
-  await localMentorTurnRecord({
-    kind: "proactive",
-    contextHash: verdict.contextHash,
-    breakerTripped: false,
-    measurements,
-    delivered: true,
-    messageId: message.id,
-    at: iso,
-  });
+    );
+    if (!message) continue;
+    result.notices?.push({
+      messageId: message.id,
+      text: message.content,
+      at: now,
+    });
+    await localMentorTurnRecord({
+      kind: "proactive",
+      contextHash: verdict.contextHash,
+      breakerTripped: false,
+      measurements,
+      delivered: true,
+      messageId: message.id,
+      at: iso,
+    });
 
-  // O card não cancela mais a agenda do dia: sem teto, recado planejado
-  // e card convivem; quem cala é só a pausa explícita do aluno.
-  result.delivered += 1;
-  deliveredToday += 1;
-  cycleTexts.push(verdict.text);
-  result.deliveredKeys.push(candidate.key);
+    // O card não cancela mais a agenda do dia: sem teto, recado planejado
+    // e card convivem; quem cala é só a pausa explícita do aluno.
+    result.delivered += 1;
+    deliveredToday += 1;
+    cycleTexts.push(verdict.text);
+    result.deliveredKeys.push(candidate.key);
   }
   return result;
 }
