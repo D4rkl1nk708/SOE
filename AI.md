@@ -529,6 +529,7 @@ O Layout lê `soe_appearance_layout_v1` localmente por dispositivo. `modern`
 (HomeV2/ClassicDashboard), `soe_dark`, `soe_color` nem o zoom. O seletor
 fica em Perfil → Aparência. Layout define `data-soe-layout` na raiz. As
 cores modernas são escopadas por atributo e o CSS anterior segue separado.
+O Mentor compara a acurácia dos dois últimos relatórios do Browser nos alertas de queda. A prática abre a Base SOE filtrada, e a ação de teoria prepara um rascunho para envio manual.
 O Android mantém a barra inferior no fluxo flex. O mapa local tRPC também
 expõe `study.recentSessions` a partir de `studySessionLog`.
 

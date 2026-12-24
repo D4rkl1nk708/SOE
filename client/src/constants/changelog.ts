@@ -24,6 +24,7 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
           "Retome treinos e simulados pela tela inicial. O menu Estudar coloca questões, revisões e materiais ao alcance.",
           "Abra a agenda de qualquer dia pela semana do Plano e use as ferramentas de leitura em um painel no celular.",
           "Sessões passou a ter busca, filtros por período e histórico offline no Android.",
+          "Os alertas do Mentor comparam a acurácia entre relatórios do Browser e dão acesso a questões do tópico.",
         ],
       },
     ],
