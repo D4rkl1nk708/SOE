@@ -40,6 +40,8 @@ import {
   Clock,
   LayoutGrid,
   BookOpen,
+  Layers,
+  X,
 } from "lucide-react";
 import { useTheme } from "@/contexts/ThemeContext";
 import { GlobalSearch, SearchButton } from "./GlobalSearch";
@@ -48,6 +50,14 @@ import { FontSizeControl, useFontScale } from "./FontSizeControl";
 const ChangelogModal = lazy(() =>
   import("./ChangelogModal").then((m) => ({ default: m.ChangelogModal })),
 );
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from "./ui/dialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { trpc } from "@/lib/trpc";
 
@@ -96,7 +106,8 @@ const FOCUSED_LIGHT: Record<string, string> = {
   "--sidebar-border-color": "#e0e0e5",
   "--primary-bg-subtle": "rgba(0,102,204,0.10)",
   "--primary-border": "rgba(0,102,204,0.26)",
-  "--mentor-accent": "color-mix(in srgb, var(--primary) 55%, var(--foreground))",
+  "--mentor-accent":
+    "color-mix(in srgb, var(--primary) 55%, var(--foreground))",
   "--primary-shadow": "rgba(0,102,204,0.18)",
   "--gold": "#0066cc",
   "--gold-light": "#0071e3",
@@ -176,7 +187,8 @@ const FOCUSED_DARK: Record<string, string> = {
   "--sidebar-border-color": "#38383a",
   "--primary-bg-subtle": "rgba(41,151,255,0.16)",
   "--primary-border": "rgba(41,151,255,0.32)",
-  "--mentor-accent": "color-mix(in srgb, var(--primary) 55%, var(--foreground))",
+  "--mentor-accent":
+    "color-mix(in srgb, var(--primary) 55%, var(--foreground))",
   "--primary-shadow": "rgba(41,151,255,0.24)",
   "--gold": "#2997ff",
   "--gold-light": "#40a9ff",
@@ -665,6 +677,15 @@ export function Layout({ children }: { children: ReactNode }) {
   const isMentorRoute =
     location === "/mentor" || location.startsWith("/mentor?");
   const { theme, toggleTheme, appearanceLayout } = useTheme();
+  const modern = appearanceLayout === "modern";
+  const [moreOpen, setMoreOpen] = useState(false);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const desktop = window.matchMedia("(min-width: 768px)");
+    const closeOnDesktop = () => { if (desktop.matches) setMoreOpen(false); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, [moreOpen]);
 
   const { data: user } = trpc.auth.me.useQuery();
   const { data: contextStats } = trpc.dashboard.getStats.useQuery();
@@ -704,9 +725,36 @@ export function Layout({ children }: { children: ReactNode }) {
     navMode === "focused" ? FOCUSED_MOBILE_PRIMARY : MOBILE_PRIMARY;
   const mobileSecondary =
     navMode === "focused" ? FOCUSED_MOBILE_SECONDARY : MOBILE_SECONDARY;
-  const moreItems = appearanceLayout === "modern" && navMode === "focused"
-    ? [...mobileSecondary, { path: "/sessions", label: "Sessões", icon: History, color: "#bc9eff" }]
-    : mobileSecondary;
+  const moreItems =
+    appearanceLayout === "modern" && navMode === "focused"
+      ? [
+          ...mobileSecondary,
+          {
+            path: "/sessions",
+            label: "Sessões",
+            icon: History,
+            color: "#bc9eff",
+          },
+        ]
+      : mobileSecondary;
+  const activeMobilePath =
+    mobilePrimary.find((item) => isActivePath(location, item.path))?.path ??
+    (navMode === "focused" &&
+    [
+      "/questoes",
+      "/question-session",
+      "/question-errors",
+      "/flashcards",
+      "/revisions",
+      "/ler",
+      "/disciplines",
+      "/edital",
+      "/notes",
+    ].some((path) => isActivePath(location, path))
+      ? "/study"
+      : undefined);
+  const moreActive =
+    moreOpen || moreItems.some((item) => isActivePath(location, item.path));
   const currentLabel =
     allItems.find((n) => isActivePath(location, n.path))?.label ||
     (isActivePath(location, "/profile")
@@ -749,7 +797,44 @@ export function Layout({ children }: { children: ReactNode }) {
         className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden"
         style={{ background: "var(--app-bg)" }}
       >
-        {navMode === "focused" && !isMentorRoute && (
+        {modern && (
+          <header className="soe-mobile-header md:hidden flex shrink-0 items-center justify-between px-4">
+            <Link
+              href="/"
+              aria-label="Início do SOE"
+              className="flex min-h-11 items-center gap-2 text-[15px] font-bold text-foreground"
+            >
+              <Layers size={22} className="text-primary" aria-hidden /> SOE
+            </Link>
+            <div className="flex items-center">
+              <SearchButton />
+              <Link
+                href="/profile"
+                aria-label="Seu perfil"
+                className="grid h-11 w-11 place-items-center rounded-full"
+              >
+                <span className="soe-mobile-avatar">
+                  {user?.settings?.profileImage ? (
+                    <img
+                      src={user.settings.profileImage}
+                      alt=""
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    user?.name
+                      ?.trim()
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((part) => part[0])
+                      .join("")
+                      .toUpperCase() || "U"
+                  )}
+                </span>
+              </Link>
+            </div>
+          </header>
+        )}
+        {!modern && navMode === "focused" && !isMentorRoute && (
           <header
             className="md:hidden flex flex-shrink-0 items-center justify-between px-4 py-0.5"
             style={{
@@ -785,7 +870,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </header>
         )}
 
-        {navMode !== "focused" && !isMentorRoute && (
+        {!modern && navMode !== "focused" && !isMentorRoute && (
           <header
             className="md:hidden flex items-center justify-between px-4 py-2 flex-shrink-0"
             style={{
@@ -1029,139 +1114,242 @@ export function Layout({ children }: { children: ReactNode }) {
         </main>
       </div>
 
-      <nav
-        data-mobile-nav
-        className="md:hidden relative z-50 shrink-0"
-        style={{
-          background: "var(--sidebar-bg)",
-          borderTop:
-            "1px solid var(--sidebar-border-color, var(--card-border))",
-          paddingBottom: "env(safe-area-inset-bottom, 0px)",
-          boxShadow: "0 -4px 12px rgba(0,0,0,0.05)",
-        }}
-      >
-        <div className="flex justify-around items-center px-1 py-1">
-          {mobilePrimary.map((item) => {
-            const Icon = item.icon;
-            const active = isActivePath(location, item.path);
-            return (
-              <Link
-                key={item.path}
-                href={item.path}
-                className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl min-w-[64px] transition-all"
-                style={{
-                  color: active ? "var(--primary)" : "var(--sidebar-fg)",
-                }}
+      {modern ? (
+        <nav
+          data-mobile-nav
+          className="soe-mobile-tabs relative z-50 grid shrink-0 grid-cols-5 md:hidden"
+          aria-label="Navegação principal"
+        >
+          {mobilePrimary.map(({ path, label, icon: Icon }) => (
+            <Link
+              key={path}
+              href={path}
+              className="soe-mobile-tab"
+              data-active={!moreOpen && activeMobilePath === path}
+              aria-current={isActivePath(location, path) ? "page" : undefined}
+            >
+              <span className="soe-mobile-tab-icon">
+                <Icon size={19} aria-hidden />
+              </span>
+              {label}
+            </Link>
+          ))}
+          <Dialog open={moreOpen} onOpenChange={setMoreOpen}>
+            <DialogTrigger asChild>
+              <button
+                type="button"
+                className="soe-mobile-tab"
+                data-active={moreActive}
               >
-                <div
-                  className="p-1.5 rounded-lg"
+                <span className="soe-mobile-tab-icon">
+                  <MoreHorizontal size={20} aria-hidden />
+                </span>
+                Mais
+              </button>
+            </DialogTrigger>
+            <DialogContent
+              showCloseButton={false}
+              overlayClassName="bottom-[var(--soe-mobile-tabs-height)] md:hidden"
+              className="soe-more-sheet top-auto bottom-[var(--soe-mobile-tabs-height)] z-[60] max-h-[calc(100dvh-var(--soe-mobile-tabs-height)-env(safe-area-inset-top,0px)-12px)] max-w-none translate-y-0 gap-0 rounded-t-[22px] rounded-b-none bg-card px-4 pt-2 pb-2 data-[state=open]:slide-in-from-bottom-6 md:hidden"
+            >
+              <div
+                className="mx-auto h-1 w-9 rounded-full bg-muted-foreground/45"
+                aria-hidden
+              />
+              <div className="flex items-center justify-between">
+                <DialogTitle className="py-2 text-base font-semibold">
+                  Mais
+                </DialogTitle>
+                <DialogDescription className="sr-only">
+                  Outras áreas do SOE
+                </DialogDescription>
+                <DialogClose asChild>
+                  <button
+                    type="button"
+                    aria-label="Fechar"
+                    className="grid h-11 w-11 place-items-center rounded-full text-muted-foreground hover:bg-secondary"
+                  >
+                    <X size={17} />
+                  </button>
+                </DialogClose>
+              </div>
+              <div className="divide-y divide-border">
+                {moreItems.map(({ path, label, icon: Icon, color }) => (
+                  <DialogClose asChild key={path}>
+                    <Link
+                      href={path}
+                      aria-current={
+                        isActivePath(location, path) ? "page" : undefined
+                      }
+                      className="soe-more-link flex min-h-12 items-center gap-3 px-1 py-2 text-[13px] font-medium hover:bg-secondary/60"
+                    >
+                      <span
+                        className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px]"
+                        style={{
+                          background: `color-mix(in srgb, ${color} 16%, var(--card))`,
+                          color,
+                        }}
+                      >
+                        <Icon size={17} aria-hidden />
+                      </span>
+                      <span className="flex-1">{label}</span>
+                      <ChevronRight
+                        size={15}
+                        className="text-muted-foreground"
+                        aria-hidden
+                      />
+                    </Link>
+                  </DialogClose>
+                ))}
+              </div>
+              <DialogClose asChild>
+                <button
+                  type="button"
+                  onClick={toggleNavMode}
+                  className="mt-1 flex min-h-11 items-center gap-2 border-t border-border px-2 text-left text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <LayoutGrid size={15} aria-hidden />
+                  {navMode === "focused"
+                    ? "Ver visão completa"
+                    : "Voltar ao menu focado"}
+                </button>
+              </DialogClose>
+            </DialogContent>
+          </Dialog>
+        </nav>
+      ) : (
+        <nav
+          data-mobile-nav
+          className="md:hidden relative z-50 shrink-0"
+          style={{
+            background: "var(--sidebar-bg)",
+            borderTop:
+              "1px solid var(--sidebar-border-color, var(--card-border))",
+            paddingBottom: "env(safe-area-inset-bottom, 0px)",
+            boxShadow: "0 -4px 12px rgba(0,0,0,0.05)",
+          }}
+        >
+          <div className="flex justify-around items-center px-1 py-1">
+            {mobilePrimary.map((item) => {
+              const Icon = item.icon;
+              const active = isActivePath(location, item.path);
+              return (
+                <Link
+                  key={item.path}
+                  href={item.path}
+                  className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl min-w-[64px] transition-all"
                   style={{
-                    background: active
-                      ? "var(--primary-bg-subtle)"
-                      : "transparent",
+                    color: active ? "var(--primary)" : "var(--sidebar-fg)",
                   }}
                 >
-                  <Icon
-                    className="w-[20px] h-[20px]"
-                    style={{ opacity: active ? 1 : 0.75 }}
-                  />
-                </div>
-                <span
-                  className="text-[11px] leading-none tracking-tight font-semibold"
-                  style={{ opacity: active ? 1 : 0.8 }}
-                >
-                  {item.label}
-                </span>
-              </Link>
-            );
-          })}
+                  <div
+                    className="p-1.5 rounded-lg"
+                    style={{
+                      background: active
+                        ? "var(--primary-bg-subtle)"
+                        : "transparent",
+                    }}
+                  >
+                    <Icon
+                      className="w-[20px] h-[20px]"
+                      style={{ opacity: active ? 1 : 0.75 }}
+                    />
+                  </div>
+                  <span
+                    className="text-[11px] leading-none tracking-tight font-semibold"
+                    style={{ opacity: active ? 1 : 0.8 }}
+                  >
+                    {item.label}
+                  </span>
+                </Link>
+              );
+            })}
 
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild>
-              <button
-                className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl min-w-[64px] outline-none"
-                style={{ color: "var(--sidebar-fg)" }}
-              >
-                <div className="p-1.5 rounded-lg">
-                  <MoreHorizontal
-                    className="w-[20px] h-[20px]"
-                    style={{ opacity: 0.75 }}
-                  />
-                </div>
-                <span
-                  className="text-[11px] leading-none tracking-tight font-semibold"
-                  style={{ opacity: 0.8 }}
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl min-w-[64px] outline-none"
+                  style={{ color: "var(--sidebar-fg)" }}
                 >
-                  Mais
-                </span>
-              </button>
-            </DropdownMenu.Trigger>
+                  <div className="p-1.5 rounded-lg">
+                    <MoreHorizontal
+                      className="w-[20px] h-[20px]"
+                      style={{ opacity: 0.75 }}
+                    />
+                  </div>
+                  <span
+                    className="text-[11px] leading-none tracking-tight font-semibold"
+                    style={{ opacity: 0.8 }}
+                  >
+                    Mais
+                  </span>
+                </button>
+              </DropdownMenu.Trigger>
 
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content
-                side="top"
-                align="end"
-                sideOffset={12}
-                className="z-[100] max-h-[var(--radix-dropdown-menu-content-available-height)] w-[92vw] max-w-[400px] overflow-y-auto rounded-3xl p-4 animate-in slide-in-from-bottom-4 duration-200"
-                style={{
-                  background: "var(--card-bg)",
-                  border: "1px solid var(--card-border)",
-                  boxShadow: "0 10px 40px rgba(0,0,0,0.2)",
-                  backdropFilter: "blur(20px)",
-                }}
-              >
-                <div className={appearanceLayout === "modern" ? "grid grid-cols-1 gap-1.5" : "grid grid-cols-4 gap-4"}>
-                  {moreItems.map((item) => {
-                    const Icon = item.icon;
-                    const active = isActivePath(location, item.path);
-                    return (
-                      <DropdownMenu.Item key={item.path} asChild>
-                        <Link
-                          href={item.path}
-                          className={appearanceLayout === "modern"
-                            ? `flex items-center gap-3 p-2 rounded-xl transition-colors outline-none ${active ? "bg-primary/10" : "hover:bg-secondary/60"}`
-                            : "flex flex-col items-center gap-2 p-2 rounded-2xl outline-none"}
-                          aria-current={active ? "page" : undefined}
-                        >
-                          <div
-                            className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center"
-                            style={{
-                              background: `rgba(${item.color === "#3b82f6" ? "59,130,246" : item.color === "#10b981" ? "16,185,129" : "128,128,128"}, 0.1)`,
-                              color: item.color,
-                            }}
-                          >
-                            <Icon className="w-5 h-5" />
-                          </div>
-                          <span
-                            className="text-xs font-semibold text-left leading-tight"
-                            style={{ color: "var(--app-fg)" }}
-                          >
-                            {item.label}
-                          </span>
-                        </Link>
-                      </DropdownMenu.Item>
-                    );
-                  })}
-                </div>
-                <DropdownMenu.Separator className="my-2 h-px bg-border" />
-                <DropdownMenu.Item
-                  onSelect={toggleNavMode}
-                  className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-[12px] font-semibold text-muted-foreground outline-none data-[highlighted]:bg-secondary"
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  side="top"
+                  align="end"
+                  sideOffset={12}
+                  className="z-[100] max-h-[var(--radix-dropdown-menu-content-available-height)] w-[92vw] max-w-[400px] overflow-y-auto rounded-3xl p-4 animate-in slide-in-from-bottom-4 duration-200"
+                  style={{
+                    background: "var(--card-bg)",
+                    border: "1px solid var(--card-border)",
+                    boxShadow: "0 10px 40px rgba(0,0,0,0.2)",
+                    backdropFilter: "blur(20px)",
+                  }}
                 >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                  {navMode === "focused"
-                    ? "Ver menu completo"
-                    : "Voltar ao menu focado"}
-                </DropdownMenu.Item>
-                <DropdownMenu.Arrow
-                  className="fill-current"
-                  style={{ color: "var(--card-border)" }}
-                />
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
-        </div>
-      </nav>
+                  <div className="grid grid-cols-4 gap-4">
+                    {moreItems.map((item) => {
+                      const Icon = item.icon;
+                      const active = isActivePath(location, item.path);
+                      return (
+                        <DropdownMenu.Item key={item.path} asChild>
+                          <Link
+                            href={item.path}
+                            className="flex flex-col items-center gap-2 p-2 rounded-2xl outline-none"
+                            aria-current={active ? "page" : undefined}
+                          >
+                            <div
+                              className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center"
+                              style={{
+                                background: `rgba(${item.color === "#3b82f6" ? "59,130,246" : item.color === "#10b981" ? "16,185,129" : "128,128,128"}, 0.1)`,
+                                color: item.color,
+                              }}
+                            >
+                              <Icon className="w-5 h-5" />
+                            </div>
+                            <span
+                              className="text-xs font-semibold text-left leading-tight"
+                              style={{ color: "var(--app-fg)" }}
+                            >
+                              {item.label}
+                            </span>
+                          </Link>
+                        </DropdownMenu.Item>
+                      );
+                    })}
+                  </div>
+                  <DropdownMenu.Separator className="my-2 h-px bg-border" />
+                  <DropdownMenu.Item
+                    onSelect={toggleNavMode}
+                    className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-[12px] font-semibold text-muted-foreground outline-none data-[highlighted]:bg-secondary"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    {navMode === "focused"
+                      ? "Ver menu completo"
+                      : "Voltar ao menu focado"}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Arrow
+                    className="fill-current"
+                    style={{ color: "var(--card-border)" }}
+                  />
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          </div>
+        </nav>
+      )}
 
       <GlobalSearch />
     </div>

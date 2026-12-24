@@ -116,6 +116,8 @@ export type BankStatusFilter =
 export interface BankFilter {
   disciplinas?: string[];
   assuntos?: string[];
+  /** Sem seleção de temas em uma disciplina, entram todos os temas dela. */
+  assuntosPorDisciplina?: Record<string, string[]>;
   bancas?: string[];
   anoMin?: number;
   anoMax?: number;
@@ -204,6 +206,7 @@ function normalizedSet(values: string[] | undefined): Set<string> | null {
 interface PreparedFilter {
   disciplinas: Set<string> | null;
   assuntos: Set<string> | null;
+  temas: Map<string, Set<string> | null>;
   bancas: Set<string> | null;
   formatos: Set<string> | null;
   anoMin?: number;
@@ -234,6 +237,14 @@ function prepareFilter(
     disciplinas:
       omit === "disciplina" ? null : normalizedSet(filter.disciplinas),
     assuntos: omit === "assunto" ? null : normalizedSet(filter.assuntos),
+    temas: new Map(
+      omit === "disciplina" || omit === "assunto"
+        ? []
+        : Object.entries(filter.assuntosPorDisciplina ?? {}).map(
+            ([disciplina, temas]) =>
+              [normalizeBankText(disciplina), normalizedSet(temas)] as const,
+          ),
+    ),
     bancas: omit === "banca" ? null : normalizedSet(filter.bancas),
     formatos: omit === "formato" ? null : normalizedSet(filter.formatos),
     anoMin: omit === "ano" ? undefined : filter.anoMin,
@@ -312,6 +323,8 @@ function matches(q: BankQuestion, f: PreparedFilter): boolean {
   const fields = normalizedFields(q);
   if (f.disciplinas && !f.disciplinas.has(fields.disciplina)) return false;
   if (f.assuntos && !f.assuntos.has(fields.assunto)) return false;
+  const temas = f.temas.get(fields.disciplina);
+  if (temas && !temas.has(fields.assunto)) return false;
   if (f.bancas && !f.bancas.has(fields.banca)) return false;
   if (f.formatos && !f.formatos.has(fields.formato)) return false;
   if (f.anoMin !== undefined && q.ano < f.anoMin) return false;
@@ -382,6 +395,7 @@ export interface BankFacetCounts {
   total: number;
   disciplina: Record<string, number>;
   assunto: Record<string, number>;
+  assuntosPorDisciplina: Record<string, Record<string, number>>;
   banca: Record<string, number>;
   ano: Record<string, number>;
   formato: Record<string, number>;
@@ -412,12 +426,26 @@ export function facetCounts(
     return counts;
   };
   const prepared = prepareFilter(filter, userState);
+  // A árvore ignora a própria seleção. Mantenha inclusive temas com zero
+  // resultados para que trocar de banca não impeça desfazer um filtro.
+  const tree = prepareFilter(
+    { ...filter, assuntos: undefined },
+    userState,
+    "disciplina",
+  );
+  const assuntosPorDisciplina: BankFacetCounts["assuntosPorDisciplina"] =
+    Object.create(null);
   let total = 0;
-  for (const q of questions) if (matches(q, prepared)) total++;
+  for (const q of questions) {
+    if (matches(q, prepared)) total++;
+    const group = (assuntosPorDisciplina[q.disciplina] ??= Object.create(null));
+    group[q.assunto] = (group[q.assunto] ?? 0) + Number(matches(q, tree));
+  }
   return {
     total,
     disciplina: countBy("disciplina", (q) => q.disciplina),
     assunto: countBy("assunto", (q) => q.assunto),
+    assuntosPorDisciplina,
     banca: countBy("banca", (q) => q.banca),
     ano: countBy("ano", (q) => String(q.ano)),
     formato: countBy("formato", (q) => q.formato),

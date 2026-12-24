@@ -163,11 +163,11 @@ function ClassicDashboard() {
   );
   const totalQuestions = drag.orderedStats.reduce(
     (acc, d) => acc + (d.performance?.questionsResolved || 0),
-    0,
+    stats?.bankOutsideTopics?.questionsResolved ?? 0,
   );
   const totalCorrect = drag.orderedStats.reduce(
     (acc, d) => acc + (d.performance?.correctCount || 0),
-    0,
+    stats?.bankOutsideTopics?.correctCount ?? 0,
   );
   const avgAccuracy =
     totalQuestions > 0 ? Math.round((totalCorrect / totalQuestions) * 100) : 0;

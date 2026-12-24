@@ -11,6 +11,30 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.16.1",
+    date: "24/12/2026",
+    title: "Histórico de questões e filtros por tema",
+    categories: [
+      {
+        title: "Questões",
+        type: "fix",
+        items: [
+          "As respostas da Base SOE entram nos totais mesmo sem um tópico correspondente no edital. Acompanhe seus treinos também em Sessões.",
+          "Corrigimos a gravação de favoritos, revisões e cadernos e a duplicação no histórico da questão.",
+          "O treino informa quando a resposta foi salva ou ficou pendente de envio.",
+        ],
+      },
+      {
+        title: "Filtros",
+        type: "improvement",
+        items: [
+          "No celular, o layout Novo ganha cabeçalho com marca e perfil, destaque na barra inferior e o painel Mais com destinos em lista.",
+          "Busque e combine temas de cada disciplina separadamente. Também é possível escolher o tema no treino rápido e no simulado por cotas.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.16.0",
     date: "24/12/2026",
     title: "Nova aparência do SOE",

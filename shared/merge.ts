@@ -1179,7 +1179,7 @@ export function smartMergeDatabases(
         attempt.disciplineId != null ? Number(attempt.disciplineId) : undefined;
       canonicalAttempts.set(key, {
         ...attempt,
-        topicId: topMap.get(rawTopic) ?? rawTopic,
+        topicId: attempt.topicId == null ? null : (topMap.get(rawTopic) ?? rawTopic),
         disciplineId:
           rawDisc === undefined ? undefined : (discMap.get(rawDisc) ?? rawDisc),
       });

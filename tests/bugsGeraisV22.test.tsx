@@ -21,6 +21,7 @@ vi.mock("@/lib/openBrowser", () => ({
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({}),
+    auth: { me: { useQuery: vi.fn() } },
     dashboard: { getStats: { useQuery: vi.fn() } },
     revision: { list: { useQuery: vi.fn() } },
     questionError: { list: { useQuery: vi.fn() } },
@@ -65,6 +66,7 @@ function setAllQueries(state: () => unknown) {
   const t = trpc as any;
   for (const q of [
     t.dashboard.getStats,
+    t.auth.me,
     t.revision.list,
     t.questionError.list,
     t.mockExam.list,

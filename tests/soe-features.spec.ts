@@ -63,6 +63,7 @@ for (const viewport of [
   test(`Resolve e retoma um treino em ${viewport.width}px`, async ({
     page,
   }) => {
+    test.setTimeout(90000);
     await page.setViewportSize(viewport);
     await page.goto("/questoes?no-splash&n=7");
     await expect(
@@ -78,7 +79,18 @@ for (const viewport of [
     await page.keyboard.press("ArrowRight");
     await expect(choices.nth(1)).toBeChecked();
     await expect(progress).toHaveAttribute("value", "1");
+    const review = page.waitForResponse(
+      (response) =>
+        response.url().includes("study.upsertQuestionReview") && response.ok(),
+    );
     await page.getByRole("button", { name: "Confirmar resposta" }).click();
+    await expect(page.getByText("Resposta salva no histórico")).toBeVisible();
+    await review;
+    await expect
+      .poll(() =>
+        page.evaluate(() => localStorage.getItem("soe-base-review-pending-v1")),
+      )
+      .toBeNull();
     await page.getByRole("button", { name: "Próxima questão" }).click();
     await page.getByRole("button", { name: "Pular", exact: true }).click();
     await expect(progress).toHaveAttribute("value", "3");
@@ -92,6 +104,7 @@ for (const viewport of [
     await expect(progress).toHaveAttribute("value", "2");
     await page.getByRole("button", { name: "Anterior", exact: true }).click();
     await expect(page.getByText(/Você acertou|Você errou/)).toBeVisible();
+    await expect(page.getByText("Resposta salva no histórico")).toBeVisible();
     await expect
       .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
       .toBeLessThanOrEqual(viewport.width);
@@ -108,6 +121,15 @@ test("Ajusta filtros no celular e mostra o recorte antes de treinar", async ({
   const panel = page.getByRole("dialog", { name: "Filtrar questões" });
   await expect(panel.getByRole("group", { name: "Disciplina" })).toBeVisible();
   await expect(panel.getByRole("group", { name: "Assunto" })).toBeVisible();
+  const search = panel.getByRole("searchbox", {
+    name: "Buscar disciplina ou tema",
+  });
+  await search.fill("interpretacao");
+  await panel.getByLabel("Português · Interpretação").check();
+  await expect(panel.getByLabel("Inglês · Interpretação")).not.toBeChecked();
+  await search.fill("vocabulario");
+  await panel.getByLabel("Inglês · Vocabulário").check();
+  await search.clear();
   await panel.getByRole("button", { name: /^CEBRASPE/ }).click();
   await panel.getByText("Mais filtros", { exact: true }).click();
   await panel.getByLabel("Ano de", { exact: true }).fill("2022");
@@ -119,6 +141,10 @@ test("Ajusta filtros no celular e mostra o recorte antes de treinar", async ({
     summary.getByRole("button", { name: "Remover filtro Desde 2022" }),
   ).toBeVisible();
   await summary
+    .getByRole("button", { name: "Remover filtro Inglês · Vocabulário" })
+    .click();
+  await expect(page.getByLabel("Tema do treino")).toHaveValue("interpretação");
+  await summary
     .getByRole("button", { name: "Remover filtro CEBRASPE" })
     .click();
   await expect(
@@ -127,4 +153,118 @@ test("Ajusta filtros no celular e mostra o recorte antes de treinar", async ({
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);
+});
+
+test("Favorito e caderno por tema sobrevivem à recarga", async ({ page }) => {
+  await page.goto("/questoes?no-splash&disciplina=TI");
+  await page
+    .getByLabel("Tema do treino")
+    .selectOption("redes", { timeout: 60000 });
+  const name = "Redes " + Date.now();
+  await page.getByLabel("Salvar filtro atual como caderno próprio").fill(name);
+  await page.getByRole("button", { name: "Salvar caderno" }).click();
+  const remove = page.getByRole("button", { name: "Excluir caderno " + name });
+  await expect(remove).toBeVisible();
+  await page.getByRole("button", { name: "Iniciar treino" }).click();
+  const add = page.getByRole("button", {
+    name: "Favoritar questão",
+    exact: true,
+  });
+  const undo = page.getByRole("button", {
+    name: "Desfavoritar questão",
+    exact: true,
+  });
+  await expect(add.or(undo)).toBeVisible();
+  const alreadyFavorite = await undo.isVisible();
+  const mutation = page.waitForResponse(
+    (response) =>
+      response.url().includes("study.toggleQuestionBookmark") && response.ok(),
+  );
+  await (alreadyFavorite ? undo : add).click();
+  await mutation;
+  await page.reload();
+  await expect(remove).toBeVisible();
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expect(alreadyFavorite ? add : undo).toBeVisible();
+  await (alreadyFavorite ? add : undo).click();
+  await page.getByRole("button", { name: "Voltar à lista" }).click();
+  await remove.click();
+  await page.getByRole("button", { name: "Excluir", exact: true }).click();
+  await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+});
+
+test("Modo local Android mantém uma tentativa, revisão e favorito sem servidor", async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    Object.assign(window, { CapacitorCustomPlatform: { name: "android" } });
+  });
+  const rpc: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/trpc/")) rpc.push(r.url());
+  });
+  const failures: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.text().includes("ConstraintError")) failures.push(msg.text());
+  });
+  await page.goto("/questoes?no-splash&disciplina=TI&assunto=redes");
+  await page
+    .getByRole("button", { name: "Iniciar treino" })
+    .click({ timeout: 60000 });
+  await page
+    .getByRole("button", { name: "Favoritar questão", exact: true })
+    .click();
+  await page.getByRole("radio").first().click();
+  await page.getByRole("button", { name: "Confirmar resposta" }).click();
+  await expect(page.getByText("Resposta salva no histórico")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => localStorage.getItem("soe-base-review-pending-v1")),
+    )
+    .toBeNull();
+  await page.reload();
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expect(page.getByText("Tentativas anteriores (1)")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Desfavoritar questão" }),
+  ).toBeVisible();
+  await page.goto("/sessions?no-splash");
+  await expect(page.getByText("Base SOE · Treino · TI").first()).toBeVisible();
+  await page.goto("/?no-splash");
+  await expect(page.getByText(/acertos? em 1 questão/).first()).toBeVisible();
+  expect(rpc).toEqual([]);
+  expect(failures).toEqual([]);
+});
+
+test("O menu móvel Novo abre o painel Mais e indica a seção ativa", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("/study?no-splash");
+  const nav = page.getByRole("navigation", { name: "Navegação principal" });
+  await expect(nav.getByRole("link", { name: "Estudar" })).toHaveAttribute(
+    "data-active",
+    "true",
+  );
+  await expect(page.getByRole("link", { name: "Início do SOE" })).toBeVisible();
+  const more = nav.getByRole("button", { name: "Mais" });
+  await more.click();
+  const sheet = page.getByRole("dialog", { name: "Mais" });
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole("button", { name: "Fechar" }).click();
+  await expect(more).toBeFocused();
+  await more.click();
+  await sheet.getByRole("link", { name: "Sessões" }).click();
+  await expect(page).toHaveURL(/\/sessions/);
+  await expect(more).toHaveAttribute("data-active", "true");
+  await page.goto("/questoes?no-splash");
+  await expect(nav.getByRole("link", { name: "Estudar" })).toHaveAttribute(
+    "data-active",
+    "true",
+  );
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(360);
 });

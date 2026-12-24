@@ -14,6 +14,7 @@ vi.mock("@/lib/openBrowser", () => ({
 
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    auth: { me: { useQuery: () => ({ data: { id: 1 } }) } },
     useUtils: () => ({
       dashboard: { getStats: { invalidate: () => {} } },
       study: { overview: { invalidate: () => {} } },

@@ -1,3 +1,6 @@
+import { BankOwner, bankKey } from "@/lib/bankOwner";
+import { useContext } from "react";
+import { topicLabel, type TopicGroups } from "./TopicFilter";
 import { mockExamScore } from "@shared/mockExamStats";
 import { nanoid } from "nanoid";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -31,6 +34,7 @@ import {
 
 type Quota = {
   disciplina: string;
+  assunto?: string;
   banca: string;
   anoMin: string;
   anoMax: string;
@@ -68,9 +72,7 @@ type BankMockDraft = {
   submission?: BankMockResult;
 };
 
-const mockDraftKey = "soe-bank-mock-draft";
-
-function readMockDraft(): BankMockDraft | null {
+function readMockDraft(mockDraftKey: string): BankMockDraft | null {
   try {
     const draft = JSON.parse(localStorage.getItem(mockDraftKey) ?? "null");
     return draft?.exam?.length && draft.submissionId && draft.startedAt
@@ -103,6 +105,7 @@ function formatClock(totalSeconds: number) {
  */
 export function BankSimulado({
   disciplinas,
+  topicGroups,
   bancas,
   orgaos = [],
   cargos = [],
@@ -115,6 +118,7 @@ export function BankSimulado({
 }: {
   bankVersion?: string;
   disciplinas: FacetValue[];
+  topicGroups: TopicGroups;
   bancas: FacetValue[];
   /** Datalists do recorte, a partir das questões carregadas (top 200). */
   orgaos?: FacetValue[];
@@ -125,7 +129,8 @@ export function BankSimulado({
   onToggleFavorite: (q: BankQuestion) => void;
   onFinish: (result: BankMockResult) => void | Promise<void>;
 }) {
-  const [draft] = useState(readMockDraft);
+  const mockDraftKey = bankKey("soe-bank-mock-draft", useContext(BankOwner));
+  const [draft] = useState(() => readMockDraft(mockDraftKey));
   const [mode, setMode] = useState<"quotas" | "recorte">(
     draft?.mode ?? "quotas",
   );
@@ -184,7 +189,7 @@ export function BankSimulado({
   useEffect(() => {
     try {
       if (!exam || saved) {
-        if (readMockDraft()?.submissionId === submissionId.current)
+        if (readMockDraft(mockDraftKey)?.submissionId === submissionId.current)
           localStorage.removeItem(mockDraftKey);
       } else
         localStorage.setItem(
@@ -209,6 +214,7 @@ export function BankSimulado({
       });
     }
   }, [
+    mockDraftKey,
     exam,
     answers,
     current,
@@ -238,6 +244,7 @@ export function BankSimulado({
   const quotaFilter = (q: Quota): BankFilterState => ({
     ...emptyFilter(),
     disciplinas: q.disciplina ? [q.disciplina] : [],
+    assuntos: q.disciplina && q.assunto ? [q.assunto] : [],
     bancas: q.banca ? [q.banca] : [],
     anoMin: q.anoMin ? Number(q.anoMin) : null,
     anoMax: q.anoMax ? Number(q.anoMax) : null,
@@ -729,7 +736,7 @@ export function BankSimulado({
         <div className="space-y-2.5">
           {quotas.map((q, i) => (
             <Card key={i} className="p-3.5">
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
                 <label className="space-y-1">
                   <span className={labelCls}>Disciplina</span>
                   <select
@@ -739,7 +746,11 @@ export function BankSimulado({
                       setQuotas((prev) =>
                         prev.map((item, j) =>
                           j === i
-                            ? { ...item, disciplina: e.target.value }
+                            ? {
+                                ...item,
+                                disciplina: e.target.value,
+                                assunto: "",
+                              }
                             : item,
                         ),
                       )
@@ -749,6 +760,30 @@ export function BankSimulado({
                     {disciplinas.map((d) => (
                       <option key={d.value} value={d.value}>
                         {d.value} ({d.count})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className={labelCls}>Tema</span>
+                  <select
+                    className={inputCls}
+                    disabled={!q.disciplina}
+                    value={q.assunto ?? ""}
+                    onChange={(e) =>
+                      setQuotas((prev) =>
+                        prev.map((item, j) =>
+                          j === i ? { ...item, assunto: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="">
+                      {q.disciplina ? "Todos os temas" : "Escolha a disciplina"}
+                    </option>
+                    {(topicGroups[q.disciplina] ?? []).map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {topicLabel(t.value)}
                       </option>
                     ))}
                   </select>

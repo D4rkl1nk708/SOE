@@ -351,6 +351,7 @@ export interface QuestionAttempt {
   bankDisciplina?: string;
   bankAssunto?: string;
   bankFormato?: string;
+  bankSessionId?: string;
   /** Assinatura do enunciado normalizado (dedupe entre fontes). */
   statementSignature?: string;
   /** Assinatura estável da questão no Browser (qid:/stmt:/dom:). */

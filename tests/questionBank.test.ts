@@ -193,6 +193,45 @@ describe("filterQuestions", () => {
 });
 
 describe("facetCounts", () => {
+  it("separa temas homônimos na lista, nas contagens e no sorteio", () => {
+    const questions = [
+      makeQuestion({ id: "pt" }),
+      makeQuestion({ id: "en", disciplina: "Inglês" }),
+      makeQuestion({ id: "v", disciplina: "Inglês", assunto: "vocabulário" }),
+      makeQuestion({ id: "s", assunto: "sintaxe", banca: "fcc" }),
+    ];
+    const filter = {
+      disciplinas: ["Português", "Inglês"],
+      assuntosPorDisciplina: {
+        Portugues: ["interpretacao"],
+        Inglês: ["vocabulário"],
+      },
+      bancas: ["fgv"],
+    };
+    expect(filterQuestions(questions, filter).map((q) => q.id)).toEqual([
+      "pt",
+      "v",
+    ]);
+    expect(
+      drawQuestions(questions, filter, 20)
+        .map((q) => q.id)
+        .sort(),
+    ).toEqual(["pt", "v"]);
+    const facets = facetCounts(questions, filter);
+    expect(facets.total).toBe(2);
+    expect(facets.assuntosPorDisciplina).toEqual({
+      Português: { interpretação: 1, sintaxe: 0 },
+      Inglês: { interpretação: 1, vocabulário: 1 },
+    });
+    expect(
+      filterQuestions(questions, {
+        ...filter,
+        assuntosPorDisciplina: { Inglês: ["interpretação"] },
+        bancas: [],
+      }).map((q) => q.id),
+    ).toEqual(["pt", "en", "s"]);
+  });
+
   it("cada faceta ignora o próprio filtro", () => {
     const facets = facetCounts(QUESTIONS, {
       disciplinas: ["Português"],

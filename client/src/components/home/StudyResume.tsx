@@ -1,10 +1,13 @@
+import { trpc } from "@/lib/trpc";
 import { Play, ClipboardCheck } from "lucide-react";
 import { Link } from "wouter";
 import { readSavedTrainSession, readMockDraftSummary } from "@/lib/questionDrafts";
 
 export function StudyResume({ examOnly = false }: { examOnly?: boolean }) {
-  const training = examOnly ? null : readSavedTrainSession();
-  const exam = readMockDraftSummary();
+  const userId = trpc.auth.me.useQuery().data?.id;
+  if (!userId) return null;
+  const training = examOnly ? null : readSavedTrainSession(userId);
+  const exam = readMockDraftSummary(userId);
   if (!training && !exam) return null;
 
   return (

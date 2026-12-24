@@ -43,7 +43,7 @@ function HubTile({
   const inner = (
     <>
       <div className="flex items-start justify-between">
-        <span className="grid h-9 w-9 place-items-center rounded-[10px] bg-secondary text-muted-foreground">
+        <span className="soe-hub-icon grid h-9 w-9 place-items-center rounded-[10px] bg-primary/10 text-primary">
           <Icon size={17} />
         </span>
         {count && (
@@ -52,7 +52,7 @@ function HubTile({
           </span>
         )}
       </div>
-      <div className="mt-4">
+      <div className="soe-hub-title mt-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
             {title}
@@ -62,7 +62,7 @@ function HubTile({
             className="shrink-0 text-muted-foreground/60"
           />
         </div>
-        <p className="mt-0.5 text-[11.5px] leading-4 text-muted-foreground">
+        <p className="soe-hub-description mt-0.5 text-[11.5px] leading-4 text-muted-foreground">
           {description}
         </p>
       </div>
@@ -70,7 +70,7 @@ function HubTile({
   );
 
   const className =
-    "apple-card flex flex-col p-4 text-left transition-colors hover:bg-secondary/30";
+    "soe-hub-tile apple-card flex flex-col p-4 text-left transition-colors hover:bg-secondary/30";
 
   if (to) {
     return (
@@ -273,7 +273,7 @@ export default function StudyHub() {
         >
           Conteúdo
         </SectionLabel>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="soe-content-tiles grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <HubTile
             to="/ler"
             icon={FileText}

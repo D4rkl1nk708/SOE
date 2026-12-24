@@ -238,12 +238,13 @@ export function HomeV2() {
   const pending = stats?.pendingRevisions || 0;
   const totalQuestions = ((stats?.disciplineStats || []) as any[]).reduce(
     (sum, discipline) => sum + (discipline.performance?.questionsResolved || 0),
-    0,
+    stats?.bankOutsideTopics?.questionsResolved ?? 0,
   );
   const totalCorrect = ((stats?.disciplineStats || []) as any[]).reduce(
     (sum, discipline) => sum + (discipline.performance?.correctCount || 0),
-    0,
+    stats?.bankOutsideTopics?.correctCount ?? 0,
   );
+  const questionSummary = `${totalCorrect} ${totalCorrect === 1 ? "acerto" : "acertos"} em ${totalQuestions} ${totalQuestions === 1 ? "questão" : "questões"}`;
   const overallAccuracy =
     totalQuestions > 0 ? Math.round((totalCorrect / totalQuestions) * 100) : 0;
 
@@ -528,6 +529,9 @@ export function HomeV2() {
                   </p>
                 </div>
               </div>
+              {totalQuestions > 0 && (
+                <p className="mt-3 text-center text-xs text-muted-foreground">{questionSummary}</p>
+              )}
             </Card>
           </div>
 
@@ -541,7 +545,7 @@ export function HomeV2() {
                   </p>
                   <p className="mt-0.5 text-[11.5px] leading-4 text-muted-foreground">
                     {totalQuestions > 0
-                      ? `${totalCorrect} acertos em ${totalQuestions} questões`
+                      ? questionSummary
                       : "Sem questões registradas"}
                   </p>
                 </div>
@@ -759,7 +763,7 @@ export function HomeV2() {
               <p className="text-xs font-semibold">Desempenho geral</p>
               <p className="text-[9.5px] leading-snug text-muted-foreground">
                 {totalQuestions > 0
-                  ? `${totalCorrect} acertos em ${totalQuestions} questões`
+                  ? questionSummary
                   : "Registre questões para medir seu desempenho."}
               </p>
             </div>

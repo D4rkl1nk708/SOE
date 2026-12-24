@@ -1,4 +1,16 @@
-import { SESSION_KEY, readSavedTrainSession, readMockDraftSummary, type SavedTrainSession } from "@/lib/questionDrafts";
+import { BankOwner, bankKey } from "@/lib/bankOwner";
+import {
+  TopicFilter,
+  topicLabel,
+  selectTopics,
+  type TopicGroups,
+} from "@/components/question-bank/TopicFilter";
+import {
+  SESSION_KEY,
+  readSavedTrainSession,
+  readMockDraftSummary,
+  type SavedTrainSession,
+} from "@/lib/questionDrafts";
 import {
   useCallback,
   useEffect,
@@ -128,7 +140,14 @@ function initialFilterFromUrl(): {
   const banca = params.get("banca");
   const formato = params.get("formato");
   if (disciplina) filter.disciplinas = disciplina.split(",").filter(Boolean);
-  if (assunto) filter.assuntos = assunto.split(",").filter(Boolean);
+  if (assunto) {
+    const names = assunto.split(",").filter(Boolean);
+    if (filter.disciplinas.length)
+      filter.assuntosPorDisciplina = Object.fromEntries(
+        filter.disciplinas.map((d) => [d, names]),
+      );
+    else filter.assuntos = names;
+  }
   if (banca) filter.bancas = banca.split(",").filter(Boolean);
   if (formato) filter.formatos = formato.split(",").filter(Boolean);
   const anoMin = Number(params.get("anoMin"));
@@ -167,6 +186,23 @@ function normalizeIdList(raw: any): string[] {
 }
 
 export default function QuestionBank() {
+  const me = trpc.auth.me.useQuery();
+  if (!me.data?.id)
+    return me.isLoading ? (
+      <p role="status">Abrindo seu histórico…</p>
+    ) : (
+      <button type="button" onClick={() => void me.refetch()}>
+        Não foi possível identificar o perfil. Tentar novamente
+      </button>
+    );
+  return (
+    <BankOwner.Provider value={me.data.id}>
+      <UserQuestionBank key={me.data.id} userId={me.data.id} />
+    </BankOwner.Provider>
+  );
+}
+
+function UserQuestionBank({ userId }: { userId: number }) {
   const [initial] = useState(initialFilterFromUrl);
   const [tab, setTab] = useState<Tab>(() =>
     new URLSearchParams(window.location.search).get("retomar") === "simulado"
@@ -185,7 +221,7 @@ export default function QuestionBank() {
   const [listError, setListError] = useState<string | null>(null);
   const [listRetry, setListRetry] = useState(0);
   const [reports, setReports] = useState<QuestionReport[]>(() =>
-    readQuestionReports(),
+    readQuestionReports(userId),
   );
   const [confirmClearReports, setConfirmClearReports] = useState(false);
   const [confirmDeleteSetId, setConfirmDeleteSetId] = useState<number | null>(
@@ -203,29 +239,31 @@ export default function QuestionBank() {
   const [savingSet, setSavingSet] = useState(false);
   const [sessionScore, setSessionScore] = useState({ correct: 0, answered: 0 });
   const [localAttempts, setLocalAttempts] = useState<LocalBaseAttempt[]>(() =>
-    readLocalAttempts(),
+    readLocalAttempts(userId),
   );
   // I4: fila pendente local (sem tópico/falha de registro) em estado para
   // fundir com o servidor sem sumir quando listBaseAttempts responde.
   const [pendingAttempts, setPendingAttempts] = useState<Record<string, any>[]>(
-    () => readPendingAttempts(),
+    () => readPendingAttempts(userId),
   );
   const refreshPendingAttempts = useCallback(() => {
-    setPendingAttempts(readPendingAttempts());
-  }, []);
+    setPendingAttempts(readPendingAttempts(userId));
+  }, [userId]);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [savedSession, setSavedSession] = useState<SavedTrainSession | null>(
-    () => readSavedTrainSession(),
+    () => readSavedTrainSession(userId),
   );
-  const [mockDraft, setMockDraft] = useState(readMockDraftSummary);
+  const [mockDraft, setMockDraft] = useState(() =>
+    readMockDraftSummary(userId),
+  );
   const [answeredCurrentId, setAnsweredCurrentId] = useState<string | null>(
     null,
   );
   const [skippedIds, setSkippedIds] = useState<string[]>([]);
   const [mapOpen, setMapOpen] = useState(false);
   const [sessionResults, setSessionResults] = useState<
-    Record<string, { chosen: string; correct: boolean }>
+    NonNullable<SavedTrainSession["results"]>
   >({});
   const [historyByQuestion, setHistoryByQuestion] = useState<
     Record<
@@ -239,6 +277,8 @@ export default function QuestionBank() {
     >
   >({});
   const autoStarted = useRef(false);
+  const sessionId = useRef("");
+  const [saveStates, setSaveStates] = useState<Record<string, string>>({});
 
   const utils = trpc.useUtils();
   const topicsQuery = trpc.topic.list.useQuery({});
@@ -289,6 +329,9 @@ export default function QuestionBank() {
   const recordAttempt = trpc.study.recordAttempt.useMutation({
     onSuccess: () => {
       void invalidateStudyState(utils, "attempt");
+      void utils.study.recentSessions.invalidate();
+      void utils.study.weeklyReview.invalidate();
+      void utils.topic.list.invalidate();
     },
   });
   const saveError = trpc.questionError.save.useMutation();
@@ -297,11 +340,11 @@ export default function QuestionBank() {
   // Lista local de questões reportadas (sem servidor): o runner grava e
   // avisa por evento; aqui ela é exportável em JSON.
   useEffect(() => {
-    const refresh = () => setReports(readQuestionReports());
+    const refresh = () => setReports(readQuestionReports(userId));
     window.addEventListener(QUESTION_REPORTS_CHANGED_EVENT, refresh);
     return () =>
       window.removeEventListener(QUESTION_REPORTS_CHANGED_EVENT, refresh);
-  }, []);
+  }, [userId]);
 
   const refreshStatus = useCallback(async (retryBundledInstall = false) => {
     if (retryBundledInstall) setStatus(null);
@@ -394,11 +437,15 @@ export default function QuestionBank() {
     const wrong = new Set<string>();
     for (const attempt of allAttempts) {
       answered.add(attempt.questionId);
-      if (!attempt.correct) wrong.add(attempt.questionId);
+      if (attempt.correct) wrong.delete(attempt.questionId);
+      else wrong.add(attempt.questionId);
     }
     for (const item of errorsQuery.data?.items ?? []) {
       const qid = String((item as any).questionId ?? "");
-      if (qid.startsWith("base:")) wrong.add(qid.replace(/^base:/, ""));
+      if (!qid.startsWith("base:")) continue;
+      const id = qid.slice(5);
+      // O caderno mantém o erro histórico, mas a lista reflete a última tentativa.
+      if (!answered.has(id)) wrong.add(id);
     }
     return {
       answeredIds: [...answered],
@@ -462,32 +509,19 @@ export default function QuestionBank() {
       cancelled = true;
       clearTimeout(timer);
     };
-    // userState muda a cada resposta; refiltrar é o comportamento certo.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    installed,
-    filter,
-    page,
-    listRetry,
-    userState.answeredIds.length,
-    userState.favoriteIds.length,
-  ]);
+  }, [installed, filter, page, listRetry, userState, status?.version]);
 
   const updateFilter = (patch: Partial<BankFilterState>) => {
     setFilter((prev) => ({ ...prev, ...patch }));
     setPage(0);
   };
 
-  const toggleInList = (
-    key: "disciplinas" | "assuntos" | "bancas" | "formatos",
-    value: string,
-  ) => {
+  const toggleInList = (key: "bancas" | "formatos", value: string) => {
     const current = filter[key];
     updateFilter({
       [key]: current.includes(value)
         ? current.filter((v) => v !== value)
         : [...current, value],
-      ...(key === "disciplinas" ? { assuntos: [] } : {}),
     } as Partial<BankFilterState>);
   };
 
@@ -496,19 +530,18 @@ export default function QuestionBank() {
   // Reenvia a fila local de SM-2 (falhas anteriores de
   // upsertQuestionReview) em ordem; o que falhar de novo volta para a
   // fila. Chamado na abertura da aba e a cada nova resposta.
-  const flushingReviews = useRef(false);
+  const flushingReviews = useRef<Promise<void> | null>(null);
   const flushPendingReviews = useCallback(async () => {
-    if (flushingReviews.current) return;
-    const queue = readPendingReviews();
+    while (flushingReviews.current) await flushingReviews.current;
+    const queue = readPendingReviews(userId);
     if (!queue.length) return;
-    flushingReviews.current = true;
-    try {
+    flushingReviews.current = (async () => {
       const remaining: typeof queue = [];
       let sent = 0;
       for (const review of queue) {
         try {
           const { queuedAt: _queuedAt, ...payload } = review;
-          await (utils.study as any).upsertQuestionReview.mutate(payload);
+          await utils.client.study.upsertQuestionReview.mutate(payload);
           sent++;
         } catch (err: any) {
           remaining.push(review);
@@ -521,10 +554,18 @@ export default function QuestionBank() {
       }
       // Merge ao gravar: entrada enfileirada durante o flush (resposta
       // concorrente) não estava no snapshot e não pode ser apagada.
-      writePendingReviewsAfterFlush(queue, remaining);
+      writePendingReviewsAfterFlush(queue, remaining, userId);
+      if (remaining.length)
+        toast.info(
+          "Revisão pendente. O SOE tentará reenviar automaticamente.",
+          { id: "soe-sm2-pending" },
+        );
       if (sent > 0) void reviewDueQuery.refetch();
+    })();
+    try {
+      await flushingReviews.current;
     } finally {
-      flushingReviews.current = false;
+      flushingReviews.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -539,6 +580,7 @@ export default function QuestionBank() {
       opts?: {
         review?: boolean;
         simulado?: boolean;
+        submissionId?: string;
         attemptId?: string;
         answeredAt?: string;
         bankVersion?: string;
@@ -554,7 +596,7 @@ export default function QuestionBank() {
         attemptId: opts?.attemptId ?? result.attemptId ?? newBankAttemptId(),
         assunto: q.assunto ?? undefined,
         formato: q.formato,
-        seconds: result.seconds,
+        seconds: Math.min(86400, result.seconds),
         disciplina: q.disciplina,
         banca: q.banca,
         correct,
@@ -562,7 +604,7 @@ export default function QuestionBank() {
         at: opts?.answeredAt ?? new Date().toISOString(),
         gabaritoHash: gabaritoHashOf(q),
       };
-      appendLocalAttempt(attempt);
+      appendLocalAttempt(attempt, userId);
       setLocalAttempts((prev) => [...prev, attempt]);
       setSessionScore((prev) => ({
         correct: prev.correct + (correct ? 1 : 0),
@@ -578,13 +620,14 @@ export default function QuestionBank() {
         bankDisciplina: q.disciplina,
         bankAssunto: q.assunto ?? undefined,
         bankFormato: q.formato,
+        bankSessionId: opts?.submissionId ?? sessionId.current,
         questionId: `base:${q.id}`,
         banca: q.banca,
         answered: true,
         correct,
         confidence: result.confidence,
         confidencePhase: result.confidence ? "before_result" : null,
-        seconds: result.seconds,
+        seconds: Math.min(86400, result.seconds),
         source: "base",
         chosenAnswer: result.chosen,
         // bankRef completo (versão + hashTexto + gabaritoHash) ou nada:
@@ -594,6 +637,7 @@ export default function QuestionBank() {
         // de statementSignatures() — não o hashTexto da coleta, que não
         // casa com tentativa/erro vindos do Browser.
         statementSignature: statementSignatureOf(q.enunciado),
+        statementSnippet: q.enunciado.slice(0, 600),
         studyMode: opts?.simulado
           ? "simulado"
           : opts?.review
@@ -606,10 +650,26 @@ export default function QuestionBank() {
         _at: attempt.at,
       };
 
+      const attemptId = attempt.attemptId!;
+      const showStatus = (message: string) => {
+        if (!opts?.simulado)
+          setSaveStates((prev) => ({ ...prev, [attemptId]: message }));
+      };
+      sending.current.add(attemptId);
+      showStatus("Salvando resposta…");
+      const reviewPayload = {
+        questionId: `base:${q.id}`,
+        correct,
+        quality: correct ? 4 : 2,
+        attemptId,
+        ...(bankRef ? { bankRef } : {}),
+      };
+      // A aba pode ser fechada enquanto a primeira requisição ainda está em voo.
+      queuePendingReview({ ...reviewPayload, queuedAt: attempt.at }, userId);
       let queued = false;
       let confirmed = false;
       try {
-        queuePendingAttempt(payload);
+        queuePendingAttempt(payload, userId);
         queued = true;
         refreshPendingAttempts();
       } catch {
@@ -621,7 +681,17 @@ export default function QuestionBank() {
           clean as Parameters<typeof recordAttempt.mutateAsync>[0],
         );
         confirmed = true;
+        showStatus("Resposta salva no histórico");
+        void utils.study.questionHistory.invalidate({
+          questionId: payload.questionId,
+        });
+        await utils.study.listBaseAttempts.invalidate().catch(() => undefined);
       } catch {
+        showStatus(
+          queued
+            ? "Salva neste aparelho · envio pendente"
+            : "Falha ao salvar a resposta",
+        );
         if (queued)
           toast.info("Resposta guardada neste aparelho para reenvio.");
         else
@@ -629,13 +699,14 @@ export default function QuestionBank() {
       }
       if (queued && confirmed && attempt.attemptId) {
         try {
-          acknowledgePendingAttempt(attempt.attemptId);
+          acknowledgePendingAttempt(attempt.attemptId, userId);
           refreshPendingAttempts();
         } catch {
           // O servidor já confirmou. O ID torna o próximo reenvio idempotente.
         }
       }
 
+      sending.current.delete(attemptId);
       if (!correct) {
         try {
           await saveError.mutateAsync({
@@ -690,41 +761,17 @@ export default function QuestionBank() {
         }
       }
 
-      // B3: SM-2 nasce em TODA resposta da base (treino, simulado,
-      // revisão, erro, avulsa) — antes só na fila de revisão, então a
-      // revisão vencida nunca era alimentada pelo uso normal. Falha não
-      // é engolida: entra na fila local (reenviada na abertura da aba e
-      // na próxima resposta) com aviso visível.
-      {
+      if (readPendingReviews(userId).some((r) => r.attemptId === attemptId)) {
         await flushPendingReviews();
-        const reviewPayload = {
-          questionId: `base:${q.id}`,
-          correct,
-          quality: correct ? 4 : 2,
-          attemptId: attempt.attemptId,
-          ...(bankRef ? { bankRef } : {}),
-        };
+      } else {
+        // Se o armazenamento estiver cheio, a gravação direta ainda pode funcionar.
         try {
-          await (utils.study as any).upsertQuestionReview.mutate(reviewPayload);
+          await utils.client.study.upsertQuestionReview.mutate(reviewPayload);
           void reviewDueQuery.refetch();
-        } catch (err: any) {
-          queuePendingReview({
-            ...reviewPayload,
-            queuedAt: new Date().toISOString(),
-          });
-          console.warn(
-            "[banco-questoes] upsertQuestionReview falhou; revisão SM-2 guardada na fila local para reenvio.",
-            reviewPayload.questionId,
-            err?.message || err,
-          );
-          toast.info(
-            "A revisão espaçada desta questão não foi registrada agora; ficou guardada e será reenviada automaticamente.",
-            { id: "soe-sm2-pending" },
-          );
+        } catch {
+          toast.error("Não foi possível salvar a revisão desta questão.");
         }
       }
-      // Fonte primária de status/histórico é o servidor: atualiza.
-      void baseAttemptsQuery.refetch();
       void answeredSignaturesQuery.refetch();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -737,12 +784,15 @@ export default function QuestionBank() {
     ],
   );
 
+  const sending = useRef(new Set<string>());
   const flushingAttempts = useRef(false);
   const sendAttempt = recordAttempt.mutateAsync;
   const refetchAttempts = baseAttemptsQuery.refetch;
   useEffect(() => {
     if (!topicsQuery.isSuccess || flushingAttempts.current) return;
-    const pending = readPendingAttempts();
+    const pending = readPendingAttempts(userId).filter(
+      (a) => !sending.current.has(a.attemptId),
+    );
     if (!pending.length) return;
     flushingAttempts.current = true;
     void (async () => {
@@ -764,8 +814,9 @@ export default function QuestionBank() {
               disciplineId: mapping?.disciplineId,
               bankDisciplina: clean.bankDisciplina ?? _disciplina,
               bankAssunto: clean.bankAssunto ?? _assunto,
-            } as Parameters<typeof recordAttempt.mutateAsync>[0]);
-            acknowledgePendingAttempt(payload.attemptId);
+            } as Parameters<typeof sendAttempt>[0]);
+            acknowledgePendingAttempt(payload.attemptId, userId);
+            setSaveStates(prev => ({ ...prev, [payload.attemptId]: "Resposta salva no histórico" }));
           } catch {
             // O mesmo ID permanece na fila até confirmação.
           }
@@ -783,6 +834,7 @@ export default function QuestionBank() {
     refreshPendingAttempts,
     sendAttempt,
     refetchAttempts,
+    userId,
   ]);
 
   const toggleFavorite = useCallback(
@@ -795,19 +847,29 @@ export default function QuestionBank() {
         return next;
       });
       try {
-        await (utils.study as any).toggleQuestionBookmark.mutate({
-          questionId: `base:${q.id}`,
-          snippet: q.enunciado.slice(0, 600),
-          banca: q.banca,
-          ano: q.ano || undefined,
-          disciplina: q.disciplina,
-          assunto: q.assunto,
-          ...(makeBankRef(status?.version, q)
-            ? { bankRef: makeBankRef(status?.version, q) }
-            : {}),
+        const { bookmarked } =
+          await utils.client.study.toggleQuestionBookmark.mutate({
+            questionId: `base:${q.id}`,
+            snippet: q.enunciado.slice(0, 600),
+            banca: q.banca,
+            ano: q.ano || undefined,
+            disciplina: q.disciplina,
+            assunto: q.assunto,
+            ...(makeBankRef(status?.version, q)
+              ? { bankRef: makeBankRef(status?.version, q) }
+              : {}),
+          });
+        setFavoriteIds((prev) => {
+          const next = new Set(prev);
+          if (bookmarked) next.add(q.id);
+          else next.delete(q.id);
+          return next;
         });
+        void utils.study.listQuestionBookmarks.invalidate();
       } catch {
-        toast.error("Favoritos ainda não estão disponíveis neste build.");
+        toast.error(
+          "Não foi possível atualizar os favoritos. Tente novamente.",
+        );
         setFavoriteIds((prev) => {
           const next = new Set(prev);
           if (isFavorite) next.add(q.id);
@@ -834,7 +896,7 @@ export default function QuestionBank() {
         .map(toHistoryEntry);
       setHistoryByQuestion((prev) => ({ ...prev, [q.id]: local }));
       try {
-        const raw: any = await (utils.study as any).questionHistory.fetch({
+        const raw: any = await utils.study.questionHistory.fetch({
           questionId: `base:${q.id}`,
         });
         const items = raw?.items ?? raw?.attempts ?? raw ?? [];
@@ -842,6 +904,7 @@ export default function QuestionBank() {
           // I4 também aqui: o histórico do servidor não apaga o
           // pendente local nem o que listBaseAttempts já mostrou.
           const serverHistory: LocalBaseAttempt[] = items.map((a: any) => ({
+            attemptId: a.id,
             questionId: q.id,
             disciplina: q.disciplina,
             banca: q.banca,
@@ -874,6 +937,8 @@ export default function QuestionBank() {
       toast.info("Nenhuma questão nessa fatia.");
       return;
     }
+    sessionId.current = newBankAttemptId();
+    setSaveStates({});
     setQueue(questions);
     setSkippedIds([]);
     setMapOpen(false);
@@ -891,6 +956,7 @@ export default function QuestionBank() {
   useEffect(() => {
     if (!queue) return;
     const saved: SavedTrainSession = {
+      sessionId: sessionId.current,
       ids: queue.map((q) => q.id),
       index: queueIndex,
       kind: queueKind,
@@ -900,7 +966,7 @@ export default function QuestionBank() {
       skippedIds,
     };
     try {
-      localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+      localStorage.setItem(bankKey(SESSION_KEY, userId), JSON.stringify(saved));
     } catch {
       /* sem espaço: a sessão segue em memória */
     }
@@ -912,11 +978,12 @@ export default function QuestionBank() {
     answeredCurrentId,
     sessionResults,
     skippedIds,
+    userId,
   ]);
 
   const clearSavedSession = () => {
     try {
-      localStorage.removeItem(SESSION_KEY);
+      localStorage.removeItem(bankKey(SESSION_KEY, userId));
     } catch {
       /* nada a limpar */
     }
@@ -927,11 +994,11 @@ export default function QuestionBank() {
     setQueue(null);
     setAnsweredCurrentId(null);
     clearSavedSession();
-    setMockDraft(readMockDraftSummary());
+    setMockDraft(readMockDraftSummary(userId));
   };
 
   const resumeSavedSession = async () => {
-    const saved = readSavedTrainSession();
+    const saved = readSavedTrainSession(userId);
     if (!saved) {
       setSavedSession(null);
       return;
@@ -960,6 +1027,7 @@ export default function QuestionBank() {
       resumeIndex >= 0
         ? resumeIndex
         : Math.min(startIndex, questions.length - 1);
+    sessionId.current = saved.sessionId ?? newBankAttemptId();
     setQueue(questions);
     setMapOpen(false);
     setSkippedIds(saved.skippedIds ?? []);
@@ -1108,6 +1176,7 @@ export default function QuestionBank() {
   const leaveQueue = () => {
     if (!queue) return;
     setSavedSession({
+      sessionId: sessionId.current,
       ids: queue.map((q) => q.id),
       index: queueIndex,
       kind: queueKind,
@@ -1134,6 +1203,7 @@ export default function QuestionBank() {
         },
         {
           simulado: true,
+          submissionId: result.submissionId,
           attemptId: `base-${result.submissionId}-${index}`,
           answeredAt: result.completedAt,
           bankVersion: result.bankVersion,
@@ -1244,7 +1314,7 @@ export default function QuestionBank() {
           questionIds.push(...pageResult.items.map((q) => `base:${q.id}`));
         }
       }
-      await (utils.study as any).saveQuestionSet.mutate({
+      await utils.client.study.saveQuestionSet.mutate({
         name,
         questionIds,
         filterJson: JSON.stringify(filter),
@@ -1314,7 +1384,7 @@ export default function QuestionBank() {
 
   const deleteQuestionSet = async (set: (typeof questionSets)[number]) => {
     try {
-      await (utils.study as any).deleteQuestionSet.mutate({ id: set.id });
+      await utils.client.study.deleteQuestionSet.mutate({ id: set.id });
       void questionSetsQuery.refetch();
       toast.success(`Caderno "${set.name}" excluído.`);
     } catch (err: any) {
@@ -1376,7 +1446,9 @@ export default function QuestionBank() {
       "Inglês",
     ],
   );
-  const assuntoFacets = facet(facets, ["assunto", "assuntos"]);
+  const topicGroups = Object.fromEntries(
+    disciplinaFacets.map((d) => [d.value, facets["temas:" + d.value] ?? []]),
+  );
   const bancaFacets = padFacets(facet(facets, ["banca", "bancas"]), [
     "cebraspe",
     "cesgranrio",
@@ -1406,8 +1478,7 @@ export default function QuestionBank() {
   const filtersPanel = (
     <FiltersPanel
       filter={filter}
-      disciplinaFacets={disciplinaFacets}
-      assuntoFacets={assuntoFacets}
+      topicGroups={topicGroups}
       bancaFacets={bancaFacets}
       formatoFacets={formatoFacets}
       orgaoFacets={orgaoFacets}
@@ -1422,6 +1493,8 @@ export default function QuestionBank() {
       ? "__multiple__"
       : (filter.disciplinas[0] ?? "");
 
+  const heroTopics =
+    filter.assuntosPorDisciplina?.[heroDisciplina] ?? filter.assuntos;
   const startWrongReview = async () => {
     const drawn = await drawBank(
       { ...emptyFilter(), onlyIds: userState.wrongIds },
@@ -1441,7 +1514,7 @@ export default function QuestionBank() {
       {!queue && (
         <PageTitle
           title="Questões"
-          subtitle="Questões oficiais da base SOE, offline e prontas para resolver."
+          subtitle="Base SOE de questões oficiais offline. Suas respostas ficam salvas no perfil local."
         />
       )}
 
@@ -1576,11 +1649,31 @@ export default function QuestionBank() {
                   onNext: nextInQueue,
                 }}
                 sessionResult={sessionResults[queue[queueIndex].id] ?? null}
+                footer={(result) => {
+                  if (!result?.attemptId) return null;
+                  const id = result.attemptId;
+                  const message =
+                    saveStates[id] ??
+                    (pendingAttempts.some((a) => a.attemptId === id)
+                      ? "Salva neste aparelho · envio pendente"
+                      : serverAttempts.some((a) => a.attemptId === id)
+                        ? "Resposta salva no histórico"
+                        : null);
+                  return message ? (
+                    <p
+                      role="status"
+                      className="mt-2 text-xs text-muted-foreground"
+                    >
+                      {message}
+                    </p>
+                  ) : null;
+                }}
                 onAnswered={(result) => {
                   if (sessionResults[result.question.id]) return;
                   setSessionResults((prev) => ({
                     ...prev,
                     [result.question.id]: {
+                      attemptId: result.attemptId,
                       chosen: result.chosen,
                       correct: result.correct,
                     },
@@ -1658,6 +1751,7 @@ export default function QuestionBank() {
                     updateFilter({
                       disciplinas: e.target.value ? [e.target.value] : [],
                       assuntos: [],
+                      assuntosPorDisciplina: {},
                     })
                   }
                 >
@@ -1674,6 +1768,41 @@ export default function QuestionBank() {
                   ))}
                 </select>
               </label>
+              {heroDisciplina && heroDisciplina !== "__multiple__" && (
+                <label className="min-w-40 flex-1 space-y-1 sm:max-w-64">
+                  <span className={labelCls}>Tema</span>
+                  <select
+                    aria-label="Tema do treino"
+                    className={cn(inputCls, "h-11 text-[13.5px]")}
+                    value={
+                      heroTopics.length > 1
+                        ? "__multiple__"
+                        : (heroTopics[0] ?? "")
+                    }
+                    onChange={(e) =>
+                      updateFilter(
+                        selectTopics(
+                          filter,
+                          heroDisciplina,
+                          e.target.value ? [e.target.value] : [],
+                        ),
+                      )
+                    }
+                  >
+                    <option value="">Todos os temas</option>
+                    {heroTopics.length > 1 && (
+                      <option disabled value="__multiple__">
+                        {heroTopics.length} temas selecionados
+                      </option>
+                    )}
+                    {(topicGroups[heroDisciplina] ?? []).map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {topicLabel(t.value)} ({t.count})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label className="w-28 space-y-1">
                 <span className={labelCls}>Quantidade</span>
                 <select
@@ -1842,7 +1971,7 @@ export default function QuestionBank() {
               <button
                 type="button"
                 onClick={() => {
-                  const total = downloadQuestionReports();
+                  const total = downloadQuestionReports(userId);
                   toast.success(
                     `JSON exportado com ${total} ${total === 1 ? "reporte" : "reportes"}.`,
                   );
@@ -1859,7 +1988,7 @@ export default function QuestionBank() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (clearQuestionReports()) {
+                      if (clearQuestionReports(userId)) {
                         setConfirmClearReports(false);
                       } else {
                         toast.error(
@@ -2043,6 +2172,7 @@ export default function QuestionBank() {
                               </span>
                               <span className="text-[11.5px] font-medium text-muted-foreground">
                                 {q.disciplina}
+                                {q.assunto && " · " + topicLabel(q.assunto)}
                               </span>
                               {favoriteIds.has(q.id) && (
                                 <Star
@@ -2250,6 +2380,7 @@ export default function QuestionBank() {
             <BankSimulado
               bankVersion={status.version}
               disciplinas={disciplinaFacets}
+              topicGroups={topicGroups}
               bancas={bancaFacets}
               orgaos={orgaoFacets}
               cargos={cargoFacets}
@@ -2802,14 +2933,20 @@ type FilterChip = {
 
 function getFilterChips(filter: BankFilterState): FilterChip[] {
   const chips: FilterChip[] = [];
-  for (const v of filter.disciplinas)
-    chips.push({
-      label: v,
-      clear: {
-        disciplinas: filter.disciplinas.filter((d) => d !== v),
-        assuntos: [],
-      },
-    });
+  for (const v of filter.disciplinas) {
+    const names = filter.assuntosPorDisciplina?.[v] ?? [];
+    if (!names.length)
+      chips.push({ label: v, clear: selectTopics(filter, v, null) });
+    for (const name of names)
+      chips.push({
+        label: v + " · " + topicLabel(name),
+        clear: selectTopics(
+          filter,
+          v,
+          names.length === 1 ? null : names.filter((t) => t !== name),
+        ),
+      });
+  }
   for (const v of filter.assuntos)
     chips.push({
       label: v === "geral" ? "Geral / não classificado" : v,
@@ -2909,8 +3046,7 @@ function ActiveFilterChips({
 
 function FiltersPanel({
   filter,
-  disciplinaFacets,
-  assuntoFacets,
+  topicGroups,
   bancaFacets,
   formatoFacets,
   orgaoFacets,
@@ -2920,18 +3056,14 @@ function FiltersPanel({
   onToggle,
 }: {
   filter: BankFilterState;
-  disciplinaFacets: { value: string; count: number }[];
-  assuntoFacets: { value: string; count: number }[];
+  topicGroups: TopicGroups;
   bancaFacets: { value: string; count: number }[];
   formatoFacets: { value: string; count: number }[];
   orgaoFacets: { value: string; count: number }[];
   cargoFacets: { value: string; count: number }[];
   concursoFacets: { value: string; count: number }[];
   onChange: (patch: Partial<BankFilterState>) => void;
-  onToggle: (
-    key: "disciplinas" | "assuntos" | "bancas" | "formatos",
-    value: string,
-  ) => void;
+  onToggle: (key: "bancas" | "formatos", value: string) => void;
 }) {
   const panelId = useId();
   const formatoValues = formatoFacets.length
@@ -2942,12 +3074,7 @@ function FiltersPanel({
       ];
   return (
     <div className="space-y-4 p-4">
-      <ChipGroup
-        title="Disciplina"
-        values={disciplinaFacets}
-        selected={filter.disciplinas}
-        onToggle={(v) => onToggle("disciplinas", v)}
-      />
+      <TopicFilter filter={filter} groups={topicGroups} onChange={onChange} />
       <ChipGroup
         title="Banca"
         values={bancaFacets}
@@ -2955,32 +3082,6 @@ function FiltersPanel({
         onToggle={(v) => onToggle("bancas", v)}
         formatValue={(v) => v.toUpperCase()}
       />
-      {filter.disciplinas.length > 0 ? (
-        <div>
-          <ChipGroup
-            title="Assunto"
-            searchable
-            values={assuntoFacets}
-            selected={filter.assuntos}
-            onToggle={(v) => onToggle("assuntos", v)}
-            formatValue={(v) =>
-              v === "geral" ? "Geral / não classificado" : v
-            }
-          />
-          <p className="mt-1.5 flex items-start gap-1.5 text-[11.5px] leading-4 text-muted-foreground">
-            <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-            Classificação por assunto é aproximada (≈79% numa amostra auditada):
-            use para treinar a fatia, não como diagnóstico fino.
-          </p>
-        </div>
-      ) : (
-        <div aria-label="Assunto">
-          <h3 className="text-sm font-semibold">Assunto</h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Escolha uma disciplina para ver os assuntos.
-          </p>
-        </div>
-      )}
       <details className="border-t border-border pt-2">
         <summary className="cursor-pointer py-2 text-sm font-semibold">
           Mais filtros
@@ -3291,7 +3392,12 @@ function BankStats({ attempts }: { attempts: LocalBaseAttempt[] }) {
   );
 
   const byAssunto = useMemo(
-    () => groupStats(attempts, (a) => a.assunto ?? "Sem assunto"),
+    () =>
+      groupStats(attempts, (a) =>
+        [a.disciplina, topicLabel(a.assunto || "Sem assunto")]
+          .filter(Boolean)
+          .join(" · "),
+      ),
     [attempts],
   );
   const byFormato = useMemo(

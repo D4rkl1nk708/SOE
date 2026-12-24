@@ -5,8 +5,8 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.15.2. **Última release publicada
-verificada:** 6.15.1, com APK, instalador Windows e AppImage.
+**Versão do checkout:** 6.16.1. **Última release publicada
+verificada:** 6.16.0, com APK, instalador Windows e AppImage.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
 O código é a referência quando houver divergência.
@@ -520,6 +520,31 @@ Os filtros da exploração têm controles de disciplina, banca e assunto.
 Os demais ficam em Mais filtros. Em telas estreitas, o painel dedicado
 mostra o total enquanto o recorte é ajustado. Chips no treino rápido
 mostram os critérios aplicados e permitem removê-los.
+
+### Questões e histórico pessoal (6.16.1)
+
+- O pacote compartilhado contém apenas o conteúdo das provas. Respostas,
+  favoritos, cadernos e revisões pertencem ao usuário do banco local.
+  Desktop e web usam o ID do contexto do servidor. No Android as tentativas
+  ficam em `settings.questionAttempts` do usuário no Dexie. O app continua
+  com **um perfil local por instalação**, sem autenticação multiusuário.
+- A aba usa `auth.me` para separar rascunhos, reportes, log local e filas
+  por ID. O usuário 1 preserva as chaves anteriores. Tentativas e revisões
+  usam IDs estáveis no reenvio. Mutações imperativas usam `utils.client.study`.
+- `shared/bankActivity.ts` inclui respostas sem tópico nos totais de Início
+  e Estatísticas. As já vinculadas entram pelo contador do tópico, uma vez.
+  Sessões agrupa por dia local e `bankSessionId`. Registros antigos sem ID
+  formam um resumo diário por modalidade. Não há gravação de tempo em dobro.
+- `TopicFilter.tsx` mostra os temas do pacote agrupados por disciplina,
+  com busca e contagens. `assuntosPorDisciplina` vale na lista, no sorteio
+  e nos cadernos. O treino rápido e cada cota do simulado têm seletor de tema.
+  Assuntos homônimos permanecem separados nas estatísticas.
+- No celular, o layout Novo segue as artes no cabeçalho, na barra inferior,
+  no painel Mais e na grade Estudar. O painel usa diálogo acessível. A aba
+  Estudar segue indicada durante a navegação pelas suas ferramentas.
+- O backup pode ser feito mesmo para quem só usa a Base SOE. A restauração
+  no Android separa as tentativas pelo dono, independentemente da ordem dos
+  usuários no arquivo.
 
 ### Aparência do aplicativo (6.16.0)
 

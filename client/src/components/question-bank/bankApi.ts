@@ -1,3 +1,4 @@
+import { bankKey } from "@/lib/bankOwner";
 import { nanoid } from "nanoid";
 /**
  * Ponte da UI (frente F) com o banco de questões das outras frentes.
@@ -64,6 +65,7 @@ export type BankFacets = Record<string, FacetValue[]>;
 export type BankFilterState = {
   disciplinas: string[];
   assuntos: string[];
+  assuntosPorDisciplina?: Record<string, string[]>;
   bancas: string[];
   anoMin: number | null;
   anoMax: number | null;
@@ -83,6 +85,7 @@ export type BankFilterState = {
 export const emptyFilter = (): BankFilterState => ({
   disciplinas: [],
   assuntos: [],
+  assuntosPorDisciplina: {},
   bancas: [],
   anoMin: null,
   anoMax: null,
@@ -116,6 +119,7 @@ export function toBankFilter(f: BankFilterState): Record<string, any> {
   return {
     disciplinas: f.disciplinas.length ? f.disciplinas : undefined,
     disciplina: f.disciplinas.length ? f.disciplinas : undefined,
+    assuntosPorDisciplina: f.assuntosPorDisciplina,
     assuntos: f.assuntos.length ? f.assuntos : undefined,
     assunto: f.assuntos.length ? f.assuntos : undefined,
     bancas: f.bancas.length ? f.bancas : undefined,
@@ -449,7 +453,12 @@ export async function facetsBank(
   const out: BankFacets = {};
   if (raw && typeof raw === "object") {
     for (const [key, value] of Object.entries(raw)) {
-      out[key] = normalizeFacetList(value);
+      if (key === "assuntosPorDisciplina" && value) {
+        for (const [name, counts] of Object.entries(value))
+          out["temas:" + name] = normalizeFacetList(counts).sort((a, b) =>
+            a.value.localeCompare(b.value, "pt-BR"),
+          );
+      } else out[key] = normalizeFacetList(value);
     }
   }
   return out;
@@ -590,9 +599,9 @@ export type LocalBaseAttempt = {
 const LOCAL_LOG_KEY = "soe-base-attempts-log-v1";
 const PENDING_KEY = "soe-base-attempts-pending-v1";
 
-export function readLocalAttempts(): LocalBaseAttempt[] {
+export function readLocalAttempts(userId = 1): LocalBaseAttempt[] {
   try {
-    const raw = localStorage.getItem(LOCAL_LOG_KEY);
+    const raw = localStorage.getItem(bankKey(LOCAL_LOG_KEY, userId));
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -600,16 +609,19 @@ export function readLocalAttempts(): LocalBaseAttempt[] {
   }
 }
 
-export function appendLocalAttempt(attempt: LocalBaseAttempt) {
+export function appendLocalAttempt(attempt: LocalBaseAttempt, userId = 1) {
   try {
-    const log = readLocalAttempts();
+    const log = readLocalAttempts(userId);
     if (
       attempt.attemptId &&
       log.some((entry) => entry.attemptId === attempt.attemptId)
     )
       return;
     log.push(attempt);
-    localStorage.setItem(LOCAL_LOG_KEY, JSON.stringify(log.slice(-5000)));
+    localStorage.setItem(
+      bankKey(LOCAL_LOG_KEY, userId),
+      JSON.stringify(log.slice(-5000)),
+    );
   } catch {
     /* armazenamento cheio/indisponível: o tRPC continua sendo a verdade */
   }
@@ -617,16 +629,19 @@ export function appendLocalAttempt(attempt: LocalBaseAttempt) {
 
 export const newBankAttemptId = () => `base-${nanoid()}`;
 
-export function queuePendingAttempt(payload: Record<string, any>) {
-  const pending = readPendingAttempts();
+export function queuePendingAttempt(payload: Record<string, any>, userId = 1) {
+  const pending = readPendingAttempts(userId);
   if (!pending.some((item) => item.attemptId === payload.attemptId)) {
-    localStorage.setItem(PENDING_KEY, JSON.stringify([...pending, payload]));
+    localStorage.setItem(
+      bankKey(PENDING_KEY, userId),
+      JSON.stringify([...pending, payload]),
+    );
   }
 }
 
-export function readPendingAttempts(): Record<string, any>[] {
+export function readPendingAttempts(userId = 1): Record<string, any>[] {
   try {
-    const raw = localStorage.getItem(PENDING_KEY);
+    const raw = localStorage.getItem(bankKey(PENDING_KEY, userId));
     const parsed = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(parsed)) return [];
     if (parsed.every((item) => item.attemptId)) return parsed;
@@ -635,18 +650,21 @@ export function readPendingAttempts(): Record<string, any>[] {
       attemptId: item.attemptId ?? newBankAttemptId(),
       answeredAt: item.answeredAt ?? item._at,
     }));
-    localStorage.setItem(PENDING_KEY, JSON.stringify(migrated));
+    localStorage.setItem(
+      bankKey(PENDING_KEY, userId),
+      JSON.stringify(migrated),
+    );
     return migrated;
   } catch {
     return [];
   }
 }
 
-export function acknowledgePendingAttempt(attemptId: string) {
-  const remaining = readPendingAttempts().filter(
+export function acknowledgePendingAttempt(attemptId: string, userId = 1) {
+  const remaining = readPendingAttempts(userId).filter(
     (item) => item.attemptId !== attemptId,
   );
-  localStorage.setItem(PENDING_KEY, JSON.stringify(remaining));
+  localStorage.setItem(bankKey(PENDING_KEY, userId), JSON.stringify(remaining));
 }
 
 /**
@@ -784,9 +802,9 @@ export type PendingQuestionReview = {
 
 const PENDING_REVIEW_KEY = "soe-base-review-pending-v1";
 
-export function readPendingReviews(): PendingQuestionReview[] {
+export function readPendingReviews(userId = 1): PendingQuestionReview[] {
   try {
-    const raw = localStorage.getItem(PENDING_REVIEW_KEY);
+    const raw = localStorage.getItem(bankKey(PENDING_REVIEW_KEY, userId));
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed)
       ? parsed.filter((item) => item && typeof item.questionId === "string")
@@ -796,12 +814,13 @@ export function readPendingReviews(): PendingQuestionReview[] {
   }
 }
 
-export function writePendingReviews(list: PendingQuestionReview[]) {
+export function writePendingReviews(list: PendingQuestionReview[], userId = 1) {
   try {
-    if (!list.length) localStorage.removeItem(PENDING_REVIEW_KEY);
+    if (!list.length)
+      localStorage.removeItem(bankKey(PENDING_REVIEW_KEY, userId));
     else
       localStorage.setItem(
-        PENDING_REVIEW_KEY,
+        bankKey(PENDING_REVIEW_KEY, userId),
         JSON.stringify(list.slice(-500)),
       );
   } catch {
@@ -809,14 +828,14 @@ export function writePendingReviews(list: PendingQuestionReview[]) {
   }
 }
 
-export function queuePendingReview(review: PendingQuestionReview) {
-  const queue = readPendingReviews();
+export function queuePendingReview(review: PendingQuestionReview, userId = 1) {
+  const queue = readPendingReviews(userId);
   if (
     review.attemptId &&
     queue.some((item) => item.attemptId === review.attemptId)
   )
     return;
-  writePendingReviews([...queue, review]);
+  writePendingReviews([...queue, review], userId);
 }
 
 function pendingReviewIdentity(review: PendingQuestionReview): string {
@@ -865,9 +884,15 @@ export function mergePendingReviewsAfterFlush(
 export function writePendingReviewsAfterFlush(
   snapshot: PendingQuestionReview[],
   remaining: PendingQuestionReview[],
+  userId = 1,
 ) {
   writePendingReviews(
-    mergePendingReviewsAfterFlush(snapshot, remaining, readPendingReviews()),
+    mergePendingReviewsAfterFlush(
+      snapshot,
+      remaining,
+      readPendingReviews(userId),
+    ),
+    userId,
   );
 }
 
@@ -928,12 +953,7 @@ export function groupRecorteQuestions(
 
 /* ------------------------------------------------------------------ */
 /* Mapeamento disciplina/assunto da base -> tópico do usuário.         */
-/* recordAttempt exige topicId. Escolha (documentada): casar assunto   */
-/* com nome de tópico dentro da disciplina correspondente; sem assunto, */
-/* primeiro tópico da disciplina; sem disciplina correspondente, NÃO   */
-/* inventar tópico — responder nunca bloqueia e a tentativa fica na    */
-/* fila local pendente até existir tópico (reenvio na abertura da aba).*/
-/* ------------------------------------------------------------------ */
+/* Sem correspondência, a tentativa é gravada com topicId nulo. */
 
 export function normalizeName(value: string): string {
   return (value || "")

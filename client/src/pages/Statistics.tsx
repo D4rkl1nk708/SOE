@@ -141,9 +141,10 @@ export default function Statistics() {
     };
   });
 
-  const totalQuestions = disciplineRows.reduce((acc, d) => acc + d.resolved, 0);
-  const totalCorrect = disciplineRows.reduce((acc, d) => acc + d.correct, 0);
-  const totalErrors = disciplineRows.reduce((acc, d) => acc + d.errors, 0);
+  const outside = stats?.bankOutsideTopics;
+  const totalQuestions = (outside?.questionsResolved ?? 0) + disciplineRows.reduce((acc, d) => acc + d.resolved, 0);
+  const totalCorrect = (outside?.correctCount ?? 0) + disciplineRows.reduce((acc, d) => acc + d.correct, 0);
+  const totalErrors = totalQuestions - totalCorrect;
   const overallAccuracy =
     totalQuestions > 0 ? Math.round((totalCorrect / totalQuestions) * 100) : 0;
   const totalStudyTime = disciplineRows.reduce(
@@ -382,6 +383,12 @@ export default function Statistics() {
         </div>
       </div>
 
+      {outside && outside.questionsResolved > 0 && (
+        <p className="text-xs text-muted-foreground">
+          O total inclui {outside.questionsResolved} respostas da Base SOE sem tópico
+          correspondente no edital ({outside.correctCount} acertos).
+        </p>
+      )}
       <AnimatePresence>
         {aiInsight && (
           <motion.div

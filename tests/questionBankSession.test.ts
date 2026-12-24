@@ -65,3 +65,40 @@ describe("sessão de treino persistida da aba Questões", () => {
     expect(readMockDraftSummary()).toBeNull();
   });
 });
+
+it("isola sessões e filas locais por usuário, preservando os dados antigos do usuário local", async () => {
+  localStorage.clear();
+  const api = await import("../client/src/components/question-bank/bankApi");
+  const { bankKey } = await import("../client/src/lib/bankOwner");
+  localStorage.setItem(
+    "soe-bank-train-session",
+    JSON.stringify({ ids: ["q1"], index: 0 }),
+  );
+  localStorage.setItem(
+    bankKey("soe-bank-mock-draft", 2),
+    JSON.stringify({ exam: [{}], submissionId: "s1", startedAt: 1 }),
+  );
+  expect(readSavedTrainSession(1)?.ids).toEqual(["q1"]);
+  expect(readSavedTrainSession(2)).toBeNull();
+  expect(readMockDraftSummary(1)).toBeNull();
+  expect(readMockDraftSummary(2)?.total).toBe(1);
+  api.queuePendingAttempt(
+    { attemptId: "base-test1", questionId: "base:q1" },
+    1,
+  );
+  api.queuePendingReview(
+    {
+      attemptId: "base-test2",
+      questionId: "base:q2",
+      correct: true,
+      quality: 4,
+      queuedAt: "2026-12-24",
+    },
+    2,
+  );
+  api.acknowledgePendingAttempt("base-test1", 2);
+  expect(api.readPendingAttempts(1)).toHaveLength(1);
+  expect(api.readPendingAttempts(2)).toHaveLength(0);
+  expect(api.readPendingReviews(1)).toHaveLength(0);
+  expect(api.readPendingReviews(2)).toHaveLength(1);
+});

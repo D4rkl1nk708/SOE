@@ -7,15 +7,18 @@ import path from "path";
  * Sessão guiada como dado: o registro precisa sobreviver ao reload, guardar o
  * tópico e vir na ordem certa (mais recente primeiro).
  */
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-session-log-"));
+let dataDir: string;
 
 describe("logGuidedSession / getRecentStudySessions", () => {
   let storage: typeof import("../server/jsonStorage");
 
   beforeEach(async () => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "soe-session-log-"));
     process.env.DATA_DIR = dataDir;
     process.env.SOE_STORAGE = "json";
     storage = await import("../server/jsonStorage");
+    storage.setDataDir(dataDir);
+    storage.resetCache();
     await storage.upsertUser({
       openId: "local-user",
       name: "Teste",
@@ -26,6 +29,9 @@ describe("logGuidedSession / getRecentStudySessions", () => {
   });
 
   afterEach(() => {
+    storage.closeDatabase();
+    storage.resetCache();
+    fs.rmSync(dataDir, { recursive: true, force: true });
     delete process.env.DATA_DIR;
     delete process.env.SOE_STORAGE;
   });

@@ -242,6 +242,7 @@ export const studyRouter = router({
         bankDisciplina: z.string().max(255).optional(),
         bankAssunto: z.string().max(500).optional(),
         bankFormato: z.string().max(40).optional(),
+        bankSessionId: z.string().min(1).max(100).optional(),
         disciplineId: z.number().optional(),
         questionId: z.string().optional(),
         banca: z.string().optional(),

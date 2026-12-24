@@ -636,6 +636,109 @@ describe("storage do servidor (sintético)", () => {
     expect(await storage.listQuestionBookmarks(1)).toHaveLength(0);
   });
 
+  it("separa dois alunos que respondem à mesma questão, inclusive no backup", async () => {
+    const data = syntheticDb();
+    data.users.push({
+      ...data.users[0],
+      id: 2,
+      openId: "aluno-2",
+      settings: {},
+    });
+    data.questionAttempts.push({
+      id: "sem-dono",
+      topicId: null,
+      questionId: QID,
+      source: "base",
+      answered: true,
+      correct: true,
+      createdAt: ISO,
+    });
+    storage.writeDatabase(data);
+    storage.resetCache();
+    const alice = studyRouter.createCaller({ user: { id: 1 } } as any);
+    const bob = studyRouter.createCaller({ user: { id: 2 } } as any);
+    const input = {
+      topicId: null,
+      questionId: QID,
+      answered: true,
+      confidence: null,
+      source: "base" as const,
+      correct: true,
+      bankDisciplina: "TI",
+      chosenAnswer: "A",
+    };
+    await alice.recordAttempt(input);
+    await alice.toggleQuestionBookmark({ questionId: QID });
+    await alice.upsertQuestionReview({ questionId: QID, correct: true });
+    await alice.saveQuestionSet({ name: "Treino A", questionIds: [QID] });
+    expect(await bob.listBaseAttempts()).toEqual([]);
+    expect(await bob.listQuestionBookmarks()).toEqual([]);
+    expect(await bob.listQuestionSets()).toEqual([]);
+    expect((await bob.questionHistory({ questionId: QID })).review).toBeNull();
+    await bob.recordAttempt({ ...input, chosenAnswer: "B" });
+    expect((await alice.listBaseAttempts()).map((a) => a.chosenAnswer)).toEqual(
+      ["A"],
+    );
+    expect(
+      (await bob.questionHistory({ questionId: QID })).attempts.map(
+        (a) => a.chosenAnswer,
+      ),
+    ).toEqual(["B"]);
+    const backup = JSON.parse(await storage.exportDatabaseForUser(2));
+    expect(backup.questionAttempts.map((a: any) => a.userId)).toEqual([2]);
+    expect(backup.questionBookmarks).toEqual([]);
+    expect(backup.questionReviewState).toEqual([]);
+    expect(backup.questionSets).toEqual([]);
+  });
+
+  it("registra respostas sem tópico, sem duplicar reenvios nem contar pré-testes", async () => {
+    const caller = studyRouter.createCaller({ user: { id: 1 } } as any);
+    const input = {
+      topicId: null,
+      source: "base" as const,
+      answered: true,
+      correct: true,
+      confidence: null,
+      questionId: QID,
+      bankDisciplina: "TI",
+      bankAssunto: "redes",
+      attemptId: "base-attempt-001",
+      bankSessionId: "session1",
+      answeredAt: ISO,
+    };
+    await caller.recordAttempt(input);
+    await caller.recordAttempt(input);
+    await caller.recordAttempt({
+      ...input,
+      attemptId: "base-attempt-002",
+      topicId: 10,
+      correct: false,
+    });
+    await caller.recordAttempt({
+      ...input,
+      attemptId: "base-attempt-003",
+      context: "pretest",
+    });
+    const { getDashboardStats } = await import("../server/analyticsService");
+    const stats = await getDashboardStats(1);
+    expect(stats.bankOutsideTopics).toEqual({
+      questionsResolved: 1,
+      correctCount: 1,
+    });
+    expect(stats.disciplineStats[0].performance?.questionsResolved).toBe(1);
+    const sessions = await caller.recentSessions({ limit: 20 });
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toMatchObject({
+      questions: 2,
+      correct: 1,
+      accuracy: 0.5,
+      topicName: "Base SOE · Treino · TI",
+    });
+    expect(await caller.recentSessions({ since: "2026-02-01" })).toHaveLength(
+      0,
+    );
+  });
+
   it("listBaseAttempts filtra source=base e usuário, cronológico, com limite", async () => {
     const base = {
       topicId: 10,
@@ -726,7 +829,7 @@ describe("storage do servidor (sintético)", () => {
 describe("listBaseAttempts no aparelho (paridade Android)", () => {
   it("localListBaseAttempts filtra source=base e resolve disciplina", async () => {
     const localDb = await import("../client/src/lib/localDb");
-    await localDb.localAuthMe();
+    await Promise.all(Array.from({ length: 5 }, () => localDb.localAuthMe()));
     const discipline = await localDb.localDisciplineCreate({
       name: "Disciplina Sintética",
       color: "#111111",
@@ -768,5 +871,69 @@ describe("listBaseAttempts no aparelho (paridade Android)", () => {
     });
     expect(rows[0].answeredAt).toBe(rows[0].createdAt);
     expect(await localDb.localListBaseAttempts({ limit: 1 })).toHaveLength(1);
+  });
+  it("preserva a resposta junto de uma preferência concorrente no Android", async () => {
+    const db = await import("../client/src/lib/localDb");
+    await db.localAuthMe();
+    const input = {
+      topicId: null,
+      source: "base" as const,
+      bankDisciplina: "Inglês",
+      answered: true,
+      correct: true,
+      attemptId: "base-offline-test1",
+      bankSessionId: "session-local",
+      questionId: "base:offline-test",
+    };
+    await Promise.all([
+      db.localUpdateSettings({ theme: "dark" }),
+      db.localRecordQuestionAttempt(input),
+    ]);
+    expect((await db.localQuestionHistory(input)).totals.answered).toBe(1);
+    await db.localRecordQuestionAttempt(input);
+    expect((await db.localDashboardGetStats()).bankOutsideTopics).toEqual({
+      questionsResolved: 1,
+      correctCount: 1,
+    });
+    expect(await db.localStudyRecentSessions()).toContainEqual(
+      expect.objectContaining({
+        topicName: "Base SOE · Treino · Inglês",
+        questions: 1,
+        correct: 1,
+      }),
+    );
+  });
+  it("restaura as respostas do backup no perfil de origem mesmo com a ordem invertida", async () => {
+    const db = await import("../client/src/lib/localDb");
+    const data = syntheticDb();
+    data.users.unshift({
+      ...data.users[0],
+      id: 2,
+      openId: "aluno-2",
+      settings: {},
+    });
+    data.questionAttempts = [1, 2].map((userId) => ({
+      id: "id-" + userId,
+      userId,
+      source: "base",
+      questionId: QID,
+      answered: true,
+      correct: userId === 1,
+      createdAt: ISO,
+      topicId: null,
+    }));
+    await db.localImportImportBackup({
+      json: JSON.stringify(data),
+      forceOverwrite: true,
+    });
+    expect((await db.localListBaseAttempts()).map((a) => a.id)).toEqual([
+      "id-1",
+    ]);
+    expect(
+      (await db.localQuestionHistory({ questionId: QID })).totals,
+    ).toMatchObject({ attempts: 1, correct: 1 });
+    const backup = JSON.parse(await db.localImportExportBackup());
+    expect(backup.users.map((u: any) => u.id)).toEqual([1]);
+    expect(backup.questionAttempts.map((a: any) => a.id)).toEqual(["id-1"]);
   });
 });

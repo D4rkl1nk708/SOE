@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { BankOwner } from "@/lib/bankOwner";
+import { useContext, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
@@ -150,6 +151,7 @@ export function BankQuestionImage({ imageName }: { imageName: string }) {
  */
 export function ReportQuestionButton({ question }: { question: BankQuestion }) {
   const [open, setOpen] = useState(false);
+  const userId = useContext(BankOwner);
   const [reason, setReason] = useState<QuestionReportReason>("quebrada");
   const [note, setNote] = useState("");
   const [saved, setSaved] = useState(false);
@@ -158,8 +160,8 @@ export function ReportQuestionButton({ question }: { question: BankQuestion }) {
     setOpen(false);
     setNote("");
     setReason("quebrada");
-    setSaved(hasQuestionReport(question.id));
-  }, [question.id]);
+    setSaved(hasQuestionReport(question.id, userId));
+  }, [question.id, userId]);
 
   if (!open) {
     return (
@@ -218,10 +220,10 @@ export function ReportQuestionButton({ question }: { question: BankQuestion }) {
         <button
           type="button"
           onClick={() => {
-            if (!addQuestionReport(question, reason, note)) {
+            if (!addQuestionReport(question, reason, note, userId)) {
               // localStorage recusou: não dizer salvo, manter o
               // formulário aberto para a observação não se perder.
-              setSaved(hasQuestionReport(question.id));
+              setSaved(hasQuestionReport(question.id, userId));
               toast.error(
                 "Não foi possível salvar o reporte neste aparelho (armazenamento cheio ou indisponível). Ele não foi guardado.",
               );
@@ -342,7 +344,11 @@ export function BankQuestionCard({
   /** Barra de ações da sessão (Anterior/Pular/Responder/Próxima). */
   navigation?: BankNavigation;
   /** Resposta já registrada nesta sessão: revisitar não duplica. */
-  sessionResult?: { chosen: string; correct: boolean } | null;
+  sessionResult?: {
+    chosen: string;
+    correct: boolean;
+    attemptId?: string;
+  } | null;
 }) {
   const [chosen, setChosen] = useState<string | null>(null);
   const [confidence, setConfidence] = useState<Confidence | null>(null);
@@ -387,6 +393,7 @@ export function BankQuestionCard({
   const sessionShown: AnswerResult | null = sessionResult
     ? {
         question,
+        attemptId: sessionResult.attemptId,
         chosen: sessionResult.chosen,
         correct: sessionResult.correct,
         confidence: null,
@@ -757,7 +764,7 @@ export function BankQuestionCard({
         </div>
       ) : null}
 
-      {result && !result.correct && onReflect && (
+      {shownResult?.attemptId && !shownResult.correct && onReflect && (
         <div className="mt-3 space-y-2">
           <textarea
             aria-label="Por que errei?"
@@ -774,7 +781,7 @@ export function BankQuestionCard({
             onClick={async () => {
               setSavingReflection(true);
               try {
-                await onReflect(result, reflection.trim());
+                await onReflect(shownResult, reflection.trim());
                 toast.success("Explicação salva.");
               } catch {
                 toast.error(

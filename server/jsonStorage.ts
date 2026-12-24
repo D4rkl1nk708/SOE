@@ -1,3 +1,4 @@
+import { recentSessionsWithBank } from "../shared/bankActivity";
 import { studyMinutesOn } from "../shared/studyMinutes";
 import type {
   DataHealthFixId,
@@ -244,6 +245,12 @@ export async function getUserById(userId: number): Promise<User | undefined> {
   return db.users.find((u) => u.id === userId);
 }
 
+// Linhas antigas sem dono só podem ser atribuídas em um banco de usuário único.
+function ownsAttempt(db: Database, attempt: QuestionAttempt, userId: number) {
+  return attempt.userId === userId ||
+    (attempt.userId == null && db.users.length === 1 && db.users[0].id === userId);
+}
+
 export async function getUserSettings(
   userId: number,
 ): Promise<UserSettings | undefined> {
@@ -255,7 +262,7 @@ export async function getUserSettings(
   // consumidores antigos (ledger, analytics, calibração) continuarem lendo o
   // mesmo campo — a gravação sempre vai para a coleção.
   const attempts = (db.questionAttempts || []).filter(
-    (attempt) => !attempt.userId || attempt.userId === userId,
+    (attempt) => ownsAttempt(db, attempt, userId),
   );
   return {
     ...(user.settings || {}),
@@ -281,13 +288,14 @@ export async function updateUserSettings(
         : [];
       if (!Array.isArray(db.questionAttempts)) db.questionAttempts = [];
       const byId = new Map(
-        db.questionAttempts.map((attempt) => [String(attempt.id), attempt]),
+        db.questionAttempts.filter(a => ownsAttempt(db, a, userId)).map((attempt) => [String(attempt.id), attempt]),
       );
       for (const attempt of incoming) {
         if (!attempt || !attempt.id) continue;
         const key = String(attempt.id);
         if (byId.has(key)) continue;
-        const record = { ...attempt, userId: attempt.userId ?? userId };
+        if (attempt.userId != null && attempt.userId !== userId) continue;
+        const record = { ...attempt, userId };
         db.questionAttempts.push(record);
         byId.set(key, record);
       }
@@ -424,7 +432,7 @@ export async function recordQuestionAttempt(
         (existing) =>
           existing.questionId === record.questionId &&
           existing.topicId === record.topicId &&
-          Boolean(existing.userId === undefined || existing.userId === userId),
+          ownsAttempt(db, existing, userId),
       )
     : false;
   record.fresh = record.context === "pretest" ? false : !seenBefore;
@@ -435,6 +443,7 @@ export async function recordQuestionAttempt(
   if (record.questionId && !hasStableId) {
     const createdMs = Date.parse(record.createdAt);
     const duplicate = db.questionAttempts.find((existing) => {
+      if (!ownsAttempt(db, existing, userId)) return false;
       if (existing.questionId !== record.questionId) return false;
       if (existing.topicId !== record.topicId) return false;
       if ((existing.source || "manual") !== (record.source || "manual"))
@@ -472,6 +481,7 @@ export async function recordQuestionAttempt(
   if (record.confidence && !record.questionId) {
     const createdMs = Date.parse(record.createdAt);
     const recent = [...db.questionAttempts].reverse().find((existing) => {
+      if (!ownsAttempt(db, existing, userId)) return false;
       if (existing.confidence) return false;
       if (existing.source !== "browser" || record.source !== "browser")
         return false;
@@ -591,6 +601,7 @@ export async function attachConfidenceToLatestBrowserAttempt(
   if (!Array.isArray(db.questionAttempts)) db.questionAttempts = [];
   const nowMs = Date.parse(now());
   const recent = [...db.questionAttempts].reverse().find((attempt) => {
+    if (!ownsAttempt(db, attempt, userId)) return false;
     if (attempt.confidence) return false;
     if (attempt.source !== "browser") return false;
     if (Boolean(attempt.correct) !== Boolean(correct)) return false;
@@ -618,7 +629,7 @@ export async function deleteQuestionAttempt(
   const index = db.questionAttempts.findIndex(
     (attempt) =>
       String(attempt.id) === String(id) &&
-      (!attempt.userId || attempt.userId === userId),
+      ownsAttempt(db, attempt, userId),
   );
   if (index < 0) return null;
   const [removed] = db.questionAttempts.splice(index, 1);
@@ -644,10 +655,10 @@ export async function updateQuestionAttempt(
   const index = db.questionAttempts.findIndex(
     (attempt) =>
       String(attempt.id) === id &&
-      (!attempt.userId || attempt.userId === userId),
+      ownsAttempt(db, attempt, userId),
   );
   if (index < 0) return null;
-  db.questionAttempts[index] = { ...db.questionAttempts[index], ...patch };
+  db.questionAttempts[index] = { ...db.questionAttempts[index], ...patch, userId };
   writeDatabase(db);
   return db.questionAttempts[index];
 }
@@ -815,7 +826,7 @@ export async function getQuestionAttempts(
 ): Promise<QuestionAttempt[]> {
   const db = readDatabase();
   const attempts = (db.questionAttempts || []).filter(
-    (attempt) => !attempt.userId || attempt.userId === userId,
+    (attempt) => ownsAttempt(db, attempt, userId),
   );
   return attempts.slice(-Math.max(1, limit));
 }
@@ -826,7 +837,7 @@ export async function getAllQuestionAttempts(
 ): Promise<QuestionAttempt[]> {
   const db = readDatabase();
   return (db.questionAttempts || []).filter(
-    (attempt) => !attempt.userId || attempt.userId === userId,
+    (attempt) => ownsAttempt(db, attempt, userId),
   );
 }
 
@@ -2317,10 +2328,13 @@ export async function exportDatabaseForUser(userId: number): Promise<string> {
   userDb.counters = counters;
 
   const totalRecords =
-    userDb.disciplines.length + userDb.topics.length + userDb.revisions.length;
+    userDb.disciplines.length + userDb.topics.length + userDb.revisions.length +
+    userDb.questionAttempts.length + userDb.questionErrors.length +
+    userDb.questionBookmarks.length + userDb.questionReviewState.length +
+    userDb.questionSets.length + userDb.mockExams.length;
   if (totalRecords === 0) {
     throw new Error(
-      "O seu banco de dados de estudos está vazio. Sincronize com o Supabase primeiro ou comece a estudar!",
+      "O seu banco de dados de estudos está vazio. Não há registros para exportar.",
     );
   }
 
@@ -2522,7 +2536,7 @@ export async function getDashboardStats(userId: number) {
         ),
         topics,
         attempts: ((db as any).questionAttempts || []).filter(
-          (attempt: any) => !attempt.userId || attempt.userId === userId,
+          (attempt: any) => ownsAttempt(db, attempt, userId),
         ),
       });
       return {
@@ -3691,7 +3705,7 @@ export async function listAnsweredSignatures(
   const db = readDatabase();
   const signatures = new Set<string>();
   for (const attempt of db.questionAttempts || []) {
-    if (attempt.userId && attempt.userId !== userId) continue;
+    if (!ownsAttempt(db, attempt, userId)) continue;
     if (!attempt.answered) continue;
     for (const signature of recordStatementSignatures(attempt)) {
       signatures.add(signature);
@@ -3712,7 +3726,7 @@ export async function questionHistory(userId: number, questionId: string) {
   const attempts = (db.questionAttempts || [])
     .filter(
       (attempt) =>
-        (!attempt.userId || attempt.userId === userId) &&
+        ownsAttempt(db, attempt, userId) &&
         (attempt.questionId === qid || attempt.questionSignature === qid),
     )
     .sort((a, b) =>
@@ -5903,9 +5917,12 @@ export async function getRecentStudySessions(
   const db = readDatabase();
   const user = db.users.find((u) => u.id === userId);
   const log = user?.settings?.studySessionLog ?? [];
-  return log.filter(({ date }) =>
-    (!range?.since || date >= range.since) && (!range?.until || date <= range.until),
-  ).reverse().slice(0, limit);
+  return recentSessionsWithBank(
+    log,
+    (db.questionAttempts ?? []).filter(a => ownsAttempt(db, a, userId)),
+    limit,
+    range,
+  );
 }
 
 export interface ExamEditalItem {
@@ -6467,7 +6484,7 @@ function recallsForTopic(
     .filter(
       (attempt) =>
         attempt.topicId === topicId &&
-        (!attempt.userId || attempt.userId === userId) &&
+        ownsAttempt(db, attempt, userId) &&
         attempt.context !== "pretest" &&
         attempt.correct === true,
     )

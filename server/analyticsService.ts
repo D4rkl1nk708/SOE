@@ -1,3 +1,4 @@
+import { bankOutsideTopics } from "../shared/bankActivity";
 /**
  * Serviço de analytics — lógica de relatórios e estatísticas.
  * Separado de jsonStorage.ts para respeitar o SRP:
@@ -57,16 +58,12 @@ function sumTopicPerf(topics: Topic[]): PerfSummary {
 }
 
 export async function getDashboardStats(userId: number) {
-  const [user, disciplines, topics, revisions] = await Promise.all([
-    storage
-      .getUserByOpenId("")
-      .then(() => null)
-      .catch(() => null), // placeholder
+  const [settings, disciplines, topics, revisions] = await Promise.all([
+    storage.getUserSettings(userId),
     storage.getDisciplinesByUser(userId),
     storage.getTopicsByUser(userId),
     storage.getRevisionsByUser(userId),
   ]);
-  const settings = await storage.getUserSettings(userId);
 
   const today = localDayISO();
   // Pendente = vencida ou de hoje (definição única; antes o dashboard
@@ -127,6 +124,7 @@ export async function getDashboardStats(userId: number) {
     pendingRevisions,
     completedRevisions,
     settings: settingsView,
+    bankOutsideTopics: bankOutsideTopics(settings?.questionAttempts),
     disciplineStats: disciplines.map((d) => {
       const discTopics = topicsByDiscipline.get(d.id) ?? [];
       const totalCorrect = discTopics.reduce(

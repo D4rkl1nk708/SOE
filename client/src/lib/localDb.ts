@@ -1,3 +1,4 @@
+import { bankOutsideTopics, recentSessionsWithBank } from "@shared/bankActivity";
 import type { QuestionAttempt } from "@shared/types";
 import {
   buildRevisionScreen,
@@ -961,8 +962,14 @@ async function ensureLocalUser(): Promise<User> {
       const { value } = await Preferences.get({ key: "soe_user_backup" });
       if (value) {
         const backup = JSON.parse(value);
-        await db.users.put(backup);
-        u = backup;
+        if (backup.id === LOCAL_USER_ID) {
+          u = await db.transaction("rw", db.users, async () => {
+            const existing = await db.users.get(LOCAL_USER_ID);
+            if (existing) return existing;
+            await db.users.add(backup);
+            return backup;
+          });
+        }
       }
     } catch (e) {
       console.warn("[LocalDb] Falha ao recuperar backup:", e);
@@ -1000,8 +1007,15 @@ async function ensureLocalUser(): Promise<User> {
       updatedAt: now(),
       lastSignedIn: now(),
     };
-    await db.users.add(u);
-    await db.counters.put({ key: "users", value: 1 });
+    const candidate = u;
+    // Várias consultas da primeira tela podem iniciar antes da criação.
+    u = await db.transaction("rw", db.users, db.counters, async () => {
+      const existing = await db.users.get(LOCAL_USER_ID);
+      if (existing) return existing;
+      await db.users.add(candidate);
+      await db.counters.put({ key: "users", value: 1 });
+      return candidate;
+    });
   }
   await recoverLocalAttemptsFromStudyEvents(u as User);
   return u as User;
@@ -1069,9 +1083,15 @@ export async function localUpdateSettings(
       "Intervalo da segunda fase de revisões deve ficar entre 1 e 365 dias.",
     );
   }
-  const u = await ensureLocalUser();
-  const settings = { ...(u.settings as Record<string, unknown>), ...input };
-  await db.users.update(LOCAL_USER_ID, { settings, updatedAt: now() });
+  await ensureLocalUser();
+  // Ler e atualizar na mesma transação evita que uma preferência gravada
+  // em paralelo restaure uma cópia antiga de settings.questionAttempts.
+  await db.transaction("rw", db.users, async () => {
+    const u = await db.users.get(LOCAL_USER_ID);
+    if (!u) throw new Error("Usuário local não encontrado.");
+    const settings = { ...(u.settings as Record<string, unknown>), ...input };
+    await db.users.update(LOCAL_USER_ID, { settings, updatedAt: now() });
+  });
 
   if (Capacitor.isNativePlatform()) {
     try {
@@ -1660,6 +1680,8 @@ export async function localRecordQuestionAttempt(input: {
   answeredAt?: string;
   bankDisciplina?: string;
   bankAssunto?: string;
+  bankFormato?: string;
+  bankSessionId?: string;
   disciplineId?: number;
   questionId?: string;
   banca?: string;
@@ -1699,7 +1721,7 @@ export async function localRecordQuestionAttempt(input: {
         : [];
 
       if (input.source === "base" && attemptId) {
-        const recorded = attempts.find((attempt) => attempt.id === attemptId);
+        const recorded = attempts.find((attempt) => localAttemptOwner(attempt) && attempt.id === attemptId);
         if (recorded) return recorded;
       }
       const seenBefore = input.questionId
@@ -1712,6 +1734,7 @@ export async function localRecordQuestionAttempt(input: {
 
       const record = {
         ...fields,
+        userId: LOCAL_USER_ID,
         // Assinatura normalizada (dedupe entre fontes): base traz a sua;
         // captura do Browser deriva do snippet (prefixo casa com a base).
         statementSignature:
@@ -2304,8 +2327,15 @@ export async function localCalendarGetActivities(input: {
 export async function localImportExportBackup(): Promise<string> {
   // 6.10.2 (QA, ressalva alta): backup de dados do aluno não carrega
   // credencial. Mesma regra do desktop, uma função só (`shared/backupSecrets`).
-  const rawUsers = await db.users.toArray();
-  const users = rawUsers.map(withoutSecrets);
+  const rawUsers = await db.users.where("id").equals(LOCAL_USER_ID).toArray();
+  const users = rawUsers.map(user => {
+    const safe = withoutSecrets(user);
+    const attempts = safe.settings?.questionAttempts;
+    if (Array.isArray(attempts)) {
+      safe.settings = { ...safe.settings, questionAttempts: attempts.filter(localAttemptOwner) };
+    }
+    return safe;
+  });
   const disciplines = await localDisciplineList();
   const topics = await db.topics.toArray();
   const revisions = await db.revisions.toArray();
@@ -2317,7 +2347,11 @@ export async function localImportExportBackup(): Promise<string> {
   const subjectiveAnswers = await db.subjectiveAnswers.toArray();
   const essays = await db.essays.toArray();
   const conceptConfusions = await db.conceptConfusions.toArray();
-  const rawExtras = await db.extraCollections.toArray();
+  const rawExtras = (await db.extraCollections.toArray()).map(extra => {
+    if (Array.isArray(extra.data))
+      return { ...extra, data: extra.data.filter(row => !row || localAttemptOwner(row)) };
+    return extra;
+  });
   const extras: Record<string, any> = {};
   for (const ext of rawExtras) extras[ext.key] = ext.data;
 
@@ -2342,7 +2376,7 @@ export async function localImportExportBackup(): Promise<string> {
   const collectAttempts = (list: unknown) => {
     if (!Array.isArray(list)) return;
     for (const attempt of list) {
-      if (!attempt || typeof attempt !== "object") continue;
+      if (!attempt || typeof attempt !== "object" || !localAttemptOwner(attempt)) continue;
       const key = attempt.id
         ? `id:${attempt.id}`
         : `raw:${JSON.stringify(attempt)}`;
@@ -2406,7 +2440,11 @@ export async function localImportExportBackup(): Promise<string> {
   const storedCounters = await getCounters();
   const counters: Record<string, number> = { ...storedCounters };
   for (const [name, rows] of Object.entries(collections)) {
-    counters[name] = counterFloor(rows, storedCounters[name]);
+    // Um arquivo antigo pode conter mais de um aluno. Exporte apenas
+    // as linhas deste perfil e mantenha coleções legadas sem userId.
+    const own = rows.filter(row => row && localAttemptOwner(row));
+    collections[name] = own;
+    counters[name] = counterFloor(own, storedCounters[name]);
   }
 
   // Extras desconhecidos continuam saindo no topo (compat), mas nunca
@@ -2542,22 +2580,21 @@ export async function localImportImportBackup(input: {
     return Array.from(byKey.values());
   };
 
-  // Tentativas: coleção do arquivo + settings de cada usuário do arquivo.
+  // Não copie respostas de outros usuários para o primeiro perfil do arquivo.
+  const importedUsers = Array.isArray(data.users) ? data.users : [];
   const attemptByKey = new Map<string, any>();
-  const collectAttempts = (list: unknown) => {
+  const collectAttempts = (list: unknown, owner?: number) => {
     if (!Array.isArray(list)) return;
     for (const attempt of list) {
       if (!attempt || typeof attempt !== "object") continue;
-      const key = attempt.id
-        ? `id:${attempt.id}`
-        : `raw:${JSON.stringify(attempt)}`;
-      if (!attemptByKey.has(key)) attemptByKey.set(key, attempt);
+      const userId = attempt.userId ?? owner;
+      const key = JSON.stringify([userId, attempt.id ?? attempt]);
+      if (!attemptByKey.has(key)) attemptByKey.set(key, { ...attempt, userId });
     }
   };
-  collectAttempts(effectiveRows("questionAttempts"));
-  for (const user of Array.isArray(data.users) ? data.users : []) {
-    collectAttempts(user?.settings?.questionAttempts);
-  }
+  collectAttempts(effectiveRows("questionAttempts"), importedUsers.length === 1 ? importedUsers[0].id : undefined);
+  for (const user of importedUsers)
+    collectAttempts(user?.settings?.questionAttempts, user.id);
   const questionAttempts = Array.from(attemptByKey.values());
 
   // Confusões: coleção do arquivo + settings.conceptConfusions (servidor).
@@ -2587,13 +2624,13 @@ export async function localImportImportBackup(input: {
     Array.isArray(data.users) ? data.users : [],
     localUsersBefore,
   ).map((user: any, index: number) => {
-    if (index !== 0) return user;
+    const own = questionAttempts.filter(a => a.userId === user.id);
     return {
       ...user,
       settings: {
         ...(user.settings ?? {}),
-        ...(questionAttempts.length > 0 ? { questionAttempts } : {}),
-        ...(conceptConfusions.length > 0 ? { conceptConfusions } : {}),
+        questionAttempts: own,
+        ...(index === 0 && conceptConfusions.length > 0 ? { conceptConfusions } : {}),
       },
     };
   });
@@ -2613,10 +2650,12 @@ export async function localImportImportBackup(input: {
   if (mentorSessions.length > 0) {
     extrasToRestore.set("mentorSessions", mentorSessions);
   }
-  if (usersToRestore.length === 0 && questionAttempts.length > 0) {
+  const owners = new Set(usersToRestore.map(u => u.id));
+  const unassigned = questionAttempts.filter(a => !owners.has(a.userId));
+  if (unassigned.length > 0) {
     // Sem usuário para pendurar settings: as tentativas ficam no extra e
     // o export as recolhe de lá.
-    extrasToRestore.set("questionAttempts", questionAttempts);
+    extrasToRestore.set("questionAttempts", unassigned);
   }
   for (const [key, value] of Object.entries(data)) {
     if (
@@ -3030,6 +3069,7 @@ export async function localDashboardGetStats(): Promise<
       })(),
     },
     disciplineStats,
+    bankOutsideTopics: bankOutsideTopics(settingsList<QuestionAttempt>(u, "questionAttempts").filter(localAttemptOwner)),
     // Extras do 6.10.0 (usados pela extração de fatos e pelo link local).
     signals: mentorSignals,
     recentErrors: mentorSignals.recentErrors,
@@ -6110,12 +6150,12 @@ export async function localStudyRecordSession(input: {
 export async function localStudyRecentSessions(input?: { limit?: number; since?: string; until?: string }) {
   const user = await ensureLocalUser();
   const limit = Math.max(1, Math.min(500, Math.floor(input?.limit ?? 20)));
-  return settingsList<{ date: string }>(user, "studySessionLog")
-    .filter(({ date }) =>
-      (!input?.since || date >= input.since) && (!input?.until || date <= input.until),
-    )
-    .reverse()
-    .slice(0, limit);
+  return recentSessionsWithBank(
+    settingsList(user, "studySessionLog"),
+    settingsList<QuestionAttempt>(user, "questionAttempts").filter(localAttemptOwner),
+    limit,
+    input,
+  );
 }
 
 /**
@@ -10172,6 +10212,10 @@ export async function localListQuestionReviewDue(input?: {
     .slice(0, Math.min(Math.max(input?.limit ?? 100, 1), 1000));
 }
 
+function localAttemptOwner(a: { userId?: number }) {
+  return a.userId == null || a.userId === LOCAL_USER_ID;
+}
+
 export async function localQuestionHistory(input: { questionId: string }) {
   const qid = String(input.questionId || "").trim();
   const user = await db.users.get(LOCAL_USER_ID);
@@ -10182,7 +10226,7 @@ export async function localQuestionHistory(input: { questionId: string }) {
   const attempts = allAttempts
     .filter(
       (attempt) =>
-        attempt?.questionId === qid || attempt?.questionSignature === qid,
+        localAttemptOwner(attempt) && (attempt.questionId === qid || attempt.questionSignature === qid),
     )
     .sort((a, b) =>
       String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
@@ -10231,7 +10275,7 @@ export async function localExplainBankError(input: {
     const attempts = settings.questionAttempts ?? [];
     const attempt = attempts.find(
       (item) =>
-        item.id === input.attemptId && item.source === "base" && !item.correct,
+        localAttemptOwner(item) && item.id === input.attemptId && item.source === "base" && !item.correct,
     );
     if (!attempt) throw new Error("A tentativa ainda não está no histórico.");
     attempt.errorExplanation = input.explanation;
@@ -10268,7 +10312,7 @@ export async function localListBaseAttempts(input?: {
         attempt?.source === "base" &&
         attempt.context !== "pretest" &&
         attempt?.questionId &&
-        (!attempt.userId || attempt.userId === LOCAL_USER_ID),
+        localAttemptOwner(attempt),
     )
     .sort((a, b) =>
       String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
@@ -10321,7 +10365,7 @@ export async function localListAnsweredSignatures(): Promise<{
     : [];
   const signatures = new Set<string>();
   for (const attempt of attempts) {
-    if (!attempt?.answered) continue;
+    if (!attempt?.answered || !localAttemptOwner(attempt)) continue;
     for (const signature of recordStatementSignatures(attempt)) {
       signatures.add(signature);
     }

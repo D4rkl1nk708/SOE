@@ -1,7 +1,9 @@
+import { bankKey } from "@/lib/bankOwner";
 export const SESSION_KEY = "soe-bank-train-session";
 const MOCK_DRAFT_KEY = "soe-bank-mock-draft";
 
 export type SavedTrainSession = {
+  sessionId?: string;
   ids: string[];
   index: number;
   kind: "treino" | "revisao" | "avulsa" | "caderno";
@@ -9,12 +11,17 @@ export type SavedTrainSession = {
   answeredCurrentId?: string | null;
   skippedIds?: string[];
   /** Respostas já registradas na sessão (revisitar não duplica). */
-  results?: Record<string, { chosen: string; correct: boolean }>;
+  results?: Record<
+    string,
+    { chosen: string; correct: boolean; attemptId?: string }
+  >;
 };
 
-export function readSavedTrainSession(): SavedTrainSession | null {
+export function readSavedTrainSession(userId = 1): SavedTrainSession | null {
   try {
-    const raw = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
+    const raw = JSON.parse(
+      localStorage.getItem(bankKey(SESSION_KEY, userId)) ?? "null",
+    );
     if (
       raw &&
       Array.isArray(raw.ids) &&
@@ -30,12 +37,14 @@ export function readSavedTrainSession(): SavedTrainSession | null {
   return null;
 }
 
-export function readMockDraftSummary(): {
+export function readMockDraftSummary(userId = 1): {
   total: number;
   answered: number;
 } | null {
   try {
-    const raw = JSON.parse(localStorage.getItem(MOCK_DRAFT_KEY) ?? "null");
+    const raw = JSON.parse(
+      localStorage.getItem(bankKey(MOCK_DRAFT_KEY, userId)) ?? "null",
+    );
     if (
       raw?.exam?.length &&
       raw.submissionId &&
@@ -51,4 +60,3 @@ export function readMockDraftSummary(): {
   }
   return null;
 }
-

@@ -1,3 +1,4 @@
+import { bankKey } from "@/lib/bankOwner";
 /**
  * Reportes de questões da base: lista LOCAL deste aparelho (localStorage),
  * sem servidor. O aluno marca questão quebrada / gabarito errado / outro
@@ -36,9 +37,9 @@ const STORAGE_KEY = "soe-bank-question-reports";
 export const QUESTION_REPORTS_CHANGED_EVENT =
   "soe-bank-question-reports-changed";
 
-export function readQuestionReports(): QuestionReport[] {
+export function readQuestionReports(userId = 1): QuestionReport[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(bankKey(STORAGE_KEY, userId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -59,11 +60,15 @@ export function readQuestionReports(): QuestionReport[] {
  * dizer "salvo" nesse caso. O evento de mudança só sai com gravação
  * confirmada, para a lista exibida nunca divergir da guardada.
  */
-function writeQuestionReports(reports: QuestionReport[]): boolean {
+function writeQuestionReports(
+  reports: QuestionReport[],
+  userId: number,
+): boolean {
   try {
     const serialized = JSON.stringify(reports);
-    localStorage.setItem(STORAGE_KEY, serialized);
-    if (localStorage.getItem(STORAGE_KEY) !== serialized) return false;
+    localStorage.setItem(bankKey(STORAGE_KEY, userId), serialized);
+    if (localStorage.getItem(bankKey(STORAGE_KEY, userId)) !== serialized)
+      return false;
   } catch {
     return false;
   }
@@ -79,6 +84,7 @@ export function addQuestionReport(
   question: BankQuestion,
   reason: QuestionReportReason,
   note?: string,
+  userId = 1,
 ): boolean {
   const report: QuestionReport = {
     questionId: question.id,
@@ -94,24 +100,24 @@ export function addQuestionReport(
     reportedAt: new Date().toISOString(),
   };
   const next = [
-    ...readQuestionReports().filter((r) => r.questionId !== question.id),
+    ...readQuestionReports(userId).filter((r) => r.questionId !== question.id),
     report,
   ];
-  return writeQuestionReports(next);
+  return writeQuestionReports(next, userId);
 }
 
-export function hasQuestionReport(questionId: string): boolean {
-  return readQuestionReports().some((r) => r.questionId === questionId);
+export function hasQuestionReport(questionId: string, userId = 1): boolean {
+  return readQuestionReports(userId).some((r) => r.questionId === questionId);
 }
 
 /** Retorna true só se a limpeza foi confirmada no localStorage. */
-export function clearQuestionReports(): boolean {
-  return writeQuestionReports([]);
+export function clearQuestionReports(userId = 1): boolean {
+  return writeQuestionReports([], userId);
 }
 
 /** Baixa a lista local como JSON (sem passar por servidor nenhum). */
-export function downloadQuestionReports(): number {
-  const reports = readQuestionReports();
+export function downloadQuestionReports(userId = 1): number {
+  const reports = readQuestionReports(userId);
   const payload = {
     exportadoEm: new Date().toISOString(),
     total: reports.length,
