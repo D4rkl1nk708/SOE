@@ -11,6 +11,23 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.15.0",
+    date: "23/12/2026",
+    title: "Questões abre pronta para estudar",
+    categories: [
+      {
+        title: "Questões",
+        type: "improvement",
+        items: [
+          "A aba abre com o treino no topo: disciplina, quantidade e Iniciar treino em um clique. Treino ou simulado em andamento ganha o botão Continuar com prioridade, e a sessão de treino sobrevive a fechar o app.",
+          "Atalhos com contagem perto do treino: revisar erros, favoritas, revisão vencida e montar simulado. No computador os filtros ficam à esquerda e a lista de questões é o corpo da página; no celular, o botão Filtros mostra quantos estão ativos.",
+          "Cada questão da lista mostra banca, ano, disciplina e seu estado: inédita, acertou ou errou. Gerenciar a base virou uma linha discreta no fim da página.",
+          "Tela de resolução em coluna de leitura: alternativas inteiras clicáveis, Confirmar resposta e depois Próxima questão, com o feedback no mesmo lugar.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.14.1",
     date: "23/12/2026",
     title: "Base de questões incluída no instalador",
