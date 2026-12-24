@@ -689,7 +689,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const isMentorRoute =
     location === "/mentor" || location.startsWith("/mentor?");
   const { theme, toggleTheme, appearanceLayout } = useTheme();
-  const modern = appearanceLayout === "modern";
+  const modern = appearanceLayout !== "previous";
   const [moreOpen, setMoreOpen] = useState(false);
   useEffect(() => {
     if (!moreOpen) return;
@@ -738,7 +738,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const mobileSecondary =
     navMode === "focused" ? FOCUSED_MOBILE_SECONDARY : MOBILE_SECONDARY;
   const moreItems =
-    appearanceLayout === "modern" && navMode === "focused"
+    appearanceLayout !== "previous" && navMode === "focused"
       ? [
           ...mobileSecondary,
           {
