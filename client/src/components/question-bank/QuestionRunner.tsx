@@ -2,10 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
+  Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   Flag,
   History,
+  SkipForward,
   Star,
   X,
   XCircle,
@@ -262,6 +266,16 @@ export type AnswerResult = {
   seconds: number;
 };
 
+export type BankNavigation = {
+  index: number;
+  total: number;
+  correct: number;
+  answered: number;
+  onPrevious?: () => void;
+  onSkip?: () => void;
+  onNext?: () => void;
+};
+
 /**
  * Cartão de resolução de uma questão da base. Gabarito só aparece depois
  * de responder; enunciado/apoio/alternativas são texto puro (sem HTML).
@@ -302,6 +316,8 @@ export function BankQuestionCard({
   hideConfidence = false,
   revealAnswer = false,
   chosenAnswer = null,
+  navigation,
+  sessionResult = null,
 }: {
   question: BankQuestion;
   favorite?: boolean;
@@ -323,6 +339,10 @@ export function BankQuestionCard({
    */
   revealAnswer?: boolean;
   chosenAnswer?: string | null;
+  /** Barra de ações da sessão (Anterior/Pular/Responder/Próxima). */
+  navigation?: BankNavigation;
+  /** Resposta já registrada nesta sessão: revisitar não duplica. */
+  sessionResult?: { chosen: string; correct: boolean } | null;
 }) {
   const [chosen, setChosen] = useState<string | null>(null);
   const [confidence, setConfidence] = useState<Confidence | null>(null);
@@ -361,7 +381,16 @@ export function BankQuestionCard({
         seconds: 0,
       }
     : null;
-  const shownResult = result ?? revealedResult;
+  const sessionShown: AnswerResult | null = sessionResult
+    ? {
+        question,
+        chosen: sessionResult.chosen,
+        correct: sessionResult.correct,
+        confidence: null,
+        seconds: 0,
+      }
+    : null;
+  const shownResult = result ?? sessionShown ?? revealedResult;
 
   const answer = () => {
     if (!chosen || answeredRef.current) return;
@@ -379,6 +408,68 @@ export function BankQuestionCard({
     void onAnswered?.(res);
   };
 
+  // Atalhos da sessão: A–E/1–5 seleciona, Enter responde/avança,
+  // P ou → pula/avança, ← volta. Fora de campos de texto.
+  useEffect(() => {
+    if (!navigation) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      )
+        return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (!shownResult && /^[a-e]$/.test(key)) {
+        const alt = alternatives.find(
+          (a) => a.letra.toLowerCase() === key,
+        );
+        if (alt) {
+          e.preventDefault();
+          setChosen(alt.letra);
+        }
+        return;
+      }
+      if (!shownResult && /^[1-5]$/.test(key)) {
+        const alt = alternatives[Number(key) - 1];
+        if (alt) {
+          e.preventDefault();
+          setChosen(alt.letra);
+        }
+        return;
+      }
+      if (e.key === "Enter") {
+        if (shownResult) {
+          e.preventDefault();
+          navigation.onNext?.();
+        } else if (chosen) {
+          e.preventDefault();
+          answer();
+        }
+        return;
+      }
+      if (key === "p" || e.key === "ArrowRight") {
+        e.preventDefault();
+        if (shownResult) navigation.onNext?.();
+        else navigation.onSkip?.();
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        navigation.onPrevious?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navigation, shownResult, chosen, alternatives]);
+
+  const isLast = navigation ? navigation.index + 1 >= navigation.total : false;
+
   return (
     <Card
       className={cn("mx-auto w-full max-w-[780px] p-4 sm:p-6", BANK_FOCUS_CLS)}
@@ -387,6 +478,8 @@ export function BankQuestionCard({
         <div className="min-w-0">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-primary">
             {bankLabel(question)}
+            {navigation &&
+              ` · Questão ${navigation.index + 1} de ${navigation.total}`}
           </p>
           <p className="mt-0.5 text-[12px] leading-5 text-muted-foreground">
             {[question.orgao, question.cargo, question.concurso]
@@ -461,7 +554,9 @@ export function BankQuestionCard({
         {alternatives.map((alt, index) => {
           const selected = revealAnswer
             ? chosenAnswer === alt.letra
-            : chosen === alt.letra;
+            : sessionResult
+              ? sessionResult.chosen === alt.letra
+              : chosen === alt.letra;
           const isGabarito =
             shownResult && isCorrectAnswer(question, alt.letra);
           const isWrongChoice = shownResult && selected && !shownResult.correct;
@@ -487,10 +582,33 @@ export function BankQuestionCard({
                 shownResult && !isGabarito && !isWrongChoice && "opacity-70",
               )}
             >
-              <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-secondary text-[11px] font-semibold">
+              <span
+                className={cn(
+                  "grid h-7 w-7 shrink-0 place-items-center rounded-full border text-[12px] font-bold",
+                  isGabarito
+                    ? "border-emerald-500 bg-emerald-500 text-white"
+                    : isWrongChoice
+                      ? "border-destructive bg-destructive text-white"
+                      : selected
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-secondary text-foreground",
+                )}
+              >
                 {alt.letra}
               </span>
-              <span className="whitespace-pre-wrap">{alt.texto}</span>
+              <span className="min-w-0 flex-1 whitespace-pre-wrap">
+                {alt.texto}
+              </span>
+              {isGabarito && (
+                <span className="flex shrink-0 items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                  <Check size={14} /> Gabarito
+                </span>
+              )}
+              {isWrongChoice && (
+                <span className="flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[var(--accent-red)]">
+                  <X size={14} /> Sua resposta
+                </span>
+              )}
             </button>
           );
         })}
@@ -524,7 +642,51 @@ export function BankQuestionCard({
         </div>
       )}
 
-      {!shownResult ? (
+      {navigation ? (
+        <div className="sticky bottom-2 z-20 mt-4 flex flex-wrap items-center gap-2 rounded-[10px] border border-border bg-background/95 px-2.5 py-2 shadow-sm backdrop-blur">
+          <button
+            type="button"
+            disabled={navigation.index === 0}
+            onClick={navigation.onPrevious}
+            className="flex h-11 items-center gap-1 rounded-[9px] border border-border px-3 text-[13px] font-medium text-foreground hover:bg-secondary/60 disabled:opacity-40 md:h-10"
+          >
+            <ChevronLeft size={15} /> Anterior
+          </button>
+          {!shownResult && (
+            <button
+              type="button"
+              onClick={navigation.onSkip}
+              className="flex h-11 items-center gap-1 rounded-[9px] border border-border px-3 text-[13px] font-medium text-foreground hover:bg-secondary/60 md:h-10"
+            >
+              <SkipForward size={15} /> Pular
+            </button>
+          )}
+          <span className="ml-auto hidden text-[12px] tabular-nums text-muted-foreground sm:block">
+            {navigation.correct}/{navigation.answered} acertos
+          </span>
+          {!shownResult ? (
+            <button
+              type="button"
+              disabled={!chosen}
+              onClick={answer}
+              className="flex h-11 items-center rounded-[9px] bg-primary px-5 text-[13px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40 md:h-10"
+            >
+              Responder
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={navigation.onNext}
+              className="flex h-11 items-center gap-1 rounded-[9px] bg-primary px-5 text-[13px] font-semibold text-primary-foreground hover:opacity-90 md:h-10"
+            >
+              {isLast ? "Concluir" : "Próxima questão"}
+              {!isLast && <ChevronRight size={15} />}
+            </button>
+          )}
+        </div>
+      ) : null}
+
+      {!shownResult && !navigation ? (
         <button
           type="button"
           disabled={!chosen}
@@ -533,7 +695,7 @@ export function BankQuestionCard({
         >
           Confirmar resposta
         </button>
-      ) : (
+      ) : shownResult ? (
         <div
           role="status"
           aria-live="polite"
@@ -579,7 +741,7 @@ export function BankQuestionCard({
             )}
           </div>
         </div>
-      )}
+      ) : null}
 
       {footer?.(shownResult)}
 

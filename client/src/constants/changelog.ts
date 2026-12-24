@@ -11,6 +11,22 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.15.1",
+    date: "23/12/2026",
+    title: "Pular questão e navegação no treino",
+    categories: [
+      {
+        title: "Questões",
+        type: "improvement",
+        items: [
+          "Dá para pular a questão sem responder: botão Pular sempre visível na barra de ações, junto de Anterior, Responder e Próxima questão. Questão pulada não conta como erro nem acerto e volta como inédita depois.",
+          "Cabeçalho com banca, ano, órgão/cargo e disciplina/assunto; alternativas A–E com letra em círculo e gabarito destacado na própria alternativa após responder. Contador de acertos e erros da sessão sempre visível.",
+          "Atalhos de teclado: A–E ou 1–5 seleciona, Enter responde ou avança, P ou seta direita pula, seta esquerda volta. Revisitar uma questão já respondida na sessão não duplica a tentativa.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.15.0",
     date: "23/12/2026",
     title: "Questões abre pronta para estudar",

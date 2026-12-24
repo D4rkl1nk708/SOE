@@ -101,6 +101,8 @@ type SavedTrainSession = {
   kind: "treino" | "revisao" | "avulsa" | "caderno";
   score: { correct: number; answered: number };
   answeredCurrentId?: string | null;
+  /** Respostas já registradas na sessão (revisitar não duplica). */
+  results?: Record<string, { chosen: string; correct: boolean }>;
 };
 
 export function readSavedTrainSession(): SavedTrainSession | null {
@@ -247,6 +249,9 @@ export default function QuestionBank() {
   const [answeredCurrentId, setAnsweredCurrentId] = useState<string | null>(
     null,
   );
+  const [sessionResults, setSessionResults] = useState<
+    Record<string, { chosen: string; correct: boolean }>
+  >({});
   const [historyByQuestion, setHistoryByQuestion] = useState<
     Record<
       string,
@@ -899,6 +904,7 @@ export default function QuestionBank() {
     scrollQuestionBankToTop();
     setQueueKind(kind);
     setAnsweredCurrentId(null);
+    setSessionResults({});
     setSessionScore({ correct: 0, answered: 0 });
     void loadHistory(questions[0]);
   };
@@ -913,13 +919,14 @@ export default function QuestionBank() {
       kind: queueKind,
       score: sessionScore,
       answeredCurrentId,
+      results: sessionResults,
     };
     try {
       localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
     } catch {
       /* sem espaço: a sessão segue em memória */
     }
-  }, [queue, queueIndex, queueKind, sessionScore, answeredCurrentId]);
+  }, [queue, queueIndex, queueKind, sessionScore, answeredCurrentId, sessionResults]);
 
   const clearSavedSession = () => {
     try {
@@ -943,10 +950,7 @@ export default function QuestionBank() {
       setSavedSession(null);
       return;
     }
-    const startIndex =
-      saved.answeredCurrentId === saved.ids[saved.index]
-        ? saved.index + 1
-        : saved.index;
+    const startIndex = saved.index;
     if (startIndex >= saved.ids.length) {
       clearSavedSession();
       toast.success(
@@ -968,7 +972,8 @@ export default function QuestionBank() {
     setQueueIndex(Math.min(startIndex, questions.length - 1));
     setQueueKind(saved.kind);
     setSessionScore(saved.score);
-    setAnsweredCurrentId(null);
+    setSessionResults(saved.results ?? {});
+    setAnsweredCurrentId(saved.answeredCurrentId ?? null);
     scrollQuestionBankToTop();
     void loadHistory(questions[Math.min(startIndex, questions.length - 1)]);
   };
@@ -1073,10 +1078,37 @@ export default function QuestionBank() {
       return;
     }
     const next = queueIndex + 1;
-    setAnsweredCurrentId(null);
+    setAnsweredCurrentId(sessionResults[queue[next].id] ? queue[next].id : null);
     setQueueIndex(next);
     scrollQuestionBankToTop();
     void loadHistory(queue[next]);
+  };
+
+  // Pular: avança sem registrar tentativa — não conta erro/acerto,
+  // não cria SM-2; a questão volta como inédita em treinos futuros.
+  const skipInQueue = () => {
+    if (!queue) return;
+    if (queueIndex + 1 >= queue.length) {
+      endQueue();
+      toast.success(
+        `Sessão encerrada: ${sessionScore.correct}/${sessionScore.answered} acertos.`,
+      );
+      return;
+    }
+    const next = queueIndex + 1;
+    setAnsweredCurrentId(sessionResults[queue[next].id] ? queue[next].id : null);
+    setQueueIndex(next);
+    scrollQuestionBankToTop();
+    void loadHistory(queue[next]);
+  };
+
+  const previousInQueue = () => {
+    if (!queue || queueIndex === 0) return;
+    const prev = queueIndex - 1;
+    setAnsweredCurrentId(sessionResults[queue[prev].id] ? queue[prev].id : null);
+    setQueueIndex(prev);
+    scrollQuestionBankToTop();
+    void loadHistory(queue[prev]);
   };
 
   const finishMock = async (result: BankMockResult) => {
@@ -1429,8 +1461,9 @@ export default function QuestionBank() {
                   : queueKind === "caderno"
                     ? "Caderno próprio"
                     : "Treino da base"}{" "}
-              · {queueIndex + 1} de {queue.length} · {sessionScore.correct}/
-              {sessionScore.answered} acertos
+              · Questão {queueIndex + 1} de {queue.length} ·{" "}
+              {sessionScore.correct} acertos ·{" "}
+              {sessionScore.answered - sessionScore.correct} erros
             </p>
             <button
               type="button"
@@ -1446,7 +1479,25 @@ export default function QuestionBank() {
             favorite={favoriteIds.has(queue[queueIndex].id)}
             onToggleFavorite={toggleFavorite}
             history={historyByQuestion[queue[queueIndex].id]}
+            navigation={{
+              index: queueIndex,
+              total: queue.length,
+              correct: sessionScore.correct,
+              answered: sessionScore.answered,
+              onPrevious: previousInQueue,
+              onSkip: skipInQueue,
+              onNext: nextInQueue,
+            }}
+            sessionResult={sessionResults[queue[queueIndex].id] ?? null}
             onAnswered={(result) => {
+              if (sessionResults[result.question.id]) return;
+              setSessionResults((prev) => ({
+                ...prev,
+                [result.question.id]: {
+                  chosen: result.chosen,
+                  correct: result.correct,
+                },
+              }));
               setAnsweredCurrentId(result.question.id);
               return recordAnswer(result, {
                 review: queueKind === "revisao",
@@ -1460,19 +1511,6 @@ export default function QuestionBank() {
                 explanation,
               });
             }}
-            footer={(result) =>
-              result ? (
-                <button
-                  type="button"
-                  onClick={nextInQueue}
-                  className="mt-4 flex h-11 items-center rounded-[10px] bg-primary px-5 text-[13px] font-medium text-primary-foreground hover:opacity-90 md:h-10"
-                >
-                  {queueIndex + 1 >= queue.length
-                    ? "Concluir"
-                    : "Próxima questão"}
-                </button>
-              ) : null
-            }
           />
         </div>
       ) : (

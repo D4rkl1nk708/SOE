@@ -29,10 +29,15 @@ describe("sessão de treino persistida da aba Questões", () => {
         kind: "treino",
         score: { correct: 1, answered: 1 },
         answeredCurrentId: "q2",
+        results: { q1: { chosen: "A", correct: true } },
       }),
     );
     expect(readSavedTrainSession()?.index).toBe(1);
     expect(readSavedTrainSession()?.answeredCurrentId).toBe("q2");
+    // Respostas da sessão persistem: revisitar/pular não duplica.
+    expect(readSavedTrainSession()?.results).toEqual({
+      q1: { chosen: "A", correct: true },
+    });
   });
 
   it("resume rascunho de simulado em andamento e ignora submetido", () => {
