@@ -616,12 +616,20 @@ function decisionCandidate(input: {
           attempt.disciplineId === candidate.disciplineId),
     )
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  const mastery =
-    topicState != null
-      ? decisionClamp01(topicState.accuracy / 100)
-      : candidate.unit === "pct"
-        ? decisionClamp01(candidate.numberValue / 100)
-        : 0.5;
+  // Domínio sem questões observadas é desconhecido, não zero. A referência
+  // neutra abaixo é uma hipótese de ordenação, não uma métrica do aluno.
+  const hasMastery = Boolean(topicState && topicState.questionsResolved > 0);
+  const mastery = hasMastery && topicState
+    ? decisionClamp01(topicState.accuracy / 100)
+    : 0.5;
+  const citedFacts = candidate.facts.filter((fact) =>
+    candidate.factKeys.includes(fact.key) && fact.value != null,
+  );
+  // A confiança vem da amostra das fontes citadas, não de persistência
+  // isolada. Uma fonte fraca continua visível e só modula a prioridade.
+  const evidenceConfidence = citedFacts.length
+    ? citedFacts.reduce((sum, fact) => sum + decisionClamp01(fact.confidence), 0) / citedFacts.length
+    : 0;
   const materialityRatio = decisionClamp01(
     candidate.materialityValue / Math.max(1, candidate.materialityThreshold),
   );
@@ -666,8 +674,9 @@ function decisionCandidate(input: {
     },
     readiness: {
       evidenceStrength: decisionClamp01(
-        0.5 * materialityRatio +
-          0.5 * Math.min(1, candidate.observedDays.length / 3),
+        0.5 * evidenceConfidence +
+          0.3 * materialityRatio +
+          0.2 * Math.min(1, candidate.observedDays.length / 3),
       ),
       daysSinceSignal,
       daysToDeadline: input.model.daysToExam ?? null,
@@ -675,9 +684,10 @@ function decisionCandidate(input: {
     boundary: inCurrentSubject ? input.boundary : "fora_de_sessao",
     gain: {
       expectedGain: decisionClamp01(
-        candidate.urgency * 0.6 + materialityRatio * 0.4,
+        (candidate.urgency * 0.6 + materialityRatio * 0.4) *
+          (0.5 + 0.5 * evidenceConfidence),
       ),
-      // Sem intervenção, o aluno chegaria lá na proporção do domínio atual.
+      // Heurística de ordenação, não previsão causal de aprendizagem.
       baselineGain: decisionClamp01(mastery * 0.5),
       attentionMinutes: Math.max(1, candidate.prepared.minutes ?? 15),
     },
