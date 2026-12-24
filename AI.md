@@ -718,7 +718,7 @@ npm run audit:mentor    # auditoria do Mentor
 
 ## 8. Plano de evolução — Mentor como núcleo do SOE e aparência Monocromática
 
-**Estado:** planejado; nenhuma mudança funcional validada nesta etapa. Baseline
+**Estado:** implementação parcial no PR #27; plano original publicado na main pelo PR #26. Ver checkpoint 8.9 para evidências e pendências. Baseline
 documental: 6.16.2. Publicar este plano em commit separado antes do código;
 atualizar esta seção por evidência após cada etapa, sem apagar o histórico.
 Escopo autorizado: centralidade do Mentor, proatividade agêntica, integração
@@ -897,11 +897,11 @@ do aluno sem autorização.
 | --- | --- | --- |
 | Motor integrado | Evidência real até resultado persistido, sem duplicação | Planejado |
 | Proatividade | Iniciativa útil, silêncio justificado e seguimento contextual | Planejado |
-| Autonomia | Ação preparada e confirmação/delegação verificável | Planejado |
+| Autonomia | Ação preparada e confirmação/delegação verificável | Parcial: reação confirmada antes de navegar |
 | Memória e eficácia | Continuidade, correção e avaliação sem causalidade inventada | Planejado |
-| Hoje e ferramentas | Próximo passo executável e acesso preservado | Planejado |
+| Hoje e ferramentas | Próximo passo executável e acesso preservado | Parcial: recomendação alinhada ao bloco real |
 | Comunicação | Aviso e conversa ligados, preferências respeitadas | Planejado |
-| Monocromático | Terceira opção persistente, responsiva, claro/escuro | Planejado |
+| Monocromático | Terceira opção persistente, responsiva, claro/escuro | Implementação inicial; CI do primeiro lote verde |
 | Paridade e qualidade | Suítes, conversa e build comprovados | Planejado |
 | Android/Electron | Validação em ambiente real registrada separadamente | Planejado |
 | Release | PR/checks/versão/assets conferidos | Planejado |
@@ -911,3 +911,12 @@ funcional desta iniciativa. Auditoria de implementação e testes ainda
 não executados; o catálogo existente é baseline documental, não prova
 independente. Decisões de design (nome, paleta, organização progressiva)
 são propostas de implementação dentro do escopo autorizado.
+
+### 8.9. Checkpoint de implementação — PR #27
+
+- Auditoria parcial: servidor e Android/Dexie chamam `planMentorCycle`; já existem seleção por necessidade/ganho, forma pedagógica, memória de resposta, auditoria e guardião. A decisão legada F1 não desconta janelas/dispensas no score efetivo. No veredito do catálogo existe ainda supressão por grupo após reação explícita; revisar granularidade junto com a identidade do ledger, sem introduzir cooldown. Worker Java, concorrência, sincronização e associação longitudinal ainda precisam de auditoria e validação.
+- Fase E: 11 commits iniciais até `b9412b5` adicionaram `monochrome`, seletor, paleta e integração às telas modernas; CI build-and-test e e2e concluíram com sucesso nesse SHA. Isso não comprova fidelidade às artes nem acessibilidade/contraste em todos os componentes. Preservação das cores e persistência precisam de teste dedicado.
+- Fase D: `e32c307` alinha título/motivo da missão ao bloco efetivamente executado em Hoje; elimina chamada automática à IA dessa tela, quantidade fictícia de questões e mínimo artificial de blocos; encaminha mapeamento ao edital. As demais funções de recomendação continuam disponíveis. Ainda falta integrar as oportunidades proativas à missão e concluir a hierarquia das telas.
+- Fase B: `016c1cd` usa confiança das fontes citadas para prontidão e ganho esperado, sem novo portão de entrega; ausência de questões não equivale a domínio zero. A referência neutra é hipótese de ranking, não medida. Alteração compartilhada pelos dois orquestradores TS; paridade nativa não verificada.
+- Fase C: `c2ab156`, `add5a2b` e `a1c99bf` confirmam a reação no storage antes de iniciar a ação ou exibir sucesso, impedem clique duplo no card e adicionam casos de teste de recusa e confirmação. O registro de aceite ainda não prova início/conclusão da sessão.
+- Validação: checks do SHA `a1c99bf` estavam em execução/filas quando consultados. Não houve teste em dispositivo físico, release, bump de versão ou merge do PR #27. Fases B–D e F não concluídas. Não declarar entrega integral com base neste checkpoint.
