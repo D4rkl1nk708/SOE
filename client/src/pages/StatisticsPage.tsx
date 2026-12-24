@@ -34,7 +34,7 @@ function Overview({ days }: { days: number }) {
 type Tab = "overview" | "topics" | "analytics";
 
 export default function StatisticsPage() {
-  const modern = useAppearanceLayout() === "modern";
+  const modern = useAppearanceLayout() !== "previous";
   const [days, setDays] = useState(7);
   const hash = window.location.hash.replace("#", "") as Tab;
   const [tab, setTab] = useState<Tab>(

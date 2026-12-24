@@ -47,10 +47,23 @@ function write(rows: Notice[]) {
 export function recordNotices(incoming: unknown[]) {
   const current = readInbox();
   const byId = new Map(current.map((row) => [row.id, row]));
-  for (const row of incoming)
-    if (isNotice(row) && !byId.has(row.id)) byId.set(row.id, row);
-  if (byId.size !== current.length)
-    write([...byId.values()].sort((a, b) => b.at - a.at));
+  let changed = false;
+  for (const row of incoming) {
+    if (!isNotice(row)) continue;
+    const saved = byId.get(row.id);
+    if (!saved) {
+      byId.set(row.id, row);
+      changed = true;
+    } else if (
+      row.messageId &&
+      row.messageId !== saved.messageId &&
+      (!saved.messageId || saved.messageId.startsWith("n-"))
+    ) {
+      byId.set(row.id, { ...saved, messageId: row.messageId });
+      changed = true;
+    }
+  }
+  if (changed) write([...byId.values()].sort((a, b) => b.at - a.at));
 }
 
 export function markNoticeRead(id?: string) {

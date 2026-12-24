@@ -7,6 +7,7 @@
  * - Safe ID remapping and counter normalization
  */
 
+import { preferredMentorProgress } from "./mentorEpisode";
 import { localDayFrom } from "./localDay";
 import { mergeMentorReactions } from "./mentorReactions";
 import { migrateLegacyBrowserData } from "./legacyBrowserData";
@@ -602,6 +603,8 @@ export function smartMergeDatabases(
   // 4. Question Errors (Deduplicated by fingerprint)
   const canonicalErrors = new Map<string, any>();
   let nextErrId = 1;
+  const errorRemapA = new Map<number, number>();
+  const errorRemapB = new Map<number, number>();
 
   // Índice por apelidos (qid + assinaturas): a mesma questão errada na
   // base num aparelho e via Browser no outro tem qids diferentes, mas a
@@ -623,6 +626,7 @@ export function smartMergeDatabases(
     list: any[],
     discMap: Map<number, number>,
     topMap: Map<number, number>,
+    ids: Map<number, number>,
   ) => {
     if (!Array.isArray(list)) return;
     for (const qe of list) {
@@ -667,6 +671,7 @@ export function smartMergeDatabases(
             updatedAt: qe.updatedAt || nowIso(),
           };
           canonicalErrors.set(key, existing);
+          ids.set(qe.id, existing.id);
           for (const alias of aliases) errorAlias.set(alias, existing);
           continue;
         }
@@ -674,6 +679,7 @@ export function smartMergeDatabases(
       for (const alias of aliases) {
         if (!errorAlias.has(alias)) errorAlias.set(alias, existing);
       }
+      ids.set(qe.id, existing.id);
       // Mapeamento conhecido de um lado preenche o 0 do outro.
       if (!existing.disciplineId && canonicalDiscId)
         existing.disciplineId = canonicalDiscId;
@@ -729,14 +735,30 @@ export function smartMergeDatabases(
     }
   };
 
-  processQuestionErrors(safeA.questionErrors || [], mapDiscIdA, mapTopIdA);
-  processQuestionErrors(safeB.questionErrors || [], mapDiscIdB, mapTopIdB);
+  processQuestionErrors(
+    safeA.questionErrors || [],
+    mapDiscIdA,
+    mapTopIdA,
+    errorRemapA,
+  );
+  processQuestionErrors(
+    safeB.questionErrors || [],
+    mapDiscIdB,
+    mapTopIdB,
+    errorRemapB,
+  );
 
   // 5. Revisions
   const canonicalRevisions = new Map<string, any>();
   let nextRevId = 1;
+  const revisionRemapA = new Map<number, number>();
+  const revisionRemapB = new Map<number, number>();
 
-  const processRevisions = (list: any[], topMap: Map<number, number>) => {
+  const processRevisions = (
+    list: any[],
+    topMap: Map<number, number>,
+    ids: Map<number, number>,
+  ) => {
     if (!Array.isArray(list)) return;
     for (const r of list) {
       if (!r) continue;
@@ -779,11 +801,12 @@ export function smartMergeDatabases(
           existing.updatedAt = r.updatedAt;
         }
       }
+      ids.set(r.id, canonicalRevisions.get(revKey)!.id);
     }
   };
 
-  processRevisions(safeA.revisions || [], mapTopIdA);
-  processRevisions(safeB.revisions || [], mapTopIdB);
+  processRevisions(safeA.revisions || [], mapTopIdA, revisionRemapA);
+  processRevisions(safeB.revisions || [], mapTopIdB, revisionRemapB);
 
   const canonicalMockExams = new Map<string, any>();
   let nextMockId = 1;
@@ -1453,9 +1476,11 @@ export function smartMergeDatabases(
   });
   const messageRemapB = new Map<number, number>();
   const messageKey = (message: any) =>
-    `${message.threadId}::${message.role}::${message.createdAt}::${String(
-      message.content ?? "",
-    ).slice(0, 80)}`;
+    message.workerKey
+      ? `worker:${message.workerKey}`
+      : `${message.threadId}::${message.role}::${message.createdAt}::${String(
+          message.content ?? "",
+        ).slice(0, 80)}`;
   const knownMessages = new Set(mergedMentorMessages.map(messageKey));
   for (const message of mentorMessagesB) {
     if (!message) continue;
@@ -1686,22 +1711,112 @@ export function smartMergeDatabases(
         : row.subjects,
     });
 
+  function remapMentorOpportunity(
+    row: any,
+    topics: Map<number, number>,
+    disciplines: Map<number, number>,
+    revisions: Map<number, number>,
+    errors: Map<number, number>,
+  ) {
+    const next = remapTopicDisc(topics, disciplines)(row);
+    const prepared = row.prepared ? { ...row.prepared } : null;
+    if (!prepared) return next;
+    const mapIds = (ids: number[], map: Map<number, number>) =>
+      ids.flatMap((id) => (map.has(id) ? [map.get(id)!] : []));
+    if (Array.isArray(prepared.revisionIds))
+      prepared.revisionIds = mapIds(prepared.revisionIds, revisions);
+    if (Array.isArray(prepared.questionErrorIds))
+      prepared.questionErrorIds = mapIds(prepared.questionErrorIds, errors);
+    const remapRoute = (route: string) =>
+      route.replace(/([?&]topicId=)(\d+)/, (_: string, prefix: string, id: string) =>
+        prefix + (topics.get(Number(id)) ?? id),
+      ).replace(/([?&](?:revisoes|erros|errorId)=)([^&]+)/,
+        (_: string, prefix: string, ids: string) => {
+          const decoded = new URLSearchParams(`ids=${ids}`).get("ids") ?? "";
+          const map = prefix.includes("revisoes") ? revisions : errors;
+          return prefix + encodeURIComponent(mapIds(decoded.split(",").map(Number), map).join(","));
+        },
+      );
+    if (typeof prepared.route === "string") prepared.route = remapRoute(prepared.route);
+    if (!row.candidateKey) return { ...next, prepared };
+    const remapSubjects = (value: string) => value.replace(/(topic|discipline):(\d+)/g,
+      (_: string, kind: string, id: string) =>
+        `${kind}:${(kind === "topic" ? topics : disciplines).get(Number(id)) ?? id}`,
+    );
+    const candidateKey = remapSubjects(row.candidateKey);
+    try {
+      const [signal, subjects, ids, value, number, route] = JSON.parse(row.key);
+      if (signal === row.candidateKey && Array.isArray(subjects) && Array.isArray(ids) && typeof route === "string") {
+        return {
+          ...next, candidateKey, prepared,
+          key: JSON.stringify([
+            candidateKey, subjects.map(remapSubjects).sort(),
+            mapIds(ids, Array.isArray(prepared.revisionIds) ? revisions : errors).sort((a, b) => a - b),
+            value, number, remapRoute(route),
+          ]),
+        };
+      }
+    } catch {
+      // Backups de versões antigas podem trazer outras chaves.
+    }
+    return { ...next, candidateKey, prepared };
+  }
+
+  const chooseMentorReaction = newerOf(["reactionAt"]);
+  const chooseMentorOpportunity = newerOf([
+    "createdAt",
+    "offeredAt",
+    "reactionAt",
+  ]);
   const mergedMentorOpportunity = mergeKeyedCollection(
     "mentorOpportunity",
     (row) =>
       row.key
         ? `key:${row.key}`
         : `raw:${row.id ?? ""}:${row.createdAt ?? ""}:${row.kind ?? ""}`,
-    newerOf(["createdAt", "offeredAt", "reactionAt"]),
+    (a, b) => {
+      const chosen = a.reactionAt || b.reactionAt ? chooseMentorReaction(a, b) : chooseMentorOpportunity(a, b);
+      const progress = preferredMentorProgress(a.progress, b.progress);
+      return progress ? { ...chosen, progress } : chosen;
+    },
     (row) => ({
-      ...remapTopicDisc(mapTopIdB, mapDiscIdB)(row),
+      ...remapMentorOpportunity(
+        row,
+        mapTopIdB,
+        mapDiscIdB,
+        revisionRemapB,
+        errorRemapB,
+      ),
       messageId:
         row.messageId != null
           ? (messageRemapB.get(row.messageId) ?? row.messageId)
           : row.messageId,
     }),
-    remapTopicDisc(mapTopIdA, mapDiscIdA),
+    (row) =>
+      remapMentorOpportunity(
+        row,
+        mapTopIdA,
+        mapDiscIdA,
+        revisionRemapA,
+        errorRemapA,
+      ),
   );
+  const opportunitiesByMessage = new Map(
+    mergedMentorOpportunity.map((row) => [row.messageId, row]),
+  );
+  for (const message of mergedMentorMessages) {
+    const row = opportunitiesByMessage.get(message.id);
+    if (!row || !message.opportunity) continue;
+    message.opportunityId = row.id;
+    message.opportunity = {
+      ...message.opportunity,
+      id: row.id,
+      state: row.state,
+      route: row.prepared?.route ?? message.opportunity.route,
+      progress: row.progress,
+      snoozedUntil: row.snoozedUntil,
+    };
+  }
   const mergedStudentFact = mergeKeyedCollection(
     "studentFact",
     (row) =>

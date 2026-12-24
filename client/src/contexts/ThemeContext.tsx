@@ -3,14 +3,13 @@ import React, { createContext, useContext, useEffect, useLayoutEffect, useState 
 export type ColorTheme = "mono" | "gold" | "ocean" | "forest" | "rose" | "violet" | "amber" | "slate";
 export type DarkMode = "light" | "dark";
 export type ThemeMode = DarkMode | "system";
-export type AppearanceLayout = "modern" | "previous";
+export type AppearanceLayout = "modern" | "previous" | "monochrome";
 const APPEARANCE_LAYOUT_KEY = "soe_appearance_layout_v1";
 
 function readAppearanceLayout(): AppearanceLayout {
   try {
-    return localStorage.getItem(APPEARANCE_LAYOUT_KEY) === "previous"
-      ? "previous"
-      : "modern";
+    const stored = localStorage.getItem(APPEARANCE_LAYOUT_KEY);
+    return stored === "previous" || stored === "monochrome" ? stored : "modern";
   } catch {
     return "modern";
   }
@@ -142,7 +141,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   });
 
   const [colorSelected, setColorSelected] = useState(() => Boolean(getThemePreference("soe_color")));
-  const effectiveColor = appearanceLayout === "modern" && !colorSelected ? "slate" : colorTheme;
+  const effectiveColor = appearanceLayout === "monochrome" ? "mono" : appearanceLayout === "modern" && !colorSelected ? "slate" : colorTheme;
 
   useLayoutEffect(() => {
     document.documentElement.dataset.soeLayout = appearanceLayout;

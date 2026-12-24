@@ -585,6 +585,7 @@ function decisionCandidate(input: {
   model: MentorStudentModel;
   errors: QuestionError[];
   attempts: QuestionAttempt[];
+  history: MentorOpportunityRecord[];
   boundary: MentorTaskBoundary;
   boundarySubjects: Set<string>;
   now: number;
@@ -616,12 +617,20 @@ function decisionCandidate(input: {
           attempt.disciplineId === candidate.disciplineId),
     )
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  const mastery =
-    topicState != null
-      ? decisionClamp01(topicState.accuracy / 100)
-      : candidate.unit === "pct"
-        ? decisionClamp01(candidate.numberValue / 100)
-        : 0.5;
+  // Domínio sem questões observadas é desconhecido, não zero. A referência
+  // neutra abaixo é uma hipótese de ordenação, não uma métrica do aluno.
+  const hasMastery = Boolean(topicState && topicState.questionsResolved > 0);
+  const mastery = hasMastery && topicState
+    ? decisionClamp01(topicState.accuracy / 100)
+    : 0.5;
+  const citedFacts = candidate.facts.filter((fact) =>
+    candidate.factKeys.includes(fact.key) && fact.value != null,
+  );
+  // A confiança vem da amostra das fontes citadas, não de persistência
+  // isolada. Uma fonte fraca continua visível e só modula a prioridade.
+  const evidenceConfidence = citedFacts.length
+    ? citedFacts.reduce((sum, fact) => sum + decisionClamp01(fact.confidence), 0) / citedFacts.length
+    : 0;
   const materialityRatio = decisionClamp01(
     candidate.materialityValue / Math.max(1, candidate.materialityThreshold),
   );
@@ -647,6 +656,15 @@ function decisionCandidate(input: {
         attempt.correct &&
         (attempt.confidence === "chute" || attempt.confidence === "acho"),
     );
+  const comparisons = input.history.filter((row) =>
+    row.signalId === candidate.signalId && row.topicId === candidate.topicId &&
+    row.progress?.comparison,
+  ).map((row) => row.progress!.comparison!);
+  const observedAdjustment = comparisons.length >= 2
+    ? comparisons.reduce((sum, { before, after }) =>
+        sum + (after.correct / after.total - before.correct / before.total), 0
+      ) / comparisons.length * 0.1
+    : 0;
   return {
     id: candidate.key,
     signalType: candidate.signalId,
@@ -666,8 +684,9 @@ function decisionCandidate(input: {
     },
     readiness: {
       evidenceStrength: decisionClamp01(
-        0.5 * materialityRatio +
-          0.5 * Math.min(1, candidate.observedDays.length / 3),
+        0.5 * evidenceConfidence +
+          0.3 * materialityRatio +
+          0.2 * Math.min(1, candidate.observedDays.length / 3),
       ),
       daysSinceSignal,
       daysToDeadline: input.model.daysToExam ?? null,
@@ -675,9 +694,10 @@ function decisionCandidate(input: {
     boundary: inCurrentSubject ? input.boundary : "fora_de_sessao",
     gain: {
       expectedGain: decisionClamp01(
-        candidate.urgency * 0.6 + materialityRatio * 0.4,
+        (candidate.urgency * 0.6 + materialityRatio * 0.4) *
+          (0.5 + 0.5 * evidenceConfidence) + Math.max(-0.1, Math.min(0.1, observedAdjustment)),
       ),
-      // Sem intervenção, o aluno chegaria lá na proporção do domínio atual.
+      // Heurística de ordenação, não previsão causal de aprendizagem.
       baselineGain: decisionClamp01(mastery * 0.5),
       attentionMinutes: Math.max(1, candidate.prepared.minutes ?? 15),
     },
@@ -906,6 +926,7 @@ function applyMentorDecisionStages(input: {
       model: input.model,
       errors: input.errors,
       attempts: input.attempts,
+      history: input.history,
       boundary: boundaryInfo.boundary,
       boundarySubjects: boundaryInfo.subjectKeys,
       now: input.now,

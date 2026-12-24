@@ -343,7 +343,7 @@ test("Calendário e Sessões gravam os novos formulários", async ({ page }) => 
   const event = "Revisão de teste " + Date.now();
   await calendar.getByLabel("Nome do evento").fill(event);
   await calendar.getByRole("button", { name: "Salvar evento" }).click();
-  await expect(calendar).toBeHidden();
+  await expect(calendar.and(page.locator('[data-state="open"]'))).toHaveCount(0);
   await page.reload();
   await expect(
     page.getByRole("region", { name: "Eventos pessoais" }).getByText(event),
@@ -353,8 +353,36 @@ test("Calendário e Sessões gravam os novos formulários", async ({ page }) => 
   const session = page.getByRole("dialog", { name: "Registrar sessão" });
   await session.getByLabel("Tópico").fill("Sessão manual de teste");
   await session.getByRole("button", { name: "Salvar sessão" }).click();
-  await expect(session).toBeHidden();
+  await expect(session.and(page.locator('[data-state="open"]'))).toHaveCount(0);
   await expect(
     page.getByText("Sessão manual de teste", { exact: true }).first(),
   ).toBeVisible();
+});
+
+test("Monocromático persiste sem modificar a paleta da aparência Novo", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("soe_color"))
+      localStorage.setItem("soe_color", "teal");
+  });
+  await page.goto("/profile?no-splash");
+  await page.getByRole("button", { name: /^Monocromático/ }).click();
+  const shell = page.locator(".soe-app-shell");
+  await expect(shell).toHaveAttribute("data-soe-layout", "monochrome");
+  await page.getByRole("button", { name: /^Sistema/ }).click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await page.reload();
+  await expect(shell).toHaveAttribute("data-soe-layout", "monochrome");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+  await page.getByRole("button", { name: /^Anterior/ }).click();
+  await expect(shell).toHaveAttribute("data-soe-layout", "previous");
+  await page.getByRole("button", { name: /^Novo/ }).click();
+  await expect(shell).toHaveAttribute("data-soe-layout", "modern");
+  expect(await page.evaluate(() => localStorage.getItem("soe_color"))).toBe(
+    "teal",
+  );
 });

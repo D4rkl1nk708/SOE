@@ -1,3 +1,5 @@
+import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
+import { recordNotices } from "@/lib/notificationInbox";
 import { useEffect, useRef } from "react";
 import { Capacitor } from "@capacitor/core";
 import { trpc } from "@/lib/trpc";
@@ -62,7 +64,6 @@ export function MentorBeatBoot() {
   messageAppendRef.current = messageAppend.mutateAsync;
   const proactiveFeedbackRef = useRef(proactiveFeedback.mutateAsync);
   proactiveFeedbackRef.current = proactiveFeedback.mutateAsync;
-  const ledgerImportedRef = useRef(false);
   const clearFuture = trpc.mentor.clearFutureAgenda.useMutation();
   // Motor F1: só pensa e grava. Não depende de chave, permissão ou rede.
   const motor = trpc.mentor.proactiveCycle.useMutation();
@@ -75,30 +76,45 @@ export function MentorBeatBoot() {
   followUpRef.current = followUp.mutate;
 
   useEffect(() => {
-    let last = 0;
-    try {
-      last = Number(window.localStorage.getItem(MENTOR_PROACTIVE_AT_KEY) ?? 0);
-    } catch {}
-    const run = (origem: "abertura" | "retorno") => {
-      const at = Date.now();
-      if (origem === "retorno" && at - last < MENTOR_PROACTIVE_FOREGROUND_MS) {
+    let active = false;
+    let pending = false;
+    let disposed = false;
+    let writeTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const run = (origem: "abertura" | "retorno" | "estudo") => {
+      if (disposed) return;
+      if (active) {
+        pending = true;
         return;
       }
-      last = at;
-      try {
-        window.localStorage.setItem(MENTOR_PROACTIVE_AT_KEY, String(at));
-      } catch {}
+      active = true;
       motorRef.current(
-        { origem, now: at },
+        { origem },
         {
-          onSuccess: (result: any) => {
-            if (result && Number(result.delivered) > 0) {
+          onSuccess: (result) => {
+            if (!result) return;
+            recordNotices(
+              (result.notices ?? []).map(({ messageId, text, at }) => ({
+                id: `mentor-message:${messageId}`,
+                messageId: String(messageId),
+                source: "mentor",
+                title: "Mentor SOE",
+                body: text,
+                at,
+              })),
+            );
+            if (result.delivered || result.progressUpdated) {
               window.dispatchEvent(new CustomEvent(MENTOR_RECADO_EVENT_LOCAL));
-              // O card cancela a agenda proativa de hoje: refaz o plano para
-              // a ignição tirar o alarme fantasma da fila nativa.
-              void utilsRef.current.mentor.beatPlan.invalidate();
+              void utilsRef.current.mentor.currentMission.invalidate();
               void utilsRef.current.mentor.threadList.invalidate();
+              void utilsRef.current.mentor.threadMessages.invalidate();
             }
+          },
+          onSettled: () => {
+            active = false;
+            if (!pending) return;
+            pending = false;
+            run("estudo");
           },
         },
       );
@@ -107,14 +123,22 @@ export function MentorBeatBoot() {
     const onVisible = () => {
       if (document.visibilityState === "visible") run("retorno");
     };
+    const onWrite = () => {
+      clearTimeout(writeTimer);
+      writeTimer = setTimeout(() => {
+        run("estudo");
+        void utilsRef.current.mentor.beatPlan.invalidate();
+      }, 250);
+    };
     document.addEventListener("visibilitychange", onVisible);
-    // Leva A+: tick de 5 min em primeiro plano; em segundo plano não roda.
-    const tick = setInterval(() => {
-      if (document.visibilityState === "visible") run("retorno");
-    }, MENTOR_PROACTIVE_FOREGROUND_MS);
+    window.addEventListener(MENTOR_STUDY_CHANGED, onWrite);
+    const tick = setInterval(onVisible, MENTOR_PROACTIVE_FOREGROUND_MS);
     return () => {
+      disposed = true;
+      clearTimeout(writeTimer);
       clearInterval(tick);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(MENTOR_STUDY_CHANGED, onWrite);
     };
   }, []);
 
@@ -191,6 +215,46 @@ export function MentorBeatBoot() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!native) return;
+    let importing = false;
+    const readLedger = async () => {
+      if (importing || document.visibilityState !== "visible") return;
+      importing = true;
+      try {
+        const added = await importMentorNativeLedgerDeliveries();
+        if (added > 0) void utilsRef.current.mentor.beatPlan.invalidate();
+        const materialized = await materializeMentorWorkerDeliveries((input) =>
+          messageAppendRef.current(input),
+        );
+        if (materialized) {
+          window.dispatchEvent(new CustomEvent(MENTOR_RECADO_EVENT_LOCAL));
+          void utilsRef.current.mentor.threadList.invalidate();
+        }
+        await importMentorNativeLedgerFeedback((event) =>
+          proactiveFeedbackRef.current({
+            type: event.type,
+            intent: event.intent ?? undefined,
+            at: event.at,
+            hour: event.hour,
+          }),
+        );
+      } catch {
+        // A próxima abertura ou retorno lê novamente as entregas do aparelho.
+      } finally {
+        importing = false;
+      }
+    };
+    const readOnReturn = () => void readLedger();
+    void readLedger();
+    document.addEventListener("visibilitychange", readOnReturn);
+    window.addEventListener(MENTOR_RECADO_EVENT_LOCAL, readOnReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", readOnReturn);
+      window.removeEventListener(MENTOR_RECADO_EVENT_LOCAL, readOnReturn);
+    };
+  }, [native]);
+
   // Desktop: timer do processo decide com o app aberto/minimizado, com as
   // mesmas regras do worker Android, e registra a última decisão para o
   // status. Limite declarado: com o app encerrado não há processo, então
@@ -220,7 +284,18 @@ export function MentorBeatBoot() {
       // Desktop honesto: só registra "entregou" se a notificação foi criada
       // de verdade (permissão concedida); sem permissão vira silêncio com
       // motivo, nunca notificação imaginada no status.
-      recordMentorDesktopDecision(decision as any);
+      const delivered = recordMentorDesktopDecision(decision as any);
+      if (delivered.delivered) {
+        void materializeMentorWorkerDeliveries(
+          (input) => messageAppendRef.current(input),
+          readMentorDesktopLedger(),
+        )
+          .then((count) => {
+            if (count)
+              window.dispatchEvent(new CustomEvent(MENTOR_RECADO_EVENT_LOCAL));
+          })
+          .catch(() => undefined);
+      }
     };
     decide();
     const timer = setInterval(decide, MENTOR_PROACTIVE_FOREGROUND_MS);
@@ -241,34 +316,6 @@ export function MentorBeatBoot() {
 
   useEffect(() => {
     if (!native) return;
-    // Feedback do worker com o app fechado entra no aprendizado (dedupe,
-    // uma vez por abertura — o efeito roda a cada mudança de plano).
-    if (!ledgerImportedRef.current) {
-      ledgerImportedRef.current = true;
-      // Entregas do worker entram no ledger JS antes do plano novo: a
-      // abertura enxerga o que saiu com o app fechado.
-      void importMentorNativeLedgerDeliveries()
-        .then(async (added) => {
-          if (added > 0) void utils.mentor.beatPlan.invalidate();
-          // Worker vira chat: texto do ledger entra na conversa uma vez.
-          const materialized = await materializeMentorWorkerDeliveries(
-            (input) => messageAppendRef.current(input as any),
-          ).catch(() => 0);
-          if (materialized > 0) {
-            window.dispatchEvent(new CustomEvent(MENTOR_RECADO_EVENT_LOCAL));
-            void utils.mentor.threadList.invalidate();
-          }
-        })
-        .catch(() => 0);
-      void importMentorNativeLedgerFeedback((event) =>
-        proactiveFeedbackRef.current({
-          type: event.type,
-          intent: event.intent ?? undefined,
-          at: event.at,
-          hour: event.hour,
-        } as any),
-      ).catch(() => 0);
-    }
     // Snapshot fresco para o worker nativo decidir com o app fechado.
     void syncMentorNativeGuard((plan as any)?.guard);
     void syncMentorNativeSnapshot((plan as any)?.snapshot);

@@ -68,6 +68,7 @@ export const studyRouter = router({
     .input(
       z.object({
         topicId: z.number().int().positive().optional(),
+        revisionIds: z.array(z.number().int().positive()).max(1000).optional(),
         pages: z.object({
           scheduled: z.number().int().nonnegative(),
           overdue: z.number().int().nonnegative(),

@@ -56,6 +56,8 @@ export function mentorChatRoute(tap: MentorTap): string {
  */
 export function mentorTapRoute(tap: MentorTap): string {
   if (tap?.kind === "follow_up") return mentorChatRoute(tap);
+  if (!tap.messageId && tap.notificationId && tap.kind !== "test")
+    return `/mentor?m=n-${tap.notificationId}`;
   const route = validateMentorActionRoute(tap?.route);
   if (route && route !== "/mentor") return route;
   return mentorChatRoute(tap);
@@ -64,16 +66,29 @@ export function mentorTapRoute(tap: MentorTap): string {
 function enqueue(tap: MentorTap | null | undefined): void {
   if (!tap) return;
   if (!tap.body && !tapIdentity(tap)) return;
-  const identity = tapIdentity(tap);
+  const identity =
+    tapIdentity(tap) || (tap.notificationId ? `n-${tap.notificationId}` : "");
   if (identity && handled.has(identity)) return;
   if (identity) handled.add(identity);
 
   if (tap.kind !== "test" && tap.body?.trim()) {
     const nativeId = tap.messageId || tap.notificationId || tap.recadoId;
     const id = `native-mentor:${nativeId}`;
-    recordNotices([{ id, source: "mentor", title: tap.title || "Mentor SOE",
-      body: tap.body, at: Number(tap.at) || Date.now(),
-      messageId: tap.messageId ? String(tap.messageId) : undefined, read: true }]);
+    recordNotices([
+      {
+        id,
+        source: "mentor",
+        title: tap.title || "Mentor SOE",
+        body: tap.body,
+        at: Number(tap.at) || Date.now(),
+        messageId: tap.messageId
+          ? String(tap.messageId)
+          : tap.notificationId
+            ? `n-${tap.notificationId}`
+            : undefined,
+        read: true,
+      },
+    ]);
     markNoticeRead(id);
   }
   dismissRecadoNotification(tap.notificationId);

@@ -187,7 +187,7 @@ export default function StudyPlan() {
     <div className="space-y-6 w-full pb-10">
       <PageHeader
         eyebrow="Decisão"
-        title={appearanceLayout === "modern" ? "Plano de estudos" : "Plano de aprovação"}
+        title={appearanceLayout !== "previous" ? "Plano de estudos" : "Plano de aprovação"}
         description="Concursos, cobertura do edital, domínio real e o que estudar agora."
         actions={
           <div className="flex items-center gap-2 overflow-x-auto pb-1">

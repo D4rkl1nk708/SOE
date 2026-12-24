@@ -373,7 +373,7 @@ describe("veredito P0", () => {
     );
     expect(verdict.action).toBe("speak");
   });
-  it("dispensa explícita do aluno bloqueia o grupo por 30 dias", () => {
+  it("uma dispensa antiga por grupo não bloqueia um episódio novo", () => {
     const candidate = fixture().candidates[0];
     const verdict = decideMentorVerdict(
       one({
@@ -386,7 +386,7 @@ describe("veredito P0", () => {
         ],
       }),
     );
-    expect(verdict.rejected[0].reason).toBe("repetido");
+    expect(verdict.chosen?.candidateKey).toBe(candidate.key);
   });
 
   it("mesma entrada duas vezes devolve a mesma saída", () => {

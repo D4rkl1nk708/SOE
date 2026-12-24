@@ -968,7 +968,7 @@ Erros: ${errors}
     <div className="soe-sync-page w-full max-w-6xl mx-auto space-y-8 pb-12">
       <PageHeader
         eyebrow="Continuidade"
-        title={appearanceLayout === "modern" ? "Sincronizar" : "Sync & Backup"}
+        title={appearanceLayout !== "previous" ? "Sincronizar" : "Sync & Backup"}
         description="Transfira entre desktop e celular, exporte arquivos e mantenha cópias de segurança."
         actions={
           <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-secondary/40 border border-border/70">

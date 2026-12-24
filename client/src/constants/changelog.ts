@@ -11,6 +11,23 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.17.0",
+    date: "24/12/2026",
+    title: "O Mentor no centro do estudo",
+    categories: [
+      {
+        title: "Mentor e aparência",
+        type: "feature",
+        items: [
+          "Hoje traz a sugestão mais relevante que já está pronta para abrir.",
+          "O Mentor acompanha ações aceitas e mostra atividade registrada, conclusão e comparação quando há amostra.",
+          "Adie sugestões e volte ao recado pelo sino.",
+          "Escolha Monocromático em Aparência, com tema claro, escuro ou do sistema.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.16.2",
     date: "24/12/2026",
     title: "Notificações e detalhes da nova interface",

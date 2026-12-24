@@ -1172,7 +1172,11 @@ function resolvePendingTarget(
   )
     return { ambiguous: true };
 
-  const words = contentWords(clauseNorm);
+  const reference = clauseNorm.replace(/\bdeix(?:a|e|ar)\s+(?:(?:para|pra)\s+)?la\b/g, " ");
+  const demonstrativeOnly = /\b(?:ess[ea]|est[ea]|aquel[ea])\s+(?:lembrete|mensagem|resposta|aviso)\s*[.!?]*$/.test(reference);
+  const words = contentWords(reference);
+  if (demonstrativeOnly && words.length === 0 && items.length === 1)
+    return { ids: [items[0].id] };
   if (words.length > 0) {
     const matched = new Set<number>();
     let unmatched = false;
@@ -1251,7 +1255,11 @@ function resolvePendingTarget(
           /^lembrete:/i.test(String(item.body ?? ""))
         : !item.reminderText,
     );
-    if (ofKind.length === 0) return { notFound: true };
+    if (ofKind.length === 0) {
+      const demonstrative = /\b(?:ess[ea]|est[ea]|aquel[ea])\s+(?:lembrete|mensagem|resposta|aviso)\b/.test(clauseNorm);
+      if (demonstrative && items.length === 1) return { ids: [items[0].id] };
+      return demonstrative && items.length > 1 ? { ambiguous: true } : { notFound: true };
+    }
     if (plural) return { ids: ofKind.map((item) => item.id) };
     if (ofKind.length === 1) return { ids: [ofKind[0].id] };
     return { ambiguous: true };

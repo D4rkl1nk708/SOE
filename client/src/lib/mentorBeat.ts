@@ -544,6 +544,8 @@ export async function materializeMentorWorkerDeliveries(
     content: string;
     createdAt: string;
     kind: string;
+    workerKey?: string;
+    notificationId?: number;
   }) => Promise<unknown>,
   ledger?: MentorNativeLedger | null,
   storage?: {
@@ -569,12 +571,33 @@ export async function materializeMentorWorkerDeliveries(
     const key = `${delivery.fingerprint ?? delivery.intent ?? ""}|${delivery.at}`;
     if (done.has(key)) continue;
     try {
-      await append({
+      const result = await append({
         role: "assistant",
         content: delivery.text!.trim(),
         createdAt: new Date(delivery.at).toISOString(),
         kind: "proativo_worker",
+        workerKey: key,
+        ...(delivery.notificationId
+          ? { notificationId: delivery.notificationId }
+          : {}),
       });
+      const messageId = (result as { message?: { id?: number } } | undefined)
+        ?.message?.id;
+      if (messageId) {
+        const id = delivery.notificationId
+          ? `native-mentor:${delivery.notificationId}`
+          : `mentor:${delivery.at}:${delivery.fingerprint ?? ""}`;
+        recordNotices([
+          {
+            id,
+            messageId: String(messageId),
+            source: "mentor",
+            title: "Mentor SOE",
+            body: delivery.text!.trim(),
+            at: delivery.at,
+          },
+        ]);
+      }
     } catch {
       continue;
     }

@@ -128,7 +128,7 @@ describe("forma real da entrega gravada no servidor (A9)", () => {
     expect(delivered.length).toBe(result.delivered);
     for (const row of delivered) {
       const auditChoice = result.decisionAudit!.choices.find(
-        (choice) => choice.candidateKey === row.key,
+        (choice) => choice.candidateKey === (row.candidateKey ?? row.key),
       );
       expect(auditChoice, row.key).toBeTruthy();
       // O registro que o A9 lê depois carrega a forma decidida.

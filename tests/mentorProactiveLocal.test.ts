@@ -481,6 +481,34 @@ describe("card local (F2)", () => {
     expect(message[0].opportunity.state).toBe("accepted");
   });
 
+  it("revalida o recorte e associa conclusões reais à ação no Dexie", async () => {
+    await withDb(seedUser);
+    await withDb(seedMaterial);
+    await cycle.runMentorProactiveLocalCycle({ now: Date.now() });
+    const client = createTRPCClient<AppRouter>({
+      links: [link.createLocalLink()],
+    });
+    const before = await client.mentor.decisionList.query({ limit: 50 });
+    const row = before.items.find(
+      (item) => item.state === "offered" && item.prepared.type === "revisao",
+    )!;
+    expect(row).toBeDefined();
+    if (!("revisionIds" in row.prepared))
+      throw new Error("Sugestão sem revisões");
+    const first = await client.mentor.reactOpportunity.mutate({
+      opportunityId: row.id,
+      reaction: "accepted",
+    });
+    expect(first.opportunity?.prepared.route).toContain("revisoes=");
+    for (const id of row.prepared.revisionIds)
+      await client.revision.markCompleted.mutate({ id, completed: true });
+    await cycle.runMentorProactiveLocalCycle({ now: Date.now() + 1000 });
+    const after = await client.mentor.decisionList.query({ limit: 50 });
+    expect(
+      after.items.find((item) => item.id === row.id)?.progress?.completedCount,
+    ).toBe(row.prepared.revisionIds.length);
+  });
+
   it("zero rede no ciclo local: fetch armadilhado não é chamado", async () => {
     await withDb(seedUser);
     await withDb(seedMaterial);

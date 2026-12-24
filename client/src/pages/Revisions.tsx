@@ -101,11 +101,20 @@ export default function Revisions() {
     const parsed = Number(raw);
     return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
   }, [search]);
+  const requestedRevisions = useMemo(() => {
+    const raw = new URLSearchParams(search).get("revisoes");
+    return raw
+      ?.split(",")
+      .map(Number)
+      .filter((id) => Number.isSafeInteger(id) && id > 0)
+      .slice(0, 1000);
+  }, [search]);
   // v6.9.11 (A1/4.2): entrar em /revisions reaplica o intervalo de 3 dias.
   useSpacingGuard(true);
   const [pages, setPages] = useState(initialPages);
   const revisionsQuery = trpc.study.revisionScreen.useQuery({
     topicId: requestedTopicId ?? undefined,
+    revisionIds: requestedRevisions,
     pages,
   });
   const { data: screen } = revisionsQuery;

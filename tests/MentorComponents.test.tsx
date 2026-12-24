@@ -160,6 +160,10 @@ vi.mock("@/lib/trpc", () => {
           },
           { message: { id: 1 } },
         ),
+        messageForNotice: {
+          useQuery: () => ({ data: null, refetch: vi.fn() }),
+        },
+        messageMarkRead: mockMutation(),
         proactiveFeedback: mockMutation(),
         threadDelete: mockMutation(null, { deleted: true }),
         messageAppend: mockMutation(null, { message: { id: 1 } }),
@@ -248,6 +252,7 @@ vi.mock("@/lib/trpc", () => {
             refetch: vi.fn(),
           }),
         },
+        memoryUpsert: mockMutation(null, { facts: [], changed: 1 }),
         memoryDelete: mockMutation(mocks.mockMemoryDelete, { deleted: true }),
         memoryExtract: mockMutation(null, { facts: [] }),
         proactiveTurn: mockMutation(null, { delivered: false }),
@@ -422,8 +427,10 @@ describe("MentorTab Component", () => {
     expect(mocks.reactedWith).toEqual([
       { opportunityId: 9, reaction: "dismissed" },
     ]);
-    // A mensagem continua na thread; só os botões viram a linha de estado.
-    expect(screen.getByRole("status").textContent).toMatch(/Dispensado/);
+    // O estado só muda após confirmação assíncrona do storage.
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toMatch(/Dispensado/),
+    );
     expect(screen.getByText(/Os erros de Crase se repetem/)).toBeTruthy();
   });
 

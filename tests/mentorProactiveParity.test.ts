@@ -75,10 +75,10 @@ describe("mentorProactiveParity: servidor e celular", () => {
       expect(source).toContain('state: "offered"');
       expect(source).toContain("skipReason: String(reason)");
     }
-    expect(server).toContain("markMentorOpportunityOffered(");
-    expect(local).toContain("localMentorOpportunityMarkOffered(");
-    expect(server).toContain("appendMentorMessage(");
-    expect(local).toContain("localMentorMessageAppend(");
+    expect(server).toContain("deliverMentorOpportunity(");
+    expect(local).toContain("localDeliverMentorOpportunity(");
+    expect(server).toContain("observeMentorOpportunityProgress(");
+    expect(local).toContain("localObserveMentorOpportunityProgress(");
     expect(server).toContain("recordMentorTurn(");
     expect(local).toContain("localMentorTurnRecord(");
   });

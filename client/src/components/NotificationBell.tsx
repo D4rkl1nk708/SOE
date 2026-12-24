@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import { Capacitor } from "@capacitor/core";
+import { LocalNotifications } from "@capacitor/local-notifications";
 import { Bell, CalendarClock, Newspaper, Sparkles } from "lucide-react";
 import { Link } from "wouter";
-import { MentorBeat } from "@/lib/mentorBeat";
+import {
+  MentorBeat,
+  requestMentorNotificationPermission,
+} from "@/lib/mentorBeat";
 import {
   INBOX_EVENT,
   markNoticeRead,
@@ -30,6 +34,23 @@ const labels = {
 export function NotificationBell() {
   const [rows, setRows] = useState(readInbox);
   const unseen = rows.filter((row) => !row.read).length;
+  const [permission, setPermission] = useState<"granted" | "disabled" | null>(
+    null,
+  );
+  const native = Capacitor.isNativePlatform();
+  const checkPermission = () => {
+    if (native) {
+      void LocalNotifications.checkPermissions()
+        .then(({ display }) =>
+          setPermission(display === "granted" ? "granted" : "disabled"),
+        )
+        .catch(() => setPermission(null));
+    } else if (typeof Notification !== "undefined") {
+      setPermission(
+        Notification.permission === "granted" ? "granted" : "disabled",
+      );
+    }
+  };
 
   useEffect(() => {
     const refresh = () => setRows(readInbox());
@@ -42,7 +63,11 @@ export function NotificationBell() {
   }, []);
 
   return (
-    <Dialog>
+    <Dialog
+      onOpenChange={(open) => {
+        if (open) checkPermission();
+      }}
+    >
       <DialogTrigger asChild>
         <button
           type="button"
@@ -66,6 +91,27 @@ export function NotificationBell() {
           <DialogDescription className="text-xs text-muted-foreground">
             Avisos do SOE registrados neste aparelho.
           </DialogDescription>
+          {permission === "disabled" && (
+            <div className="mt-2 text-xs text-muted-foreground">
+              <p>
+                Os avisos no sistema estão desativados. Os recados do Mentor
+                continuam na conversa.
+              </p>
+              {native && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void requestMentorNotificationPermission().then(
+                      checkPermission,
+                    )
+                  }
+                  className="min-h-11 text-sm text-primary underline"
+                >
+                  Permitir avisos no Android
+                </button>
+              )}
+            </div>
+          )}
         </header>
         <div className="max-h-[min(55dvh,450px)] overflow-y-auto px-2 py-2">
           {rows.length === 0 && (

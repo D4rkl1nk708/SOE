@@ -44,7 +44,7 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
   const { doc, section, sections, sectionIndex } = caderno;
   const appearance = useAppearanceLayout();
   const mobile = useIsMobile();
-  const useStudySheet = appearance === "modern" && mobile;
+  const useStudySheet = appearance !== "previous" && mobile;
   const [studyOpen, setStudyOpen] = useState(false);
   const studyRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -148,7 +148,7 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
           </h1>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
-        {focusedReading && appearance === "modern" && <Button variant="outline" onClick={() => setFocusedReading(false)}>Sair da leitura focada</Button>}
+        {focusedReading && appearance !== "previous" && <Button variant="outline" onClick={() => setFocusedReading(false)}>Sair da leitura focada</Button>}
         <Button
           variant="outline"
           size="sm"

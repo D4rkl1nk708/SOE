@@ -170,6 +170,9 @@ export function upsertFact(
   }
 
   const current = list[index];
+  if (current.source === "user" && incoming.source !== "user") {
+    return { facts: list, fact: current, action: "refreshed" };
+  }
 
   if (sameValue(current.value, value)) {
     const confirmed: MentorFact = {
@@ -207,6 +210,7 @@ export function upsertFact(
 
   const contradicted: MentorFact = {
     ...base,
+    id: current.id,
     firstSeen: current.firstSeen,
     timesSeen: 1,
     confidence: clampConfidence(confidence),
@@ -467,6 +471,18 @@ export function extractDerivedFacts(
  * preferência e restrição contadas pelo aluno. Tudo é validado antes de
  * virar memória — JSON solto, texto vazio ou kind inventado não passam.
  */
+export function declaredStudyPreference(message: string): Omit<MentorFact, "id"> | null {
+  const text = message.trim().replace(/[.!]$/, "");
+  if (text.length > 150 || /[?,;:\n]/.test(text)) return null;
+  const match = /^(?:eu\s+)?(?:prefiro|gosto de|rendo melhor quando)\s+(estud[oa][r]?\s+.+)$/i.exec(text);
+  if (!match) return null;
+  const now = new Date().toISOString();
+  return {
+    kind: "preference", key: "preferencia-de-estudo", value: match[1],
+    confidence: 1, source: "user", firstSeen: now, lastSeen: now, timesSeen: 1,
+  };
+}
+
 export function parseModelFacts(
   raw: unknown,
   now: number = Date.now(),
