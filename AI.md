@@ -516,6 +516,11 @@ Voltar à lista mantém a posição e as respostas da sessão. Encerrar fica
 no menu do mapa. As setas no grupo de alternativas somente selecionam a
 opção, enquanto os botões do resolvedor navegam entre questões.
 
+Os filtros da exploração têm controles de disciplina, banca e assunto.
+Os demais ficam em Mais filtros. Em telas estreitas, o painel dedicado
+mostra o total enquanto o recorte é ajustado. Chips no treino rápido
+mostram os critérios aplicados e permitem removê-los.
+
 ## 5. Estado atual verificado
 
 - **v6.13.0 publicada** (2026-12-23): PR #19 mergeado, `build-and-test` e
