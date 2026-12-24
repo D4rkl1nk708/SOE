@@ -196,7 +196,7 @@ export default function Calendar() {
 
   const utils = trpc.useUtils();
   const { data: stats } = trpc.dashboard.getStats.useQuery();
-  const modern = useAppearanceLayout() === "modern";
+  const modern = useAppearanceLayout() !== "previous";
   const events = Array.isArray(stats?.settings?.personalCalendarEvents)
     ? stats.settings.personalCalendarEvents : [];
   const selectedDate = formatDateForDb(selectedDay ?? new Date());
