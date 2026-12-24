@@ -235,6 +235,7 @@ export function HomeV2() {
   const readiness = coverage?.readiness ?? 0;
   const todayMinutes = week[6]?.minutes || 0;
   const goalMinutes = Number(settings.dailyGoalMinutes) || 240;
+  const weeklyGoalMinutes = goalMinutes * (Number(settings.studyStreak?.weeklyGoalDays) || 5);
   const pending = stats?.pendingRevisions || 0;
   const totalQuestions = ((stats?.disciplineStats || []) as any[]).reduce(
     (sum, discipline) => sum + (discipline.performance?.questionsResolved || 0),
@@ -303,7 +304,7 @@ export function HomeV2() {
     return (
       <div className="mx-auto w-full max-w-[1160px] space-y-5 pb-12">
         <PageTitle
-          title="Hoje"
+          title={me?.name && me.name !== "Usuário Local" ? `${greeting}, ${me.name.split(" ")[0]}!` : "Hoje"}
           subtitle={`${dateLabel}${examLine}`}
           actions={
             <>
@@ -328,6 +329,15 @@ export function HomeV2() {
         <StudyResume />
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_356px]">
           <div className="min-w-0 space-y-4">
+            {weekly && <Card className="p-3 lg:hidden">
+              <div className="flex justify-between gap-2 text-xs">
+                <h2 className="font-semibold">Meta semanal</h2>
+                <span className="text-muted-foreground">{Math.round((weekly.minutes ?? 0) / 60)}h de {Math.round(weeklyGoalMinutes / 60)}h</span>
+              </div>
+              <progress className="soe-stat-progress mt-2" aria-label="Progresso da meta semanal"
+                value={Math.min(weekly.minutes ?? 0, weeklyGoalMinutes)}
+                max={weeklyGoalMinutes} />
+            </Card>}
             <Card className="soe-mission p-5">
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">

@@ -11,6 +11,31 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.16.2",
+    date: "24/12/2026",
+    title: "Notificações e detalhes da nova interface",
+    categories: [
+      {
+        title: "Interface",
+        type: "feature",
+        items: [
+          "Abra o sino para rever os avisos registrados no dispositivo e marcar as notificações como lidas.",
+          "Escolha tema do sistema, tamanho do texto, leitura focada e animações reduzidas em Aparência.",
+          "Registre sessões manuais, filtre por datas e crie eventos no Calendário.",
+          "Estatísticas compara o período escolhido com o anterior e permite definir uma meta no gráfico.",
+        ],
+      },
+      {
+        title: "Correções",
+        type: "fix",
+        items: [
+          "Reagendar revisões preserva os avisos agendados do Diário Oficial.",
+          "Os testes de Plano e Sincronizar reconhecem os títulos da nova interface.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.16.1",
     date: "24/12/2026",
     title: "Histórico de questões e filtros por tema",

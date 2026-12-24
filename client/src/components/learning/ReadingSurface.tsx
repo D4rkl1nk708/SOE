@@ -1,5 +1,5 @@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useAppearanceLayout } from "@/contexts/ThemeContext";
+import { useTheme, useAppearanceLayout } from "@/contexts/ThemeContext";
 import { useIsMobile } from "@/hooks/useMobile";
 import { useMemo, useRef, useState } from "react";
 import {
@@ -123,6 +123,7 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
     else studyRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  const { focusedReading, setFocusedReading } = useTheme();
   const handleImport = () => caderno.openFilePicker();
 
   return (
@@ -146,6 +147,8 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
             <span className="previous-only">Caderno Vivo</span><span className="modern-only">Ler</span>
           </h1>
         </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+        {focusedReading && appearance === "modern" && <Button variant="outline" onClick={() => setFocusedReading(false)}>Sair da leitura focada</Button>}
         <Button
           variant="outline"
           size="sm"
@@ -160,6 +163,7 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
           )}
           Importar PDF
         </Button>
+        </div>
       </header>
 
       {caderno.importPdf.isPending && (

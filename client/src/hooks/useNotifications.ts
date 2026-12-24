@@ -1,3 +1,5 @@
+import { recordNotices } from "@/lib/notificationInbox";
+import { trackScheduled } from "@/lib/observeLocalNotices";
 import { useEffect } from "react";
 import { formatDateForDb } from "@shared/scheduling";
 import { localDayISO, localDaysBetween } from "@shared/localDay";
@@ -6,6 +8,9 @@ import { isRevisionDuePending } from "@shared/pendingCounts";
 import { trpc } from "@/lib/trpc";
 
 const isAndroid = Capacitor.isNativePlatform();
+let scheduling = false;
+const revisionChannel = "soe_revisions";
+const revisionTitles = new Set(["Revisões pendentes", "Lembrete de revisão", "Disciplina esquecida"]);
 
 export function useNotifications() {
   const { data: stats } = trpc.dashboard.getStats.useQuery(undefined, {
@@ -19,7 +24,7 @@ export function useNotifications() {
   });
 
   useEffect(() => {
-    if (!isAndroid) return;
+    if (!isAndroid || !stats || !revisions) return;
     scheduleRevisionNotifications(revisions, stats?.disciplineStats as any[]);
   }, [stats, revisions]);
 }
@@ -28,6 +33,8 @@ async function scheduleRevisionNotifications(
   revisions: any,
   disciplineStats: any[],
 ) {
+  if (scheduling) return;
+  scheduling = true;
   try {
     const { LocalNotifications } =
       await import("@capacitor/local-notifications");
@@ -41,12 +48,15 @@ async function scheduleRevisionNotifications(
 
     // Only schedule once per day
     if (localStorage.getItem(notifKey)) return;
-    localStorage.setItem(notifKey, "1");
 
     // Cancel previous pending notifications to avoid duplicates
     const pending = await LocalNotifications.getPending();
-    if (pending.notifications.length > 0) {
-      await LocalNotifications.cancel({ notifications: pending.notifications });
+    const oldRevisions = pending.notifications.filter(row =>
+      row.extra?.source === "review" ||
+      (row.id >= 1000 && row.id < 1100 && revisionTitles.has(row.title))
+    );
+    if (oldRevisions.length > 0) {
+      await LocalNotifications.cancel({ notifications: oldRevisions });
     }
 
     const notifications: any[] = [];
@@ -71,7 +81,8 @@ async function scheduleRevisionNotifications(
           schedule: { at: scheduleAt },
           sound: "default",
           smallIcon: "ic_stat_icon",
-          channelId: "soe_revisions",
+          channelId: revisionChannel,
+          extra: { source: "review" },
         });
       }
 
@@ -86,7 +97,8 @@ async function scheduleRevisionNotifications(
           schedule: { at: eveningAt },
           sound: "default",
           smallIcon: "ic_stat_icon",
-          channelId: "soe_revisions",
+          channelId: revisionChannel,
+          extra: { source: "review" },
         });
       }
     }
@@ -142,7 +154,8 @@ async function scheduleRevisionNotifications(
             schedule: { at: notifAt },
             sound: "default",
             smallIcon: "ic_stat_icon",
-            channelId: "soe_revisions",
+            channelId: revisionChannel,
+          extra: { source: "review" },
           });
         }
       }
@@ -164,8 +177,13 @@ async function scheduleRevisionNotifications(
         /* channel may already exist */
       }
 
+      trackScheduled(notifications.map(({ id, title, body, schedule }) => ({
+        id: `review:${id}:${schedule.at.getTime()}`, systemId: id,
+        source: "review", title, body, at: schedule.at.getTime(),
+      })));
       await LocalNotifications.schedule({ notifications });
     }
+    localStorage.setItem(notifKey, "1");
   } catch (e) {
     // Fallback: Web Notifications API
     try {
@@ -188,10 +206,15 @@ async function scheduleRevisionNotifications(
           icon: "/favicon.ico",
           tag: "soe-revisions",
         });
+        recordNotices([{ id: `review-web:${todayStr}`, source: "review",
+          title: "Revisões pendentes — SOE",
+          body: `Você tem ${pendingCount} revisão(ões) para fazer hoje!`, at: Date.now() }]);
         localStorage.setItem(key, "1");
       }
     } catch {
       /* silently fail */
     }
+  } finally {
+    scheduling = false;
   }
 }

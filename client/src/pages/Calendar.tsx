@@ -1,3 +1,5 @@
+import { CalendarEventEditor, CalendarPersonalEvents } from "@/components/calendar/PersonalCalendarEvents";
+import { useAppearanceLayout } from "@/contexts/ThemeContext";
 import { Capacitor } from "@capacitor/core";
 import { useState, useMemo, useEffect, useRef, type ReactNode } from "react";
 import { trpc } from "@/lib/trpc";
@@ -194,6 +196,10 @@ export default function Calendar() {
 
   const utils = trpc.useUtils();
   const { data: stats } = trpc.dashboard.getStats.useQuery();
+  const modern = useAppearanceLayout() === "modern";
+  const events = Array.isArray(stats?.settings?.personalCalendarEvents)
+    ? stats.settings.personalCalendarEvents : [];
+  const selectedDate = formatDateForDb(selectedDay ?? new Date());
   const isFocus =
     ((stats?.settings as any)?.uiMode ?? "focused") !== "complete";
   const schedule = useScheduleSettings(() =>
@@ -524,7 +530,8 @@ export default function Calendar() {
               : "Sua jornada organizada."}
           </p>
         </div>
-        <div className={isFocus ? "soe-calendar-actions hidden gap-2 md:flex" : "flex gap-2"}>
+        <div className={isFocus ? "soe-calendar-actions hidden flex-wrap items-center gap-2 md:flex" : "flex flex-wrap gap-2"}>
+          {modern && stats && <CalendarEventEditor date={selectedDate} events={events} />}
           <button
             type="button"
             onClick={() => {
@@ -673,6 +680,9 @@ export default function Calendar() {
                     </div>
 
                     <div className="flex min-h-0 flex-1 flex-col gap-[3px] overflow-hidden">
+                      {modern && events.some(event => event.date === formatDateForDb(day)) && (
+                        <span role="img" aria-label="Evento pessoal" className="mx-auto mt-0.5 size-1.5 rounded-full bg-primary" />
+                      )}
                       <div className="flex items-center gap-1 md:hidden">
                         {dayActivities.slice(0, 3).map((a) => (
                           <span
@@ -746,6 +756,7 @@ export default function Calendar() {
                     </h2>
                   </div>
                 </div>
+                {modern && <CalendarPersonalEvents date={selectedDate} events={events} />}
                 {renderDayFilters()}
                 <div className="max-h-[420px] overflow-y-auto custom-scrollbar">
                   {renderDayList(true)}
@@ -796,6 +807,7 @@ export default function Calendar() {
                   />
                 </div>
               </div>
+              {modern && <CalendarPersonalEvents date={selectedDate} events={events} />}
               {renderDayFilters()}
               <div className="max-h-[calc(100vh-360px)] overflow-y-auto custom-scrollbar">
                 {renderDayList()}

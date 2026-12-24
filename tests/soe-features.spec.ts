@@ -302,3 +302,59 @@ test("Estatísticas usa resultados reais no gráfico e muda o período", async (
     page.getByRole("progressbar", { name: "Taxa de acertos em TI" }),
   ).toBeVisible();
 });
+
+test("O sino mostra recados novos e preserva a leitura após reabrir", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    if (localStorage.getItem("soe-local-notifications-v1")) return;
+    localStorage.setItem(
+      "soe-local-notifications-v1",
+      JSON.stringify([
+        {
+          id: "mentor-teste",
+          source: "mentor",
+          title: "Recado de teste",
+          body: "Revise o que estudou.",
+          at: Date.now(),
+        },
+      ]),
+    );
+  });
+  await page.goto("/?no-splash");
+  await page.getByRole("button", { name: "Notificações, 1 não lidas" }).click();
+  const inbox = page.getByRole("dialog", { name: "Notificações" });
+  await expect(inbox.getByText("Recado de teste")).toBeVisible();
+  await inbox.getByRole("button", { name: "Marcar todas como lidas" }).click();
+  await inbox.getByRole("button", { name: "Fechar" }).click();
+  await page.reload();
+  await page.getByRole("button", { name: "Notificações", exact: true }).click();
+  await expect(inbox.getByText("Recado de teste")).toBeVisible();
+  await expect(
+    inbox.getByRole("button", { name: "Marcar todas como lidas" }),
+  ).toHaveCount(0);
+});
+
+test("Calendário e Sessões gravam os novos formulários", async ({ page }) => {
+  await page.goto("/calendar?no-splash");
+  await page.getByRole("button", { name: "Evento", exact: true }).click();
+  const calendar = page.getByRole("dialog", { name: "Novo evento" });
+  const event = "Revisão de teste " + Date.now();
+  await calendar.getByLabel("Nome do evento").fill(event);
+  await calendar.getByRole("button", { name: "Salvar evento" }).click();
+  await expect(calendar).toBeHidden();
+  await page.reload();
+  await expect(
+    page.getByRole("region", { name: "Eventos pessoais" }).getByText(event),
+  ).toBeVisible();
+  await page.goto("/sessions?no-splash");
+  await page.getByRole("button", { name: "Registrar sessão" }).click();
+  const session = page.getByRole("dialog", { name: "Registrar sessão" });
+  await session.getByLabel("Tópico").fill("Sessão manual de teste");
+  await session.getByRole("button", { name: "Salvar sessão" }).click();
+  await expect(session).toBeHidden();
+  await expect(
+    page.getByText("Sessão manual de teste", { exact: true }).first(),
+  ).toBeVisible();
+});

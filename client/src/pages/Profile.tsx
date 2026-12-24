@@ -1,3 +1,4 @@
+import { FontSizePresets } from "@/components/FontSizeControl";
 import { useState, useEffect, useRef } from "react";
 import {
   History as HistoryIcon,
@@ -161,7 +162,7 @@ function AIHealthCheck({
 }
 
 function SettingsTab() {
-  const { theme, toggleTheme, colorTheme, setColorTheme, appearanceLayout, setAppearanceLayout } = useTheme();
+  const { theme, toggleTheme, colorTheme, setColorTheme, appearanceLayout, setAppearanceLayout, themeMode, setTheme, reduceMotion, setReduceMotion, focusedReading, setFocusedReading } = useTheme();
   const [minimizeToTray, setMinimizeToTray] = useState<boolean>(true);
 
   useEffect(() => {
@@ -447,6 +448,49 @@ function SettingsTab() {
                 ))}
               </div>
             </div>
+            {appearanceLayout === "modern" ? (
+              <section className="soe-appearance-preview soe-card space-y-4 p-4" aria-label="Tema do aplicativo">
+                <h3 className="text-sm font-semibold">Tema do aplicativo</h3>
+                <div className="grid grid-cols-3 gap-2" role="group" aria-label="Tema do aplicativo">
+                  {(["light", "dark", "system"] as const).map(mode => (
+                    <button key={mode} type="button" aria-pressed={themeMode === mode}
+                      onClick={() => setTheme(mode)}
+                      className="soe-theme-preview min-w-0 rounded-lg border border-border p-1.5 text-xs hover:border-primary aria-pressed:border-primary"
+                      aria-label={mode === "system" ? "Sistema" : mode === "dark" ? "Modo Escuro" : "Modo Claro"}>
+                      <span className={`soe-theme-preview-frame soe-theme-preview-${mode}`} aria-hidden>
+                        <span /><span /><span />
+                      </span>
+                      {mode === "light" ? "Claro" : mode === "dark" ? "Escuro" : "Sistema"}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+                  <span className="text-sm font-medium">Cor de destaque</span>
+                  <div role="group" aria-label="Cor de destaque" className="flex flex-wrap gap-1">
+                    {Object.entries(COLOR_THEMES).map(([key, cfg]) => (
+                      <button key={key} type="button" title={cfg.label} aria-label={cfg.label}
+                        aria-pressed={colorTheme === key}
+                        onClick={() => setColorTheme(key as ColorTheme)}
+                        className="grid size-8 place-items-center rounded-full border-2 border-transparent aria-pressed:border-primary">
+                        <span className="size-5 rounded-full" style={{ background: cfg[theme] }} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
+                  <span className="text-sm font-medium">Tamanho do texto</span>
+                  <FontSizePresets />
+                </div>
+                <label className="flex min-h-11 items-center justify-between gap-3 border-t border-border pt-2 text-sm">
+                  Reduzir animações
+                  <input type="checkbox" role="switch" checked={reduceMotion} className="size-4 accent-primary" onChange={e => setReduceMotion(e.target.checked)} />
+                </label>
+                <label className="flex min-h-11 items-center justify-between gap-3 border-t border-border pt-2 text-sm">
+                  Leitura focada
+                  <input type="checkbox" role="switch" checked={focusedReading} className="size-4 accent-primary" onChange={e => setFocusedReading(e.target.checked)} />
+                </label>
+              </section>
+            ) : (
             <div className="soe-theme-choice grid grid-cols-2 gap-4">
               {(["light", "dark"] as const).map((m) => (
                 <button
@@ -472,6 +516,8 @@ function SettingsTab() {
                 </button>
               ))}
             </div>
+
+            )}
 
             <div className="rounded-lg border border-border bg-card p-4 space-y-3">
               <div className="flex items-center gap-2">
@@ -636,7 +682,7 @@ function SettingsTab() {
               </div>
             </div>
 
-            <div className="p-8 rounded-[2rem] bg-secondary/20 border border-border/70 space-y-6">
+            <div className="previous-only p-8 rounded-[2rem] bg-secondary/20 border border-border/70 space-y-6">
               <p className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
                 Esquema de Cores
               </p>

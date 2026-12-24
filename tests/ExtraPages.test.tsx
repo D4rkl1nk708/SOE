@@ -85,6 +85,7 @@ const mockResetAllStats = vi.fn();
 
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    auth: { updateSettings: { useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }) } },
     useUtils: () => ({
       dashboard: {
         getStats: {

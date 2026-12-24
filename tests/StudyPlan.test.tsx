@@ -164,7 +164,7 @@ vi.mock("@/lib/trpc", () => ({
 describe("StudyPlan", () => {
   test("renderiza cobertura, plano e prioridades", () => {
     render(<StudyPlan />);
-    expect(screen.getByText("Plano de aprovação")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Plano de estudos" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Concursos" })).toBeTruthy();
     expect(screen.getByText("Receita Federal")).toBeTruthy();
     expect(screen.getByText("Cobertura do edital")).toBeTruthy();

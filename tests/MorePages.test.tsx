@@ -214,7 +214,7 @@ describe("Sync Component", () => {
   test("renders Sync page", async () => {
     render(<Sync />);
     await waitFor(() => {
-      expect(screen.getByText("Sync & Backup")).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "Sincronizar" })).toBeTruthy();
     });
   });
 });

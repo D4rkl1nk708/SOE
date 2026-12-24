@@ -1349,6 +1349,9 @@ final class MentorScheduler {
 
         try {
             NotificationManagerCompat.from(context).notify(notificationId, builder.build());
+            if (!KIND_TEST.equals(kind)) {
+                NotificationInbox.record(context, notificationId, messageId, title, body);
+            }
             return true;
         } catch (SecurityException ignored) {
             // POST_NOTIFICATIONS negado: nao entregou, nao registra.

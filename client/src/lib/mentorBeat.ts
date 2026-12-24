@@ -1,3 +1,4 @@
+import { recordNotices } from "./notificationInbox";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { MentorRecadoPayload } from "@shared/mentorRecado";
 import type { MentorNativeGuard } from "@shared/mentorNativeGuard";
@@ -77,6 +78,7 @@ export interface MentorBeatPluginInterface {
     deliveredToday?: number;
     deliveredDay?: string | null;
   }>;
+  getNotificationInbox(): Promise<{ notices: unknown[] }>;
   /** Últimas decisões do worker/alarm nativo (mais nova por último). */
   getDecisionLog(): Promise<{ decisions: MentorNativeDecision[] }>;
   cancelNotification(options: {
@@ -484,6 +486,8 @@ export function recordMentorDesktopDecision(
           body: String(decision.fact),
           silent: true,
         });
+        recordNotices([{ id: `mentor:${decision.at ?? Date.now()}:${decision.fingerprint ?? ""}`,
+          source: "mentor", title: "Mentor SOE", body: String(decision.fact), at: Date.now() }]);
         delivered = true;
       }
     }

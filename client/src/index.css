@@ -1208,3 +1208,53 @@ html.light [data-soe-layout="modern"] {
   [data-soe-layout="modern"][data-soe-page="/mock-exams"] .soe-page-header { order: 0; }
   [data-soe-layout="modern"][data-soe-page="/mock-exams"] .soe-resume { order: 1; }
 }
+
+[data-soe-layout="modern"] .soe-appearance-preview { order: -1; }
+.soe-theme-preview-frame {
+  display: grid;
+  grid-template-columns: 24% 1fr;
+  min-height: 44px;
+  gap: 3px;
+  margin-bottom: 6px;
+  padding: 5px;
+  border: 1px solid #bbc5d8;
+  border-radius: 6px;
+  background: #f1f5fb;
+}
+.soe-theme-preview-dark { background: #111724; border-color: #3d485d; }
+.soe-theme-preview-system { background: linear-gradient(125deg,#f1f5fb 0 49%,#161d2b 50% 100%); }
+.soe-theme-preview-frame span { border-radius: 3px; background: #83b3ff; }
+.soe-theme-preview-frame span:first-child { grid-row: span 2; opacity: .45; }
+.soe-theme-preview-frame span:last-child { opacity: .30; }
+html[data-reduce-motion="true"] *, html[data-reduce-motion="true"] *::before, html[data-reduce-motion="true"] *::after {
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important;
+  scroll-behavior: auto !important;
+}
+html[data-focused-reading="true"] .soe-app-shell[data-soe-layout="modern"][data-soe-page="/ler"]:has(.learning-surface) > aside,
+html[data-focused-reading="true"] .soe-app-shell[data-soe-layout="modern"][data-soe-page="/ler"]:has(.learning-surface) > nav[data-mobile-nav],
+html[data-focused-reading="true"] .soe-app-shell[data-soe-layout="modern"][data-soe-page="/ler"]:has(.learning-surface) > div > header {
+  display: none;
+}
+html[data-focused-reading="true"] [data-soe-layout="modern"][data-soe-page="/ler"] .soe-reader-toolbar { bottom: env(safe-area-inset-bottom, 0px); }
+[data-soe-layout="modern"] .soe-exam-ring {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: conic-gradient(var(--primary) var(--exam-result), var(--secondary) 0);
+}
+.soe-exam-ring > span {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--card);
+  font-size: .7rem;
+  font-weight: 650;
+}
+[data-soe-layout="modern"] .soe-exam-result { border-left-width: 1px; }

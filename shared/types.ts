@@ -415,7 +415,15 @@ export interface StudyEventRecord {
   source?: string;
 }
 
+export interface PersonalCalendarEvent {
+  id: string;
+  title: string;
+  date: string;
+  time: string;
+}
+
 export interface UserSettings {
+  personalCalendarEvents?: PersonalCalendarEvent[];
   examDate?: string;
   examName?: string;
   exams?: {

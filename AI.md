@@ -5,7 +5,7 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.16.1. **Última release publicada
+**Versão do checkout:** 6.16.2. **Última release publicada
 verificada:** 6.16.0, com APK, instalador Windows e AppImage.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
@@ -520,6 +520,25 @@ Os filtros da exploração têm controles de disciplina, banca e assunto.
 Os demais ficam em Mais filtros. Em telas estreitas, o painel dedicado
 mostra o total enquanto o recorte é ajustado. Chips no treino rápido
 mostram os critérios aplicados e permitem removê-los.
+
+### Central de avisos e revisão das artes (6.16.2)
+
+- O sino do layout Novo abre um histórico local com indicador de não lidas.
+  `NotificationInbox.java` guarda os novos avisos do Mentor entregues pelo
+  Android. A interface importa esses avisos ao abrir ou voltar ao app.
+  Revisões e DOU entram quando o Capacitor informa o recebimento ou o toque,
+  ou enquanto o aviso aparece na lista de entregues do sistema. A central
+  não importa avisos antigos que já foram descartados. Limite de 100 entradas.
+- Revisões cancelam apenas seus próprios agendamentos. O marcador diário
+  é gravado depois de consultar os dados e confirmar o agendamento.
+- A tela Aparência ganhou prévias de tema, modo Sistema, zoom por tamanho e
+  os controles Reduzir animações e Leitura focada. Em Ler, é possível sair
+  do modo focado pelo cabeçalho do leitor.
+- O calendário guarda eventos no perfil local. Sessões ganhou registro
+  manual e período personalizado. Estatísticas usa os dois períodos para
+  comparar desempenho e guarda a meta escolhida neste aparelho.
+- A publicação da 6.16.1 foi bloqueada por asserções com títulos antigos.
+  Os testes esperam Plano de estudos e Sincronizar na aparência Novo.
 
 ### Questões e histórico pessoal (6.16.1)
 

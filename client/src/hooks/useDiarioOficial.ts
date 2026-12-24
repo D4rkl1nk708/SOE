@@ -1,3 +1,5 @@
+import { recordNotices } from "@/lib/notificationInbox";
+import { trackScheduled } from "@/lib/observeLocalNotices";
 /**
  * Hook para monitorar o Diário Oficial da União
  * Busca o nome do usuário a cada 2 horas e notifica caso haja resultado novo.
@@ -239,13 +241,17 @@ async function sendNotification(title: string, body: string) {
         /* canal já existe */
       }
 
+      const at = Date.now() + 1000;
+      const systemId = at % 2147483647;
+      const row = { id: `dou:${at}`, systemId, source: "dou" as const, title, body, at };
+      trackScheduled([row]);
       await LocalNotifications.schedule({
         notifications: [
           {
-            id: Date.now() % 2147483647,
+            id: systemId,
             title,
             body,
-            schedule: { at: new Date(Date.now() + 1000) },
+            schedule: { at: new Date(at) },
             sound: "default",
             smallIcon: "ic_stat_icon",
             channelId: "soe_dou",
@@ -258,6 +264,8 @@ async function sendNotification(title: string, body: string) {
       const perm = await Notification.requestPermission();
       if (perm !== "granted") return;
       new Notification(title, { body, icon: "/favicon.ico", tag: "soe-dou" });
+      const at = Date.now();
+      recordNotices([{ id: `dou:${at}`, source: "dou", title, body, at }]);
     }
   } catch (e) {
     console.warn("[DOU] Falha ao enviar notificação:", e);

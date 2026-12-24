@@ -1,3 +1,4 @@
+import { recordNotices, markNoticeRead } from "./notificationInbox";
 /**
  * Deep link do recado do Mentor: notificação -> aba Mentor de IA no chat.
  *
@@ -67,6 +68,14 @@ function enqueue(tap: MentorTap | null | undefined): void {
   if (identity && handled.has(identity)) return;
   if (identity) handled.add(identity);
 
+  if (tap.kind !== "test" && tap.body?.trim()) {
+    const nativeId = tap.messageId || tap.notificationId || tap.recadoId;
+    const id = `native-mentor:${nativeId}`;
+    recordNotices([{ id, source: "mentor", title: tap.title || "Mentor SOE",
+      body: tap.body, at: Number(tap.at) || Date.now(),
+      messageId: tap.messageId ? String(tap.messageId) : undefined, read: true }]);
+    markNoticeRead(id);
+  }
   dismissRecadoNotification(tap.notificationId);
   closeKeyboard();
 

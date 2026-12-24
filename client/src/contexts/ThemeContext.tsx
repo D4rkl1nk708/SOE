@@ -1,7 +1,8 @@
-import React, { createContext, useContext, useLayoutEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useLayoutEffect, useState } from "react";
 
 export type ColorTheme = "mono" | "gold" | "ocean" | "forest" | "rose" | "violet" | "amber" | "slate";
 export type DarkMode = "light" | "dark";
+export type ThemeMode = DarkMode | "system";
 export type AppearanceLayout = "modern" | "previous";
 const APPEARANCE_LAYOUT_KEY = "soe_appearance_layout_v1";
 
@@ -41,7 +42,12 @@ interface ThemeContextType {
   setColorTheme: (t: ColorTheme) => void;
   theme: DarkMode;
   toggleTheme: () => void;
-  setTheme: (t: DarkMode) => void;
+  setTheme: (t: ThemeMode) => void;
+  themeMode: ThemeMode;
+  reduceMotion: boolean;
+  setReduceMotion: (value: boolean) => void;
+  focusedReading: boolean;
+  setFocusedReading: (value: boolean) => void;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
@@ -101,9 +107,34 @@ function getThemePreference(key: string): string | null {
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [appearanceLayout, setAppearanceLayoutState] = useState<AppearanceLayout>(readAppearanceLayout);
-  const [darkMode, setDarkMode] = useState<DarkMode>(() =>
-    getThemePreference("soe_dark") === "dark" ? "dark" : "light"
+  const [themeMode, setTheme] = useState<ThemeMode>(() => {
+    const stored = getThemePreference("soe_dark");
+    return stored === "dark" || stored === "system" ? stored : "light";
+  });
+  const [systemDark, setSystemDark] = useState(() =>
+    typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches)
   );
+  const darkMode = themeMode === "system" ? (systemDark ? "dark" : "light") : themeMode;
+  const [reduceMotion, setReduceMotion] = useState(() => getThemePreference("soe_reduce_motion") === "1");
+  const [focusedReading, setFocusedReading] = useState(() => getThemePreference("soe_focused_reading") === "1");
+
+  useEffect(() => {
+    if (themeMode !== "system" || !window.matchMedia) return;
+    const preference = window.matchMedia("(prefers-color-scheme: dark)");
+    const update = () => setSystemDark(preference.matches);
+    update();
+    preference.addEventListener("change", update);
+    return () => preference.removeEventListener("change", update);
+  }, [themeMode]);
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.reduceMotion = reduceMotion ? "true" : "false";
+    document.documentElement.dataset.focusedReading = focusedReading ? "true" : "false";
+    try {
+      localStorage.setItem("soe_reduce_motion", reduceMotion ? "1" : "0");
+      localStorage.setItem("soe_focused_reading", focusedReading ? "1" : "0");
+    } catch { /* Preferências válidas durante a sessão. */ }
+  }, [reduceMotion, focusedReading]);
   const [colorTheme, setColorThemeState] = useState<ColorTheme>(() => {
     const saved = getThemePreference("soe_color");
     if (saved && Object.hasOwn(COLOR_THEMES, saved)) return saved as ColorTheme;
@@ -116,9 +147,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   useLayoutEffect(() => {
     document.documentElement.dataset.soeLayout = appearanceLayout;
     applyTheme(effectiveColor, darkMode);
-    try { localStorage.setItem("soe_dark", darkMode); }
+    try { localStorage.setItem("soe_dark", themeMode); }
     catch { /* A aparência ainda vale para esta sessão. */ }
-  }, [appearanceLayout, effectiveColor, darkMode]);
+  }, [appearanceLayout, effectiveColor, darkMode, themeMode]);
 
   const setAppearanceLayout = (layout: AppearanceLayout) => {
     setAppearanceLayoutState(layout);
@@ -129,7 +160,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const toggleDarkMode = () => setDarkMode(p => p === "light" ? "dark" : "light");
+  const toggleDarkMode = () => setTheme(darkMode === "light" ? "dark" : "light");
   const setColorTheme = (value: ColorTheme) => {
     setColorThemeState(value);
     setColorSelected(true);
@@ -141,7 +172,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     <ThemeContext.Provider value={{
       appearanceLayout, setAppearanceLayout,
       darkMode, colorTheme: effectiveColor, toggleDarkMode, setColorTheme,
-      theme: darkMode, toggleTheme: toggleDarkMode, setTheme: setDarkMode,
+      theme: darkMode, toggleTheme: toggleDarkMode, setTheme, themeMode,
+      reduceMotion, setReduceMotion, focusedReading, setFocusedReading,
     }}>
       {children}
     </ThemeContext.Provider>

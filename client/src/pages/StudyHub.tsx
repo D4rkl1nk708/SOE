@@ -6,17 +6,18 @@ import type { LucideIcon } from "lucide-react";
 import {
   ArrowRight,
   BookOpen,
-  Brain,
+  Globe,
+  ListChecks,
+  RefreshCw,
+  ClipboardList,
   ChevronRight,
   ClipboardX,
-  Clock,
   FileText,
   Layers,
   NotebookPen,
   Play,
   Sheet,
   SlidersHorizontal,
-  Target,
 } from "lucide-react";
 import { PageTitle, Card, SectionLabel } from "@/components/apple";
 import { BrowserCadernoImport } from "@/components/BrowserCadernoImport";
@@ -30,6 +31,7 @@ function HubTile({
   icon: Icon,
   title,
   description,
+  color,
   count,
   onClick,
 }: {
@@ -37,13 +39,15 @@ function HubTile({
   icon: LucideIcon;
   title: string;
   description: string;
+  color?: string;
   count?: string;
   onClick?: () => void;
 }) {
   const inner = (
     <>
       <div className="flex items-start justify-between">
-        <span className="soe-hub-icon grid h-9 w-9 place-items-center rounded-[10px] bg-primary/10 text-primary">
+        <span className="soe-hub-icon grid h-9 w-9 place-items-center rounded-[10px] bg-primary/10 text-primary"
+          style={color ? { color, backgroundColor: `color-mix(in srgb, ${color} 14%, var(--card))` } : undefined}>
           <Icon size={17} />
         </span>
         {count && (
@@ -205,14 +209,14 @@ export default function StudyHub() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <HubTile
             to="/questoes"
-            icon={Target}
+            icon={ListChecks} color="#779fe6"
             title="Questões"
             description="Questões oficiais offline da base própria: filtrar por disciplina, banca e assunto, treinar e simular."
             count="base própria"
           />
           <HubTile
             to="/revisions"
-            icon={Clock}
+            icon={RefreshCw} color="#33a99a"
             title="Revisões"
             description="O que está vencido ou vence hoje."
             count={
@@ -225,13 +229,13 @@ export default function StudyHub() {
           />
           <HubTile
             to="/flashcards"
-            icon={Brain}
+            icon={Layers} color="#ad8be9"
             title="Flashcards"
             description="Revisão ativa em sessões curtas."
           />
           <HubTile
             to="/mock-exams"
-            icon={FileText}
+            icon={ClipboardList} color="#dd9855"
             title="Simulados"
             description="Provas completas, em papel ou na tela."
             count={
@@ -244,7 +248,7 @@ export default function StudyHub() {
           />
           <HubTile
             to="/question-errors"
-            icon={ClipboardX}
+            icon={ClipboardX} color="#e37a91"
             title="Questões erradas"
             description="Erros que ainda precisam de atenção."
             count={
@@ -257,7 +261,7 @@ export default function StudyHub() {
           />
           <HubTile
             to="/question-session"
-            icon={BookOpen}
+            icon={Globe} color="#779fe6"
             title="Treino Browser"
             description="Captura automática da sessão no Browser."
             count="ativo"
@@ -282,19 +286,19 @@ export default function StudyHub() {
           />
           <HubTile
             to="/disciplines"
-            icon={Layers}
+            icon={BookOpen} color="#33a99a"
             title="Disciplinas"
             description={`${disciplineCount || "Suas"} matérias e prioridades.`}
           />
           <HubTile
             to="/edital"
-            icon={Sheet}
+            icon={Sheet} color="#dd9855"
             title="Editais"
             description="Estrutura, cargos e pesos do concurso."
           />
           <HubTile
             to="/notes"
-            icon={NotebookPen}
+            icon={NotebookPen} color="#ad8be9"
             title="Anotações"
             description="Notas ligadas ao conteúdo estudado."
           />

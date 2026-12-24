@@ -75,6 +75,12 @@ export const appRouter = router({
       .input(
         z.object({
           theme: z.enum(["light", "dark"]).optional(),
+          personalCalendarEvents: z.array(z.object({
+            id: z.string().min(1).max(80),
+            title: z.string().trim().min(1).max(120),
+            date: z.iso.date(),
+            time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/),
+          })).max(1000).optional(),
           examDate: z.string().optional(),
           examName: z.string().optional(),
           exams: z

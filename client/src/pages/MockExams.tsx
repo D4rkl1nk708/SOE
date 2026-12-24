@@ -515,10 +515,14 @@ export default function MockExams() {
         {exams?.map((exam) => (
           <div
             key={exam.id}
-            className="soe-card flex flex-col gap-4 border-l-2 border-l-primary p-4"
+            className="soe-card soe-exam-result flex flex-col gap-4 border-l-2 border-l-primary p-4"
           >
             <div className="flex flex-col gap-4">
-              <div className="flex-1 min-w-0">
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <div className="modern-only soe-exam-ring" style={{ "--exam-result": `${Math.round(exam.correct * 100 / Math.max(1,exam.totalQuestions))}%` } as React.CSSProperties}>
+                  <span>{Math.round(exam.correct * 100 / Math.max(1,exam.totalQuestions))}%</span>
+                </div>
+                <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2 mb-2">
                   <Badge variant="outline" className="text-xs sm:text-sm">
                     {format(parseISO(exam.date), "dd/MM/yyyy")}
@@ -530,6 +534,7 @@ export default function MockExams() {
                 <h3 className="text-base sm:text-xl font-bold truncate">
                   {exam.name}
                 </h3>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4 text-center">

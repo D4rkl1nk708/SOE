@@ -44,6 +44,7 @@ import {
   X,
 } from "lucide-react";
 import { useTheme } from "@/contexts/ThemeContext";
+import { NotificationBell, NotificationInboxSync } from "./NotificationBell";
 import { GlobalSearch, SearchButton } from "./GlobalSearch";
 import { FontSizeControl, useFontScale } from "./FontSizeControl";
 // changelog (51 KB de dados) só entra no bundle quando o modal abre
@@ -459,6 +460,7 @@ function Sidebar({
   onToggleNavMode,
   examName,
   examDays,
+  account,
 }: {
   collapsed: boolean;
   onToggle: () => void;
@@ -467,6 +469,7 @@ function Sidebar({
   onToggleNavMode: () => void;
   examName?: string;
   examDays?: number;
+  account?: { name: string; image?: string };
 }) {
   const navGroups = navMode === "focused" ? FOCUSED_NAV_GROUPS : NAV_GROUPS;
   return (
@@ -629,6 +632,15 @@ function Sidebar({
         )}
       </div>
 
+      {account && <Link href="/profile" title="Meu perfil"
+        className="flex min-h-12 items-center gap-2.5 border-t border-border px-3 py-2 hover:bg-secondary/50">
+        <span className="soe-mobile-avatar shrink-0" aria-hidden>
+          {account.image ? <img src={account.image} alt="" className="h-full w-full object-cover" /> : account.name.split(" ").slice(0,2).map(word => word[0]).join("").toUpperCase()}
+        </span>
+        {!collapsed && <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+          {account.name}<span className="block text-[11px] text-muted-foreground">Meu perfil</span>
+        </span>}
+      </Link>}
       <Suspense fallback={null}>
         <ChangelogModal />
       </Suspense>
@@ -791,6 +803,7 @@ export function Layout({ children }: { children: ReactNode }) {
         onToggleNavMode={toggleNavMode}
         examName={nextExam?.name}
         examDays={nextExam?.days}
+        account={modern && user?.name ? {name: user.name, image: user.settings?.profileImage} : undefined}
       />
 
       <div
@@ -808,6 +821,7 @@ export function Layout({ children }: { children: ReactNode }) {
             </Link>
             <div className="flex items-center">
               <SearchButton />
+              <NotificationBell />
               <Link
                 href="/profile"
                 aria-label="Seu perfil"
@@ -970,6 +984,7 @@ export function Layout({ children }: { children: ReactNode }) {
             </div>
             <div className="flex items-center gap-1.5">
               <SearchButton />
+              {modern && <NotificationBell />}
               <Link
                 href="/statistics"
                 className="grid h-8 w-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/60"
@@ -1044,6 +1059,7 @@ export function Layout({ children }: { children: ReactNode }) {
             <div className="flex items-center gap-1">
               <FontSizeControl />
               <SearchButton />
+              {modern && <NotificationBell />}
               <button
                 onClick={toggleTheme}
                 className="p-2 rounded-xl hover:opacity-70 transition-opacity"
@@ -1351,6 +1367,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </nav>
       )}
 
+      <NotificationInboxSync />
       <GlobalSearch />
     </div>
   );

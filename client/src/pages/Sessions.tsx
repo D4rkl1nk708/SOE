@@ -1,3 +1,5 @@
+import { Dialog, DialogTrigger, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { ManualSessionForm } from "@/components/ManualSessionForm";
 import { useAppearanceLayout } from "@/contexts/ThemeContext";
 import { useIsMobile } from "@/hooks/useMobile";
 import { useMemo, useState } from "react";
@@ -66,6 +68,8 @@ export default function Sessions() {
   const appearance = useAppearanceLayout();
   const mobile = useIsMobile();
   const showTable = appearance === "modern" && !mobile;
+  const [manualOpen, setManualOpen] = useState(false);
+  const [range, setRange] = useState<{since: string; until: string} | null>(null);
   const [days, setDays] = useState(WINDOW_DAYS);
   const [search, setSearch] = useState("");
   const now = new Date();
@@ -73,8 +77,8 @@ export default function Sessions() {
   from.setDate(from.getDate() - days + 1);
   const { data, isLoading, isError, refetch } = trpc.study.recentSessions.useQuery({
     limit: 500,
-    since: localDayISO(from),
-    until: localDayISO(now),
+    since: range?.since || localDayISO(from),
+    until: range?.until || localDayISO(now),
   });
 
   const sessions = useMemo<SessionRow[]>(
@@ -92,6 +96,7 @@ export default function Sessions() {
 
     const recent = sessions.filter((session) => {
       const parsed = sessionDate(session);
+      if (range) return session.date >= range.since && session.date <= range.until;
       return parsed ? parsed.getTime() >= since.getTime() : false;
     });
 
@@ -123,14 +128,14 @@ export default function Sessions() {
         0,
       ),
     };
-  }, [sessions, days]);
+  }, [sessions, days, range]);
 
   const stats = [
     {
       label: "Sessões",
       value: String(summary.count),
       icon: CalendarDays,
-      hint: `últimos ${days} dias`,
+      hint: range ? "período selecionado" : `últimos ${days} dias`,
     },
     {
       label: "Tempo total",
@@ -159,25 +164,54 @@ export default function Sessions() {
         title="Sessões"
         description="O que você já executou, com tempo, acertos e revisão — mais recente primeiro."
         actions={
+          <>
+            <Dialog open={manualOpen} onOpenChange={setManualOpen}>
+              <DialogTrigger asChild><Button className="modern-only">Registrar sessão</Button></DialogTrigger>
+              <DialogContent>
+                <DialogTitle>Registrar sessão</DialogTitle>
+                <DialogDescription>Adicione uma sessão de estudo já realizada.</DialogDescription>
+                <ManualSessionForm onSaved={() => { setManualOpen(false); void refetch(); }} />
+              </DialogContent>
+            </Dialog>
           <Button
             variant="outline"
-            className="h-9 rounded-md bg-secondary/50 border-border text-[10px] font-bold uppercase tracking-wider"
+            className="previous-only h-9 rounded-md bg-secondary/50 border-border text-[10px] font-bold uppercase tracking-wider"
             onClick={() => navigate("/plan")}
           >
             Abrir plano
             <ArrowRight size={13} className="ml-2 opacity-60" />
           </Button>
+          </>
         }
       />
 
       <div className="modern-only soe-filterbar">
         <div className="flex gap-2" role="group" aria-label="Período das sessões">
           {[7, 30, 90].map((period) => (
-            <Button key={period} type="button" variant={days === period ? "default" : "outline"}
-              aria-pressed={days === period} onClick={() => setDays(period)}>
+            <Button key={period} type="button" variant={!range && days === period ? "default" : "outline"}
+              aria-pressed={!range && days === period} onClick={() => { setDays(period); setRange(null); }}>
               {period} dias
             </Button>
           ))}
+          <Dialog>
+            <DialogTrigger asChild><Button variant={range ? "default" : "outline"}>Período</Button></DialogTrigger>
+            <DialogContent>
+              <DialogTitle>Período personalizado</DialogTitle>
+              <DialogDescription>Escolha o primeiro e o último dia para consultar.</DialogDescription>
+              <form className="grid gap-3" onSubmit={(event) => {
+                event.preventDefault();
+                const values = new FormData(event.currentTarget);
+                const since = String(values.get("since"));
+                const until = String(values.get("until"));
+                if (since <= until) { setRange({since, until}); }
+              }}>
+                <label>De <input className="soe-search" name="since" type="date" required defaultValue={range?.since ?? localDayISO(from)} max={localDayISO(now)}/></label>
+                <label>Até <input className="soe-search" name="until" type="date" required defaultValue={range?.until ?? localDayISO(now)} max={localDayISO(now)}/></label>
+                <Button type="submit">Aplicar período</Button>
+                {range && <output className="text-xs text-muted-foreground">Período aplicado · {range.since.split("-").reverse().join("/")} a {range.until.split("-").reverse().join("/")}</output>}
+              </form>
+            </DialogContent>
+          </Dialog>
         </div>
         <input className="soe-search" type="search" aria-label="Buscar sessões"
           placeholder="Buscar por tópico" value={search} onChange={(event) => setSearch(event.target.value)} />

@@ -26,6 +26,19 @@ export function useFontScale() {
   }, []);
 }
 
+export function FontSizePresets() {
+  const [zoom, setZoom] = useState(getStoredZoom);
+  return <div className="flex gap-1" role="group" aria-label="Tamanho do texto">
+    {[[90, "P", "Pequeno"], [100, "M", "Médio"], [115, "G", "Grande"]].map(([value, label, title]) => (
+      <button key={value} type="button" aria-label={String(title)} aria-pressed={zoom === value}
+        className="grid min-h-11 min-w-10 place-items-center rounded-md border border-border bg-secondary/30 text-sm font-semibold aria-pressed:border-primary aria-pressed:bg-primary/15 aria-pressed:text-primary"
+        onClick={() => { setZoom(Number(value)); applyZoom(Number(value)); }}>
+        {label}
+      </button>
+    ))}
+  </div>;
+}
+
 export function FontSizeControl() {
   const [zoom, setZoom] = useState<number>(getStoredZoom);
 

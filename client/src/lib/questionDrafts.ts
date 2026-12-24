@@ -40,6 +40,8 @@ export function readSavedTrainSession(userId = 1): SavedTrainSession | null {
 export function readMockDraftSummary(userId = 1): {
   total: number;
   answered: number;
+  deadline?: number;
+  title?: string;
 } | null {
   try {
     const raw = JSON.parse(
@@ -54,6 +56,10 @@ export function readMockDraftSummary(userId = 1): {
       return {
         total: raw.exam.length,
         answered: Object.keys(raw.answers ?? {}).length,
+        ...(Number.isFinite(raw.startedAt) && Number.isFinite(raw.durationMinutes) && raw.durationMinutes > 0
+          ? { deadline: raw.startedAt + raw.durationMinutes * 60_000 } : {}),
+        ...(typeof raw.recorte?.concurso === "string" && raw.recorte.concurso.trim()
+          ? { title: raw.recorte.concurso.trim() } : {}),
       };
   } catch {
     /* rascunho corrompido não trava a aba */

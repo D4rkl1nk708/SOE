@@ -141,6 +141,13 @@ public class MentorBeatPlugin extends Plugin {
         call.resolve(result);
     }
 
+    @PluginMethod
+    public void getNotificationInbox(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("notices", NotificationInbox.read(getContext()));
+        call.resolve(result);
+    }
+
     /** Ultimas decisoes do background, para o status ao abrir o app. */
     @PluginMethod
     public void getDecisionLog(PluginCall call) {
