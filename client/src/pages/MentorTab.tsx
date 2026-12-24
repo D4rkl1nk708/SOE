@@ -1089,7 +1089,7 @@ export default function MentorTab() {
                           <TrendingDown size={14} aria-hidden="true" />{delta} pp
                         </span>
                       </div>
-                      {appearance === "modern" && Number.isFinite(previousAccuracy) && Number.isFinite(currentAccuracy) && (
+                      {appearance !== "previous" && Number.isFinite(previousAccuracy) && Number.isFinite(currentAccuracy) && (
                         <div className="space-y-2" aria-label="Acurácia nos últimos relatórios do Browser">
                           {[
                             { label: "Relatório anterior", accuracy: previousAccuracy },
@@ -1107,7 +1107,7 @@ export default function MentorTab() {
                         </div>
                       )}
                       <div className="flex flex-wrap gap-2">
-                        {appearance === "modern" && (
+                        {appearance !== "previous" && (
                           <>
                             <Button type="button" size="sm" variant="outline"
                               onClick={() => navigate(`/questoes?${bankFilters}`)}>
