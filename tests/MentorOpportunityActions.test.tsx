@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 import { describe, test, expect, vi } from "vitest";
 import { MentorOpportunityActions } from "@/components/mentor/MentorOpportunityActions";
 
@@ -47,6 +47,28 @@ describe("MentorOpportunityActions", () => {
 
     expect(onReact).toHaveBeenCalledWith("snooze");
     expect(screen.getByRole("status").textContent).toMatch(/Volta amanhã/);
+  });
+
+  test("falha de persistência não confirma a reação e permite tentar de novo", async () => {
+    const onReact = vi.fn().mockResolvedValue(false);
+    render(<MentorOpportunityActions opportunity={opportunity} onReact={onReact} />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Começar/ })); });
+    expect(onReact).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: /Começar/ })).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  test("aguarda confirmação e bloqueia clique duplo", async () => {
+    let finish!: (value: boolean) => void;
+    const onReact = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    render(<MentorOpportunityActions opportunity={opportunity} onReact={onReact} />);
+    const button = screen.getByRole("button", { name: /Começar/ });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(onReact).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("status")).toBeNull();
+    await act(async () => { finish(true); });
+    expect(screen.getByRole("status").textContent).toMatch(/Aberto para você/);
   });
 
   test("item que já veio decidido do storage não mostra botões", () => {
