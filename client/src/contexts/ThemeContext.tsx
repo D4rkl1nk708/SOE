@@ -2,6 +2,18 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 
 export type ColorTheme = "mono" | "gold" | "ocean" | "forest" | "rose" | "violet" | "amber" | "slate";
 export type DarkMode = "light" | "dark";
+export type AppearanceLayout = "modern" | "previous";
+const APPEARANCE_LAYOUT_KEY = "soe_appearance_layout_v1";
+
+function readAppearanceLayout(): AppearanceLayout {
+  try {
+    return localStorage.getItem(APPEARANCE_LAYOUT_KEY) === "previous"
+      ? "previous"
+      : "modern";
+  } catch {
+    return "modern";
+  }
+}
 
 export interface ThemeConfig {
   label: string;
@@ -21,6 +33,8 @@ export const COLOR_THEMES: Record<ColorTheme, ThemeConfig> = {
 };
 
 interface ThemeContextType {
+  appearanceLayout: AppearanceLayout;
+  setAppearanceLayout: (layout: AppearanceLayout) => void;
   darkMode: DarkMode;
   colorTheme: ColorTheme;
   toggleDarkMode: () => void;
@@ -81,6 +95,7 @@ function applyTheme(colorTheme: ColorTheme, darkMode: DarkMode) {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const [appearanceLayout, setAppearanceLayoutState] = useState<AppearanceLayout>(readAppearanceLayout);
   const [darkMode, setDarkMode] = useState<DarkMode>(() =>
     (localStorage.getItem("soe_dark") as DarkMode) || "light"
   );
@@ -94,11 +109,25 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem("soe_color", colorTheme);
   }, [colorTheme, darkMode]);
 
+  useEffect(() => {
+    document.documentElement.dataset.soeLayout = appearanceLayout;
+  }, [appearanceLayout]);
+
+  const setAppearanceLayout = (layout: AppearanceLayout) => {
+    setAppearanceLayoutState(layout);
+    try {
+      localStorage.setItem(APPEARANCE_LAYOUT_KEY, layout);
+    } catch {
+      // A preferência permanece ativa na sessão mesmo quando o armazenamento falha.
+    }
+  };
+
   const toggleDarkMode = () => setDarkMode(p => p === "light" ? "dark" : "light");
   const setColorTheme = (t: ColorTheme) => setColorThemeState(t);
 
   return (
     <ThemeContext.Provider value={{
+      appearanceLayout, setAppearanceLayout,
       darkMode, colorTheme, toggleDarkMode, setColorTheme,
       theme: darkMode, toggleTheme: toggleDarkMode, setTheme: setDarkMode,
     }}>

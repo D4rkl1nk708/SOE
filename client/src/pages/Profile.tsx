@@ -161,7 +161,7 @@ function AIHealthCheck({
 }
 
 function SettingsTab() {
-  const { theme, toggleTheme, colorTheme, setColorTheme } = useTheme();
+  const { theme, toggleTheme, colorTheme, setColorTheme, appearanceLayout, setAppearanceLayout } = useTheme();
   const [minimizeToTray, setMinimizeToTray] = useState<boolean>(true);
 
   useEffect(() => {
@@ -418,6 +418,35 @@ function SettingsTab() {
             </p>
           </div>
           <div className="lg:col-span-2 space-y-6">
+            <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Layout size={16} className="text-primary" />
+                <p className="text-xs font-semibold">Layout do aplicativo</p>
+                <span className="ml-auto rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary">Padrão · Novo</span>
+              </div>
+              <p className="text-sm text-muted-foreground">Escolha a aparência usada neste dispositivo. Seus estudos e preferências de navegação permanecem iguais.</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {([
+                  { id: "modern" as const, title: "Novo", desc: "Interface atualizada para computador e Android.", dark: true },
+                  { id: "previous" as const, title: "Anterior", desc: "Volta à aparência que você já conhece.", dark: false },
+                ]).map((option) => (
+                  <button key={option.id} type="button" aria-pressed={appearanceLayout === option.id} onClick={() => setAppearanceLayout(option.id)} className={`rounded-xl border p-3 text-left transition-colors ${appearanceLayout === option.id ? "border-primary bg-primary/5" : "border-border hover:border-primary/50"}`}>
+                    <div className={`mb-3 h-20 overflow-hidden rounded-lg border p-2 ${option.dark ? "border-slate-700 bg-[#0c1019]" : "border-slate-200 bg-slate-50"}`}>
+                      <div className="flex h-full gap-2">
+                        <div className={`w-1/5 rounded-md ${option.dark ? "bg-[#161c29]" : "bg-white"}`} />
+                        <div className="flex flex-1 flex-col gap-1.5">
+                          <div className={`h-2 w-2/3 rounded ${option.dark ? "bg-[#83b3ff]" : "bg-slate-400"}`} />
+                          <div className={`flex-1 rounded-md ${option.dark ? "bg-[#1b2638]" : "bg-white"}`} />
+                          <div className={`h-2 w-1/2 rounded ${option.dark ? "bg-slate-700" : "bg-slate-200"}`} />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2"><span className={`h-2.5 w-2.5 rounded-full ${appearanceLayout === option.id ? "bg-primary" : "border border-muted-foreground"}`} /><span className="text-sm font-semibold">{option.title}</span>{appearanceLayout === option.id && <Check size={15} className="ml-auto text-primary" />}</div>
+                    <p className="mt-1 text-xs text-muted-foreground">{option.desc}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-4">
               {(["light", "dark"] as const).map((m) => (
                 <button

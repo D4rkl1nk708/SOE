@@ -521,6 +521,21 @@ Os demais ficam em Mais filtros. Em telas estreitas, o painel dedicado
 mostra o total enquanto o recorte é ajustado. Chips no treino rápido
 mostram os critérios aplicados e permitem removê-los.
 
+### Aparência do aplicativo (6.16.0)
+
+O Layout lê `soe_appearance_layout_v1` localmente por dispositivo. `modern`
+é o padrão e `previous` preserva o desenho anterior. Essa escolha não muda
+`settings.uiMode` (navegação focada/completa), `settings.layoutMode`
+(HomeV2/ClassicDashboard), `soe_dark`, `soe_color` nem o zoom. O seletor
+fica em Perfil → Aparência. Layout define `data-soe-layout` na raiz. As
+cores modernas são escopadas por atributo e o CSS anterior segue separado.
+O Android mantém a barra inferior no fluxo flex. O mapa local tRPC também
+expõe `study.recentSessions` a partir de `studySessionLog`.
+
+v6.16.0 é trabalho em branch até haver validação de telas, testes web e
+Android e revisão. Os prints de conceito em `/workspace/soe-conceitos` usam
+dados fictícios e são referências, não telas implementadas.
+
 ## 5. Estado atual verificado
 
 - **v6.13.0 publicada** (2026-12-23): PR #19 mergeado, `build-and-test` e

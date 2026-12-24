@@ -680,3 +680,162 @@ body {
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+/* Aparência moderna. Escopada para que a opção Anterior preserve seus estilos. */
+[data-soe-layout="modern"] {
+  --background: #0c1019;
+  --foreground: #f1f4fc;
+  --card: #161c29;
+  --card-foreground: #f1f4fc;
+  --popover: #161c29;
+  --popover-foreground: #f1f4fc;
+  --secondary: #202838;
+  --secondary-foreground: #e4ebfa;
+  --muted: #1b2331;
+  --muted-foreground: #9ca9c0;
+  --border: #2a3345;
+  --input: #303b50;
+  --ring: #83b3ff;
+  --primary: #83b3ff;
+  --primary-foreground: #09162d;
+  --sidebar: #111622;
+  --sidebar-foreground: #d8e0f0;
+  --sidebar-primary: #83b3ff;
+  --sidebar-primary-foreground: #09162d;
+  --app-bg: #0c1019;
+  --app-fg: #f1f4fc;
+  --card-bg: #161c29;
+  --card-border: #2a3345;
+  --header-bg: rgba(12,16,25,.88);
+  --sidebar-bg: #111622;
+  --sidebar-fg: #d8e0f0;
+  --sidebar-border-color: #242c3b;
+  --muted-text: #9ca9c0;
+  --primary-bg-subtle: rgba(131,179,255,.14);
+  --primary-border: rgba(131,179,255,.28);
+  color-scheme: dark;
+}
+html.light [data-soe-layout="modern"] {
+  --background: #f4f7fb;
+  --foreground: #172236;
+  --card: #ffffff;
+  --card-foreground: #172236;
+  --popover: #ffffff;
+  --popover-foreground: #172236;
+  --secondary: #e9eff8;
+  --secondary-foreground: #24334c;
+  --muted: #eef2f8;
+  --muted-foreground: #58677e;
+  --border: #dce3ee;
+  --input: #d3dce9;
+  --primary: #2459b8;
+  --primary-foreground: #ffffff;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #26354b;
+  --app-bg: #f4f7fb;
+  --app-fg: #172236;
+  --card-bg: #ffffff;
+  --card-border: #dce3ee;
+  --header-bg: rgba(244,247,251,.9);
+  --sidebar-bg: #ffffff;
+  --sidebar-fg: #26354b;
+  --sidebar-border-color: #e1e6ef;
+  --muted-text: #58677e;
+  --primary-bg-subtle: rgba(36,89,184,.1);
+  --primary-border: rgba(36,89,184,.25);
+  color-scheme: light;
+}
+[data-soe-layout="modern"] .soe-card,
+[data-soe-layout="modern"] .apple-card,
+[data-soe-layout="modern"] .bg-card,
+[data-soe-layout="modern"] [class*="rounded-3xl"][class*="border"],
+[data-soe-layout="modern"] [class*="rounded-2xl"][class*="border"] {
+  border-radius: 16px;
+}
+[data-soe-layout="modern"] .apple-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(8, 18, 36, .05);
+  transition: border-color .16s ease, background-color .16s ease, transform .16s ease;
+}
+[data-soe-layout="modern"] .apple-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 36%, var(--border));
+}
+[data-soe-layout="modern"] .soe-card {
+  background: var(--card);
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(8, 18, 36, .04);
+}
+[data-soe-layout="modern"] [data-mobile-nav] {
+  min-height: 64px;
+  box-shadow: 0 -8px 28px rgba(9, 16, 30, .12);
+}
+[data-soe-layout="modern"] [data-mobile-nav] a,
+[data-soe-layout="modern"] [data-mobile-nav] button {
+  min-height: 48px;
+}
+[data-soe-layout="modern"] main {
+  scrollbar-gutter: stable;
+}
+[data-soe-layout="modern"] main > div {
+  scroll-behavior: smooth;
+}
+[data-soe-layout="modern"] .apple-title {
+  letter-spacing: -.04em;
+  font-weight: 650;
+}
+[data-soe-layout="modern"] .apple-label {
+  letter-spacing: .08em;
+}
+[data-soe-layout="modern"][data-soe-page="/sessions"] .soe-card,
+[data-soe-layout="modern"][data-soe-page="/statistics"] .soe-card,
+[data-soe-layout="modern"][data-soe-page="/mock-exams"] .soe-card,
+[data-soe-layout="modern"][data-soe-page="/plan"] .soe-card,
+[data-soe-layout="modern"][data-soe-page="/calendar"] .soe-card {
+  padding: clamp(1rem, 2vw, 1.5rem);
+}
+[data-soe-layout="modern"][data-soe-page="/sessions"] table,
+[data-soe-layout="modern"][data-soe-page="/statistics"] table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+[data-soe-layout="modern"][data-soe-page="/sessions"] th,
+[data-soe-layout="modern"][data-soe-page="/statistics"] th {
+  color: var(--muted-foreground);
+  font-size: .7rem;
+  font-weight: 600;
+  letter-spacing: .045em;
+}
+[data-soe-layout="modern"][data-soe-page="/sessions"] tbody tr:hover,
+[data-soe-layout="modern"][data-soe-page="/calendar"] button:hover {
+  background: color-mix(in srgb, var(--primary) 6%, transparent);
+}
+[data-soe-layout="modern"][data-soe-page="/ler"] .reading-prose,
+[data-soe-layout="modern"][data-soe-page="/ler"] .reading-block p {
+  font-size: clamp(1.05rem, 1.2vw, 1.2rem);
+  line-height: 1.75;
+}
+[data-soe-layout="modern"][data-soe-page="/mentor"] textarea {
+  min-height: 48px;
+}
+@media (max-width: 767px) {
+  [data-soe-layout="modern"] [data-mobile-nav] > div > a,
+  [data-soe-layout="modern"] [data-mobile-nav] > div > button {
+    min-width: 60px;
+  }
+  [data-soe-layout="modern"][data-soe-page="/sessions"] table {
+    font-size: .82rem;
+  }
+  [data-soe-layout="modern"][data-soe-page="/calendar"] table {
+    table-layout: fixed;
+  }
+}
+[data-soe-layout="modern"] button,
+[data-soe-layout="modern"] a {
+  -webkit-tap-highlight-color: transparent;
+}
+[data-soe-layout="modern"] :focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+[data-soe-layout="modern"] ::selection { background: #83b3ff55; }

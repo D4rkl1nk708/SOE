@@ -44,12 +44,13 @@ vi.mock("@/lib/trpc", () => ({
 }));
 
 describe("StudyHub focado", () => {
-  test("Browser é a ferramenta principal e as demais ficam no hub", () => {
+  test("Questões abre as ferramentas e Browser continua acessível", () => {
     render(<StudyHub />);
-    // O Browser aparece no hero (ferramenta principal) e também como atalho.
-    expect(screen.getAllByText("Treino Browser").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("6 ferramentas")).toBeTruthy();
-    expect(screen.getByText("3 áreas")).toBeTruthy();
+    expect(screen.getByText("Treino Browser")).toBeTruthy();
+    expect(screen.getByText("5 ferramentas")).toBeTruthy();
+    expect(screen.getByText("4 áreas")).toBeTruthy();
+    expect(screen.getAllByText("Questões").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("Ler PDF").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("Revisões")).toBeTruthy();
     expect(screen.getByText("Questões erradas")).toBeTruthy();
     expect(screen.getByText("Flashcards")).toBeTruthy();

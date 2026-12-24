@@ -81,19 +81,24 @@ export default function Sessions() {
         typeof session.accuracy === "number" &&
         Number.isFinite(session.accuracy),
     );
-    const accuracySum = withAccuracy.reduce(
-      (sum, session) => sum + session.accuracy,
-      0,
+    const questionSessions = recent.filter(
+      (session) => Number(session.questions) > 0 && Number.isFinite(session.correct),
     );
+    const answered = questionSessions.reduce((sum, session) => sum + (session.questions || 0), 0);
+    const correct = questionSessions.reduce((sum, session) => sum + (session.correct || 0), 0);
+    const accuracySum = withAccuracy.reduce((sum, session) => sum + session.accuracy, 0);
 
     return {
       count: recent.length,
       minutes: Math.round(
         recent.reduce((sum, session) => sum + (session.durationMin || 0), 0),
       ),
-      accuracy: withAccuracy.length
-        ? Math.round((accuracySum / withAccuracy.length) * 100)
-        : 0,
+      accuracy: answered > 0
+        ? Math.round((correct / answered) * 100)
+        : withAccuracy.length
+          ? Math.round((accuracySum / withAccuracy.length) * 100)
+          : null,
+      accuracySource: answered > 0 ? "por questão" : "média das sessões",
       questions: recent.reduce(
         (sum, session) => sum + (session.questions || 0),
         0,
@@ -116,9 +121,9 @@ export default function Sessions() {
     },
     {
       label: "Acurácia",
-      value: `${summary.accuracy}%`,
+      value: summary.accuracy === null ? "—" : `${summary.accuracy}%`,
       icon: Target,
-      hint: "média do período",
+      hint: summary.accuracySource,
     },
     {
       label: "Questões",
@@ -205,7 +210,9 @@ export default function Sessions() {
         ) : (
           <ul className="space-y-2">
             {sessions.slice(0, 30).map((session, index) => {
-              const pct = accuracyPct(session.accuracy ?? 0);
+              const pct = typeof session.accuracy === "number"
+                ? accuracyPct(session.accuracy)
+                : null;
               const hasQuestions =
                 typeof session.questions === "number" &&
                 typeof session.correct === "number";
@@ -240,7 +247,7 @@ export default function Sessions() {
                           {session.correct}/{session.questions} acertos
                         </span>
                       )}
-                      <span
+                      {pct !== null && <span
                         className={
                           pct >= 70
                             ? "rounded-md border border-border/60 px-1.5 py-0.5 font-semibold text-[var(--accent-green)]"
@@ -250,7 +257,7 @@ export default function Sessions() {
                         }
                       >
                         {pct}%
-                      </span>
+                      </span>}
                     </div>
                   </div>
                 </li>

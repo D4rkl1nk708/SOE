@@ -11,6 +11,22 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.16.0",
+    date: "24/12/2026",
+    title: "Nova aparência do SOE",
+    categories: [
+      {
+        title: "Interface",
+        type: "feature",
+        items: [
+          "A nova aparência é o padrão e pode ser alternada com a interface anterior em Configurações → Aparência.",
+          "A preferência visual fica neste dispositivo e não altera o menu, a página inicial ou o modo claro e escuro.",
+          "Sessões agora consulta o histórico local no Android, além da versão web.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.15.2",
     date: "23/12/2026",
     title: "Mapa e leitura no treino de questões",

@@ -131,10 +131,10 @@ export default function StudyHub() {
               <SlidersHorizontal size={14} /> Personalizar
             </Link>
             <Link
-              href="/question-session"
+              href="/questoes"
               className="flex h-9 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
             >
-              <Play size={14} /> Começar treino
+              <Play size={14} /> Questões
             </Link>
           </>
         }
@@ -194,20 +194,13 @@ export default function StudyHub() {
         <SectionLabel
           action={
             <span className="text-[11px] text-muted-foreground">
-              6 ferramentas
+              5 ferramentas
             </span>
           }
         >
           Praticar
         </SectionLabel>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <HubTile
-            to="/question-session"
-            icon={BookOpen}
-            title="Treino Browser"
-            description="Captura automática da sessão no Browser."
-            count="ativo"
-          />
           <HubTile
             to="/questoes"
             icon={Target}
@@ -266,12 +259,18 @@ export default function StudyHub() {
       <section className="space-y-2.5">
         <SectionLabel
           action={
-            <span className="text-[11px] text-muted-foreground">3 áreas</span>
+            <span className="text-[11px] text-muted-foreground">4 áreas</span>
           }
         >
           Conteúdo
         </SectionLabel>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <HubTile
+            to="/ler"
+            icon={FileText}
+            title="Ler PDF"
+            description="Continue a leitura e estude um trecho."
+          />
           <HubTile
             to="/disciplines"
             icon={Layers}
