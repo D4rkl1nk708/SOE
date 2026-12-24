@@ -67,7 +67,7 @@ export default function Sessions() {
   const [, navigate] = useLocation();
   const appearance = useAppearanceLayout();
   const mobile = useIsMobile();
-  const showTable = appearance === "modern" && !mobile;
+  const showTable = appearance !== "previous" && !mobile;
   const [manualOpen, setManualOpen] = useState(false);
   const [range, setRange] = useState<{since: string; until: string} | null>(null);
   const [days, setDays] = useState(WINDOW_DAYS);
