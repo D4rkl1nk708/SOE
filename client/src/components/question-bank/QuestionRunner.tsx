@@ -347,7 +347,10 @@ export function BankQuestionCard({
   const [chosen, setChosen] = useState<string | null>(null);
   const [confidence, setConfidence] = useState<Confidence | null>(null);
   const [result, setResult] = useState<AnswerResult | null>(null);
-  const [apoioOpen, setApoioOpen] = useState(false);
+  const showSupportByDefault = Boolean(
+    navigation && (question.textoApoio?.length ?? 0) <= 650,
+  );
+  const [apoioOpen, setApoioOpen] = useState(showSupportByDefault);
   const [reflection, setReflection] = useState("");
   const [savingReflection, setSavingReflection] = useState(false);
   const startedAt = useRef(Date.now());
@@ -358,10 +361,10 @@ export function BankQuestionCard({
     setConfidence(null);
     setReflection("");
     setResult(null);
-    setApoioOpen(false);
+    setApoioOpen(showSupportByDefault);
     answeredRef.current = false;
     startedAt.current = Date.now();
-  }, [question.id]);
+  }, [question.id, showSupportByDefault]);
 
   const certoErrado = isCertoErrado(question);
   const alternatives = certoErrado
@@ -422,12 +425,18 @@ export function BankQuestionCard({
           target.isContentEditable)
       )
         return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (target?.closest('[role="dialog"]')) return;
+      if (e.key.startsWith("Arrow") && target?.closest('[role="radiogroup"]'))
+        return;
+      if (
+        e.key === "Enter" &&
+        target?.closest("button:not([role=radio]), a, summary")
+      )
+        return;
       const key = e.key.toLowerCase();
       if (!shownResult && /^[a-e]$/.test(key)) {
-        const alt = alternatives.find(
-          (a) => a.letra.toLowerCase() === key,
-        );
+        const alt = alternatives.find((a) => a.letra.toLowerCase() === key);
         if (alt) {
           e.preventDefault();
           setChosen(alt.letra);
@@ -470,16 +479,19 @@ export function BankQuestionCard({
 
   const isLast = navigation ? navigation.index + 1 >= navigation.total : false;
 
+  const statement = (
+    <p className="mt-4 whitespace-pre-wrap text-[15px] leading-7 text-foreground">
+      {question.enunciado}
+    </p>
+  );
   return (
     <Card
       className={cn("mx-auto w-full max-w-[780px] p-4 sm:p-6", BANK_FOCUS_CLS)}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-primary">
             {bankLabel(question)}
-            {navigation &&
-              ` · Questão ${navigation.index + 1} de ${navigation.total}`}
           </p>
           <p className="mt-0.5 text-[12px] leading-5 text-muted-foreground">
             {[question.orgao, question.cargo, question.concurso]
@@ -515,6 +527,8 @@ export function BankQuestionCard({
         )}
       </div>
 
+      {navigation && statement}
+
       {question.textoApoio && (
         <div className="mt-3 rounded-[10px] border border-border bg-secondary/30">
           <button
@@ -539,9 +553,7 @@ export function BankQuestionCard({
         </div>
       )}
 
-      <p className="mt-4 whitespace-pre-wrap text-[15px] leading-7 text-foreground">
-        {question.enunciado}
-      </p>
+      {!navigation && statement}
 
       {question.imagem && <BankQuestionImage imageName={question.imagem} />}
 
@@ -615,10 +627,10 @@ export function BankQuestionCard({
       </div>
 
       {!shownResult && !hideConfidence && (
-        <div className="mt-4">
-          <p className="text-[11.5px] font-medium text-muted-foreground">
-            Antes do gabarito: qual sua confiança?
-          </p>
+        <details className="mt-4" open={!navigation || undefined}>
+          <summary className="cursor-pointer py-2 text-sm text-muted-foreground">
+            Confiança (opcional)
+          </summary>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {CONFIDENCE_OPTIONS.map((opt) => (
               <button
@@ -639,52 +651,8 @@ export function BankQuestionCard({
               </button>
             ))}
           </div>
-        </div>
+        </details>
       )}
-
-      {navigation ? (
-        <div className="sticky bottom-2 z-20 mt-4 flex flex-wrap items-center gap-2 rounded-[10px] border border-border bg-background/95 px-2.5 py-2 shadow-sm backdrop-blur">
-          <button
-            type="button"
-            disabled={navigation.index === 0}
-            onClick={navigation.onPrevious}
-            className="flex h-11 items-center gap-1 rounded-[9px] border border-border px-3 text-[13px] font-medium text-foreground hover:bg-secondary/60 disabled:opacity-40 md:h-10"
-          >
-            <ChevronLeft size={15} /> Anterior
-          </button>
-          {!shownResult && (
-            <button
-              type="button"
-              onClick={navigation.onSkip}
-              className="flex h-11 items-center gap-1 rounded-[9px] border border-border px-3 text-[13px] font-medium text-foreground hover:bg-secondary/60 md:h-10"
-            >
-              <SkipForward size={15} /> Pular
-            </button>
-          )}
-          <span className="ml-auto hidden text-[12px] tabular-nums text-muted-foreground sm:block">
-            {navigation.correct}/{navigation.answered} acertos
-          </span>
-          {!shownResult ? (
-            <button
-              type="button"
-              disabled={!chosen}
-              onClick={answer}
-              className="flex h-11 items-center rounded-[9px] bg-primary px-5 text-[13px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40 md:h-10"
-            >
-              Responder
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={navigation.onNext}
-              className="flex h-11 items-center gap-1 rounded-[9px] bg-primary px-5 text-[13px] font-semibold text-primary-foreground hover:opacity-90 md:h-10"
-            >
-              {isLast ? "Concluir" : "Próxima questão"}
-              {!isLast && <ChevronRight size={15} />}
-            </button>
-          )}
-        </div>
-      ) : null}
 
       {!shownResult && !navigation ? (
         <button
@@ -744,6 +712,50 @@ export function BankQuestionCard({
       ) : null}
 
       {footer?.(shownResult)}
+
+      {navigation ? (
+        <div className="sticky bottom-0 z-20 mt-4 flex flex-wrap items-center gap-1.5 sm:bottom-2 sm:gap-2 rounded-[10px] border border-border bg-background/95 px-2.5 py-2 shadow-sm backdrop-blur">
+          <button
+            type="button"
+            disabled={navigation.index === 0}
+            onClick={navigation.onPrevious}
+            className="flex h-11 items-center gap-1 rounded-[9px] border border-border px-2 text-xs sm:px-3 sm:text-[13px] font-medium text-foreground hover:bg-secondary/60 disabled:opacity-40 md:h-10"
+          >
+            <ChevronLeft size={15} /> Anterior
+          </button>
+          {!shownResult && (
+            <button
+              type="button"
+              onClick={navigation.onSkip}
+              className="flex h-11 items-center gap-1 rounded-[9px] border border-border px-2 text-xs sm:px-3 sm:text-[13px] font-medium text-foreground hover:bg-secondary/60 md:h-10"
+            >
+              <SkipForward size={15} /> Pular
+            </button>
+          )}
+          <span className="ml-auto hidden text-[12px] tabular-nums text-muted-foreground sm:block">
+            {navigation.correct}/{navigation.answered} acertos
+          </span>
+          {!shownResult ? (
+            <button
+              type="button"
+              disabled={!chosen}
+              onClick={answer}
+              className="flex h-11 items-center justify-center rounded-[9px] bg-primary px-2 text-xs sm:px-3 sm:text-[13px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40 md:h-10"
+            >
+              Confirmar resposta
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={navigation.onNext}
+              className="flex h-11 items-center gap-1 rounded-[9px] bg-primary px-2 text-xs sm:px-5 sm:text-[13px] font-semibold text-primary-foreground hover:opacity-90 md:h-10"
+            >
+              {isLast ? "Concluir" : "Próxima questão"}
+              {!isLast && <ChevronRight size={15} />}
+            </button>
+          )}
+        </div>
+      ) : null}
 
       {result && !result.correct && onReflect && (
         <div className="mt-3 space-y-2">

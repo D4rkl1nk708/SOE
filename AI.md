@@ -5,8 +5,8 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.15.1. **Última release publicada
-verificada:** 6.14.1, com APK, instalador Windows e AppImage.
+**Versão do checkout:** 6.15.2. **Última release publicada
+verificada:** 6.15.1, com APK, instalador Windows e AppImage.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
 O código é a referência quando houver divergência.
@@ -508,6 +508,13 @@ Implementada a partir das duas auditorias da 6.13.0 nesta branch:
   Histórico carrega sob demanda. A meta diária usa o log de sessões e
   o dia local. O gráfico de simulados preserva a data civil, e o
   Caderno de Erros cabe na largura móvel.
+
+### Resolvedor de questões (6.15.2)
+
+O mapa do treino indica a questão atual, as respondidas e as puladas.
+Voltar à lista mantém a posição e as respostas da sessão. Encerrar fica
+no menu do mapa. As setas no grupo de alternativas somente selecionam a
+opção, enquanto os botões do resolvedor navegam entre questões.
 
 ## 5. Estado atual verificado
 

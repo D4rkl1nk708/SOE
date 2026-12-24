@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Check,
   ChevronDown,
+  ChevronLeft,
   Flag,
   Save,
   Search,
@@ -101,6 +102,7 @@ type SavedTrainSession = {
   kind: "treino" | "revisao" | "avulsa" | "caderno";
   score: { correct: number; answered: number };
   answeredCurrentId?: string | null;
+  skippedIds?: string[];
   /** Respostas já registradas na sessão (revisitar não duplica). */
   results?: Record<string, { chosen: string; correct: boolean }>;
 };
@@ -112,7 +114,8 @@ export function readSavedTrainSession(): SavedTrainSession | null {
       raw &&
       Array.isArray(raw.ids) &&
       raw.ids.length > 0 &&
-      typeof raw.index === "number" &&
+      Number.isInteger(raw.index) &&
+      raw.index >= 0 &&
       raw.index < raw.ids.length
     )
       return raw as SavedTrainSession;
@@ -122,7 +125,10 @@ export function readSavedTrainSession(): SavedTrainSession | null {
   return null;
 }
 
-export function readMockDraftSummary(): { total: number; answered: number } | null {
+export function readMockDraftSummary(): {
+  total: number;
+  answered: number;
+} | null {
   try {
     const raw = JSON.parse(localStorage.getItem(MOCK_DRAFT_KEY) ?? "null");
     if (
@@ -249,6 +255,8 @@ export default function QuestionBank() {
   const [answeredCurrentId, setAnsweredCurrentId] = useState<string | null>(
     null,
   );
+  const [skippedIds, setSkippedIds] = useState<string[]>([]);
+  const [mapOpen, setMapOpen] = useState(false);
   const [sessionResults, setSessionResults] = useState<
     Record<string, { chosen: string; correct: boolean }>
   >({});
@@ -900,6 +908,8 @@ export default function QuestionBank() {
       return;
     }
     setQueue(questions);
+    setSkippedIds([]);
+    setMapOpen(false);
     setQueueIndex(0);
     scrollQuestionBankToTop();
     setQueueKind(kind);
@@ -920,13 +930,22 @@ export default function QuestionBank() {
       score: sessionScore,
       answeredCurrentId,
       results: sessionResults,
+      skippedIds,
     };
     try {
       localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
     } catch {
       /* sem espaço: a sessão segue em memória */
     }
-  }, [queue, queueIndex, queueKind, sessionScore, answeredCurrentId, sessionResults]);
+  }, [
+    queue,
+    queueIndex,
+    queueKind,
+    sessionScore,
+    answeredCurrentId,
+    sessionResults,
+    skippedIds,
+  ]);
 
   const clearSavedSession = () => {
     try {
@@ -968,14 +987,22 @@ export default function QuestionBank() {
       toast.info("As questões da sessão salva não estão mais na base.");
       return;
     }
+    const savedId = saved.ids[startIndex];
+    const resumeIndex = questions.findIndex((q) => q.id === savedId);
+    const index =
+      resumeIndex >= 0
+        ? resumeIndex
+        : Math.min(startIndex, questions.length - 1);
     setQueue(questions);
-    setQueueIndex(Math.min(startIndex, questions.length - 1));
+    setMapOpen(false);
+    setSkippedIds(saved.skippedIds ?? []);
+    setQueueIndex(index);
     setQueueKind(saved.kind);
     setSessionScore(saved.score);
     setSessionResults(saved.results ?? {});
     setAnsweredCurrentId(saved.answeredCurrentId ?? null);
     scrollQuestionBankToTop();
-    void loadHistory(questions[Math.min(startIndex, questions.length - 1)]);
+    void loadHistory(questions[index]);
   };
 
   const startTraining = useCallback(async () => {
@@ -1068,47 +1095,49 @@ export default function QuestionBank() {
     startQueue([full], "avulsa");
   };
 
+  const goToQuestion = (index: number) => {
+    const question = queue?.[index];
+    if (!question || index === queueIndex) return;
+    setAnsweredCurrentId(sessionResults[question.id] ? question.id : null);
+    setQueueIndex(index);
+    setMapOpen(false);
+    scrollQuestionBankToTop();
+    void loadHistory(question);
+  };
+
   const nextInQueue = () => {
     if (!queue) return;
-    if (queueIndex + 1 >= queue.length) {
-      endQueue();
-      toast.success(
-        `Sessão encerrada: ${sessionScore.correct}/${sessionScore.answered} acertos.`,
-      );
+    if (queueIndex + 1 < queue.length) {
+      goToQuestion(queueIndex + 1);
       return;
     }
-    const next = queueIndex + 1;
-    setAnsweredCurrentId(sessionResults[queue[next].id] ? queue[next].id : null);
-    setQueueIndex(next);
-    scrollQuestionBankToTop();
-    void loadHistory(queue[next]);
+    endQueue();
+    toast.success(
+      `Sessão encerrada: ${sessionScore.correct}/${sessionScore.answered} acertos.`,
+    );
   };
 
-  // Pular: avança sem registrar tentativa — não conta erro/acerto,
-  // não cria SM-2; a questão volta como inédita em treinos futuros.
   const skipInQueue = () => {
     if (!queue) return;
-    if (queueIndex + 1 >= queue.length) {
-      endQueue();
-      toast.success(
-        `Sessão encerrada: ${sessionScore.correct}/${sessionScore.answered} acertos.`,
-      );
-      return;
-    }
-    const next = queueIndex + 1;
-    setAnsweredCurrentId(sessionResults[queue[next].id] ? queue[next].id : null);
-    setQueueIndex(next);
-    scrollQuestionBankToTop();
-    void loadHistory(queue[next]);
+    const id = queue[queueIndex].id;
+    setSkippedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    if (queueIndex + 1 < queue.length) goToQuestion(queueIndex + 1);
+    else setMapOpen(true);
   };
 
-  const previousInQueue = () => {
-    if (!queue || queueIndex === 0) return;
-    const prev = queueIndex - 1;
-    setAnsweredCurrentId(sessionResults[queue[prev].id] ? queue[prev].id : null);
-    setQueueIndex(prev);
+  const leaveQueue = () => {
+    if (!queue) return;
+    setSavedSession({
+      ids: queue.map((q) => q.id),
+      index: queueIndex,
+      kind: queueKind,
+      score: sessionScore,
+      answeredCurrentId,
+      results: sessionResults,
+      skippedIds,
+    });
+    setQueue(null);
     scrollQuestionBankToTop();
-    void loadHistory(queue[prev]);
   };
 
   const finishMock = async (result: BankMockResult) => {
@@ -1408,7 +1437,9 @@ export default function QuestionBank() {
     (filter.comApoio ? 1 : 0) +
     (filter.busca.trim() ? 1 : 0);
   const heroDisciplina =
-    filter.disciplinas.length === 1 ? filter.disciplinas[0] : "";
+    filter.disciplinas.length > 1
+      ? "__multiple__"
+      : (filter.disciplinas[0] ?? "");
 
   const startWrongReview = async () => {
     const drawn = await drawBank(
@@ -1426,93 +1457,170 @@ export default function QuestionBank() {
         BANK_FOCUS_CLS,
       )}
     >
-      <PageTitle
-        title="Questões"
-        subtitle="Questões oficiais da base SOE, offline e prontas para resolver."
-      />
+      {!queue && (
+        <PageTitle
+          title="Questões"
+          subtitle="Questões oficiais da base SOE, offline e prontas para resolver."
+        />
+      )}
 
       {!installed && (
         <BankInstallPanel status={status} onChanged={refreshStatus} />
       )}
 
       {!installed ? null : queue ? (
-        <div className="mx-auto w-full max-w-[780px] space-y-3">
-          <div
-            role="progressbar"
-            aria-label="Progresso da sessão"
-            aria-valuemin={0}
-            aria-valuemax={queue.length}
-            aria-valuenow={queueIndex + 1}
-            className="h-1.5 overflow-hidden rounded-full bg-secondary"
-          >
-            <div
-              className="h-full rounded-full bg-primary transition-[width]"
-              style={{
-                width: `${((queueIndex + 1) / queue.length) * 100}%`,
-              }}
-            />
-          </div>
-          <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border bg-background/95 px-3 py-2 backdrop-blur">
-            <p className="text-[13px] font-medium text-foreground">
-              {queueKind === "revisao"
-                ? "Revisão de questões"
-                : queueKind === "avulsa"
-                  ? "Questão da base"
-                  : queueKind === "caderno"
-                    ? "Caderno próprio"
-                    : "Treino da base"}{" "}
-              · Questão {queueIndex + 1} de {queue.length} ·{" "}
-              {sessionScore.correct} acertos ·{" "}
-              {sessionScore.answered - sessionScore.correct} erros
-            </p>
+        <section className="space-y-4" aria-label="Resolução de questões">
+          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
             <button
               type="button"
-              onClick={endQueue}
-              className="h-11 rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-8"
+              onClick={leaveQueue}
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-secondary"
             >
-              Encerrar sessão
+              <ChevronLeft size={17} aria-hidden="true" /> Voltar à lista
             </button>
-          </div>
-          <BankQuestionCard
-            key={queue[queueIndex].id}
-            question={queue[queueIndex]}
-            favorite={favoriteIds.has(queue[queueIndex].id)}
-            onToggleFavorite={toggleFavorite}
-            history={historyByQuestion[queue[queueIndex].id]}
-            navigation={{
-              index: queueIndex,
-              total: queue.length,
-              correct: sessionScore.correct,
-              answered: sessionScore.answered,
-              onPrevious: previousInQueue,
-              onSkip: skipInQueue,
-              onNext: nextInQueue,
-            }}
-            sessionResult={sessionResults[queue[queueIndex].id] ?? null}
-            onAnswered={(result) => {
-              if (sessionResults[result.question.id]) return;
-              setSessionResults((prev) => ({
-                ...prev,
-                [result.question.id]: {
-                  chosen: result.chosen,
-                  correct: result.correct,
-                },
-              }));
-              setAnsweredCurrentId(result.question.id);
-              return recordAnswer(result, {
-                review: queueKind === "revisao",
-              });
-            }}
-            onReflect={async (result, explanation) => {
-              if (!result.attemptId)
-                throw new Error("Tentativa sem identificador.");
-              await explainBankError.mutateAsync({
-                attemptId: result.attemptId,
-                explanation,
-              });
-            }}
+            <span className="hidden truncate text-sm text-muted-foreground sm:block">
+              {queue[queueIndex].disciplina}
+            </span>
+            <button
+              type="button"
+              onClick={() => setMapOpen((v) => !v)}
+              aria-expanded={mapOpen}
+              aria-controls="bank-session-map"
+              className="min-h-11 rounded-lg border border-border px-3 text-sm font-semibold lg:hidden"
+            >
+              Mapa · {queueIndex + 1}/{queue.length}
+            </button>
+            <span
+              role="status"
+              className="hidden text-sm font-medium lg:inline"
+            >
+              Questão {queueIndex + 1} de {queue.length}
+            </span>
+          </header>
+          <progress
+            className="block h-1 w-full appearance-none overflow-hidden rounded-full bg-secondary [&::-webkit-progress-bar]:bg-secondary [&::-webkit-progress-value]:bg-primary [&::-moz-progress-bar]:bg-primary"
+            aria-label="Progresso da sessão"
+            value={queueIndex + 1}
+            max={queue.length}
           />
-        </div>
+          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_16rem]">
+            <aside
+              id="bank-session-map"
+              aria-label="Mapa do treino"
+              className={cn(
+                "rounded-2xl border border-border bg-card p-4 lg:sticky lg:top-3 lg:col-start-2 lg:row-start-1 lg:block",
+                !mapOpen && "hidden",
+              )}
+            >
+              <h2 className="text-sm font-semibold">Mapa do treino</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {sessionScore.answered} de {queue.length} respondidas ·{" "}
+                {sessionScore.correct} acertos
+              </p>
+              <div className="mt-3 grid max-h-52 grid-cols-5 gap-1 overflow-y-auto p-1">
+                {queue.map((question, index) => {
+                  const state = sessionResults[question.id]
+                    ? "Respondida"
+                    : skippedIds.includes(question.id)
+                      ? "Pulada"
+                      : "Pendente";
+                  return (
+                    <button
+                      type="button"
+                      key={question.id}
+                      aria-current={index === queueIndex ? "step" : undefined}
+                      aria-label={`Questão ${index + 1}, ${state}`}
+                      onClick={() => {
+                        goToQuestion(index);
+                        setMapOpen(false);
+                      }}
+                      className={cn(
+                        "relative min-h-10 rounded-md border text-sm tabular-nums",
+                        index === queueIndex
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border hover:bg-secondary",
+                      )}
+                    >
+                      {index + 1}
+                      {state === "Respondida" ? (
+                        <span
+                          aria-hidden="true"
+                          className="absolute right-1 top-0.5 text-[10px]"
+                        >
+                          ✓
+                        </span>
+                      ) : state === "Pulada" ? (
+                        <span
+                          aria-hidden="true"
+                          className="absolute right-1 top-0.5 text-[10px]"
+                        >
+                          –
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-3 text-xs text-muted-foreground">
+                ✓ Respondida · – Pulada
+              </p>
+              <details className="mt-4 border-t border-border pt-3 text-sm">
+                <summary className="cursor-pointer">Encerrar treino</summary>
+                <p className="my-2 text-xs text-muted-foreground">
+                  As respostas já registradas ficam no histórico.
+                </p>
+                <button
+                  type="button"
+                  onClick={endQueue}
+                  className="min-h-10 rounded-md border border-border px-3 text-sm"
+                >
+                  Confirmar encerramento
+                </button>
+              </details>
+            </aside>
+            <div className="min-w-0 lg:col-start-1 lg:row-start-1">
+              <BankQuestionCard
+                key={queue[queueIndex].id}
+                question={queue[queueIndex]}
+                favorite={favoriteIds.has(queue[queueIndex].id)}
+                onToggleFavorite={toggleFavorite}
+                history={historyByQuestion[queue[queueIndex].id]}
+                navigation={{
+                  index: queueIndex,
+                  total: queue.length,
+                  correct: sessionScore.correct,
+                  answered: sessionScore.answered,
+                  onPrevious: () => goToQuestion(queueIndex - 1),
+                  onSkip: skipInQueue,
+                  onNext: nextInQueue,
+                }}
+                sessionResult={sessionResults[queue[queueIndex].id] ?? null}
+                onAnswered={(result) => {
+                  if (sessionResults[result.question.id]) return;
+                  setSessionResults((prev) => ({
+                    ...prev,
+                    [result.question.id]: {
+                      chosen: result.chosen,
+                      correct: result.correct,
+                    },
+                  }));
+                  setAnsweredCurrentId(result.question.id);
+                  return recordAnswer(result, {
+                    review: queueKind === "revisao",
+                  });
+                }}
+                onReflect={async (result, explanation) => {
+                  if (!result.attemptId)
+                    throw new Error("Tentativa sem identificador.");
+                  await explainBankError.mutateAsync({
+                    attemptId: result.attemptId,
+                    explanation,
+                  });
+                }}
+              />
+            </div>
+          </div>
+        </section>
       ) : (
         <>
           {(savedSession || mockDraft) && (
@@ -1573,6 +1681,11 @@ export default function QuestionBank() {
                   }
                 >
                   <option value="">Todas</option>
+                  {heroDisciplina === "__multiple__" && (
+                    <option value="__multiple__">
+                      {filter.disciplinas.length} disciplinas selecionadas
+                    </option>
+                  )}
                   {disciplinaFacets.map((d) => (
                     <option key={d.value} value={d.value}>
                       {d.value} ({d.count})
@@ -1585,16 +1698,16 @@ export default function QuestionBank() {
                 <select
                   className={cn(inputCls, "h-11 text-[13.5px]")}
                   aria-label="Quantidade de questões no treino"
-                  value={
-                    [5, 10, 20, 30, 50].includes(trainCount) ? trainCount : 10
-                  }
+                  value={trainCount}
                   onChange={(e) => setTrainCount(Number(e.target.value))}
                 >
-                  {[5, 10, 20, 30, 50].map((n) => (
-                    <option key={n} value={n}>
-                      {n} questões
-                    </option>
-                  ))}
+                  {Array.from(new Set([5, 10, 20, 30, 50, trainCount]))
+                    .sort((a, b) => a - b)
+                    .map((n) => (
+                      <option key={n} value={n}>
+                        {n} questões
+                      </option>
+                    ))}
                 </select>
               </label>
               <button

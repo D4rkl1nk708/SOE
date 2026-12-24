@@ -11,6 +11,21 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.15.2",
+    date: "23/12/2026",
+    title: "Mapa e leitura no treino de questões",
+    categories: [
+      {
+        title: "Questões",
+        type: "improvement",
+        items: [
+          "Volte à lista sem encerrar o treino e retome pelo mapa de questões.",
+          "Use as setas nas alternativas sem pular a questão. O seletor mostra a quantidade solicitada pelo link.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.15.1",
     date: "23/12/2026",
     title: "Pular questão e navegação no treino",
