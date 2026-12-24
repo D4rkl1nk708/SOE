@@ -9,11 +9,13 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Check,
   ChevronDown,
   Flag,
   Save,
   Search,
   Shuffle,
+  SlidersHorizontal,
   Star,
   Trash2,
   Upload,
@@ -90,6 +92,52 @@ import {
 const PAGE_SIZE = 50;
 const MANIFEST_URL_KEY = "soe-bank-manifest-url";
 const PACKAGE_URL_KEY = "soe-bank-package-url";
+const SESSION_KEY = "soe-bank-train-session";
+const MOCK_DRAFT_KEY = "soe-bank-mock-draft";
+
+type SavedTrainSession = {
+  ids: string[];
+  index: number;
+  kind: "treino" | "revisao" | "avulsa" | "caderno";
+  score: { correct: number; answered: number };
+  answeredCurrentId?: string | null;
+};
+
+export function readSavedTrainSession(): SavedTrainSession | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
+    if (
+      raw &&
+      Array.isArray(raw.ids) &&
+      raw.ids.length > 0 &&
+      typeof raw.index === "number" &&
+      raw.index < raw.ids.length
+    )
+      return raw as SavedTrainSession;
+  } catch {
+    /* sessão corrompida não trava a aba */
+  }
+  return null;
+}
+
+export function readMockDraftSummary(): { total: number; answered: number } | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MOCK_DRAFT_KEY) ?? "null");
+    if (
+      raw?.exam?.length &&
+      raw.submissionId &&
+      raw.startedAt &&
+      !raw.submission
+    )
+      return {
+        total: raw.exam.length,
+        answered: Object.keys(raw.answers ?? {}).length,
+      };
+  } catch {
+    /* rascunho corrompido não trava a aba */
+  }
+  return null;
+}
 
 type Tab = "explorar" | "simulado" | "favoritas" | "revisao" | "estatisticas";
 
@@ -191,6 +239,14 @@ export default function QuestionBank() {
     setPendingAttempts(readPendingAttempts());
   }, []);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [savedSession, setSavedSession] = useState<SavedTrainSession | null>(
+    () => readSavedTrainSession(),
+  );
+  const [mockDraft, setMockDraft] = useState(readMockDraftSummary);
+  const [answeredCurrentId, setAnsweredCurrentId] = useState<string | null>(
+    null,
+  );
   const [historyByQuestion, setHistoryByQuestion] = useState<
     Record<
       string,
@@ -842,8 +898,79 @@ export default function QuestionBank() {
     setQueueIndex(0);
     scrollQuestionBankToTop();
     setQueueKind(kind);
+    setAnsweredCurrentId(null);
     setSessionScore({ correct: 0, answered: 0 });
     void loadHistory(questions[0]);
+  };
+
+  // Sessão de treino persistida: sair da aba ou fechar o app não perde o
+  // ponto onde parou; "Continuar" retoma da próxima questão não respondida.
+  useEffect(() => {
+    if (!queue) return;
+    const saved: SavedTrainSession = {
+      ids: queue.map((q) => q.id),
+      index: queueIndex,
+      kind: queueKind,
+      score: sessionScore,
+      answeredCurrentId,
+    };
+    try {
+      localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+    } catch {
+      /* sem espaço: a sessão segue em memória */
+    }
+  }, [queue, queueIndex, queueKind, sessionScore, answeredCurrentId]);
+
+  const clearSavedSession = () => {
+    try {
+      localStorage.removeItem(SESSION_KEY);
+    } catch {
+      /* nada a limpar */
+    }
+    setSavedSession(null);
+  };
+
+  const endQueue = () => {
+    setQueue(null);
+    setAnsweredCurrentId(null);
+    clearSavedSession();
+    setMockDraft(readMockDraftSummary());
+  };
+
+  const resumeSavedSession = async () => {
+    const saved = readSavedTrainSession();
+    if (!saved) {
+      setSavedSession(null);
+      return;
+    }
+    const startIndex =
+      saved.answeredCurrentId === saved.ids[saved.index]
+        ? saved.index + 1
+        : saved.index;
+    if (startIndex >= saved.ids.length) {
+      clearSavedSession();
+      toast.success(
+        `Sessão encerrada: ${saved.score.correct}/${saved.score.answered} acertos.`,
+      );
+      return;
+    }
+    const questions: BankQuestion[] = [];
+    for (const id of saved.ids) {
+      const q = await getBankQuestion(id).catch(() => null);
+      if (q) questions.push(q);
+    }
+    if (!questions.length) {
+      clearSavedSession();
+      toast.info("As questões da sessão salva não estão mais na base.");
+      return;
+    }
+    setQueue(questions);
+    setQueueIndex(Math.min(startIndex, questions.length - 1));
+    setQueueKind(saved.kind);
+    setSessionScore(saved.score);
+    setAnsweredCurrentId(null);
+    scrollQuestionBankToTop();
+    void loadHistory(questions[Math.min(startIndex, questions.length - 1)]);
   };
 
   const startTraining = useCallback(async () => {
@@ -939,13 +1066,14 @@ export default function QuestionBank() {
   const nextInQueue = () => {
     if (!queue) return;
     if (queueIndex + 1 >= queue.length) {
-      setQueue(null);
+      endQueue();
       toast.success(
         `Sessão encerrada: ${sessionScore.correct}/${sessionScore.answered} acertos.`,
       );
       return;
     }
     const next = queueIndex + 1;
+    setAnsweredCurrentId(null);
     setQueueIndex(next);
     scrollQuestionBankToTop();
     void loadHistory(queue[next]);
@@ -1164,9 +1292,19 @@ export default function QuestionBank() {
           title="Questões"
           subtitle="Base própria de questões do SOE."
         />
-        <p role="status" className="mt-6 text-[13px] text-muted-foreground">
-          Preparando a base de questões…
-        </p>
+        <div className="mt-6" aria-live="polite">
+          <div
+            role="progressbar"
+            aria-label="Preparando a base de questões"
+            aria-valuetext="em andamento"
+            className="h-1.5 overflow-hidden rounded-full bg-secondary"
+          >
+            <div className="h-full w-full animate-pulse rounded-full bg-primary opacity-60" />
+          </div>
+          <p role="status" className="mt-2 text-[13px] text-muted-foreground">
+            Preparando a base de questões…
+          </p>
+        </div>
       </div>
     );
   }
@@ -1220,6 +1358,34 @@ export default function QuestionBank() {
   const concursoFacets = loadedQuestions.length
     ? distinctFacetValues(loadedQuestions, "concurso")
     : facet(facets, ["concurso", "concursos"]);
+  const reviewDueCount = normalizeIdList(reviewDueQuery.data).length;
+  const wrongCount = userState.wrongIds.length;
+  const activeFilterCount =
+    filter.disciplinas.length +
+    filter.assuntos.length +
+    filter.bancas.length +
+    filter.formatos.length +
+    (filter.anoMin != null ? 1 : 0) +
+    (filter.anoMax != null ? 1 : 0) +
+    (filter.status !== "todas" ? 1 : 0) +
+    (filter.orgao.trim() ? 1 : 0) +
+    (filter.cargo.trim() ? 1 : 0) +
+    (filter.concurso.trim() ? 1 : 0) +
+    (!filter.somenteAtualizadas ? 1 : 0) +
+    (filter.comImagem ? 1 : 0) +
+    (filter.comApoio ? 1 : 0) +
+    (filter.busca.trim() ? 1 : 0);
+  const heroDisciplina =
+    filter.disciplinas.length === 1 ? filter.disciplinas[0] : "";
+
+  const startWrongReview = async () => {
+    const drawn = await drawBank(
+      { ...emptyFilter(), onlyIds: userState.wrongIds },
+      Math.min(100, Math.max(1, trainCount)),
+      { userState },
+    );
+    startQueue(drawn, "revisao");
+  };
 
   return (
     <div
@@ -1230,13 +1396,30 @@ export default function QuestionBank() {
     >
       <PageTitle
         title="Questões"
-        subtitle="Base SOE de questões oficiais, offline. O Treino Browser continua como está."
+        subtitle="Questões oficiais da base SOE, offline e prontas para resolver."
       />
 
-      <BankInstallPanel status={status} onChanged={refreshStatus} />
+      {!installed && (
+        <BankInstallPanel status={status} onChanged={refreshStatus} />
+      )}
 
       {!installed ? null : queue ? (
-        <div className="space-y-3">
+        <div className="mx-auto w-full max-w-[780px] space-y-3">
+          <div
+            role="progressbar"
+            aria-label="Progresso da sessão"
+            aria-valuemin={0}
+            aria-valuemax={queue.length}
+            aria-valuenow={queueIndex + 1}
+            className="h-1.5 overflow-hidden rounded-full bg-secondary"
+          >
+            <div
+              className="h-full rounded-full bg-primary transition-[width]"
+              style={{
+                width: `${((queueIndex + 1) / queue.length) * 100}%`,
+              }}
+            />
+          </div>
           <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border bg-background/95 px-3 py-2 backdrop-blur">
             <p className="text-[13px] font-medium text-foreground">
               {queueKind === "revisao"
@@ -1251,7 +1434,7 @@ export default function QuestionBank() {
             </p>
             <button
               type="button"
-              onClick={() => setQueue(null)}
+              onClick={endQueue}
               className="h-11 rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-8"
             >
               Encerrar sessão
@@ -1263,9 +1446,12 @@ export default function QuestionBank() {
             favorite={favoriteIds.has(queue[queueIndex].id)}
             onToggleFavorite={toggleFavorite}
             history={historyByQuestion[queue[queueIndex].id]}
-            onAnswered={(result) =>
-              recordAnswer(result, { review: queueKind === "revisao" })
-            }
+            onAnswered={(result) => {
+              setAnsweredCurrentId(result.question.id);
+              return recordAnswer(result, {
+                review: queueKind === "revisao",
+              });
+            }}
             onReflect={async (result, explanation) => {
               if (!result.attemptId)
                 throw new Error("Tentativa sem identificador.");
@@ -1291,6 +1477,162 @@ export default function QuestionBank() {
         </div>
       ) : (
         <>
+          {(savedSession || mockDraft) && (
+            <Card className="flex flex-wrap items-center gap-3 border-primary/40 bg-primary/5 p-4">
+              <div className="min-w-0 flex-1">
+                <p className="text-[14px] font-semibold text-foreground">
+                  {savedSession
+                    ? "Você tem um treino em andamento"
+                    : "Você tem um simulado em andamento"}
+                </p>
+                <p className="text-[12.5px] text-muted-foreground">
+                  {savedSession
+                    ? `Questão ${Math.min(savedSession.index + 1, savedSession.ids.length)} de ${savedSession.ids.length} · ${savedSession.score.correct}/${savedSession.score.answered} acertos`
+                    : `${mockDraft!.answered} de ${mockDraft!.total} respondidas`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (savedSession) void resumeSavedSession();
+                  else {
+                    setTab("simulado");
+                    scrollQuestionBankToTop();
+                  }
+                }}
+                className="flex h-11 items-center gap-1.5 rounded-[10px] bg-primary px-5 text-[13px] font-medium text-primary-foreground hover:opacity-90"
+              >
+                <Play size={15} /> Continuar
+              </button>
+              {savedSession && (
+                <button
+                  type="button"
+                  onClick={clearSavedSession}
+                  className="flex h-11 items-center rounded-[10px] border border-border px-3 text-[12px] font-medium text-muted-foreground hover:bg-secondary/60"
+                >
+                  Descartar treino
+                </button>
+              )}
+            </Card>
+          )}
+
+          <Card className="space-y-3 p-4 sm:p-5">
+            <h2 className="text-[16px] font-semibold text-foreground">
+              O que você quer resolver hoje?
+            </h2>
+            <div className="flex flex-wrap items-end gap-2.5">
+              <label className="min-w-44 flex-1 space-y-1 sm:max-w-64">
+                <span className={labelCls}>Disciplina</span>
+                <select
+                  className={cn(inputCls, "h-11 text-[13.5px]")}
+                  aria-label="Disciplina do treino"
+                  value={heroDisciplina}
+                  onChange={(e) =>
+                    updateFilter({
+                      disciplinas: e.target.value ? [e.target.value] : [],
+                      assuntos: [],
+                    })
+                  }
+                >
+                  <option value="">Todas</option>
+                  {disciplinaFacets.map((d) => (
+                    <option key={d.value} value={d.value}>
+                      {d.value} ({d.count})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="w-28 space-y-1">
+                <span className={labelCls}>Quantidade</span>
+                <select
+                  className={cn(inputCls, "h-11 text-[13.5px]")}
+                  aria-label="Quantidade de questões no treino"
+                  value={
+                    [5, 10, 20, 30, 50].includes(trainCount) ? trainCount : 10
+                  }
+                  onChange={(e) => setTrainCount(Number(e.target.value))}
+                >
+                  {[5, 10, 20, 30, 50].map((n) => (
+                    <option key={n} value={n}>
+                      {n} questões
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => void startTraining()}
+                className="flex h-11 items-center gap-1.5 rounded-[10px] bg-primary px-5 text-[13.5px] font-medium text-primary-foreground hover:opacity-90"
+              >
+                <Play size={15} /> Iniciar treino
+              </button>
+              <button
+                type="button"
+                disabled={buildingMixed}
+                onClick={() => void startMixedTraining()}
+                className="flex h-11 items-center gap-1.5 rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 disabled:opacity-50"
+              >
+                <Shuffle size={14} />
+                {buildingMixed ? "Montando…" : "Treino misto"}
+              </button>
+              <label className="flex min-h-11 items-center gap-2 text-[12.5px] text-foreground">
+                <input
+                  type="checkbox"
+                  checked={onlyNew}
+                  onChange={(e) => setOnlyNew(e.target.checked)}
+                  className="h-4 w-4 accent-primary"
+                />
+                Só inéditas
+              </label>
+            </div>
+            <p aria-live="polite" className="text-[12px] text-muted-foreground">
+              {loadingList
+                ? "Consultando a base…"
+                : `${list.total.toLocaleString("pt-BR")} questões na fatia atual dos filtros.`}
+            </p>
+            <div className="flex flex-wrap gap-1.5 border-t border-border pt-3">
+              <button
+                type="button"
+                disabled={wrongCount === 0}
+                onClick={() => void startWrongReview()}
+                className="flex min-h-11 items-center gap-1.5 rounded-full border border-border px-3.5 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 disabled:opacity-40 md:min-h-9"
+              >
+                <RotateCcw size={13} /> Revisar {wrongCount}{" "}
+                {wrongCount === 1 ? "erro" : "erros"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab("favoritas");
+                  scrollQuestionBankToTop();
+                }}
+                className="flex min-h-11 items-center gap-1.5 rounded-full border border-border px-3.5 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 md:min-h-9"
+              >
+                <Star size={13} /> Favoritas ({favoriteIds.size})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab("revisao");
+                  scrollQuestionBankToTop();
+                }}
+                className="flex min-h-11 items-center gap-1.5 rounded-full border border-border px-3.5 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 md:min-h-9"
+              >
+                <History size={13} /> Revisão vencida ({reviewDueCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab("simulado");
+                  scrollQuestionBankToTop();
+                }}
+                className="flex min-h-11 items-center gap-1.5 rounded-full border border-border px-3.5 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 md:min-h-9"
+              >
+                <BarChart3 size={13} /> Montar simulado
+              </button>
+            </div>
+          </Card>
+
           <div
             className="flex flex-wrap gap-1.5"
             role="tablist"
@@ -1298,10 +1640,10 @@ export default function QuestionBank() {
           >
             {(
               [
-                ["explorar", "Explorar e treinar"],
-                ["simulado", "Simulado da base"],
+                ["explorar", "Questões"],
+                ["simulado", "Simulado"],
                 ["favoritas", `Favoritas (${favoriteIds.size})`],
-                ["revisao", "Revisão vencida"],
+                ["revisao", `Revisão (${reviewDueCount})`],
                 ["estatisticas", "Estatísticas"],
               ] as [Tab, string][]
             ).map(([id, label]) => (
@@ -1390,281 +1732,316 @@ export default function QuestionBank() {
 
           {tab === "explorar" && (
             <div className="space-y-4">
-              <FiltersPanel
-                filter={filter}
-                disciplinaFacets={disciplinaFacets}
-                assuntoFacets={assuntoFacets}
-                bancaFacets={bancaFacets}
-                formatoFacets={formatoFacets}
-                orgaoFacets={orgaoFacets}
-                cargoFacets={cargoFacets}
-                concursoFacets={concursoFacets}
-                onChange={updateFilter}
-                onToggle={toggleInList}
-              />
-
-              <Card className="flex flex-wrap items-end gap-3 p-4">
-                <label className="space-y-1">
-                  <span className={labelCls}>Questões no treino</span>
-                  <input
-                    className={cn(inputCls, "w-24")}
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={trainCount}
-                    onChange={(e) =>
-                      setTrainCount(Number(e.target.value) || 10)
-                    }
+              <div className="flex items-center gap-2">
+                <label className="relative min-w-0 flex-1">
+                  <Search
+                    size={15}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
                   />
-                </label>
-                <label className="flex min-h-11 items-center gap-2 text-[12.5px] text-foreground">
                   <input
-                    type="checkbox"
-                    checked={onlyNew}
-                    onChange={(e) => setOnlyNew(e.target.checked)}
-                    className="h-4 w-4 accent-primary"
+                    className={cn(inputCls, "h-11 pl-9 text-[13px]")}
+                    aria-label="Buscar questões no enunciado, texto de apoio e alternativas"
+                    value={filter.busca}
+                    onChange={(e) => updateFilter({ busca: e.target.value })}
+                    placeholder="Buscar no enunciado, apoio e alternativas"
                   />
-                  Só inéditas
                 </label>
                 <button
                   type="button"
-                  onClick={() => void startTraining()}
-                  className="flex h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground hover:opacity-90 md:h-9"
+                  aria-expanded={filtersOpen}
+                  onClick={() => setFiltersOpen((v) => !v)}
+                  className="flex h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-border px-3.5 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 lg:hidden"
                 >
-                  <Shuffle size={14} /> Sortear e treinar ({list.total} na
-                  fatia)
-                </button>
-                <button
-                  type="button"
-                  disabled={buildingMixed}
-                  onClick={() => void startMixedTraining()}
-                  className="min-h-11 rounded-md border px-3 text-sm disabled:opacity-50"
-                >
-                  {buildingMixed ? "Montando…" : "Treino misto"}
-                </button>
-              </Card>
-
-              <Card className="space-y-3 p-4">
-                <div className="flex flex-wrap items-end gap-3">
-                  <label className="min-w-52 flex-1 space-y-1">
-                    <span className={labelCls}>
-                      Salvar filtro atual como caderno próprio
+                  <SlidersHorizontal size={14} /> Filtros
+                  {activeFilterCount > 0 && (
+                    <span className="grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1 text-[11px] font-semibold text-primary-foreground">
+                      {activeFilterCount}
                     </span>
-                    <input
-                      className={inputCls}
-                      value={setName}
-                      onChange={(e) => setSetName(e.target.value)}
-                      placeholder="Ex.: TI FGV 2023-2025"
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void saveCurrentFilterAsSet();
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    disabled={savingSet || !setName.trim()}
-                    onClick={() => void saveCurrentFilterAsSet()}
-                    className="flex h-11 items-center gap-1.5 rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 disabled:opacity-40 md:h-9"
-                  >
-                    <Save size={14} />
-                    {savingSet ? "Salvando…" : "Salvar caderno"}
-                  </button>
-                </div>
-                {questionSetsQuery.isLoading ? (
-                  <p
-                    role="status"
-                    className="text-[12px] text-muted-foreground"
-                  >
-                    Carregando seus cadernos…
-                  </p>
-                ) : questionSetsQuery.isError ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p
-                      role="alert"
-                      className="text-[12px] text-muted-foreground"
-                    >
-                      Não foi possível carregar os cadernos próprios agora.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => void questionSetsQuery.refetch()}
-                      className="flex h-11 items-center rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-9"
-                    >
-                      Tentar de novo
-                    </button>
-                  </div>
-                ) : questionSets.length === 0 ? (
-                  <p className="text-[12px] text-muted-foreground">
-                    Nenhum caderno próprio ainda. Monte um filtro e salve para
-                    reabrir depois com um toque.
-                  </p>
-                ) : (
-                  <ul className="space-y-1.5">
-                    {questionSets.map((set) => (
-                      <li
-                        key={set.id}
-                        className="flex flex-wrap items-center gap-2 rounded-[10px] border border-border px-3 py-2"
+                  )}
+                </button>
+              </div>
+
+              <div className="grid items-start gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+                <aside
+                  className={cn(
+                    "min-w-0 lg:sticky lg:top-2",
+                    filtersOpen ? "block" : "hidden lg:block",
+                  )}
+                  aria-label="Filtros de questões"
+                >
+                  <FiltersPanel
+                    filter={filter}
+                    disciplinaFacets={disciplinaFacets}
+                    assuntoFacets={assuntoFacets}
+                    bancaFacets={bancaFacets}
+                    formatoFacets={formatoFacets}
+                    orgaoFacets={orgaoFacets}
+                    cargoFacets={cargoFacets}
+                    concursoFacets={concursoFacets}
+                    onChange={updateFilter}
+                    onToggle={toggleInList}
+                  />
+                </aside>
+                <div className="min-w-0 space-y-4">
+                  <SectionLabel
+                    action={
+                      <span
+                        aria-live="polite"
+                        className="text-[11px] text-muted-foreground"
                       >
-                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
-                          {set.name}
-                          <span className="ml-2 text-[11.5px] font-normal text-muted-foreground">
-                            {set.questionIds?.length ?? 0} questões
-                            {set.filterJson ? " · com filtro" : ""}
-                          </span>
+                        {loadingList
+                          ? "consultando…"
+                          : `${list.total} questões`}
+                      </span>
+                    }
+                  >
+                    Questões
+                  </SectionLabel>
+                  {listError && !loadingList ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p role="alert" className="text-[13px] text-foreground">
+                        Não foi possível consultar a base: {listError}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setListRetry((n) => n + 1)}
+                        className="flex h-11 items-center rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-9"
+                      >
+                        Tentar de novo
+                      </button>
+                    </div>
+                  ) : loadingList && list.items.length === 0 ? (
+                    <p
+                      role="status"
+                      className="text-[13px] text-muted-foreground"
+                    >
+                      Carregando questões da fatia…
+                    </p>
+                  ) : list.items.length === 0 && !loadingList ? (
+                    <p className="text-[13px] text-muted-foreground">
+                      Nenhuma questão casa com esses filtros.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {list.items.map((q) => {
+                        const state = userState.wrongIds.includes(q.id)
+                          ? "errou"
+                          : userState.answeredIds.includes(q.id)
+                            ? "acertou"
+                            : "inedita";
+                        return (
+                          <button
+                            key={q.id}
+                            type="button"
+                            onClick={() => void openQuestion(q)}
+                            className="apple-card block w-full p-3.5 text-left transition-colors hover:bg-secondary/30"
+                          >
+                            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="text-[11px] font-semibold uppercase tracking-wide text-primary">
+                                {bankLabel(q)}
+                              </span>
+                              <span className="text-[11.5px] font-medium text-muted-foreground">
+                                {q.disciplina}
+                              </span>
+                              {favoriteIds.has(q.id) && (
+                                <Star
+                                  size={12}
+                                  className="text-amber-500"
+                                  fill="currentColor"
+                                  aria-label="Favorita"
+                                />
+                              )}
+                              <span
+                                className={cn(
+                                  "ml-auto inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                                  state === "errou"
+                                    ? "border-destructive/40 text-[var(--accent-red)]"
+                                    : state === "acertou"
+                                      ? "border-emerald-500/40 text-emerald-600"
+                                      : "border-border text-muted-foreground",
+                                )}
+                              >
+                                {state === "errou" ? (
+                                  <X size={11} aria-hidden="true" />
+                                ) : state === "acertou" ? (
+                                  <Check size={11} aria-hidden="true" />
+                                ) : null}
+                                {state === "errou"
+                                  ? "Errou"
+                                  : state === "acertou"
+                                    ? "Acertou"
+                                    : "Inédita"}
+                              </span>
+                            </span>
+                            <span className="mt-1 line-clamp-2 block text-[13.5px] leading-5 text-foreground">
+                              {q.enunciado}
+                            </span>
+                            <span className="mt-1 block truncate text-[11.5px] text-muted-foreground">
+                              {[
+                                q.orgao,
+                                q.cargo,
+                                q.numeroNaProva != null
+                                  ? `nº ${q.numeroNaProva}`
+                                  : null,
+                                q.assunto
+                                  ? q.assunto === "geral"
+                                    ? "Geral / não classificado"
+                                    : q.assunto
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {list.total > PAGE_SIZE && (
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        disabled={page === 0}
+                        onClick={() => {
+                          setPage((p) => Math.max(0, p - 1));
+                          scrollQuestionBankToTop();
+                        }}
+                        className="h-11 rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground disabled:opacity-40 md:h-9"
+                      >
+                        Anterior
+                      </button>
+                      <span className="text-[12px] text-muted-foreground">
+                        Página {page + 1} de {Math.ceil(list.total / PAGE_SIZE)}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={(page + 1) * PAGE_SIZE >= list.total}
+                        onClick={() => {
+                          setPage((p) => p + 1);
+                          scrollQuestionBankToTop();
+                        }}
+                        className="h-11 rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground disabled:opacity-40 md:h-9"
+                      >
+                        Próxima
+                      </button>
+                    </div>
+                  )}
+                  <Card className="space-y-3 p-4">
+                    <div className="flex flex-wrap items-end gap-3">
+                      <label className="min-w-52 flex-1 space-y-1">
+                        <span className={labelCls}>
+                          Salvar filtro atual como caderno próprio
                         </span>
+                        <input
+                          className={inputCls}
+                          value={setName}
+                          onChange={(e) => setSetName(e.target.value)}
+                          placeholder="Ex.: TI FGV 2023-2025"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter")
+                              void saveCurrentFilterAsSet();
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={savingSet || !setName.trim()}
+                        onClick={() => void saveCurrentFilterAsSet()}
+                        className="flex h-11 items-center gap-1.5 rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 disabled:opacity-40 md:h-9"
+                      >
+                        <Save size={14} />
+                        {savingSet ? "Salvando…" : "Salvar caderno"}
+                      </button>
+                    </div>
+                    {questionSetsQuery.isLoading ? (
+                      <p
+                        role="status"
+                        className="text-[12px] text-muted-foreground"
+                      >
+                        Carregando seus cadernos…
+                      </p>
+                    ) : questionSetsQuery.isError ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p
+                          role="alert"
+                          className="text-[12px] text-muted-foreground"
+                        >
+                          Não foi possível carregar os cadernos próprios agora.
+                        </p>
                         <button
                           type="button"
-                          onClick={() => void openQuestionSet(set)}
-                          className="flex h-11 items-center gap-1.5 rounded-[9px] bg-primary px-3 text-[12px] font-medium text-primary-foreground hover:opacity-90 md:h-8"
+                          onClick={() => void questionSetsQuery.refetch()}
+                          className="flex h-11 items-center rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-9"
                         >
-                          <FolderOpen size={13} /> Abrir
+                          Tentar de novo
                         </button>
-                        {confirmDeleteSetId === set.id ? (
-                          <>
-                            <span className="text-[12px] font-medium text-foreground">
-                              Excluir este caderno?
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmDeleteSetId(null);
-                                void deleteQuestionSet(set);
-                              }}
-                              className="flex h-11 items-center rounded-[9px] bg-primary px-3 text-[12px] font-medium text-primary-foreground hover:opacity-90 md:h-8"
-                            >
-                              Excluir
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteSetId(null)}
-                              className="flex h-11 items-center rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-8"
-                            >
-                              Cancelar
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            aria-label={`Excluir caderno ${set.name}`}
-                            onClick={() => setConfirmDeleteSetId(set.id)}
-                            className="grid h-11 w-11 place-items-center rounded-[9px] border border-border text-[var(--accent-red)] hover:bg-secondary/60 md:h-8 md:w-8"
+                      </div>
+                    ) : questionSets.length === 0 ? (
+                      <p className="text-[12px] text-muted-foreground">
+                        Nenhum caderno próprio ainda. Monte um filtro e salve
+                        para reabrir depois com um toque.
+                      </p>
+                    ) : (
+                      <ul className="space-y-1.5">
+                        {questionSets.map((set) => (
+                          <li
+                            key={set.id}
+                            className="flex flex-wrap items-center gap-2 rounded-[10px] border border-border px-3 py-2"
                           >
-                            <Trash2 size={13} />
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Card>
-
-              <SectionLabel
-                action={
-                  <span
-                    aria-live="polite"
-                    className="text-[11px] text-muted-foreground"
-                  >
-                    {loadingList ? "consultando…" : `${list.total} questões`}
-                  </span>
-                }
-              >
-                Questões da fatia
-              </SectionLabel>
-              {listError && !loadingList ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <p role="alert" className="text-[13px] text-foreground">
-                    Não foi possível consultar a base: {listError}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setListRetry((n) => n + 1)}
-                    className="flex h-11 items-center rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-9"
-                  >
-                    Tentar de novo
-                  </button>
-                </div>
-              ) : loadingList && list.items.length === 0 ? (
-                <p role="status" className="text-[13px] text-muted-foreground">
-                  Carregando questões da fatia…
-                </p>
-              ) : list.items.length === 0 && !loadingList ? (
-                <p className="text-[13px] text-muted-foreground">
-                  Nenhuma questão casa com esses filtros.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {list.items.map((q) => (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => void openQuestion(q)}
-                      className="apple-card block w-full p-3.5 text-left transition-colors hover:bg-secondary/30"
-                    >
-                      <p className="flex flex-wrap items-center gap-x-2 text-[11px] font-semibold uppercase tracking-wide text-primary">
-                        {bankLabel(q)}
-                        {favoriteIds.has(q.id) && (
-                          <Star
-                            size={12}
-                            className="text-amber-500"
-                            fill="currentColor"
-                          />
-                        )}
-                        {userState.wrongIds.includes(q.id) && (
-                          <span className="font-medium normal-case tracking-normal text-[var(--accent-red)]">
-                            já errou
-                          </span>
-                        )}
-                        {userState.answeredIds.includes(q.id) &&
-                          !userState.wrongIds.includes(q.id) && (
-                            <span className="font-medium normal-case tracking-normal text-muted-foreground">
-                              já respondeu
+                            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+                              {set.name}
+                              <span className="ml-2 text-[11.5px] font-normal text-muted-foreground">
+                                {set.questionIds?.length ?? 0} questões
+                                {set.filterJson ? " · com filtro" : ""}
+                              </span>
                             </span>
-                          )}
-                      </p>
-                      <p className="mt-0.5 text-[12px] text-muted-foreground">
-                        {[q.orgao, q.cargo].filter(Boolean).join(" · ")}
-                        {q.numeroNaProva != null &&
-                          ` · nº ${q.numeroNaProva}`}{" "}
-                        · {q.disciplina}
-                        {q.assunto &&
-                          ` · ${q.assunto === "geral" ? "Geral / não classificado" : q.assunto}`}
-                      </p>
-                      <p className="mt-1 line-clamp-2 text-[13px] leading-5 text-foreground">
-                        {q.enunciado}
-                      </p>
-                    </button>
-                  ))}
+                            <button
+                              type="button"
+                              onClick={() => void openQuestionSet(set)}
+                              className="flex h-11 items-center gap-1.5 rounded-[9px] bg-primary px-3 text-[12px] font-medium text-primary-foreground hover:opacity-90 md:h-8"
+                            >
+                              <FolderOpen size={13} /> Abrir
+                            </button>
+                            {confirmDeleteSetId === set.id ? (
+                              <>
+                                <span className="text-[12px] font-medium text-foreground">
+                                  Excluir este caderno?
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteSetId(null);
+                                    void deleteQuestionSet(set);
+                                  }}
+                                  className="flex h-11 items-center rounded-[9px] bg-primary px-3 text-[12px] font-medium text-primary-foreground hover:opacity-90 md:h-8"
+                                >
+                                  Excluir
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteSetId(null)}
+                                  className="flex h-11 items-center rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-8"
+                                >
+                                  Cancelar
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-label={`Excluir caderno ${set.name}`}
+                                onClick={() => setConfirmDeleteSetId(set.id)}
+                                className="grid h-11 w-11 place-items-center rounded-[9px] border border-border text-[var(--accent-red)] hover:bg-secondary/60 md:h-8 md:w-8"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Card>
                 </div>
-              )}
-              {list.total > PAGE_SIZE && (
-                <div className="flex items-center justify-between">
-                  <button
-                    type="button"
-                    disabled={page === 0}
-                    onClick={() => {
-                      setPage((p) => Math.max(0, p - 1));
-                      scrollQuestionBankToTop();
-                    }}
-                    className="h-11 rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground disabled:opacity-40 md:h-9"
-                  >
-                    Anterior
-                  </button>
-                  <span className="text-[12px] text-muted-foreground">
-                    Página {page + 1} de {Math.ceil(list.total / PAGE_SIZE)}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={(page + 1) * PAGE_SIZE >= list.total}
-                    onClick={() => {
-                      setPage((p) => p + 1);
-                      scrollQuestionBankToTop();
-                    }}
-                    className="h-11 rounded-[10px] border border-border px-4 text-[12.5px] font-medium text-foreground disabled:opacity-40 md:h-9"
-                  >
-                    Próxima
-                  </button>
-                </div>
-              )}
+              </div>
             </div>
           )}
 
@@ -1715,6 +2092,8 @@ export default function QuestionBank() {
           )}
 
           {tab === "estatisticas" && <BankStats attempts={allAttempts} />}
+
+          <BankInstallPanel status={status} onChanged={refreshStatus} />
         </>
       )}
     </div>
@@ -1791,6 +2170,50 @@ function BankInstallPanel({
   };
 
   const showBody = expanded || Boolean(busy);
+  if (status.installed && !showBody) {
+    return (
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <p className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+            <Database size={13} aria-hidden="true" />
+            Base {status.version ?? "—"}
+            {status.total != null &&
+              ` · ${status.total.toLocaleString("pt-BR")} questões`}{" "}
+            · offline
+            {status.ageDays != null &&
+              status.ageDays > 90 &&
+              " · vale verificar atualização"}
+          </p>
+          <button
+            type="button"
+            aria-expanded={false}
+            onClick={() => setExpanded(true)}
+            className="flex min-h-11 items-center gap-1 rounded-[9px] px-2 text-[12px] font-medium text-muted-foreground hover:bg-secondary/60 hover:text-foreground md:min-h-9"
+          >
+            Gerenciar base <ChevronDown size={13} />
+          </button>
+        </div>
+        {status.storagePersisted === false && (
+          <p
+            role="alert"
+            className="flex items-start gap-2 rounded-[10px] border border-amber-500/50 bg-amber-500/10 px-3.5 py-2.5 text-[12.5px] leading-5 text-foreground"
+          >
+            <AlertTriangle
+              size={14}
+              aria-hidden="true"
+              className="mt-0.5 shrink-0"
+            />
+            <span>
+              Armazenamento não persistente neste aparelho: o sistema pode
+              apagar a base para liberar espaço (risco de evicção). Se ela
+              sumir, importe o pacote de novo — suas respostas e seu histórico
+              não ficam guardados na base.
+            </span>
+          </p>
+        )}
+      </div>
+    );
+  }
   return (
     <Card className="space-y-3.5 p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1847,7 +2270,7 @@ function BankInstallPanel({
             {showBody
               ? "Recolher"
               : status.installed
-                ? "Gerenciar"
+                ? "Gerenciar base"
                 : "Opções de importação"}
             <ChevronDown
               size={13}
@@ -2126,8 +2549,10 @@ function ChipGroup({
                   "cursor-not-allowed opacity-40 hover:bg-transparent",
               )}
             >
-              {formatValue ? formatValue(item.value) : item.value}{" "}
-              <span className="tabular-nums opacity-70">({item.count})</span>
+              {formatValue ? formatValue(item.value) : item.value}
+              <span className="tabular-nums opacity-70">
+                &nbsp;({item.count.toLocaleString("pt-BR")})
+              </span>
             </button>
           );
         })}
@@ -2269,20 +2694,6 @@ function FiltersPanel({
       ];
   return (
     <Card className="space-y-4 p-4">
-      <label className="relative block">
-        <Search
-          size={15}
-          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-        />
-        <input
-          className={cn(inputCls, "pl-9")}
-          aria-label="Buscar questões no enunciado, texto de apoio e alternativas"
-          value={filter.busca}
-          onChange={(e) => onChange({ busca: e.target.value })}
-          placeholder="Buscar no enunciado, apoio e alternativas"
-        />
-      </label>
-
       <ActiveFilterChips filter={filter} onChange={onChange} />
 
       <ChipGroup
@@ -2326,7 +2737,7 @@ function FiltersPanel({
         }
       />
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-1">
         <label className="space-y-1">
           <span className={labelCls}>Ano de</span>
           <input

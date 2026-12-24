@@ -380,7 +380,9 @@ export function BankQuestionCard({
   };
 
   return (
-    <Card className={cn("p-4 sm:p-5", BANK_FOCUS_CLS)}>
+    <Card
+      className={cn("mx-auto w-full max-w-[780px] p-4 sm:p-6", BANK_FOCUS_CLS)}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-primary">
@@ -444,7 +446,7 @@ export function BankQuestionCard({
         </div>
       )}
 
-      <p className="mt-3 whitespace-pre-wrap text-[14px] leading-6 text-foreground">
+      <p className="mt-4 whitespace-pre-wrap text-[15px] leading-7 text-foreground">
         {question.enunciado}
       </p>
 
@@ -474,7 +476,7 @@ export function BankQuestionCard({
               disabled={Boolean(shownResult)}
               onClick={() => setChosen(alt.letra)}
               className={cn(
-                "flex min-h-11 w-full items-start gap-2.5 rounded-[10px] border px-3 py-2.5 text-left text-[13.5px] leading-5 transition-colors",
+                "flex min-h-12 w-full items-start gap-3 rounded-[10px] border px-3.5 py-3 text-left text-[14px] leading-6 transition-colors",
                 !shownResult && selected
                   ? "border-primary bg-primary/10 text-foreground"
                   : "border-border text-foreground hover:bg-secondary/50",
@@ -529,7 +531,7 @@ export function BankQuestionCard({
           onClick={answer}
           className="mt-4 flex h-11 items-center rounded-[10px] bg-primary px-5 text-[13px] font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40 md:h-10"
         >
-          Responder
+          Confirmar resposta
         </button>
       ) : (
         <div
@@ -578,6 +580,8 @@ export function BankQuestionCard({
           </div>
         </div>
       )}
+
+      {footer?.(shownResult)}
 
       {result && !result.correct && onReflect && (
         <div className="mt-3 space-y-2">
@@ -637,8 +641,6 @@ export function BankQuestionCard({
           </ul>
         </details>
       )}
-
-      {footer?.(shownResult)}
     </Card>
   );
 }

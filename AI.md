@@ -5,8 +5,8 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.14.1. **Última release publicada
-verificada:** 6.14.0, com APK, instalador Windows e AppImage.
+**Versão do checkout:** 6.15.0. **Última release publicada
+verificada:** 6.14.1, com APK, instalador Windows e AppImage.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
 O código é a referência quando houver divergência.
@@ -167,8 +167,12 @@ e `/simulado` (redireciona para `/questoes`; tela antiga só via
   somente atualizadas (padrão), com imagem/apoio, busca textual, status
   (todas/não respondidas/respondidas/erradas/favoritas) e "só inéditas"
   cruzando assinatura de enunciado com o que já foi respondido no Browser.
-- **UI**: `client/src/pages/QuestionBank.tsx` (abas
-  explorar/simulado/favoritas/revisão/estatísticas),
+- **UI**: `client/src/pages/QuestionBank.tsx` (treino no topo com
+  disciplina/quantidade/Iniciar, Continuar prioritário para treino
+  persistido em `localStorage` e rascunho de simulado, atalhos com
+  contagem, filtros à esquerda + lista como corpo no desktop e botão
+  Filtros com contagem no celular, Gerenciar base discreto no rodapé;
+  abas questões/simulado/favoritas/revisão/estatísticas),
   `components/question-bank/QuestionRunner.tsx` (texto de apoio, imagem com
   zoom, confiança antes do gabarito, gabarito só após responder),
   `bankApi.ts` (filas locais de tentativas/revisões pendentes com dedupe),
@@ -383,6 +387,9 @@ do Mentor (partindo de v6.10.15). Daí em diante:
 | 6.11.0  | 22/12 | Big release dos **48 estudos novos** de proatividade + limpeza de ~568 comentários com cara de IA (118 arquivos, sem tocar lógica). **Só 13 itens no caminho real; 31 parciais** com plano para depois. PR #17, 2.047 testes. Ver §4.1.          |
 | 6.12.0  | 22/12 | Parciais rejeitados; os 31 itens ligados no caminho real na mesma sessão. **Todos os 48 estudos com destino real**, zero LLM novo, zero freio, zero modelo alto. PR #18, 2.174 testes, verificador aprovou na 3ª passada.                        |
 | 6.13.0  | 23/12 | **Banco de questões fases 0–7 + auditoria de completude/UI-UX** (§4.2). PR #19 mergeado, release publicada com APK/exe/AppImage conferidos.                                                                                                      |
+| 6.14.0  | 23/12 | Consolidação da base e confiabilidade (§4.3): treino misto, simulado com rascunho/retomada, explicação pós-erro, estatísticas por assunto/formato/tempo, `MUSE.md` → `AI.md`. Direto na main. |
+| 6.14.1  | 23/12 | Base incluída no instalador: `soe-question-bank.zip` na raiz, instalação automática na primeira abertura, inclusive offline. Direto na main. |
+| 6.15.0  | 23/12 | Redesign da aba Questões: treino no topo, Continuar prioritário (sessão persistida + rascunho de simulado), atalhos com contagem, filtros à esquerda/lista como corpo, Gerenciar base discreto, runner em coluna de leitura. |
 
 ### 4.1 O erro da 6.11.0 (lição permanente)
 
