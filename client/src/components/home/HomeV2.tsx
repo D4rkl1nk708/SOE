@@ -122,13 +122,6 @@ export function HomeV2() {
   const base = overview?.base;
   const calibration = overview?.calibration;
 
-  const apiKey = settings.aiApiKey || "";
-  const provider = settings.aiProvider || "gemini";
-  const recQuery = trpc.mentor.getMentorRecommendation.useQuery(
-    { apiKey, provider },
-    { enabled: !!apiKey, staleTime: 1000 * 60 * 30 },
-  );
-  const rec = recQuery.data as any;
 
   const hour = new Date().getHours();
   const greeting =
@@ -211,12 +204,16 @@ export function HomeV2() {
       navigate("/plan");
       return;
     }
+    if (focusBlock.kind === "mapear") {
+      navigate("/edital");
+      return;
+    }
     sessionStorage.setItem("soe_guided_block", JSON.stringify(focusBlock));
     navigate("/guided");
   };
 
   const explain = () => {
-    const title = rec?.topicName || focusBlock?.title || "meu próximo passo";
+    const title = focusBlock?.title || "meu próximo passo";
     sessionStorage.setItem(
       "soe_mentor_prefill",
       `Me explique o tema "${title}" e por que ele é prioridade agora. Quais são as pegadinhas da banca e o que devo estudar primeiro?`,
@@ -225,11 +222,10 @@ export function HomeV2() {
   };
 
   const title =
-    rec?.topicName || focusBlock?.title || "Defina sua próxima missão";
+    focusBlock?.title || "Defina sua próxima missão";
   const subtitle =
-    rec?.diagnostic ||
     focusBlock?.reason ||
-    "O mentor ainda está montando seu plano. Abra o plano para começar.";
+    "Ainda não há um bloco de estudo preparado. Abra o plano para definir o próximo passo.";
   const editalPct = coverage?.weightedCoveragePct ?? 0;
   const basePct = base?.coveragePct ?? 0;
   const readiness = coverage?.readiness ?? 0;
@@ -371,14 +367,14 @@ export function HomeV2() {
                   onClick={startGuided}
                   className="flex min-h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
                 >
-                  <Play size={14} /> Continuar
+                  <Play size={14} /> {focusBlock ? "Começar" : "Montar plano"}
                 </button>
                 <button
                   type="button"
-                  onClick={() => navigate("/plan")}
+                  onClick={explain}
                   className="text-[12.5px] font-medium text-primary hover:underline"
                 >
-                  Ver contexto ›
+                  Conversar com Mentor ›
                 </button>
               </div>
 
@@ -387,14 +383,14 @@ export function HomeV2() {
                   <span>Ritmo do dia</span>
                   <span className="tabular-nums">
                     {Math.min(blocksDone, todayBlocks.length)} de{" "}
-                    {Math.max(todayBlocks.length, 3)} blocos
+                    {todayBlocks.length} blocos
                   </span>
                 </div>
                 <ProgressBar
                   className="mt-2"
                   value={
                     (Math.min(blocksDone, todayBlocks.length) /
-                      Math.max(todayBlocks.length, 3)) *
+                      Math.max(todayBlocks.length, 1)) *
                     100
                   }
                 />
@@ -701,12 +697,7 @@ export function HomeV2() {
                 {subtitle}
               </p>
               <div className="mt-3 flex flex-wrap gap-1.5">
-                <span className="rounded border border-border bg-secondary/40 px-2 py-1 text-[9px] text-muted-foreground">
-                  {focusBlock?.minutes || rec?.minutes || 25} min
-                </span>
-                <span className="rounded border border-border bg-secondary/40 px-2 py-1 text-[9px] text-muted-foreground">
-                  10 questões
-                </span>
+                {focusBlock?.minutes && <Pill>{focusBlock.minutes} min</Pill>}
                 {focusBlock?.lens && (
                   <span className="rounded border border-border bg-secondary/40 px-2 py-1 text-[9px] capitalize text-muted-foreground">
                     {focusBlock.lens === "base"
