@@ -593,47 +593,29 @@ export default function MentorTab() {
     setMessages((prev) => prev.filter((_, i) => i !== msgIndex));
   };
 
-  // F2: a tela reage na hora e o motor grava a mesma reação. Nada de
-  // recarregar a conversa: a linha de estado vem do estado local.
-  const handleOpportunityReact = (
+  // A reação é confirmada pelo storage antes de abrir o trabalho preparado.
+  const handleOpportunityReact = async (
     opportunity: MentorOpportunityMeta,
     reaction: MentorOpportunityReaction,
-  ) => {
-    const id = String(opportunity.id);
-    const previous = opportunityReactions[id];
-    const state =
-      reaction === "start"
-        ? ("accepted" as const)
-        : reaction === "snooze"
-          ? ("snoozed" as const)
-          : ("dismissed" as const);
-    setOpportunityReactions((prev) => ({ ...prev, [id]: reaction }));
-    if (reaction === "start" && opportunity.route) navigate(opportunity.route);
-
-    const revert = () => {
-      setOpportunityReactions((prev) => {
-        const next = { ...prev };
-        if (previous) next[id] = previous;
-        else delete next[id];
-        return next;
+  ): Promise<boolean> => {
+    const state = toOpportunityState(reaction);
+    try {
+      const data = await reactOpportunity.mutateAsync({
+        opportunityId: opportunity.id,
+        reaction: state,
       });
-    };
-    reactOpportunity.mutate(
-      { opportunityId: opportunity.id, reaction: state },
-      {
-        onSuccess: (data: any) => {
-          // Item já encerrado (ignorado, expirado): a tela volta ao estado real.
-          if (data && data.updated === false) {
-            revert();
-            toast.error("Esse item já foi encerrado.");
-          }
-        },
-        onError: (error: any) => {
-          revert();
-          toast.error(error.message);
-        },
-      },
-    );
+      if (!data || data.updated === false) {
+        toast.error("Esse item já foi encerrado.");
+        void messagesQuery.refetch();
+        return false;
+      }
+      setOpportunityReactions((prev) => ({ ...prev, [String(opportunity.id)]: reaction }));
+      if (reaction === "start" && opportunity.route) navigate(opportunity.route);
+      return true;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não consegui salvar a reação.");
+      return false;
+    }
   };
 
   // Reagir não dispara resposta: só grava o sinal na fala. Otimista, com
