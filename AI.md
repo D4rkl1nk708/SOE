@@ -5,7 +5,7 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.15.0. **Última release publicada
+**Versão do checkout:** 6.15.1. **Última release publicada
 verificada:** 6.14.1, com APK, instalador Windows e AppImage.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
