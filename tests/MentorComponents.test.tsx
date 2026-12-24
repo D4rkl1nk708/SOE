@@ -334,7 +334,9 @@ vi.mock("@/lib/trpc", () => {
                 {
                   disciplineName: "Discipline 1",
                   topicName: "Topic 1",
-                  delta: 10,
+                  previousAccuracy: 82,
+                  currentAccuracy: 72,
+                  delta: -10,
                 },
               ],
             },
@@ -481,10 +483,9 @@ describe("MentorTab Component", () => {
       expect(screen.getByText("Topic 1")).toBeTruthy();
     });
 
-    const wandBtn = screen
-      .getAllByRole("button")
-      .find((b) => b.title === "Gerar mnemônico");
-    if (wandBtn) fireEvent.click(wandBtn);
+    expect(screen.getByText("82%", { exact: true })).toBeTruthy();
+    expect(screen.getByText("72%", { exact: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Gerar mnemônico para Topic 1" }));
 
     await waitFor(() => {
       expect(mockChat).toHaveBeenCalledTimes(2);

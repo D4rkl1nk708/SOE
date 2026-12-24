@@ -1089,7 +1089,7 @@ export default function MentorTab() {
                           <TrendingDown size={14} aria-hidden="true" />{delta} pp
                         </span>
                       </div>
-                      {appearance === "modern" && (
+                      {appearance === "modern" && Number.isFinite(previousAccuracy) && Number.isFinite(currentAccuracy) && (
                         <div className="space-y-2" aria-label="Acurácia nos últimos relatórios do Browser">
                           {[
                             { label: "Relatório anterior", accuracy: previousAccuracy },
@@ -1123,6 +1123,7 @@ export default function MentorTab() {
                           </>
                         )}
                         <Button type="button" size="sm" variant="ghost"
+                          title="Gerar mnemônico"
                           aria-label={`Gerar mnemônico para ${topicName}`}
                           onClick={() => {
                             if (!apiKey) {
