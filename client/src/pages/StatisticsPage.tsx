@@ -25,13 +25,14 @@ export default function StatisticsPage() {
 
   return (
     <div className="space-y-8">
-      <div className="flex border-b border-border w-full overflow-x-auto no-scrollbar gap-8">
+      <div className="soe-stat-tabs flex border-b border-border w-full overflow-x-auto no-scrollbar gap-8" role="group" aria-label="Visões de Estatísticas">
         {TABS.map((t) => {
           const Icon = t.icon;
           const active = tab === t.id;
           return (
             <button
               key={t.id}
+              aria-pressed={active}
               onClick={() => setTab(t.id)}
               className={`pb-4 flex items-center gap-2 transition-all relative outline-none ${
                 active

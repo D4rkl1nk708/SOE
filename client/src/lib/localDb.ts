@@ -6106,6 +6106,18 @@ export async function localStudyRecordSession(input: {
   return { success: true };
 }
 
+/** Histórico de sessões no perfil local do Android. */
+export async function localStudyRecentSessions(input?: { limit?: number; since?: string; until?: string }) {
+  const user = await ensureLocalUser();
+  const limit = Math.max(1, Math.min(500, Math.floor(input?.limit ?? 20)));
+  return settingsList<{ date: string }>(user, "studySessionLog")
+    .filter(({ date }) =>
+      (!input?.since || date >= input.since) && (!input?.until || date <= input.until),
+    )
+    .reverse()
+    .slice(0, limit);
+}
+
 /**
  * Retrato do domínio por tópico, igual ao do servidor (`getMasterySnapshot`).
  * O relatório da sessão compara o antes e o depois; sem isto o APK mostrava

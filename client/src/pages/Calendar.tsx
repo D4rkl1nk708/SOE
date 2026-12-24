@@ -154,8 +154,14 @@ function DayActivityTitle({
 
 export default function Calendar() {
   const [location, navigate] = useLocation();
-  const [currentMonth, setCurrentMonth] = useState(new Date());
-  const [selectedDay, setSelectedDay] = useState<Date | null>(new Date());
+  const [initialDay] = useState(() => {
+    const day = new URLSearchParams(window.location.search).get("dia");
+    if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return new Date();
+    const parsed = parseISO(day);
+    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  });
+  const [currentMonth, setCurrentMonth] = useState(initialDay);
+  const [selectedDay, setSelectedDay] = useState<Date | null>(initialDay);
   const [icalDialogOpen, setIcalDialogOpen] = useState(false);
   const [expandedLinkId, setExpandedLinkId] = useState<number | null>(null);
   const [savedLinks, setSavedLinks] =
@@ -518,7 +524,7 @@ export default function Calendar() {
               : "Sua jornada organizada."}
           </p>
         </div>
-        <div className={isFocus ? "hidden gap-2 md:flex" : "flex gap-2"}>
+        <div className={isFocus ? "soe-calendar-actions hidden gap-2 md:flex" : "flex gap-2"}>
           <button
             type="button"
             onClick={() => {
@@ -583,7 +589,11 @@ export default function Calendar() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCurrentMonth(new Date())}
+                  onClick={() => {
+                    const today = new Date();
+                    setCurrentMonth(today);
+                    setSelectedDay(today);
+                  }}
                   className="min-h-11 rounded-md px-3 text-[11.5px] font-medium text-foreground transition-colors hover:bg-secondary/60"
                 >
                   Hoje

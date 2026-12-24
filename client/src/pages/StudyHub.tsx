@@ -1,3 +1,4 @@
+import { StudyResume } from "@/components/home/StudyResume";
 import { useState } from "react";
 import { Link } from "wouter";
 import { format } from "date-fns";
@@ -118,7 +119,7 @@ export default function StudyHub() {
   };
 
   return (
-    <div className="mx-auto w-full max-w-[1160px] space-y-6 pb-12">
+    <div className="soe-study-hub mx-auto w-full max-w-[1160px] space-y-6 pb-12">
       <PageTitle
         title="Estudar"
         subtitle="Praticar, revisar e consultar o conteúdo do seu edital."
@@ -131,15 +132,16 @@ export default function StudyHub() {
               <SlidersHorizontal size={14} /> Personalizar
             </Link>
             <Link
-              href="/question-session"
+              href="/questoes"
               className="flex h-9 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-[12.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
             >
-              <Play size={14} /> Começar treino
+              <Play size={14} /> Questões
             </Link>
           </>
         }
       />
 
+      <StudyResume />
       {countsError && (
         <QueryError
           message="Não foi possível carregar as contagens desta tela."
@@ -151,7 +153,7 @@ export default function StudyHub() {
 
       {/* Ferramenta principal: o Browser continua sendo o centro do fluxo. */}
       <Card
-        className="overflow-hidden"
+        className="soe-browser-panel overflow-hidden"
         style={{
           background: "var(--primary-bg-subtle)",
           borderColor: "transparent",
@@ -190,7 +192,7 @@ export default function StudyHub() {
         </div>
       </Card>
 
-      <section className="space-y-2.5">
+      <section className="soe-practice-section space-y-2.5">
         <SectionLabel
           action={
             <span className="text-[11px] text-muted-foreground">
@@ -201,13 +203,6 @@ export default function StudyHub() {
           Praticar
         </SectionLabel>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <HubTile
-            to="/question-session"
-            icon={BookOpen}
-            title="Treino Browser"
-            description="Captura automática da sessão no Browser."
-            count="ativo"
-          />
           <HubTile
             to="/questoes"
             icon={Target}
@@ -229,19 +224,6 @@ export default function StudyHub() {
             }
           />
           <HubTile
-            to="/question-errors"
-            icon={ClipboardX}
-            title="Questões erradas"
-            description="Erros que ainda precisam de atenção."
-            count={
-              errorCount === null
-                ? "—"
-                : errorCount
-                  ? `${errorCount} abertas`
-                  : "nenhuma"
-            }
-          />
-          <HubTile
             to="/flashcards"
             icon={Brain}
             title="Flashcards"
@@ -260,18 +242,44 @@ export default function StudyHub() {
                   : "novo"
             }
           />
+          <HubTile
+            to="/question-errors"
+            icon={ClipboardX}
+            title="Questões erradas"
+            description="Erros que ainda precisam de atenção."
+            count={
+              errorCount === null
+                ? "—"
+                : errorCount
+                  ? `${errorCount} abertas`
+                  : "nenhuma"
+            }
+          />
+          <HubTile
+            to="/question-session"
+            icon={BookOpen}
+            title="Treino Browser"
+            description="Captura automática da sessão no Browser."
+            count="ativo"
+          />
         </div>
       </section>
 
       <section className="space-y-2.5">
         <SectionLabel
           action={
-            <span className="text-[11px] text-muted-foreground">3 áreas</span>
+            <span className="text-[11px] text-muted-foreground">4 áreas</span>
           }
         >
           Conteúdo
         </SectionLabel>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <HubTile
+            to="/ler"
+            icon={FileText}
+            title="Ler PDF"
+            description="Continue a leitura e estude um trecho."
+          />
           <HubTile
             to="/disciplines"
             icon={Layers}

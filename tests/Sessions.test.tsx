@@ -60,9 +60,9 @@ describe("Sessions", () => {
 
     expect(screen.getByRole("heading", { name: "Sessões" })).toBeTruthy();
     expect(screen.getByText("Histórico")).toBeTruthy();
-    // resumo: 2 sessões, 60 min, acurácia média 63%, 6 questões
+    // resumo: 2 sessões, 60 min, acurácia ponderada 4/6 = 67%, 6 questões
     expect(screen.getByText("60")).toBeTruthy();
-    expect(screen.getByText("63%")).toBeTruthy();
+    expect(screen.getByText("67%")).toBeTruthy();
     expect(screen.getByText("6")).toBeTruthy();
 
     expect(screen.getByText("Controle de Constitucionalidade")).toBeTruthy();

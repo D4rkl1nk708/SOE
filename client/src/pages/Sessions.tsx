@@ -1,4 +1,7 @@
-import { useMemo } from "react";
+import { useAppearanceLayout } from "@/contexts/ThemeContext";
+import { useIsMobile } from "@/hooks/useMobile";
+import { useMemo, useState } from "react";
+import { localDayISO } from "@shared/localDay";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
@@ -59,17 +62,32 @@ function accuracyPct(accuracy: number): number {
 
 export default function Sessions() {
   const [, navigate] = useLocation();
-  const { data, isLoading } = trpc.study.recentSessions.useQuery({ limit: 30 });
+  const appearance = useAppearanceLayout();
+  const mobile = useIsMobile();
+  const showTable = appearance === "modern" && !mobile;
+  const [days, setDays] = useState(WINDOW_DAYS);
+  const [search, setSearch] = useState("");
+  const now = new Date();
+  const from = new Date(now);
+  from.setDate(from.getDate() - days + 1);
+  const { data, isLoading, isError, refetch } = trpc.study.recentSessions.useQuery({
+    limit: 500,
+    since: localDayISO(from),
+    until: localDayISO(now),
+  });
 
   const sessions = useMemo<SessionRow[]>(
-    () => (Array.isArray(data) ? (data as SessionRow[]) : []),
-    [data],
+    () => (Array.isArray(data) ? (data as SessionRow[]) : []).filter(
+      (session) => (session.topicName || "Sessão livre").toLocaleLowerCase("pt-BR")
+        .includes(search.trim().toLocaleLowerCase("pt-BR")),
+    ).sort((left, right) => right.date.localeCompare(left.date) || right.hourStart - left.hourStart),
+    [data, search],
   );
 
   const summary = useMemo(() => {
     const since = new Date();
     since.setHours(0, 0, 0, 0);
-    since.setDate(since.getDate() - (WINDOW_DAYS - 1));
+    since.setDate(since.getDate() - (days - 1));
 
     const recent = sessions.filter((session) => {
       const parsed = sessionDate(session);
@@ -81,32 +99,37 @@ export default function Sessions() {
         typeof session.accuracy === "number" &&
         Number.isFinite(session.accuracy),
     );
-    const accuracySum = withAccuracy.reduce(
-      (sum, session) => sum + session.accuracy,
-      0,
+    const questionSessions = recent.filter(
+      (session) => Number(session.questions) > 0 && Number.isFinite(session.correct),
     );
+    const answered = questionSessions.reduce((sum, session) => sum + (session.questions || 0), 0);
+    const correct = questionSessions.reduce((sum, session) => sum + (session.correct || 0), 0);
+    const accuracySum = withAccuracy.reduce((sum, session) => sum + session.accuracy, 0);
 
     return {
       count: recent.length,
       minutes: Math.round(
         recent.reduce((sum, session) => sum + (session.durationMin || 0), 0),
       ),
-      accuracy: withAccuracy.length
-        ? Math.round((accuracySum / withAccuracy.length) * 100)
-        : 0,
+      accuracy: answered > 0
+        ? Math.round((correct / answered) * 100)
+        : withAccuracy.length
+          ? Math.round((accuracySum / withAccuracy.length) * 100)
+          : null,
+      accuracySource: answered > 0 ? "por questão" : "média das sessões",
       questions: recent.reduce(
         (sum, session) => sum + (session.questions || 0),
         0,
       ),
     };
-  }, [sessions]);
+  }, [sessions, days]);
 
   const stats = [
     {
       label: "Sessões",
       value: String(summary.count),
       icon: CalendarDays,
-      hint: "últimos 7 dias",
+      hint: `últimos ${days} dias`,
     },
     {
       label: "Minutos",
@@ -116,9 +139,9 @@ export default function Sessions() {
     },
     {
       label: "Acurácia",
-      value: `${summary.accuracy}%`,
+      value: summary.accuracy === null ? "—" : `${summary.accuracy}%`,
       icon: Target,
-      hint: "média do período",
+      hint: summary.accuracySource,
     },
     {
       label: "Questões",
@@ -145,6 +168,19 @@ export default function Sessions() {
           </Button>
         }
       />
+
+      <div className="modern-only soe-filterbar">
+        <div className="flex gap-2" role="group" aria-label="Período das sessões">
+          {[7, 30, 90].map((period) => (
+            <Button key={period} type="button" variant={days === period ? "default" : "outline"}
+              aria-pressed={days === period} onClick={() => setDays(period)}>
+              {period} dias
+            </Button>
+          ))}
+        </div>
+        <input className="soe-search" type="search" aria-label="Buscar sessões"
+          placeholder="Buscar por tópico" value={search} onChange={(event) => setSearch(event.target.value)} />
+      </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {stats.map((stat) => (
@@ -184,6 +220,11 @@ export default function Sessions() {
           <div className="flex min-h-[160px] items-center justify-center">
             <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
           </div>
+        ) : isError ? (
+          <div className="soe-card p-5" role="alert">
+            <p>Não foi possível carregar as sessões.</p>
+            <Button variant="outline" onClick={() => void refetch()}>Tentar de novo</Button>
+          </div>
         ) : sessions.length === 0 ? (
           <div className="soe-card p-6">
             <div className="flex flex-col items-start gap-3">
@@ -192,7 +233,7 @@ export default function Sessions() {
               </div>
               <div className="space-y-1">
                 <p className="text-sm font-medium text-foreground">
-                  Nenhuma sessão registrada ainda
+                  {search.trim() ? "Nenhuma sessão corresponde à busca" : "Nenhuma sessão registrada ainda"}
                 </p>
                 <p className="max-w-xl text-xs leading-relaxed text-muted-foreground">
                   A sessão guiada grava o histórico automaticamente quando você
@@ -202,19 +243,58 @@ export default function Sessions() {
               </div>
             </div>
           </div>
+        ) : showTable ? (
+          <div className="soe-card soe-session-table overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr>
+                  <th scope="col">Tópico</th>
+                  <th scope="col">Data e hora</th>
+                  <th scope="col">Duração</th>
+                  <th scope="col">Questões</th>
+                  <th scope="col">Acurácia</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sessions.map((session, index) => (
+                  <tr key={session.startedAt ?? `${session.date}-${index}`}>
+                    <td>
+                      <div className="font-medium">{session.topicName || "Sessão livre"}</div>
+                      {session.revisionCompleted && <span className="text-xs text-primary">Revisão concluída</span>}
+                    </td>
+                    <td>{formatWhen(session)}</td>
+                    <td>{session.durationMin || 0} min</td>
+                    <td>{Number(session.questions) > 0 && Number.isFinite(session.correct)
+                      ? `${session.correct}/${session.questions} acertos`
+                      : "—"}</td>
+                    <td>{Number.isFinite(session.accuracy)
+                      ? `${accuracyPct(session.accuracy)}%`
+                      : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : (
-          <ul className="space-y-2">
-            {sessions.slice(0, 30).map((session, index) => {
-              const pct = accuracyPct(session.accuracy ?? 0);
+          <ul className="soe-session-list space-y-2">
+            {sessions.map((session, index) => {
+              const pct = typeof session.accuracy === "number"
+                ? accuracyPct(session.accuracy)
+                : null;
               const hasQuestions =
                 typeof session.questions === "number" &&
                 typeof session.correct === "number";
+              const firstOfDay = index === 0 || sessions[index - 1].date !== session.date;
               return (
                 <li
                   key={`${session.date}-${session.hourStart}-${session.blockId ?? index}`}
-                  className="soe-card p-4"
+                  className="soe-session-row"
                 >
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  {firstOfDay && <p className="modern-only soe-session-day">
+                    {sessionDate(session)?.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" }) ?? session.date}
+                  </p>}
+                  <div className="soe-card p-4">
+                  <div className="soe-session-details flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">
                       <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
                         {formatWhen(session)}
@@ -224,7 +304,7 @@ export default function Sessions() {
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+                    <div className="soe-session-data flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
                       {session.revisionCompleted && (
                         <span className="inline-flex items-center gap-1 rounded-md border border-primary/20 bg-primary/5 px-1.5 py-0.5 font-semibold uppercase tracking-wider text-primary">
                           <CheckCircle2 size={10} />
@@ -240,7 +320,7 @@ export default function Sessions() {
                           {session.correct}/{session.questions} acertos
                         </span>
                       )}
-                      <span
+                      {pct !== null && <span
                         className={
                           pct >= 70
                             ? "rounded-md border border-border/60 px-1.5 py-0.5 font-semibold text-[var(--accent-green)]"
@@ -250,8 +330,9 @@ export default function Sessions() {
                         }
                       >
                         {pct}%
-                      </span>
+                      </span>}
                     </div>
+                  </div>
                   </div>
                 </li>
               );

@@ -175,7 +175,8 @@ type BackupEntry = {
 
 export default function Sync() {
   const trpcUtils = trpc.useUtils();
-  const { data: dataHealth } = trpc.study.dataHealth.useQuery();
+  const { data: dataHealth, isError: healthError } =
+    trpc.study.dataHealth.useQuery(undefined, { enabled: !isAndroid });
   const [lastSync, setLastSync] = useState<any>(() => {
     try {
       return readJson("soe_last_sync_stats", null);
@@ -222,6 +223,11 @@ export default function Sync() {
   const [qrLoading, setQrLoading] = useState(false);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
   const [backupLoading, setBackupLoading] = useState(false);
+  const latestBackup = backups.reduce<BackupEntry | undefined>((latest, backup) => {
+    const stamp = Date.parse(backup.date);
+    if (!Number.isFinite(stamp)) return latest;
+    return !latest || stamp > Date.parse(latest.date) ? backup : latest;
+  }, undefined);
   const [importLoading, setImportLoading] = useState(false);
   const [driveUrl, setDriveUrl] = useState("");
   const [linkImportLoading, setLinkImportLoading] = useState(false);
@@ -972,6 +978,20 @@ Erros: ${errors}
         }
       />
 
+      <section className="modern-only soe-card soe-backup-heading p-5">
+        <div className="flex items-center gap-3">
+          <ShieldCheck className="shrink-0 text-primary" size={23} />
+          <div>
+            <h2 className="font-semibold">Cópias de segurança</h2>
+            <p className="text-sm text-muted-foreground">
+              {latestBackup
+                ? `Última cópia encontrada em ${new Date(latestBackup.date).toLocaleString("pt-BR")}`
+                : backupLoading ? "Consultando cópias locais…" : "Nenhuma cópia local confirmada nesta tela."}
+            </p>
+          </div>
+        </div>
+      </section>
+
       {dataHealth && (
         <div className="grid grid-cols-2 gap-3 px-2 lg:grid-cols-4">
           <div className="soe-card flex items-center gap-3 p-3">
@@ -1085,7 +1105,7 @@ Erros: ${errors}
       ) : null}
 
       {/* v6.9.8 (item 2.4): saúde dos dados — cartão de correções seguras */}
-      <DataHealthCard className="mx-2" />
+      {!isAndroid && <DataHealthCard className="mx-2" />}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 px-2">
         <div className="lg:col-span-8 space-y-8">
@@ -1344,10 +1364,14 @@ Erros: ${errors}
                     : "bg-amber-500/10 text-[var(--accent-amber)]"
                 }`}
               >
-                {dataHealth?.healthy ? "Consistente" : "Revisar"}
+                {isAndroid ? "Disponível no PC" : healthError ? "Indisponível" : dataHealth ? (dataHealth.healthy ? "Consistente" : "Revisar") : "Verificando"}
               </span>
             </div>
-            {dataHealth?.healthy ? (
+            {isAndroid ? (
+              <p className="text-sm text-muted-foreground">O diagnóstico completo está disponível no computador.</p>
+            ) : healthError ? (
+              <p className="text-sm text-muted-foreground">Não foi possível verificar a saúde dos dados.</p>
+            ) : dataHealth?.healthy ? (
               <p className="text-[11px] text-muted-foreground">
                 Nenhuma duplicata ou referência órfã encontrada.
               </p>

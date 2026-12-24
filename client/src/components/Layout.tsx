@@ -414,8 +414,9 @@ function NavItem({
     <Link
       href={path}
       id={`tour-nav-${path.replace("/", "") || "home"}`}
+      aria-current={active ? "page" : undefined}
       title={collapsed ? label : undefined}
-      className={`flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-200 group relative ${collapsed ? "justify-center mx-1" : "mx-2"} ${
+      className={`flex items-center gap-3 soe-nav-item px-3 py-2 rounded-lg transition-all duration-200 group relative ${collapsed ? "justify-center mx-1" : "mx-2"} ${
         active
           ? "bg-[color-mix(in_srgb,var(--primary)_9%,var(--card))] text-primary border border-[color-mix(in_srgb,var(--primary)_22%,var(--border))]"
           : "text-muted-foreground hover:bg-secondary/40 hover:text-foreground border border-transparent"
@@ -426,7 +427,7 @@ function NavItem({
       />
       {!collapsed && (
         <span
-          className={`text-[11px] uppercase tracking-wider ${active ? "font-bold" : "font-semibold"}`}
+          className={`soe-nav-label text-[11px] uppercase tracking-wider ${active ? "font-bold" : "font-semibold"}`}
         >
           {label}
         </span>
@@ -663,7 +664,7 @@ export function Layout({ children }: { children: ReactNode }) {
   // Só esta rota muda; as demais seguem com a rolagem e o respiro de sempre.
   const isMentorRoute =
     location === "/mentor" || location.startsWith("/mentor?");
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme, appearanceLayout } = useTheme();
 
   const { data: user } = trpc.auth.me.useQuery();
   const { data: contextStats } = trpc.dashboard.getStats.useQuery();
@@ -703,6 +704,9 @@ export function Layout({ children }: { children: ReactNode }) {
     navMode === "focused" ? FOCUSED_MOBILE_PRIMARY : MOBILE_PRIMARY;
   const mobileSecondary =
     navMode === "focused" ? FOCUSED_MOBILE_SECONDARY : MOBILE_SECONDARY;
+  const moreItems = appearanceLayout === "modern" && navMode === "focused"
+    ? [...mobileSecondary, { path: "/sessions", label: "Sessões", icon: History, color: "#bc9eff" }]
+    : mobileSecondary;
   const currentLabel =
     allItems.find((n) => isActivePath(location, n.path))?.label ||
     (isActivePath(location, "/profile")
@@ -713,13 +717,15 @@ export function Layout({ children }: { children: ReactNode }) {
 
   return (
     <div
+      data-soe-layout={appearanceLayout}
+      data-soe-page={location.split("?")[0] || "/"}
       data-soe-surface={navMode === "focused" ? "focus" : undefined}
       className={`soe-app-shell flex flex-col md:flex-row ${theme === "dark" ? "dark" : ""} ${
         navMode === "focused" ? "ui-focus" : ""
       }`}
       style={
         {
-          ...(navMode === "focused"
+          ...(navMode === "focused" && appearanceLayout === "previous"
             ? theme === "dark"
               ? FOCUSED_DARK
               : FOCUSED_LIGHT
@@ -1096,7 +1102,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 side="top"
                 align="end"
                 sideOffset={12}
-                className="z-[100] w-[92vw] max-w-[400px] rounded-3xl p-4 animate-in slide-in-from-bottom-4 duration-200"
+                className="z-[100] max-h-[var(--radix-dropdown-menu-content-available-height)] w-[92vw] max-w-[400px] overflow-y-auto rounded-3xl p-4 animate-in slide-in-from-bottom-4 duration-200"
                 style={{
                   background: "var(--card-bg)",
                   border: "1px solid var(--card-border)",
@@ -1104,27 +1110,30 @@ export function Layout({ children }: { children: ReactNode }) {
                   backdropFilter: "blur(20px)",
                 }}
               >
-                <div className="grid grid-cols-4 gap-4">
-                  {mobileSecondary.map((item) => {
+                <div className={appearanceLayout === "modern" ? "grid grid-cols-1 gap-1.5" : "grid grid-cols-4 gap-4"}>
+                  {moreItems.map((item) => {
                     const Icon = item.icon;
                     const active = isActivePath(location, item.path);
                     return (
                       <DropdownMenu.Item key={item.path} asChild>
                         <Link
                           href={item.path}
-                          className="flex flex-col items-center gap-2 p-2 rounded-2xl transition-all active:scale-95 outline-none"
+                          className={appearanceLayout === "modern"
+                            ? `flex items-center gap-3 p-2 rounded-xl transition-colors outline-none ${active ? "bg-primary/10" : "hover:bg-secondary/60"}`
+                            : "flex flex-col items-center gap-2 p-2 rounded-2xl outline-none"}
+                          aria-current={active ? "page" : undefined}
                         >
                           <div
-                            className="w-12 h-12 rounded-2xl flex items-center justify-center"
+                            className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center"
                             style={{
                               background: `rgba(${item.color === "#3b82f6" ? "59,130,246" : item.color === "#10b981" ? "16,185,129" : "128,128,128"}, 0.1)`,
                               color: item.color,
                             }}
                           >
-                            <Icon className="w-6 h-6" />
+                            <Icon className="w-5 h-5" />
                           </div>
                           <span
-                            className="text-[10px] font-bold text-center leading-tight"
+                            className="text-xs font-semibold text-left leading-tight"
                             style={{ color: "var(--app-fg)" }}
                           >
                             {item.label}

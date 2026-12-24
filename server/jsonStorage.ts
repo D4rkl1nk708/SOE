@@ -5894,6 +5894,7 @@ export async function logGuidedSession(
 export async function getRecentStudySessions(
   userId: number,
   limit = 20,
+  range?: { since?: string; until?: string },
 ): Promise<
   NonNullable<
     NonNullable<Database["users"][number]["settings"]["studySessionLog"]>
@@ -5902,7 +5903,9 @@ export async function getRecentStudySessions(
   const db = readDatabase();
   const user = db.users.find((u) => u.id === userId);
   const log = user?.settings?.studySessionLog ?? [];
-  return [...log].reverse().slice(0, Math.max(1, limit));
+  return log.filter(({ date }) =>
+    (!range?.since || date >= range.since) && (!range?.until || date <= range.until),
+  ).reverse().slice(0, limit);
 }
 
 export interface ExamEditalItem {

@@ -7,6 +7,7 @@ import {
   Fragment,
 } from "react";
 import { trpc } from "@/lib/trpc";
+import { useAppearanceLayout } from "@/contexts/ThemeContext";
 import { MENTOR_RECADO_EVENT } from "@/lib/mentorBeat";
 import { useLocation } from "wouter";
 import {
@@ -172,7 +173,8 @@ export default function MentorTab() {
   const { data: regressionData } = trpc.mentor.getBrowserRegressions.useQuery({
     thresholdPp: 5,
   });
-  const regressions = (regressionData as any)?.regressions ?? [];
+  const appearance = useAppearanceLayout();
+  const regressions = regressionData?.regressions ?? [];
   const hasRegressions = regressions.length > 0;
   const [showRegressions, setShowRegressions] = useState(false);
 
@@ -1067,48 +1069,80 @@ export default function MentorTab() {
               className="relative z-20 shrink-0 overflow-hidden border-b border-destructive/20 bg-destructive/5"
             >
               <div className="grid max-h-[40vh] grid-cols-1 gap-3 overflow-y-auto p-4 custom-scrollbar md:grid-cols-2 lg:grid-cols-3">
-                {regressions.map((r: any, i: number) => (
-                  <div
-                    key={i}
-                    className="flex items-center justify-between gap-4 rounded-xl border border-border/50 bg-card p-4"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-[12px] font-semibold text-foreground">
-                        {r.topicName}
-                      </p>
-                      <p className="truncate text-[11px] text-muted-foreground">
-                        {r.disciplineName}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!apiKey) {
-                            toast.error("Configure sua chave.");
-                            return;
-                          }
-                          chatMut.mutate({
-                            message: `Gere um mnemônico estratégico para "${r.topicName}" (${r.disciplineName}). Tive uma queda de ${r.delta}pp.`,
-                            history: [],
-                            apiKey,
-                            provider,
-                            platform: mentorChatPlatform(),
-                          });
-                          setShowRegressions(false);
-                        }}
-                        title="Gerar mnemônico"
-                        aria-label={`Gerar mnemônico para ${r.topicName}`}
-                        className="flex h-11 w-11 items-center justify-center rounded-full bg-primary/10 text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
-                      >
-                        <Wand2 size={14} />
-                      </button>
-                      <span className="flex items-center gap-1 text-[12px] font-bold tabular-nums text-destructive">
-                        <TrendingDown size={14} />-{r.delta}pp
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                {regressions.map((regression) => {
+                  const { topicName, disciplineName, previousAccuracy, currentAccuracy, delta } = regression;
+                  const bankFilters = new URLSearchParams({
+                    disciplina: disciplineName,
+                    assunto: topicName,
+                  });
+                  return (
+                    <article
+                      key={JSON.stringify([disciplineName, topicName])}
+                      className="min-w-0 space-y-3 rounded-xl border border-border/50 bg-card p-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h2 className="break-words text-sm font-semibold">{topicName}</h2>
+                          <p className="text-xs text-muted-foreground">{disciplineName}</p>
+                        </div>
+                        <span className="flex shrink-0 items-center gap-1 text-xs font-bold tabular-nums text-destructive">
+                          <TrendingDown size={14} aria-hidden="true" />{delta} pp
+                        </span>
+                      </div>
+                      {appearance === "modern" && Number.isFinite(previousAccuracy) && Number.isFinite(currentAccuracy) && (
+                        <div className="space-y-2" aria-label="Acurácia nos últimos relatórios do Browser">
+                          {[
+                            { label: "Relatório anterior", accuracy: previousAccuracy },
+                            { label: "Último relatório", accuracy: currentAccuracy },
+                          ].map(({ label, accuracy }) => (
+                            <div key={label}>
+                              <div className="mb-1 flex justify-between gap-2 text-xs text-muted-foreground">
+                                <span>{label}</span><strong>{accuracy}%</strong>
+                              </div>
+                              <div className="h-1.5 overflow-hidden rounded-full bg-secondary" aria-hidden="true">
+                                <div className="h-full rounded-full bg-primary/80" style={{ width: `${Math.max(0, Math.min(100, accuracy))}%` }} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        {appearance === "modern" && (
+                          <>
+                            <Button type="button" size="sm" variant="outline"
+                              onClick={() => navigate(`/questoes?${bankFilters}`)}>
+                              Praticar tópico
+                            </Button>
+                            <Button type="button" size="sm" variant="outline" onClick={() => {
+                              setInput((draft) => draft.trim() || `Ajude-me a revisar ${topicName} em ${disciplineName}.`);
+                              setShowRegressions(false);
+                              inputRef.current?.focus();
+                            }}>
+                              Revisar teoria
+                            </Button>
+                          </>
+                        )}
+                        <Button type="button" size="sm" variant="ghost"
+                          title="Gerar mnemônico"
+                          aria-label={`Gerar mnemônico para ${topicName}`}
+                          onClick={() => {
+                            if (!apiKey) {
+                              toast.error("Configure sua chave.");
+                              return;
+                            }
+                            chatMut.mutate({
+                              message: `Gere um mnemônico para "${topicName}" (${disciplineName}). Tive uma queda de ${Math.abs(delta)} pontos percentuais.`,
+                              history: [], apiKey, provider, platform: mentorChatPlatform(),
+                            });
+                            setShowRegressions(false);
+                          }}
+                        >
+                          <Wand2 size={14} aria-hidden="true" /> Mnemônico
+                        </Button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             </motion.div>
           )}
@@ -1576,12 +1610,13 @@ export default function MentorTab() {
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                       event.preventDefault();
                       handleSend();
                     }
                   }}
                   aria-label="Mensagem para o Mentor SOE"
+                  data-mentor-composer
                   placeholder="Pergunte ao mentor…"
                   rows={1}
                   className="max-h-[132px] min-h-[48px] flex-1 resize-none bg-transparent px-3 py-3 text-[16px] leading-[1.45] text-foreground outline-none placeholder:text-muted-foreground custom-scrollbar sm:text-[15px] md:min-h-[44px] md:py-2.5"

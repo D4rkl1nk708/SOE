@@ -5,8 +5,8 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.15.1. **Última release publicada
-verificada:** 6.14.1, com APK, instalador Windows e AppImage.
+**Versão do checkout:** 6.15.2. **Última release publicada
+verificada:** 6.15.1, com APK, instalador Windows e AppImage.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
 O código é a referência quando houver divergência.
@@ -508,6 +508,48 @@ Implementada a partir das duas auditorias da 6.13.0 nesta branch:
   Histórico carrega sob demanda. A meta diária usa o log de sessões e
   o dia local. O gráfico de simulados preserva a data civil, e o
   Caderno de Erros cabe na largura móvel.
+
+### Resolvedor de questões (6.15.2)
+
+O mapa do treino indica a questão atual, as respondidas e as puladas.
+Voltar à lista mantém a posição e as respostas da sessão. Encerrar fica
+no menu do mapa. As setas no grupo de alternativas somente selecionam a
+opção, enquanto os botões do resolvedor navegam entre questões.
+
+Os filtros da exploração têm controles de disciplina, banca e assunto.
+Os demais ficam em Mais filtros. Em telas estreitas, o painel dedicado
+mostra o total enquanto o recorte é ajustado. Chips no treino rápido
+mostram os critérios aplicados e permitem removê-los.
+
+### Aparência do aplicativo (6.16.0)
+
+O Layout lê `soe_appearance_layout_v1` localmente por dispositivo. `modern`
+é o padrão e `previous` preserva o desenho anterior. Essa escolha não muda
+`settings.uiMode` (navegação focada/completa), `settings.layoutMode`
+(HomeV2/ClassicDashboard), `soe_dark`, `soe_color` nem o zoom. O seletor
+fica em Perfil → Aparência. Layout define `data-soe-layout` na raiz. As
+cores modernas são escopadas por atributo e o CSS anterior segue separado.
+O Mentor compara a acurácia dos dois últimos relatórios do Browser nos alertas de queda. A prática abre a Base SOE filtrada, e a ação de teoria prepara um rascunho para envio manual.
+O Android mantém a barra inferior no fluxo flex. O mapa local tRPC também
+expõe `study.recentSessions` a partir de `studySessionLog`.
+
+No visual Novo, Hoje, Estudar e Simulados leem os rascunhos existentes
+em `questionDrafts.ts`. Os links de retomada levam à Base SOE, que
+consome o parâmetro `retomar` após a instalação da base e reutiliza o
+fluxo original. Plano abre a data correspondente na agenda por `dia`.
+No móvel, as ferramentas de Ler abrem num painel sobre o leitor.
+Sessões filtra por data no servidor e no Dexie, busca por tópico e
+apresenta acurácia ponderada quando há contagens. Sync informa quando
+o diagnóstico completo só está disponível no computador. Uma cópia
+de segurança só é anunciada quando consta na lista local.
+
+Os conceitos em `/workspace/soe-conceitos` guiaram a aparência. As
+capturas da implementação em `/workspace/soe-616-prints` usam dados
+sintéticos. A revisão visual do Android no Chromium cobre o tamanho
+móvel. O APK debug 6.16.0 foi compilado com Gradle 8.14.3, JDK 21 e
+SDK 36. A assinatura de debug e a presença da Base SOE foram verificadas.
+A validação de teclado, gesto Voltar e câmera ainda requer um aparelho
+com o aplicativo nativo.
 
 ## 5. Estado atual verificado
 

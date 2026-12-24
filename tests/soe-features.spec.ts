@@ -55,3 +55,76 @@ test.describe("SOE Core Features", () => {
     await expect(page.getByText(/Simulado Cronometrado/i)).toBeVisible();
   });
 });
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`Resolve e retoma um treino em ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await page.goto("/questoes?no-splash&n=7");
+    await expect(
+      page.getByLabel("Quantidade de questões no treino"),
+    ).toHaveValue("7", { timeout: 60_000 });
+    await page.getByRole("button", { name: "Iniciar treino" }).click();
+    const progress = page.getByRole("progressbar", {
+      name: "Progresso da sessão",
+    });
+    await expect(progress).toHaveAttribute("value", "1");
+    const choices = page.getByRole("radio");
+    await choices.first().focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(choices.nth(1)).toBeChecked();
+    await expect(progress).toHaveAttribute("value", "1");
+    await page.getByRole("button", { name: "Confirmar resposta" }).click();
+    await page.getByRole("button", { name: "Próxima questão" }).click();
+    await page.getByRole("button", { name: "Pular", exact: true }).click();
+    await expect(progress).toHaveAttribute("value", "3");
+    if (viewport.width < 1024) {
+      await page.getByRole("button", { name: /Mapa/ }).click();
+    }
+    await page.getByRole("button", { name: "Questão 2, Pulada" }).click();
+    await page.getByRole("button", { name: "Voltar à lista" }).click();
+    await page.reload();
+    await page.getByRole("button", { name: "Continuar", exact: true }).click();
+    await expect(progress).toHaveAttribute("value", "2");
+    await page.getByRole("button", { name: "Anterior", exact: true }).click();
+    await expect(page.getByText(/Você acertou|Você errou/)).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+      .toBeLessThanOrEqual(viewport.width);
+  });
+}
+
+test("Ajusta filtros no celular e mostra o recorte antes de treinar", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/questoes?no-splash&disciplina=Portugu%C3%AAs");
+  const filterButton = page.getByRole("button", { name: /^Filtros/ });
+  await filterButton.click({ timeout: 60_000 });
+  const panel = page.getByRole("dialog", { name: "Filtrar questões" });
+  await expect(panel.getByRole("group", { name: "Disciplina" })).toBeVisible();
+  await expect(panel.getByRole("group", { name: "Assunto" })).toBeVisible();
+  await panel.getByRole("button", { name: /^CEBRASPE/ }).click();
+  await panel.getByText("Mais filtros", { exact: true }).click();
+  await panel.getByLabel("Ano de", { exact: true }).fill("2022");
+  await panel.getByRole("button", { name: /^Ver [0-9.]+ quest/ }).click();
+  await expect(panel).toBeHidden();
+  await expect(filterButton).toBeFocused();
+  const summary = page.getByRole("region", { name: "Recorte do treino" });
+  await expect(
+    summary.getByRole("button", { name: "Remover filtro Desde 2022" }),
+  ).toBeVisible();
+  await summary
+    .getByRole("button", { name: "Remover filtro CEBRASPE" })
+    .click();
+  await expect(
+    summary.getByRole("button", { name: "Remover filtro CEBRASPE" }),
+  ).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+});

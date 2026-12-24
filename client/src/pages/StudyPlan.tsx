@@ -1,3 +1,6 @@
+import { addDays, format, isSameDay, startOfWeek } from "date-fns";
+import { ptBR } from "date-fns/locale";
+import { localDayISO } from "@shared/localDay";
 import { useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
@@ -11,6 +14,8 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  ChevronLeft,
+  ChevronRight,
   Gauge,
   Layers,
   ListChecks,
@@ -19,6 +24,41 @@ import {
   Target,
   Zap,
 } from "lucide-react";
+
+function PlanWeek({ openDay }: { openDay: (date: Date) => void }) {
+  const [offset, setOffset] = useState(0);
+  const today = new Date();
+  const start = addDays(startOfWeek(today, { weekStartsOn: 1 }), offset * 7);
+  const end = addDays(start, 6);
+
+  return (
+    <section className="modern-only soe-card soe-plan-week p-4" aria-label="Semana do plano">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-semibold">{format(start, "d MMM", { locale: ptBR })} – {format(end, "d MMM", { locale: ptBR })}</h2>
+        <div className="flex items-center gap-1">
+          <Button variant="ghost" size="icon" aria-label="Semana anterior" onClick={() => setOffset(offset - 1)}><ChevronLeft size={18} /></Button>
+          <Button variant="ghost" onClick={() => setOffset(0)}>Hoje</Button>
+          <Button variant="ghost" size="icon" aria-label="Próxima semana" onClick={() => setOffset(offset + 1)}><ChevronRight size={18} /></Button>
+        </div>
+      </div>
+      <div className="grid grid-cols-7 gap-1 pt-2 sm:gap-2">
+        {Array.from({ length: 7 }, (_, index) => {
+          const day = addDays(start, index);
+          const current = isSameDay(day, today);
+          return (
+            <button key={localDayISO(day)} type="button" className="soe-plan-day"
+              aria-current={current ? "date" : undefined}
+              aria-label={format(day, "EEEE, d 'de' MMMM", { locale: ptBR })}
+              onClick={() => openDay(day)}>
+              <span>{format(day, "EEE", { locale: ptBR }).replace(".", "")}</span>
+              <strong>{day.getDate()}</strong>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
 
 const MINUTE_OPTIONS = [60, 120, 180, 240];
 
@@ -168,6 +208,8 @@ export default function StudyPlan() {
           </div>
         }
       />
+
+      <PlanWeek openDay={(date) => navigate(`/calendar?dia=${localDayISO(date)}`)} />
 
       <ConcursosPlano />
 

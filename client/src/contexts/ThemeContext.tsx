@@ -1,7 +1,19 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useLayoutEffect, useState } from "react";
 
 export type ColorTheme = "mono" | "gold" | "ocean" | "forest" | "rose" | "violet" | "amber" | "slate";
 export type DarkMode = "light" | "dark";
+export type AppearanceLayout = "modern" | "previous";
+const APPEARANCE_LAYOUT_KEY = "soe_appearance_layout_v1";
+
+function readAppearanceLayout(): AppearanceLayout {
+  try {
+    return localStorage.getItem(APPEARANCE_LAYOUT_KEY) === "previous"
+      ? "previous"
+      : "modern";
+  } catch {
+    return "modern";
+  }
+}
 
 export interface ThemeConfig {
   label: string;
@@ -21,6 +33,8 @@ export const COLOR_THEMES: Record<ColorTheme, ThemeConfig> = {
 };
 
 interface ThemeContextType {
+  appearanceLayout: AppearanceLayout;
+  setAppearanceLayout: (layout: AppearanceLayout) => void;
   darkMode: DarkMode;
   colorTheme: ColorTheme;
   toggleDarkMode: () => void;
@@ -80,26 +94,53 @@ function applyTheme(colorTheme: ColorTheme, darkMode: DarkMode) {
   }
 }
 
-export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [darkMode, setDarkMode] = useState<DarkMode>(() =>
-    (localStorage.getItem("soe_dark") as DarkMode) || "light"
-  );
-  const [colorTheme, setColorThemeState] = useState<ColorTheme>(() =>
-    (localStorage.getItem("soe_color") as ColorTheme) || "gold"
-  );
+function getThemePreference(key: string): string | null {
+  try { return localStorage.getItem(key); }
+  catch { return null; }
+}
 
-  useEffect(() => {
-    applyTheme(colorTheme, darkMode);
-    localStorage.setItem("soe_dark", darkMode);
-    localStorage.setItem("soe_color", colorTheme);
-  }, [colorTheme, darkMode]);
+export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const [appearanceLayout, setAppearanceLayoutState] = useState<AppearanceLayout>(readAppearanceLayout);
+  const [darkMode, setDarkMode] = useState<DarkMode>(() =>
+    getThemePreference("soe_dark") === "dark" ? "dark" : "light"
+  );
+  const [colorTheme, setColorThemeState] = useState<ColorTheme>(() => {
+    const saved = getThemePreference("soe_color");
+    if (saved && Object.hasOwn(COLOR_THEMES, saved)) return saved as ColorTheme;
+    return "gold";
+  });
+
+  const [colorSelected, setColorSelected] = useState(() => Boolean(getThemePreference("soe_color")));
+  const effectiveColor = appearanceLayout === "modern" && !colorSelected ? "slate" : colorTheme;
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.soeLayout = appearanceLayout;
+    applyTheme(effectiveColor, darkMode);
+    try { localStorage.setItem("soe_dark", darkMode); }
+    catch { /* A aparência ainda vale para esta sessão. */ }
+  }, [appearanceLayout, effectiveColor, darkMode]);
+
+  const setAppearanceLayout = (layout: AppearanceLayout) => {
+    setAppearanceLayoutState(layout);
+    try {
+      localStorage.setItem(APPEARANCE_LAYOUT_KEY, layout);
+    } catch {
+      // A preferência permanece ativa na sessão mesmo quando o armazenamento falha.
+    }
+  };
 
   const toggleDarkMode = () => setDarkMode(p => p === "light" ? "dark" : "light");
-  const setColorTheme = (t: ColorTheme) => setColorThemeState(t);
+  const setColorTheme = (value: ColorTheme) => {
+    setColorThemeState(value);
+    setColorSelected(true);
+    try { localStorage.setItem("soe_color", value); }
+    catch { /* A cor ainda vale para esta sessão. */ }
+  };
 
   return (
     <ThemeContext.Provider value={{
-      darkMode, colorTheme, toggleDarkMode, setColorTheme,
+      appearanceLayout, setAppearanceLayout,
+      darkMode, colorTheme: effectiveColor, toggleDarkMode, setColorTheme,
       theme: darkMode, toggleTheme: toggleDarkMode, setTheme: setDarkMode,
     }}>
       {children}
@@ -111,4 +152,8 @@ export function useTheme() {
   const ctx = useContext(ThemeContext);
   if (!ctx) throw new Error("useTheme must be used within ThemeProvider");
   return ctx;
+}
+
+export function useAppearanceLayout(): AppearanceLayout {
+  return useContext(ThemeContext)?.appearanceLayout ?? "modern";
 }

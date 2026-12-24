@@ -1,3 +1,6 @@
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useAppearanceLayout } from "@/contexts/ThemeContext";
+import { useIsMobile } from "@/hooks/useMobile";
 import { useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
@@ -39,6 +42,10 @@ type MobileAction = "questions" | "analogies" | "lesson";
  */
 export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
   const { doc, section, sections, sectionIndex } = caderno;
+  const appearance = useAppearanceLayout();
+  const mobile = useIsMobile();
+  const useStudySheet = appearance === "modern" && mobile;
+  const [studyOpen, setStudyOpen] = useState(false);
   const studyRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const utils = trpc.useUtils();
@@ -80,6 +87,7 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
       | { kind: "lesson"; lesson: SavedLesson }
       | { kind: "world"; world: MicroWorld },
   ) => {
+    setStudyOpen(false);
     setStage(next);
     requestAnimationFrame(() =>
       stageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
@@ -111,7 +119,8 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
   const triggerAction = (action: MobileAction) => {
     tokenRef.current += 1;
     setRequest({ action, token: tokenRef.current });
-    studyRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (useStudySheet) setStudyOpen(true);
+    else studyRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const handleImport = () => caderno.openFilePicker();
@@ -368,9 +377,9 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
               </div>
             )}
 
-            <div
+            {!useStudySheet && <div
               ref={studyRef}
-              className="mt-4 scroll-mt-4 xl:hidden"
+              className="soe-reader-study mt-4 scroll-mt-4 xl:hidden"
               id="estudar-secao"
             >
               <SectionStudyPanel
@@ -379,10 +388,10 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
                 onOpenLesson={take}
                 onOpenWorld={take}
               />
-            </div>
+            </div>}
           </main>
 
-          <div className="hidden xl:block">
+          {!useStudySheet && <div className="hidden xl:block">
             <div className="sticky top-4">
               <SectionStudyPanel
                 caderno={caderno}
@@ -391,13 +400,28 @@ export function ReadingSurface({ caderno }: { caderno: CadernoVivoState }) {
                 onOpenWorld={take}
               />
             </div>
-          </div>
+          </div>}
         </div>
+      )}
+
+      {useStudySheet && (
+        <Dialog open={studyOpen} onOpenChange={setStudyOpen}>
+          <DialogContent className="soe-study-sheet" aria-describedby={undefined}>
+            <DialogHeader><DialogTitle>Estudar trecho</DialogTitle></DialogHeader>
+            <SectionStudyPanel
+              caderno={caderno}
+              request={request}
+              onOpenLesson={take}
+              onOpenWorld={take}
+            />
+          </DialogContent>
+        </Dialog>
       )}
 
       <nav
         data-testid="mobile-action-bar"
-        className="fixed inset-x-0 bottom-16 z-40 border-t border-border bg-[var(--card)] shadow-[0_-1px_0_rgba(0,0,0,0.04)] md:bottom-0 xl:hidden md:pb-[env(safe-area-inset-bottom,0px)]"
+        aria-label="Estudar trecho"
+        className="soe-reader-toolbar fixed inset-x-0 bottom-16 z-40 border-t border-border bg-[var(--card)] shadow-[0_-1px_0_rgba(0,0,0,0.04)] md:bottom-0 xl:hidden md:pb-[env(safe-area-inset-bottom,0px)]"
       >
         <div className="grid grid-cols-3">
           {[

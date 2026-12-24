@@ -11,6 +11,41 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.16.0",
+    date: "24/12/2026",
+    title: "Nova aparência do SOE",
+    categories: [
+      {
+        title: "Interface",
+        type: "feature",
+        items: [
+          "A nova aparência é o padrão e pode ser alternada com a interface anterior em Configurações → Aparência.",
+          "A preferência visual fica neste dispositivo e não altera o menu, a página inicial ou o modo claro e escuro.",
+          "Retome treinos e simulados pela tela inicial. O menu Estudar coloca questões, revisões e materiais ao alcance.",
+          "Abra a agenda de qualquer dia pela semana do Plano e use as ferramentas de leitura em um painel no celular.",
+          "Sessões passou a ter busca, filtros por período e histórico offline no Android.",
+          "Os alertas do Mentor comparam a acurácia entre relatórios do Browser e dão acesso a questões do tópico.",
+        ],
+      },
+    ],
+  },
+  {
+    version: "6.15.2",
+    date: "23/12/2026",
+    title: "Mapa e leitura no treino de questões",
+    categories: [
+      {
+        title: "Questões",
+        type: "improvement",
+        items: [
+          "Filtros com painel no celular e resumo do recorte antes de iniciar o treino.",
+          "Volte à lista sem encerrar o treino e retome pelo mapa de questões.",
+          "Use as setas nas alternativas sem pular a questão. O seletor mostra a quantidade solicitada pelo link.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.15.1",
     date: "23/12/2026",
     title: "Pular questão e navegação no treino",

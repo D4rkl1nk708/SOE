@@ -1,3 +1,4 @@
+import { StudyResume } from "@/components/home/StudyResume";
 import {
   Dialog,
   DialogContent,
@@ -224,6 +225,7 @@ export default function MockExams() {
         { label: "Melhor pontuação", value: bestScore },
       ]}
     >
+      <StudyResume examOnly />
       {summary.discarded > 0 && (
         <div className="soe-card border-amber-500/30 p-3 text-[10px] leading-relaxed text-muted-foreground">
           <b className="text-foreground">

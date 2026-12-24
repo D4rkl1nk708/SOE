@@ -366,6 +366,10 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     loadDb().then((db) => db.localStudyRetentionMetrics()),
   "study.weeklyReview": () =>
     loadDb().then((db) => db.localStudyWeeklyReview()),
+  "study.recentSessions": (i) =>
+    loadDb().then((db) =>
+      db.localStudyRecentSessions(i as Parameters<typeof db.localStudyRecentSessions>[0]),
+    ),
   "study.recordSession": (i) =>
     loadDb().then((db) =>
       db.localStudyRecordSession(

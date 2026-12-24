@@ -220,10 +220,14 @@ export const studyRouter = router({
   /** Últimas sessões registradas. */
   recentSessions: protectedProcedure
     .input(
-      z.object({ limit: z.number().min(1).max(100).optional() }).optional(),
+      z.object({
+        limit: z.number().int().min(1).max(500).optional(),
+        since: z.iso.date().optional(),
+        until: z.iso.date().optional(),
+      }).optional(),
     )
     .query(async ({ ctx, input }) => {
-      return storage.getRecentStudySessions(ctx.user.id, input?.limit ?? 20);
+      return storage.getRecentStudySessions(ctx.user.id, input?.limit ?? 20, input);
     }),
 
   recordAttempt: protectedProcedure
