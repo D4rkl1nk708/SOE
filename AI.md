@@ -546,8 +546,10 @@ de segurança só é anunciada quando consta na lista local.
 Os conceitos em `/workspace/soe-conceitos` guiaram a aparência. As
 capturas da implementação em `/workspace/soe-616-prints` usam dados
 sintéticos. A revisão visual do Android no Chromium cobre o tamanho
-móvel. A geração do APK depende do download do Gradle e a validação de
-teclado, gesto Voltar e câmera requer o aplicativo nativo.
+móvel. O APK debug 6.16.0 foi compilado com Gradle 8.14.3, JDK 21 e
+SDK 36. A assinatura de debug e a presença da Base SOE foram verificadas.
+A validação de teclado, gesto Voltar e câmera ainda requer um aparelho
+com o aplicativo nativo.
 
 ## 5. Estado atual verificado
 
