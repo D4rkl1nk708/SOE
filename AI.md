@@ -714,3 +714,200 @@ npm run audit:mentor    # auditoria do Mentor
 - **Fora do repo**: checklists, logs de rodadas de manutenção e os
   artefatos intermediários de coleta/extração/relatórios da base de questões são
   material de trabalho não versionado e não devem ser commitados.
+
+
+## 8. Plano de evolução — Mentor como núcleo do SOE e aparência Monocromática
+
+**Estado:** planejado; nenhuma mudança funcional validada nesta etapa. Baseline
+documental: 6.16.2. Publicar este plano em commit separado antes do código;
+atualizar esta seção por evidência após cada etapa, sem apagar o histórico.
+Escopo autorizado: centralidade do Mentor, proatividade agêntica, integração
+das ferramentas, redução da carga cognitiva e terceira aparência opcional.
+Não autoriza nova hospedagem, conta, modelo caro ou alteração da integração Browser.
+
+### 8.1. Resultado de produto e invariantes
+
+O aluno abre o SOE e entende o que fazer agora, por que, quanto tempo levará
+e como começar. O Mentor acompanha objetivos, identifica oportunidades,
+prepara trabalho, conversa espontaneamente e verifica o efeito das suas
+intervenções. Não é apenas chatbot, nem notificador periódico, nem substitui
+a decisão do estudante. Preservar ferramentas e rotas; revelar detalhes
+sob demanda. Muse/Dots são referências comportamentais, não dependências.
+Manter todas as regras da seção 3: em particular, não impor cap, cooldown
+ou horário silencioso; respeitar preferências explícitas; não inventar dados;
+não subir dados pessoais; zero LLM adicional no fluxo padrão, modelos baratos
+e nenhuma nova infraestrutura. Autonomia não equivale a modificar dados
+do aluno sem autorização.
+
+### 8.2. Fase A — auditoria e contratos (pendente)
+
+- Inventariar chamadores reais, gatilhos, estado, persistência e resultados
+  de mentorContext, mentorFacts, mentorSignals, mentorCatalog, mentorCycle,
+  mentorDecision, mentorVerdict, mentorPolicy, mentorProactiveV2, mentorBeat,
+  mentorBeatV21, mentorPresence, mentorOpportunity, mentorDelivery,
+  mentorAgenda, mentorFollowUp, mentorReflection, mentorMemory e mentorEfficacy.
+  Conferir os orquestradores server/mentorProactive.ts, mentorRouter.ts,
+  client/src/lib/mentorProactiveLocal.ts, mentorBeat*, localDb.ts e worker
+  Android; localizar divergências e caminhos órfãos. Não duplicar motor.
+- Mapear cada dado (edital, provas, acertos/erros, revisões, sessões, metas,
+  flashcards, redação, conversas e agenda) da origem até o contexto; indicar
+  ausência, idade, unidade e procedência. Verificar dedup e dados atrasados.
+- Registrar baseline de casos sintéticos e métricas: oportunidades reais,
+  razões de silêncio, entrega, ações iniciadas/concluídas, duplicatas,
+  latência, chamadas/tokens, falhas e paridade. Não usar volume de avisos
+  como proxy de inteligência. Identificar o que já existe antes de criar.
+
+### 8.3. Fase B — ciclo agêntico compartilhado (pendente)
+
+- Evoluir contrato puro existente: observar eventos e snapshot → extrair
+  evidências → gerar candidatos → avaliar benefício, urgência, confiança,
+  frescor, objetivo e esforço → escolher comunicar, preparar ação, perguntar
+  ou silenciar com razão → entregar → observar resultado → atualizar memória.
+  Separar inferência estimada de fato medido; explicar incerteza.
+- Tratar oportunidades de prevenção (esquecimento), recuperação (erros,
+  atraso), progresso (melhora com amostra suficiente), planejamento
+  (mudança de disponibilidade), acompanhamento de compromissos e lacunas
+  de dados. Não disparar apenas por relógio ou congratular sem evidência.
+  Reavaliar oportunidade quando evidência muda; deduplicar por fato/episódio,
+  não por intervalo temporal global. Nenhum freio imposto.
+- Identidade estável da intervenção e ledger com estados elegível,
+  preparada, entregue, vista, aceita/adiada/dispensada, iniciada,
+  concluída, avaliada, expirada; adaptar estados já existentes em vez de
+  criar tabela paralela. Idempotência em reprocessamento, reinício, sync e
+  notificação simultânea. Persistir motivo e referência verificável.
+- Gatilhos: abertura/retorno, escrita relevante, conclusão de sessão,
+  virada de data, compromisso vencido e beat existente. Coalescer escritas
+  técnicas redundantes sem suprimir fatos relevantes. Android nativo
+  mantém decisão com app fechado: snapshot atualizado, contrato equivalente
+  Java/TS, ledger importado, deep link e tratamento de permissões/boot.
+  Electron em bandeja: verificar execução; web fechado e force-stop
+  Android têm limites de plataforma, não prometer execução permanente.
+- Sem LLM obrigatório novo: decisão e preparação verificáveis em shared;
+  conversa/análise usa provedor barato BYOK já existente. Se chave ausente,
+  ações e avisos úteis continuam. Conteúdo externo é dado, não instrução.
+  Nenhuma ferramenta invocada por texto não validado do modelo.
+
+### 8.4. Fase C — ações e aprendizagem longitudinal (pendente)
+
+- Reusar catálogo de capacidades e rotas: revisão, micro-sessão de questões
+  com recorte real, caderno de erros, teoria guiada, flashcards, redação,
+  plano e análise. Cada ação tem pré-condição, alvo, justificativa,
+  duração estimada quando fundamentada, resultado esperado e fallback.
+  Não oferecer questões inexistentes nem confundir plano com execução.
+- Ações de leitura/preparação podem ser automáticas; iniciar estudo ou
+  alterar planejamento, metas ou registros requer ação explícita ou
+  delegação configurada, escopo limitado e reversibilidade quando possível.
+  Exibir preview/diff antes de confirmar; revalidar dados; impedir execução
+  dupla; informar sucesso só após persistir. Nada de excluir dados em
+  automático. Manter histórico e opção de desfazer onde seguro.
+- Memória: preferências declaradas, objetivos, compromissos, dificuldades
+  e hipóteses com origem e confiança; distinguir inferência de declaração;
+  permitir inspeção/correção e não transformar recusa isolada em preferência.
+  Retomar conversa e compromisso com contexto, sem vocativo inventado.
+- Eficácia: associar intervenção e sessão posterior; comparar antes/depois
+  por tópico com amostra e janela apropriadas; distinguir correlação de
+  causalidade; aprender formato/estratégia preferidos e rever recomendações
+  improdutivas. Sem penalizar ausência, sem criar pressão artificial.
+  Feedback positivo e negativo alimenta decisão; não impor cooldown.
+- Paridade: toda procedure/persistência alterada tem contrato shared,
+  servidor/SQLite/JSON e Android/Dexie; coleções novas só se indispensáveis,
+  incluídas no catálogo, migração, backup e merge. Testar registros antigos.
+
+### 8.5. Fase D — experiência integrada e comunicação (pendente)
+
+- Hoje: uma próxima ação principal com motivo, CTA funcional e alternativa;
+  plano/retomada, progresso e próximas atividades em segundo plano.
+  Sem dados: onboarding acionável (importar edital, definir objetivo ou
+  iniciar estudo); sem oportunidade: mostrar estado honesto, não mensagem
+  inventada. Não duplicar o mesmo insight em vários cards.
+- Mentor: chat contínuo com mensagens espontâneas no mesmo histórico;
+  cartões com ações reais, respostas rápidas contextualizadas, status de
+  entrega e resultado, reação/adiamento configurável. Painel “O que o
+  Mentor vê” preservado; diagnóstico técnico sob demanda.
+- Central de avisos: unificar IDs de avisos e conversa, levar ao recado
+  correspondente; evitar notificações órfãs ou repetidas entre canais;
+  mostrar permissões e limitações reais; manter preferências atuais.
+- Estudar: ferramentas agrupadas por objetivo, retomada de rascunho e
+  links diretos do Mentor; Planejar: proposta editável e agenda; Evolução:
+  métricas explicáveis e próximas ações, detalhes avançados disponíveis.
+  Navegação Hoje/Estudar/Planejar/Evolução/Mentor como referência visual,
+  preservar acesso às outras rotas via grupos/atalhos; validar desktop
+  e mobile sem regressão de navegação focada/completa.
+- Acessibilidade: linguagem cotidiana, foco visível, rótulos acessíveis,
+  contraste WCAG AA, alvos de toque adequados, teclado, zoom, modo
+  leitura focada, redução de movimento, safe-area e composer com teclado.
+
+### 8.6. Fase E — aparência Monocromática opcional (pendente)
+
+- Terceira opção em Perfil → Aparência: Monocromático, identificador
+  estável monocromático (usar `monochrome` no código). Persistir pela
+  chave soe_appearance_layout_v1; aceitar valores antigos e fallback.
+  Não substituir modern/previous nem mudar padrão. Modo claro/escuro/
+  sistema, zoom, leitura e animação independentes. Preservar cor escolhida
+  para outros layouts; Monocromático usa neutros enquanto ativo.
+- Alterar ThemeContext.tsx, Profile.tsx, Layout.tsx, index.css e componentes
+  que ramificam por appearanceLayout; inventariar seletores data-soe-layout
+  e testes. Reutilizar estrutura moderna quando adequado, escopar tokens
+  próprios; sem duplicar telas ou regras de negócio.
+- Direção das artes aprovadas: escuro #0b0b0b, superfícies #171717/#222222,
+  bordas #303030, texto #f5f5f5, secundário #b3b3b3, CTA branco com texto
+  preto; claro #fafafa, superfícies brancas/cinza suave, texto #171717,
+  CTA preto. Cores semânticas discretas apenas para estados necessários;
+  não depender exclusivamente de cor. Tipografia simples, espaço,
+  hierarquia e cards arredondados, sem gradientes decorativos pesados.
+- Prévia no seletor, Hoje com ação principal, Mentor com mensagens e
+  cartões, Evolução com gráficos legíveis; aplicar coerência em Plano,
+  Estudar e demais telas. No desktop sidebar e painel contextual quando
+  útil, no mobile barra inferior no fluxo flex, sem sobrepor teclado.
+  Dados das artes são ilustrativos; jamais hardcode de métricas na UI.
+- Validar claro/escuro/sistema, persistência após reabrir, troca entre
+  três layouts, cores anteriores intactas, 360/390/768/1280 px, zoom,
+  foco, menus, scroll, gráficos e estados vazio/carregando/erro.
+
+### 8.7. Fase F — testes, publicação e registro (pendente)
+
+- Unitários: prioridade, incerteza, dedup, ausência de dados, mudança de
+  objetivo, reavaliação, autorização, resultado, fuso/dia civil, regras
+  de preferência; paridade Java/TS e servidor/Dexie.
+- Integração: evento real sintético → contexto → decisão → oportunidade
+  persistida → aviso/chat → CTA → execução → resultado/memória; reload,
+  sync, erro de API, falta de chave, permissões negadas, offline.
+- Conversas com variantes inéditas e transcrição sintética: atraso,
+  melhora, dúvida ambígua, recusa, retomar compromisso, pedido de pausa,
+  correção de memória, ausência de evidência e conflito de prioridades.
+- Executar npm ci, check, lint, test, test:journeys, audit:mentor,
+  Playwright, build:clean conforme §7; capturas responsivas. Comparar
+  baseline de latência e chamadas LLM (zero novas no padrão).
+- Checklist físico Android: aberto, segundo plano, morto pelo sistema,
+  reinício, permissão negada/concedida, toque no aviso, retorno ao chat,
+  ausência de duplicatas, teclado e safe-area; force-stop documentado.
+  Desktop: bandeja, reabertura, offline e atualização. Não declarar
+  validado em aparelho sem evidência.
+- Cada fase tem commit rastreável e indicação de estado neste AI.md:
+  planejado / implementado / testado / pendente de aparelho / bloqueado.
+  Antes de merge: bump minor e changelog conforme §7, PR, checks verdes,
+  merge commit e verificação da release e assets; documento puro não
+  gera release. Se aprovação/ambiente bloquear, registrar checkpoint e
+  comando/ação exata faltante. Não marcar escopo inteiro como concluído
+  por implementação parcial.
+
+### 8.8. Critérios de aceite e rastreabilidade
+
+| Entrega | Critério observável | Estado |
+| --- | --- | --- |
+| Motor integrado | Evidência real até resultado persistido, sem duplicação | Planejado |
+| Proatividade | Iniciativa útil, silêncio justificado e seguimento contextual | Planejado |
+| Autonomia | Ação preparada e confirmação/delegação verificável | Planejado |
+| Memória e eficácia | Continuidade, correção e avaliação sem causalidade inventada | Planejado |
+| Hoje e ferramentas | Próximo passo executável e acesso preservado | Planejado |
+| Comunicação | Aviso e conversa ligados, preferências respeitadas | Planejado |
+| Monocromático | Terceira opção persistente, responsiva, claro/escuro | Planejado |
+| Paridade e qualidade | Suítes, conversa e build comprovados | Planejado |
+| Android/Electron | Validação em ambiente real registrada separadamente | Planejado |
+| Release | PR/checks/versão/assets conferidos | Planejado |
+
+Checkpoint inicial: arquivo de planejamento antes de qualquer mudança
+funcional desta iniciativa. Auditoria de implementação e testes ainda
+não executados; o catálogo existente é baseline documental, não prova
+independente. Decisões de design (nome, paleta, organização progressiva)
+são propostas de implementação dentro do escopo autorizado.
