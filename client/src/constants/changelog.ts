@@ -24,6 +24,14 @@ export const CHANGELOG_DATA: ChangelogItem[] = [
         ],
       },
       {
+        title: "Captura do Browser",
+        type: "fix",
+        items: [
+          "A captura usa o aviso de acerto ou erro para registrar a tentativa. Certo e Errado no gabarito indicam a resposta oficial.",
+          "A sessão guiada separa as capturas de outros temas e mantém cada tentativa no seu tópico de origem.",
+        ],
+      },
+      {
         title: "Continuidade",
         type: "improvement",
         items: [

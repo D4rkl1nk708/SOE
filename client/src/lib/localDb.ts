@@ -5774,6 +5774,7 @@ export async function localBrowserLiveActivity(input: {
     topicId: number | null;
     correct: boolean;
     source: string;
+    answered?: boolean;
   }>;
   lastCaptureAt: string | null;
   autoCompleted: never[];
@@ -5816,6 +5817,7 @@ export async function localBrowserLiveActivity(input: {
       pending: !!attempt.pendingClassification,
     })),
     attempts: inWindow.map((attempt) => ({
+      answered: attempt.answered !== false,
       id: String(attempt.id),
       at: String(attempt.createdAt || ""),
       topicId: attempt.topicId ?? null,

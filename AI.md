@@ -1023,3 +1023,22 @@ A validação local passou com 2.460 testes da suíte, 39 testes de jornada e
 17 cenários no Chromium. O cenário novo percorre Hoje, a avaliação do
 flashcard e o recado de conclusão após recarga. O Gradle compilou o APK
 de depuração e a assinatura de debug foi conferida.
+
+
+### 8.12. Captura do Browser na sessão guiada
+
+O aviso da tentativa determina o acerto ou o erro. O texto do gabarito
+serve para identificar a resposta oficial. Em uma questão de Certo ou
+Errado, “Você errou” seguido por “Gabarito: Certo” gera um erro. A mesma
+regra é distribuída para Electron, Android e a extensão por
+`scripts/sync-browser-core.mjs`.
+
+Em uma sessão ligada a um tema, a tela separa as capturas por ID de
+tópico. Questões de outro assunto ou sem classificação ficam no histórico
+de questões. O relatório do bloco usa só respostas do tema selecionado.
+Se todas as respostas observadas forem de fora, o log conserva o tempo
+da sessão sem atribuí-lo ao tema escolhido. Um treino de questões do
+Mentor exige pelo menos uma resposta do bloco para marcar conclusão.
+
+Após as correções do Browser, a suíte principal passou com 2.467 testes e
+o Chromium com 17 cenários. O APK de depuração foi recompilado.

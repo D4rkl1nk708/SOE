@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildSessionReport,
   buildSessionReportFromAttempts,
+  sessionTopicAttempts,
   type SessionAttemptLite,
 } from "../shared/sessionReport";
 
@@ -180,4 +181,29 @@ describe("relatório da sessão a partir das tentativas (v6.9.5)", () => {
     expect(report.topics[0].readinessDelta).toBe(7);
     expect(report.topics[0].accuracyBefore).toBe(75);
   });
+});
+
+
+it("separa as capturas fora do tema e aceita a data emitida pelo Browser", () => {
+  const at = "2026-11-19T15:02:00.000Z";
+  const attempts = [
+    { id: "outra-disciplina", at, topicId: 2, correct: false },
+    { id: "sem-tema", at, topicId: null, correct: true },
+    { id: "no-tema", at, topicId: 1, correct: true },
+    { id: "sem-resposta", at, topicId: 1, correct: false, answered: false },
+  ];
+  const report = buildSessionReportFromAttempts({
+    attempts: sessionTopicAttempts(attempts, 1),
+    startedAt: START,
+    endedAt: END,
+    topics,
+    disciplines,
+  });
+  expect(report).toMatchObject({
+    questions: 1,
+    correct: 1,
+    errors: 0,
+    accuracy: 100,
+  });
+  expect(report.topics.map((item) => item.topicId)).toEqual([1]);
 });

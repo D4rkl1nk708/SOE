@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import {
   buildSessionReport,
   buildSessionReportFromAttempts,
+  sessionTopicAttempts,
   summarizeReport,
   type SessionReport,
   type TopicSnapshot,
@@ -221,7 +222,13 @@ export default function GuidedSession() {
       refetchInterval: 10_000,
     },
   );
-  const theorySuggestion = theoryQuery.data?.theorySuggestion ?? null;
+  const pendingTheory = theoryQuery.data?.theorySuggestion;
+  const theorySuggestion =
+    pendingTheory &&
+    (activeBlock?.topicId == null ||
+      activeBlock.topicId === pendingTheory.topicId)
+      ? pendingTheory
+      : null;
 
   useEffect(() => {
     if (backlogPrevious > 0) setCloseIncludeBacklog(true);
@@ -280,9 +287,12 @@ export default function GuidedSession() {
     const startedIso = new Date(
       startedAt ?? Date.now() - elapsed * 1000,
     ).toISOString();
+    const targetId = activeBlock?.topicId ?? null;
+    const forTarget = (items: TopicSnapshot[]) =>
+      items.filter((item) => targetId == null || item.topicId === targetId);
     const deltaReport = buildSessionReport({
-      before: beforeMastery.current,
-      after: freshMastery.data?.topics ?? [],
+      before: forTarget(beforeMastery.current),
+      after: forTarget(freshMastery.data?.topics ?? []),
       globalBefore: before.accuracy,
       globalAfter: afterSnapshot.accuracy,
     });
@@ -292,8 +302,10 @@ export default function GuidedSession() {
         since: startedIso,
         until: endedIso,
       })) as any;
+      const activity = sessionTopicAttempts((live?.attempts as any[]) || []);
+      const forReport = sessionTopicAttempts(activity, targetId);
       const fromAttempts = buildSessionReportFromAttempts({
-        attempts: live?.attempts || [],
+        attempts: forReport,
         startedAt: startedIso,
         endedAt: endedIso,
         topics: (((topicsData as any)?.topics as any[]) || []).map(
@@ -312,9 +324,14 @@ export default function GuidedSession() {
         globalBefore: before.accuracy,
         globalAfter: afterSnapshot.accuracy,
       });
-      if (!fromAttempts.noData) sessionReport = fromAttempts;
+      if (activity.length > 0) {
+        sessionReport = {
+          ...fromAttempts,
+          outsideTopicCount: activity.length - forReport.length,
+        };
+      }
       // v6.9.7 (item 1): a calibração da sessão vem das mesmas tentativas.
-      setSessionAttempts((live?.attempts as any[]) || []);
+      setSessionAttempts(forReport);
     } catch {
       // servidor antigo/offline: mantém o relatório por delta
     }
@@ -378,6 +395,8 @@ export default function GuidedSession() {
           }
         : null,
     };
+    const onlyOutsideTopic =
+      Boolean(sessionReport.outsideTopicCount) && sessionReport.noData;
     await recordSession.mutateAsync({
       startedAt: startedIso,
       endedAt: endedIso,
@@ -385,9 +404,15 @@ export default function GuidedSession() {
       accuracy: sessionReport.accuracy,
       questions: sessionReport.questions,
       correct: sessionReport.correct,
-      topicId: activeBlock?.topicId ?? undefined,
-      topicName: activeBlock?.topicName || activeBlock?.title,
-      disciplineId: activeBlock?.disciplineId ?? undefined,
+      topicId: onlyOutsideTopic
+        ? undefined
+        : (activeBlock?.topicId ?? undefined),
+      topicName: onlyOutsideTopic
+        ? undefined
+        : activeBlock?.topicName || activeBlock?.title,
+      disciplineId: onlyOutsideTopic
+        ? undefined
+        : (activeBlock?.disciplineId ?? undefined),
       blockId: activeBlock?.id,
     });
     setAfter(afterSnapshot);
@@ -1084,6 +1109,12 @@ export default function GuidedSession() {
                     ? `${report.questions} questões · ${report.correct} acertos · ${report.errors} ${report.errors === 1 ? "erro" : "erros"}`
                     : "Nenhuma questão nova capturada nesta sessão."}
                 </p>
+                {Boolean(report?.outsideTopicCount) && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {report?.outsideTopicCount} fora do tema ou sem
+                    classificação ficaram no histórico de questões.
+                  </p>
+                )}
               </div>
               {report && !report.noData && (
                 <div className="rounded-md border border-border bg-secondary/30 px-4 py-2 text-center">
@@ -1120,9 +1151,10 @@ export default function GuidedSession() {
                     Nenhuma questão nova detectada.
                   </p>
                   <p className="mt-1 text-[11px] text-muted-foreground">
-                    As questões do Browser entram pela captura automática: confira a
-                    linha “Última captura Browser” no Treino e se o app está
-                    atualizado. Sessão sem questão não gera análise — só tempo.
+                    As questões do Browser entram pela captura automática:
+                    confira a linha “Última captura Browser” no Treino e se o
+                    app está atualizado. Sessão sem questão não gera análise —
+                    só tempo.
                   </p>
                   <Button
                     size="sm"
@@ -1391,7 +1423,8 @@ export default function GuidedSession() {
                     )
                   }
                 >
-                  <ExternalLink className="mr-2 h-3.5 w-3.5" /> Browser do caderno
+                  <ExternalLink className="mr-2 h-3.5 w-3.5" /> Browser do
+                  caderno
                 </Button>
               )}
               <Button
@@ -1407,7 +1440,8 @@ export default function GuidedSession() {
                   }
                 }}
               >
-                <ExternalLink className="mr-2 h-3.5 w-3.5" /> Copiar tema p/ Browser
+                <ExternalLink className="mr-2 h-3.5 w-3.5" /> Copiar tema p/
+                Browser
               </Button>
               <Button
                 variant="outline"

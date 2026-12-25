@@ -255,7 +255,7 @@ export function mentorActivityReceipt(
         item.blockId === target.blockId &&
         inWindow(item.startedAt) &&
         inWindow(item.endedAt) &&
-        (item.durationMin > 0 || (item.questions ?? 0) > 0),
+        (item.questions ?? 0) > 0,
     );
     return session?.endedAt
       ? { at: session.endedAt, startedAt: session.startedAt }
