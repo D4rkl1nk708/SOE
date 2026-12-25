@@ -5,8 +5,8 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.17.0. **Última release publicada
-verificada:** 6.16.2, com APK, instalador Windows, AppImage, metadados
+**Versão do checkout:** 6.18.0. **Última release publicada
+verificada:** 6.17.0, com APK, instalador Windows, AppImage, metadados
 de atualização e pacote da base.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
@@ -991,3 +991,35 @@ A conversa sem chave confirmou agendamento literal, cancelamento por
 referência e memória de preferência. A decisão recorrente mantém zero
 chamadas novas de LLM. `build:clean` passou na varredura de segredos.
 O Gradle compilou e o APK 6.17.0 de depuração teve assinatura conferida.
+
+
+### 8.11. Acompanhamento de atividades na 6.18.0
+
+`shared/mentorActivities.ts` prepara ações a partir do log do aluno,
+de cartões vencidos, de seções disponíveis e de rascunhos. O ciclo
+compartilhado oferece uma atividade quando o catálogo principal não
+entrega um recado. O aceite é persistido e revalida o material. A mesma
+mensagem mostra o resultado e permite retomar uma atividade aceita.
+
+| Atividade | Registro que confirma a conclusão |
+| --- | --- |
+| Sessão guiada | Sessão salva com início, fim, atividade observada e o identificador do bloco aceito. Outra sessão no mesmo tópico não conclui esse bloco. |
+| Flashcard | Avaliação no cartão identificado. Edições do texto preservam a data da última avaliação. |
+| Leitura | Recuperação autoavaliada no documento e na seção indicados. Quando o aluno marca que não lembrou, o Mentor pode preparar uma releitura da mesma seção. |
+| Redação | Transição do rascunho para entrega com texto gravado na redação original. A correção é solicitada separadamente. |
+
+O caminho é determinístico, usa os registros do SQLite/JSON ou Dexie e
+preserva as preferências existentes de entrega. Receber ou abrir um recado
+não completa a atividade. O merge conserva os registros de avaliação e
+entrega, remapeia os IDs de destino e mantém as recuperações de texto por
+documento e seção. O conteúdo dos PDFs continua local ao dispositivo
+onde foi importado. Sincronizar uma recuperação não instala o PDF no
+outro aparelho.
+
+A validação física de alarme, reboot e bandeja do Electron continua no
+checklist do §8.10.
+
+A validação local passou com 2.460 testes da suíte, 39 testes de jornada e
+17 cenários no Chromium. O cenário novo percorre Hoje, a avaliação do
+flashcard e o recado de conclusão após recarga. O Gradle compilou o APK
+de depuração e a assinatura de debug foi conferida.

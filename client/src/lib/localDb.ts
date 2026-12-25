@@ -1,3 +1,4 @@
+import type { MentorActivityData } from "@shared/mentorActivities";
 import { declaredStudyPreference } from "@shared/mentorMemory";
 import {
   availableMentorAction,
@@ -561,6 +562,7 @@ export interface Essay {
   status: "draft" | "pending" | "corrected";
   createdAt: string;
   updatedAt: string;
+  submittedAt?: string;
 }
 
 class LocalDb extends Dexie {
@@ -4590,6 +4592,7 @@ export async function localFlashcardReview(input: {
     repetitions,
     nextReviewDate,
     updatedAt: now(),
+    lastReviewedAt: now(),
     ...(recheckFailed
       ? { hypercorrectionRecheckAt: addLocalDays(todayIso, 7) }
       : {}),
@@ -5466,6 +5469,10 @@ export async function localEssaySave(input: {
     originalImage: input.originalImage,
     correction: input.correction,
     status: input.status || "draft",
+    submittedAt:
+      input.status && input.status !== "draft" && input.transcription?.trim()
+        ? now()
+        : undefined,
     createdAt: now(),
     updatedAt: now(),
   };
@@ -5476,12 +5483,20 @@ export async function localEssaySave(input: {
 export async function localEssayUpdate(
   id: number,
   data: Partial<Essay>,
-): Promise<{ success: boolean }> {
-  await db.essays.update(id, {
-    ...data,
-    updatedAt: now(),
+): Promise<Essay | null> {
+  return db.transaction("rw", db.essays, async () => {
+    const current = await db.essays.get(id);
+    if (current?.userId !== LOCAL_USER_ID) return null;
+    const next = { ...current, ...data, updatedAt: now() };
+    if (
+      current.status === "draft" &&
+      next.status !== "draft" &&
+      next.transcription?.trim()
+    )
+      next.submittedAt = next.updatedAt;
+    await db.essays.put(next);
+    return next;
   });
-  return { success: true };
 }
 
 export async function localEssayDelete(
@@ -6103,58 +6118,65 @@ export async function localStudyRecordSession(input: {
   blockId?: string;
   revisionCompleted?: boolean;
 }): Promise<{ success: true }> {
-  const u = await ensureLocalUser();
-  const started = new Date(input.startedAt);
-  const validStart = !Number.isNaN(started.getTime());
-  const log = settingsList<Record<string, unknown>>(u, "studySessionLog");
-  const entry = {
-    date: validStart ? localDayISO(started) : localDayISO(),
-    hourStart: validStart ? started.getHours() : 0,
-    durationMin: Math.max(0, Math.round(Number(input.minutes) || 0)),
-    accuracy: Math.max(0, Math.min(1, (Number(input.accuracy) || 0) / 100)),
-    disciplineId: input.disciplineId,
-    startedAt: input.startedAt,
-    endedAt: input.endedAt,
-    topicId: input.topicId,
-    topicName: input.topicName,
-    blockId: input.blockId,
-    questions: Math.max(0, Math.round(Number(input.questions) || 0)),
-    correct: Math.max(0, Math.round(Number(input.correct) || 0)),
-    revisionCompleted: input.revisionCompleted,
-  };
-  await writeSetting("studySessionLog", [...log, entry].slice(-500));
-
-  const events = settingsList<Record<string, unknown>>(u, "studyEvents");
-  const id = `guided-${input.startedAt}-${input.topicId ?? "geral"}`;
-  if (!events.some((event) => event.id === id)) {
-    await writeSetting(
-      "studyEvents",
-      [
-        ...events,
-        {
-          id,
-          type: "session",
-          occurredAt: input.endedAt,
-          title: input.topicName
-            ? `Sessão: ${input.topicName}`
-            : "Sessão guiada",
-          detail: `${entry.durationMin} min · ${entry.correct}/${entry.questions} acertos`,
-          topicId: input.topicId,
-          disciplineId: input.disciplineId,
-          topicName: input.topicName,
-          minutes: entry.durationMin,
-          source: "guided",
-        },
-      ].slice(-5000),
-    );
-  }
-  // Fim de sessão é um dos três ganchos do motor (F1 silenciosa). Import
-  // dinâmico para não criar ciclo entre o storage e o orquestrador.
-  void import("./mentorProactiveLocal")
-    .then((motor) =>
-      motor.runMentorProactiveLocalCycle({ origem: "fim_de_sessao" }),
+  await ensureLocalUser();
+  await db.transaction("rw", db.users, async () => {
+    const u = (await db.users.get(LOCAL_USER_ID))!;
+    const existing = settingsList<
+      NonNullable<UserSettings["studySessionLog"]>[number]
+    >(u, "studySessionLog");
+    if (
+      input.startedAt &&
+      existing.some(
+        (row) =>
+          row.startedAt === input.startedAt &&
+          row.topicId === input.topicId &&
+          row.blockId === input.blockId,
+      )
     )
-    .catch(() => {});
+      return;
+    const started = new Date(input.startedAt);
+    const validStart = !Number.isNaN(started.getTime());
+    const log = settingsList<Record<string, unknown>>(u, "studySessionLog");
+    const entry = {
+      date: validStart ? localDayISO(started) : localDayISO(),
+      hourStart: validStart ? started.getHours() : 0,
+      durationMin: Math.max(0, Math.round(Number(input.minutes) || 0)),
+      accuracy: Math.max(0, Math.min(1, (Number(input.accuracy) || 0) / 100)),
+      disciplineId: input.disciplineId,
+      startedAt: input.startedAt,
+      endedAt: input.endedAt,
+      topicId: input.topicId,
+      topicName: input.topicName,
+      blockId: input.blockId,
+      questions: Math.max(0, Math.round(Number(input.questions) || 0)),
+      correct: Math.max(0, Math.round(Number(input.correct) || 0)),
+      revisionCompleted: input.revisionCompleted,
+    };
+
+    const events = settingsList<Record<string, unknown>>(u, "studyEvents");
+    const id = `guided-${input.startedAt}-${input.topicId ?? "geral"}`;
+    const event = {
+      id,
+      type: "session",
+      occurredAt: input.endedAt,
+      title: input.topicName ? `Sessão: ${input.topicName}` : "Sessão guiada",
+      detail: `${entry.durationMin} min · ${entry.correct}/${entry.questions} acertos`,
+      topicId: input.topicId,
+      disciplineId: input.disciplineId,
+      topicName: input.topicName,
+      minutes: entry.durationMin,
+      source: "guided",
+    };
+    await db.users.update(LOCAL_USER_ID, {
+      settings: {
+        ...u.settings,
+        studySessionLog: [...log, entry].slice(-500),
+        studyEvents: events.some((row) => row.id === id)
+          ? events
+          : [...events, event].slice(-5000),
+      },
+    });
+  });
   return { success: true };
 }
 
@@ -10016,6 +10038,10 @@ export async function localMentorOpportunityReact(input: {
       db.revisions,
       db.questionErrors,
       db.users,
+      db.topics,
+      db.flashcards,
+      db.essays,
+      db.learningDocs,
     ],
     async () => {
       const row = await db.mentorOpportunity.get(input.id);
@@ -10035,6 +10061,10 @@ export async function localMentorOpportunityReact(input: {
                 .equals(LOCAL_USER_ID)
                 .toArray(),
               settings: (await db.users.get(LOCAL_USER_ID))?.settings ?? {},
+              activities:
+                row.prepared.type === "atividade"
+                  ? await localMentorActivityInputs()
+                  : undefined,
             })
           : row.prepared;
       if (!prepared) return null;
@@ -10086,6 +10116,7 @@ export async function localObserveMentorOpportunityProgress(
   now: number,
   errors: QuestionError[],
   settings: UserSettings,
+  activities: MentorActivityData,
 ) {
   return db.transaction(
     "rw",
@@ -10097,7 +10128,14 @@ export async function localObserveMentorOpportunityProgress(
         .toArray();
       let updated = 0;
       for (const row of rows) {
-        const patch = nextMentorOpportunity(row, { revisions, attempts, errors, settings, now });
+        const patch = nextMentorOpportunity(row, {
+          revisions,
+          attempts,
+          errors,
+          settings,
+          now,
+          activities,
+        });
         if (!patch) continue;
         Object.assign(row, patch);
         updated++;
@@ -10180,6 +10218,23 @@ export async function localMentorClearOpportunities(): Promise<number> {
 }
 
 /** Entrada crua do modelo/ciclo local: o mesmo que o servidor lê do storage. */
+export async function localMentorActivityInputs(): Promise<MentorActivityData> {
+  const [topics, flashcards, essays, documents, user] = await Promise.all([
+    db.topics.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.flashcards.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.essays.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.learningDocs.where("userId").equals(LOCAL_USER_ID).toArray(),
+    db.users.get(LOCAL_USER_ID),
+  ]);
+  return {
+    topics,
+    flashcards,
+    essays,
+    documents,
+    settings: user?.settings ?? {},
+  };
+}
+
 export async function localMentorProactiveInputs(): Promise<{
   topics: Topic[];
   disciplines: Discipline[];

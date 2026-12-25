@@ -272,3 +272,51 @@ describe("smartMergeDatabases", () => {
     expect(merged.topics.some((topic: any) => topic.id === 90)).toBe(false);
   });
 });
+
+it("preserva o resultado do cartão e remapeia o material oferecido pelo Mentor", () => {
+  const front = "Frente sintética";
+  const input = database({
+    flashcards: [
+      {
+        id: 29,
+        userId: 1,
+        disciplineId: 1,
+        front,
+        back: "Verso",
+        updatedAt: ISO2,
+        lastReviewedAt: ISO2,
+      },
+    ],
+    mentorOpportunity: [
+      {
+        id: 5,
+        userId: 1,
+        key: "flashcard:29:2026-02-01",
+        kind: "atividade",
+        state: "accepted",
+        createdAt: ISO1,
+        reactionAt: ISO1,
+        prepared: {
+          type: "atividade",
+          target: { kind: "flashcard", cardId: 29 },
+          route: "/flashcards?cartao=29",
+          count: 1,
+        },
+        progress: { completedAt: ISO2, evaluatedAt: ISO2, completedCount: 1 },
+      },
+    ],
+  });
+  const merged = smartMergeDatabases(database(), input);
+  const card = merged.flashcards.find((item) => item.front === front)!;
+  expect(card.lastReviewedAt).toBe(ISO2);
+  expect(merged.mentorOpportunity).toContainEqual(
+    expect.objectContaining({
+      key: `flashcard:${card.id}:2026-02-01`,
+      prepared: expect.objectContaining({
+        route: `/flashcards?cartao=${card.id}`,
+        target: { kind: "flashcard", cardId: card.id },
+      }),
+      progress: expect.objectContaining({ completedCount: 1 }),
+    }),
+  );
+});

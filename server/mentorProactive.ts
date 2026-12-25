@@ -1,3 +1,5 @@
+import { listDocuments } from "./learningService";
+import { deliverMentorActivity } from "../shared/mentorActivities";
 import { mentorEpisodeKey } from "../shared/mentorEpisode";
 /**
  * Orquestrador do motor de proatividade no servidor (P0).
@@ -294,6 +296,14 @@ async function runCycle(
     storage.getEssaysByUser(userId),
     storage.getQuestionAttempts(userId, 500),
   ]);
+  const documents = await listDocuments(userId);
+  const activities = {
+    topics,
+    flashcards,
+    essays,
+    documents,
+    settings: settings ?? {},
+  };
   const userSettings = settings ?? ({} as NonNullable<typeof settings>);
   const model = buildMentorStudentModel({
     topics,
@@ -363,7 +373,10 @@ async function runCycle(
   }
 
   // 24 h sem reação: o item mostrado vira dispensa automática.
-  for (const id of mentorOfferedToIgnore(history.filter((row) => !row.candidateKey), now)) {
+  for (const id of mentorOfferedToIgnore(
+    history.filter((row) => !row.candidateKey),
+    now,
+  )) {
     await storage.setMentorOpportunityState(userId, id, "ignored", {
       reactionAt: new Date(now).toISOString(),
     });
@@ -426,7 +439,11 @@ async function runCycle(
     plan.candidates.flatMap((row) => [row.key, mentorEpisodeKey(row)]),
   );
   for (const row of history) {
-    if (row.state === "prepared" && !freshKeys.has(row.key)) {
+    if (
+      row.state === "prepared" &&
+      row.prepared.type !== "atividade" &&
+      !freshKeys.has(row.key)
+    ) {
       await storage.setMentorOpportunityState(userId, row.id, "moot");
     }
   }
@@ -449,7 +466,41 @@ async function runCycle(
   )?.reason;
   const skipReason = declaredSkip ?? result.skipped[0]?.reason ?? "sem_fato";
 
+  const offerStudyActivity = async () => {
+    if (
+      !deliveryEnabled ||
+      model.daysToExam === 0 ||
+      (explicitCap != null && deliveredToday >= explicitCap)
+    )
+      return false;
+    const notice = await deliverMentorActivity({
+      data: activities,
+      history,
+      now,
+      create: (draft) => storage.upsertMentorOpportunity(userId, draft),
+      deliver: (row, message) =>
+        storage.deliverMentorOpportunity(userId, row.id, message, "conversa"),
+    });
+    if (!notice) return false;
+    await storage.recordMentorTurn(userId, {
+      kind: "proactive",
+      contextHash: notice.key,
+      breakerTripped: false,
+      measurements,
+      delivered: true,
+      messageId: notice.messageId,
+      at: new Date(now).toISOString(),
+    });
+    result.prepared++;
+    result.decided++;
+    result.delivered++;
+    result.notices?.push(notice);
+    result.deliveredKeys.push(notice.key);
+    return true;
+  };
+
   if (!plan.verdict.chosen) {
+    if (await offerStudyActivity()) return result;
     await storage.recordMentorTurn(userId, {
       kind: "proactive",
       contextHash: plan.verdict.contextHash,
@@ -656,5 +707,6 @@ async function runCycle(
     cycleTexts.push(verdict.text);
     result.deliveredKeys.push(candidate.key);
   }
+  if (!result.delivered) await offerStudyActivity();
   return result;
 }

@@ -376,7 +376,9 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     loadDb().then((db) => db.localStudyWeeklyReview()),
   "study.recentSessions": (i) =>
     loadDb().then((db) =>
-      db.localStudyRecentSessions(i as Parameters<typeof db.localStudyRecentSessions>[0]),
+      db.localStudyRecentSessions(
+        i as Parameters<typeof db.localStudyRecentSessions>[0],
+      ),
     ),
   "study.recordSession": (i) =>
     loadDb().then((db) =>
@@ -476,7 +478,15 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
     loadDb().then((db) => db.localEssayList((i as any)?.disciplineId)),
   "essay.save": (i) => loadDb().then((db) => db.localEssaySave(i as any)),
   "essay.update": (i) =>
-    loadDb().then((db) => db.localEssayUpdate((i as any).id, (i as any).data)),
+    loadDb().then((db) => {
+      const { id, ...data } = i as {
+        id: number;
+        title?: string;
+        transcription?: string;
+        status?: "draft" | "pending" | "corrected";
+      };
+      return db.localEssayUpdate(id, data);
+    }),
   "essay.delete": (i) =>
     loadDb().then((db) => db.localEssayDelete((i as any).id)),
   "subjectiveAnswer.save": (i) =>

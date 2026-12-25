@@ -1,3 +1,4 @@
+import { deliverMentorActivity } from "@shared/mentorActivities";
 import { mentorEpisodeKey } from "@shared/mentorEpisode";
 /**
  * Orquestrador local do motor de proatividade (P0).
@@ -43,6 +44,7 @@ import { localDayFrom, localDayISO } from "@shared/localDay";
 import {
   localMentorDecisionList,
   localDeliverMentorOpportunity,
+  localMentorActivityInputs,
   localObserveMentorOpportunityProgress,
   localMentorMessagesForUser,
   localMentorOpportunityList,
@@ -157,6 +159,7 @@ async function runLocalCycle(input?: {
 }): Promise<MentorProactiveCycleResult> {
   const now = input?.now ?? Date.now();
   const raw = await localMentorProactiveInputs();
+  const activities = await localMentorActivityInputs();
   const settings = raw.settings ?? ({} as typeof raw.settings);
   const model = buildMentorStudentModel({ ...raw, now });
   const { policyData, facts } = await localMentorPolicyDataFor();
@@ -173,6 +176,7 @@ async function runLocalCycle(input?: {
     now,
     raw.errors,
     settings,
+    activities,
   );
   const history: MentorOpportunityRecord[] = await localMentorDecisionList({
     limit: 500,
@@ -275,7 +279,11 @@ async function runLocalCycle(input?: {
     plan.candidates.flatMap((row) => [row.key, mentorEpisodeKey(row)]),
   );
   for (const row of history) {
-    if (row.state === "prepared" && !freshKeys.has(row.key)) {
+    if (
+      row.state === "prepared" &&
+      row.prepared.type !== "atividade" &&
+      !freshKeys.has(row.key)
+    ) {
       await localMentorOpportunitySetState(row.id, "moot");
     }
   }
@@ -299,7 +307,41 @@ async function runLocalCycle(input?: {
   const skipReason =
     declaredSkip ?? result.skipped[0]?.reason ?? "sem_fato";
 
+  const offerStudyActivity = async () => {
+    if (
+      !deliveryEnabled ||
+      model.daysToExam === 0 ||
+      (explicitCap != null && deliveredToday >= explicitCap)
+    )
+      return false;
+    const notice = await deliverMentorActivity({
+      data: activities,
+      history,
+      now,
+      create: localMentorOpportunityUpsert,
+      deliver: (row, message) =>
+        localDeliverMentorOpportunity(row.id, message, "conversa"),
+    });
+    if (!notice) return false;
+    await localMentorTurnRecord({
+      kind: "proactive",
+      contextHash: notice.key,
+      breakerTripped: false,
+      measurements,
+      delivered: true,
+      messageId: notice.messageId,
+      at: new Date(now).toISOString(),
+    });
+    result.prepared++;
+    result.decided++;
+    result.delivered++;
+    result.notices?.push(notice);
+    result.deliveredKeys.push(notice.key);
+    return true;
+  };
+
   if (!plan.verdict.chosen) {
+    if (await offerStudyActivity()) return result;
     await localMentorTurnRecord({
       kind: "proactive",
       contextHash: plan.verdict.contextHash,
@@ -502,5 +544,6 @@ async function runLocalCycle(input?: {
     cycleTexts.push(verdict.text);
     result.deliveredKeys.push(candidate.key);
   }
+  if (!result.delivered) await offerStudyActivity();
   return result;
 }

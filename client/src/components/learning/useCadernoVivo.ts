@@ -1,3 +1,5 @@
+import { useSearch } from "wouter";
+import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
@@ -42,14 +44,22 @@ export function useCadernoVivo() {
   const provider = normalizeProvider(settings.aiProvider);
   const isFocused = (settings.uiMode ?? "focused") !== "complete";
 
-  const { data: docs = [] } = trpc.learning.list.useQuery();
-  const [docId, setDocId] = useState<string | null>(null);
+  const { data: docs = [], isSuccess: docsLoaded } =
+    trpc.learning.list.useQuery();
+  const params = new URLSearchParams(useSearch());
+  const requestedDoc = params.get("doc");
+  const requestedSection = Number(params.get("secao"));
+  const [docId, setDocId] = useState<string | null>(requestedDoc);
   const { data: doc } = trpc.learning.get.useQuery(
     { docId: docId! },
     { enabled: !!docId },
   );
 
-  const [sectionIndex, setSectionIndex] = useState(0);
+  const [sectionIndex, setSectionIndex] = useState(
+    Number.isSafeInteger(requestedSection) && requestedSection >= 0
+      ? requestedSection
+      : 0,
+  );
   // v6.9.11 (B7/4.11): micro-recuperação por seção.
   const [recallGate, setRecallGate] = useState(false);
   const [recallText, setRecallText] = useState("");
@@ -95,6 +105,7 @@ export function useCadernoVivo() {
 
   // Primeiro documento da lista abre sozinho; documento apagado sai da seleção.
   useEffect(() => {
+    if (!docsLoaded && requestedDoc) return;
     if (docs.length === 0) {
       if (docId) setDocId(null);
       return;
@@ -103,7 +114,7 @@ export function useCadernoVivo() {
       setDocId(docs[0].id);
       setSectionIndex(0);
     }
-  }, [docs, docId]);
+  }, [docs, docId, docsLoaded, requestedDoc]);
 
   const sections = doc?.sectionsData ?? [];
   const section = (sections[sectionIndex] ?? null) as ReadingSection | null;
@@ -114,9 +125,10 @@ export function useCadernoVivo() {
   );
   const saveSectionRecall = trpc.learning.saveSectionRecall.useMutation({
     onSuccess: async () => {
+      window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
       await utils.learning.sectionRecalls.invalidate();
       setRecallGate(false);
-      const target = pendingSection ?? sectionIndex + 1;
+      const target = pendingSection ?? sectionIndex;
       setPendingSection(null);
       setRecallText("");
       setSectionIndex(target);
@@ -364,6 +376,21 @@ export function useCadernoVivo() {
     hasNextSection: sectionIndex + 1 < sections.length,
     // v6.9.11 (B7/4.11): gate de micro-recuperação por seção.
     recallGate,
+    canRecallMentorSection:
+      requestedDoc === docId &&
+      requestedSection === sectionIndex &&
+      Boolean(section) &&
+      (!currentSectionHasRecall ||
+        (sectionRecalls as any[]).some(
+          (row) =>
+            row.sectionIndex === sectionIndex &&
+            row.selfRated === "nao_soube" &&
+            row.createdAt === params.get("retomar"),
+        )),
+    openRecall: () => {
+      setPendingSection(null);
+      setRecallGate(true);
+    },
     recallText,
     recallQuestion,
     setRecallText,

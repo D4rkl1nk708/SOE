@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { invalidateStudyState } from "@/lib/studyState";
 import { notify } from "@/lib/notify";
@@ -85,6 +85,7 @@ function snapshot(stats: any) {
 
 export default function GuidedSession() {
   const [, navigate] = useLocation();
+  const search = useSearch();
   const [block] = useState<GuidedBlock | null>(() => readBlock());
   const [phase, setPhase] = useState<"briefing" | "running" | "receipt">(
     "briefing",
@@ -154,6 +155,8 @@ export default function GuidedSession() {
     onSuccess: () => {
       void invalidateStudyState(utils, "session");
     },
+    onError: () =>
+      toast.error("Não foi possível salvar a sessão. Tente novamente."),
   });
   const feynman = trpc.mentor.evaluateExplanation.useMutation();
 
@@ -164,7 +167,32 @@ export default function GuidedSession() {
     { enabled: !!apiKey, staleTime: 1000 * 60 * 30 },
   );
 
-  const activeBlock = block || overview?.plan.blocks?.[0];
+  const mission = new URLSearchParams(search);
+  const missionBlockId = mission.get("blocoMentor");
+  const missionTopic = missionBlockId
+    ? topicsData?.topics.find(
+        (topic) => topic.id === Number(mission.get("topicId")),
+      )
+    : undefined;
+  const mentorBlock: GuidedBlock | undefined =
+    missionBlockId && missionTopic
+      ? {
+          id: missionBlockId,
+          title: missionTopic.name,
+          topicName: missionTopic.name,
+          topicId: missionTopic.id,
+          disciplineId: missionTopic.disciplineId,
+          disciplineName: disciplinesData?.find(
+            ({ id }) => id === missionTopic.disciplineId,
+          )?.name,
+          minutes: 15,
+          kind: "questoes",
+          reason: "Retomada sugerida pelo Mentor.",
+        }
+      : undefined;
+  const activeBlock = missionBlockId
+    ? mentorBlock
+    : (block ?? overview?.plan.blocks?.[0]);
   const cadernoQuery = trpc.learning.cadernoForDiscipline.useQuery(
     { disciplineName: activeBlock?.disciplineName || "" },
     { enabled: !!activeBlock?.disciplineName },
@@ -212,6 +240,7 @@ export default function GuidedSession() {
   }, [phase, startedAt]);
 
   const start = async () => {
+    if (missionBlockId && !activeBlock) return;
     setBefore(snapshot(stats));
     setReport(null);
     setRevisionDone(false);
@@ -236,7 +265,7 @@ export default function GuidedSession() {
     }, 250);
   };
 
-  const finish = async () => {
+  const saveFinishedSession = async () => {
     await new Promise((resolve) => setTimeout(resolve, 900));
     const [fresh, freshOverview, freshMastery] = await Promise.all([
       refetchStats(),
@@ -349,27 +378,22 @@ export default function GuidedSession() {
           }
         : null,
     };
+    await recordSession.mutateAsync({
+      startedAt: startedIso,
+      endedAt: endedIso,
+      minutes,
+      accuracy: sessionReport.accuracy,
+      questions: sessionReport.questions,
+      correct: sessionReport.correct,
+      topicId: activeBlock?.topicId ?? undefined,
+      topicName: activeBlock?.topicName || activeBlock?.title,
+      disciplineId: activeBlock?.disciplineId ?? undefined,
+      blockId: activeBlock?.id,
+    });
     setAfter(afterSnapshot);
     setReport(sessionReport);
     setReceipt(record);
     setPhase("receipt");
-    // Sessão como dado: sem isso não existe histórico, nem relatório por sessão.
-    try {
-      recordSession.mutate({
-        startedAt: new Date(
-          startedAt ?? Date.now() - elapsed * 1000,
-        ).toISOString(),
-        endedAt: new Date().toISOString(),
-        minutes,
-        accuracy: sessionReport.accuracy,
-        questions: sessionReport.questions,
-        correct: sessionReport.correct,
-        topicId: activeBlock?.topicId ?? undefined,
-        topicName: activeBlock?.topicName || activeBlock?.title,
-        disciplineId: activeBlock?.disciplineId ?? undefined,
-        blockId: activeBlock?.id,
-      });
-    } catch {}
     try {
       localStorage.setItem("soe_last_session_receipt", JSON.stringify(record));
       localStorage.removeItem("soe_active_mission");
@@ -377,6 +401,19 @@ export default function GuidedSession() {
     try {
       window.dispatchEvent(new CustomEvent("soe-guided-finished"));
     } catch {}
+  };
+
+  const finishing = useRef(false);
+  const finish = async () => {
+    if (finishing.current) return;
+    finishing.current = true;
+    try {
+      await saveFinishedSession();
+    } catch {
+      // A sessão permanece aberta, pronta para repetir a gravação.
+    } finally {
+      finishing.current = false;
+    }
   };
 
   const refreshReport = async () => {

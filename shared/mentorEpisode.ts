@@ -1,3 +1,8 @@
+import {
+  mentorActivityReceipt,
+  resolveMentorActivity,
+  type MentorActivityData,
+} from "./mentorActivities";
 import { mentorOpportunityLabel } from "./mentorOpportunity";
 import type { MentorCatalogCandidate } from "./mentorCatalog";
 import { isBankMetaFresh } from "./mentorContext";
@@ -15,7 +20,11 @@ export function mentorEpisodeKey(candidate: MentorCatalogCandidate): string {
   const action = candidate.prepared;
   const ids =
     action &&
-    ("revisionIds" in action ? action.revisionIds : action.questionErrorIds);
+    ("revisionIds" in action
+      ? action.revisionIds
+      : action.type === "questoes"
+        ? action.questionErrorIds
+        : []);
   const subjects = (candidate.subjects ?? [])
     .map(({ kind, id }) => `${kind}:${id}`)
     .sort();
@@ -42,11 +51,28 @@ export function availableMentorAction(
     errors: QuestionError[];
     settings: Pick<UserSettings, "questionBankMeta">;
     now: number;
+    activities?: MentorActivityData;
   },
 ): MentorPreparedAction | null {
   if (row.state !== "offered" || Date.parse(row.validUntil) <= data.now)
     return null;
   const action = row.prepared;
+  if (action.type === "atividade") {
+    if (
+      !data.activities ||
+      !resolveMentorActivity(action, data.activities, data.now)
+    )
+      return null;
+    if (action.target.kind !== "guiada") return action;
+    const blockId =
+      action.target.blockId ??
+      `mentor-atividade-${row.id}-${Date.parse(row.createdAt)}`;
+    return {
+      ...action,
+      target: { ...action.target, blockId },
+      route: `/guided?${new URLSearchParams({ topicId: String(action.target.topicId), blocoMentor: blockId })}`,
+    };
+  }
   if ("revisionIds" in action) {
     const today = localDayISO(new Date(data.now));
     const pending = data.revisions.filter(
@@ -105,6 +131,7 @@ export function reconcileMentorProgress(
   attempts: QuestionAttempt[],
   now: number,
   errors: QuestionError[] = [],
+  activities?: MentorActivityData,
 ): EpisodeProgress | null {
   if (row.state !== "accepted" || !row.reactionAt || row.progress?.evaluatedAt)
     return null;
@@ -116,6 +143,19 @@ export function reconcileMentorProgress(
     return at >= accepted && at <= until;
   };
   const action = row.prepared;
+  if (action.type === "atividade") {
+    const receipt =
+      activities && mentorActivityReceipt(action, activities, accepted, until);
+    if (!receipt) return null;
+    return {
+      ...row.progress,
+      startedAt: receipt.startedAt ?? receipt.at,
+      completedAt: receipt.at,
+      evaluatedAt: receipt.at,
+      completedCount: 1,
+      observation: receipt.needsPractice ? "precisa_praticar" : "retomada",
+    };
+  }
   if ("revisionIds" in action) {
     const done = revisions
       .filter(
@@ -214,6 +254,7 @@ export function nextMentorOpportunity(
     attempts,
     now,
     errors,
+    data.activities,
   );
   if (progress) return { progress };
   if (row.state === "offered" && Date.parse(row.validUntil) <= now)

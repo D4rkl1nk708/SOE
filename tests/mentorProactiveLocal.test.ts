@@ -662,3 +662,137 @@ describe("Fase 0 no espelho do celular", () => {
     expect(result.delivered).toBe(2);
   });
 });
+
+describe("acompanhamento de atividades no Android", () => {
+  it("abre e acompanha um cartão e a próxima atividade sem servidor", async () => {
+    await withDb((db) => seedUser(db, { mentorDailyCap: 0 }));
+    const api = createTRPCClient<AppRouter>({
+      links: [link.createLocalLink()],
+    });
+    const card = await api.flashcard.create.mutate({
+      disciplineId: 1,
+      front: "Frente sintética",
+      back: "Resposta sintética",
+    });
+    const essay = await api.essay.save.mutate({
+      disciplineId: 1,
+      title: "Rascunho de teste",
+      banca: "FCC",
+    });
+    await cycle.runMentorProactiveLocalCycle();
+    const mission = (await api.mentor.currentMission.query())!;
+    expect(mission.title).toBe("Flashcard para revisar");
+    const accepted = await api.mentor.reactOpportunity.mutate({
+      opportunityId: mission.id,
+      reaction: "accepted",
+    });
+    expect(accepted.opportunity?.prepared.route).toBe(
+      `/flashcards?cartao=${card.id}`,
+    );
+    await api.flashcard.review.mutate({ id: card.id, quality: 4 });
+    await cycle.runMentorProactiveLocalCycle();
+    expect(
+      (
+        await api.mentor.messageForNotice.query({
+          id: String(mission.messageId),
+        })
+      )?.opportunity?.progress?.completedCount,
+    ).toBe(1);
+    const next = (await api.mentor.currentMission.query())!;
+    expect(next.title).toBe("Retomar redação");
+    await api.mentor.reactOpportunity.mutate({
+      opportunityId: next.id,
+      reaction: "accepted",
+    });
+    await api.essay.update.mutate({
+      id: essay.id,
+      transcription: "Texto fictício entregue no Android.",
+      status: "pending",
+    });
+    await cycle.runMentorProactiveLocalCycle();
+    expect(
+      (await api.mentor.messageForNotice.query({ id: String(next.messageId) }))
+        ?.opportunity?.progress?.completedCount,
+    ).toBe(1);
+  });
+});
+
+it("associa recuperação de seção e sessão guiada ao histórico offline", async () => {
+  await withDb(async (db) => {
+    await seedUser(db, { mentorDailyCap: 0, studySessionLog: [] });
+    await db
+      .table("topics")
+      .put({
+        id: 9,
+        userId: 1,
+        disciplineId: 1,
+        name: "Pontuação",
+        studyDate: today,
+        order: 1,
+        notes: null,
+      });
+    await db.table("learningDocs").put({
+      id: "pdf-local",
+      userId: 1,
+      title: "Apostila fictícia",
+      pages: 1,
+      sections: 1,
+      createdAt: new Date().toISOString(),
+      sectionsData: [
+        { title: "Seção de teste", text: "Texto sintético", page: 1 },
+      ],
+    });
+  });
+  const api = createTRPCClient<AppRouter>({ links: [link.createLocalLink()] });
+  await cycle.runMentorProactiveLocalCycle();
+  const reading = (await api.mentor.currentMission.query())!;
+  expect(reading.title).toBe("Continuar leitura");
+  await api.mentor.reactOpportunity.mutate({
+    opportunityId: reading.id,
+    reaction: "accepted",
+  });
+  await api.learning.saveSectionRecall.mutate({
+    docId: "pdf-local",
+    sectionIndex: 0,
+    question: "O que lembrou?",
+    selfRated: "acertei",
+  });
+  const now = Date.now();
+  await api.study.recordSession.mutate({
+    topicId: 9,
+    startedAt: new Date(now - 90_000).toISOString(),
+    endedAt: new Date(now).toISOString(),
+    minutes: 2,
+    accuracy: 40,
+    questions: 5,
+    correct: 2,
+    blockId: "atividade anterior",
+  });
+  await cycle.runMentorProactiveLocalCycle();
+  const guided = (await api.mentor.currentMission.query())!;
+  const chosen = await api.mentor.reactOpportunity.mutate({
+    opportunityId: guided.id,
+    reaction: "accepted",
+  });
+  const blockId = new URLSearchParams(
+    chosen.opportunity!.prepared.route.split("?")[1],
+  ).get("blocoMentor")!;
+  const stamp = new Date().toISOString();
+  await api.study.recordSession.mutate({
+    topicId: 9,
+    startedAt: stamp,
+    endedAt: stamp,
+    minutes: 1,
+    accuracy: 80,
+    questions: 5,
+    correct: 4,
+    blockId,
+  });
+  await cycle.runMentorProactiveLocalCycle();
+  for (const entry of [reading, guided]) {
+    const message = await api.mentor.messageForNotice.query({
+      id: String(entry.messageId),
+    });
+    expect(message?.opportunity?.progress?.completedCount).toBe(1);
+  }
+});

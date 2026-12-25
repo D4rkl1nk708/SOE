@@ -86,6 +86,7 @@ vi.mock("@/lib/trpc", () => {
       },
       essay: {
         list: { useQuery: () => ({ data: h.essays, isLoading: false }) },
+        update: { useMutation: () => ({ mutateAsync: vi.fn() }) },
         save: mutation(),
         analyze: mutation(),
         transcribe: mutation(),

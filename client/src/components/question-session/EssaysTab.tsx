@@ -1,3 +1,5 @@
+import { useSearch } from "wouter";
+import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
 import { escapeHtml } from "@/lib/sanitize";
 import { useEffect, useState, useRef } from "react";
 import { trpc } from "@/lib/trpc";
@@ -92,6 +94,8 @@ export function buildEssayDetailActionItems(essay: any): EssayActionItem[] {
 }
 
 export function EssaysTab() {
+  const mentorEssayId = Number(new URLSearchParams(useSearch()).get("redacao"));
+  const [editingId, setEditingId] = useState<number | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [selectedEssay, setSelectedEssay] = useState<any>(null);
   const [title, setTitle] = useState("");
@@ -138,6 +142,24 @@ export function EssaysTab() {
   const disciplines = trpc.discipline.list.useQuery();
   const essays = trpc.essay.list.useQuery();
   const saveEssay = trpc.essay.save.useMutation();
+  const updateEssay = trpc.essay.update.useMutation();
+  const editorOpened = useRef(false);
+  const saveLock = useRef(false);
+  useEffect(() => {
+    if (!mentorEssayId || editorOpened.current) return;
+    const row = essays.data?.find(
+      (item) => item.id === mentorEssayId && item.status === "draft",
+    );
+    if (!row) return;
+    editorOpened.current = true;
+    setEditingId(row.id);
+    setTitle(row.title);
+    setBanca(row.banca);
+    setTranscription(row.transcription);
+    setDisciplineId(row.disciplineId);
+    setImage(row.originalImage ?? null);
+    setIsCreating(true);
+  }, [essays.data, mentorEssayId]);
   const analyzeEssay = trpc.essay.analyze.useMutation();
   const transcribeEssay = trpc.essay.transcribe.useMutation();
   const deleteEssay = trpc.essay.delete.useMutation();
@@ -185,12 +207,35 @@ export function EssaysTab() {
   };
 
   const handleCreate = async () => {
+    if (saveLock.current) return;
     if (!title || !disciplineId) {
       toast.error("Preencha o tema e selecione a disciplina.");
       return;
     }
+    if (editingId && !transcription.trim()) {
+      toast.error("Escreva o texto antes de registrar a entrega.");
+      return;
+    }
+    saveLock.current = true;
     try {
-      const isDraft = !transcription;
+      if (editingId) {
+        const submitted = await updateEssay.mutateAsync({
+          id: editingId,
+          title,
+          transcription: transcription.trim(),
+          status: "pending",
+        });
+        if (!submitted) throw new Error("Rascunho indisponível");
+        setIsCreating(false);
+        setEditingId(null);
+        void utils.essay.list.invalidate();
+        window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
+        toast.success(
+          "Entrega registrada. A correção fica disponível no histórico.",
+        );
+        return;
+      }
+      const isDraft = !transcription.trim();
       const res = await saveEssay.mutateAsync({
         disciplineId,
         title,
@@ -209,8 +254,12 @@ export function EssaysTab() {
         handleAnalyze(res.id);
       }
       setIsCreating(false);
+      void utils.essay.list.invalidate();
+      window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
     } catch {
       toast.error("Erro ao salvar redação.");
+    } finally {
+      saveLock.current = false;
     }
   };
 
@@ -248,13 +297,16 @@ export function EssaysTab() {
       <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
         <div className="flex items-center justify-between">
           <button
-            onClick={() => setIsCreating(false)}
+            onClick={() => {
+              setIsCreating(false);
+              setEditingId(null);
+            }}
             className="flex items-center gap-2 text-sm opacity-50 hover:opacity-100"
           >
             <ChevronLeft size={16} /> Voltar
           </button>
           <h2 className="text-xl font-black uppercase tracking-tighter">
-            Nova Redação
+            {editingId ? "Retomar redação" : "Nova Redação"}
           </h2>
         </div>
 
@@ -391,7 +443,9 @@ export function EssaysTab() {
               </div>
               <button
                 onClick={handleCreate}
-                disabled={saveEssay.isPending || isTranscribing}
+                disabled={
+                  saveEssay.isPending || updateEssay.isPending || isTranscribing
+                }
                 className="w-full py-4 bg-[var(--primary)] text-[var(--primary-foreground)] rounded-2xl font-black uppercase tracking-widest shadow-xl shadow-[var(--primary-shadow)] hover:opacity-90 active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {saveEssay.isPending ? (
@@ -403,7 +457,8 @@ export function EssaysTab() {
                   </>
                 ) : (
                   <>
-                    <Send size={18} /> Salvar e Corrigir
+                    <Send size={18} />{" "}
+                    {editingId ? "Registrar entrega" : "Salvar e Corrigir"}
                   </>
                 )}
               </button>
