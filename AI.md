@@ -1071,3 +1071,140 @@ o Chromium com 17 cenários. O APK de depuração foi recompilado.
 - Os três caminhos são locais e determinísticos. A cobertura mais fina
   de outros tópicos depende de curadoria da taxonomia. A experiência no
   aparelho físico segue o checklist da seção 6.
+
+## 9. Ideias de melhoria após a 6.19.0
+
+Lista de propostas para próximas entregas. A seção 8.13 registra os fluxos
+que já chegaram ao app. A prioridade abaixo considera perda de dados,
+frequência de uso e quanto trabalho manual cada mudança poupa.
+
+### 9.1. Corrigir registros e recuperar estudo
+
+1. **Corrigir uma tentativa salva.** O Browser tem desfazer da última
+   captura, e a Base SOE guarda o resultado por tentativa. Acrescentar ao
+   histórico uma ação para ajustar acerto, erro ou tópico de uma tentativa
+   específica, com indicação de edição e opção para desfazer. O gabarito
+   oficial continua no pacote da base. **Aceite** — corrigir um erro antigo
+   atualiza histórico, desempenho do tópico e o total da sessão vinculada.
+   Exportar e mesclar o backup duas vezes preserva uma única correção.
+   Pontos de partida: `server/browserCaptureService.ts`,
+   `shared/bankActivity.ts`, `shared/merge.ts`.
+
+2. **Mostrar onde cada resposta foi salva.** O resolvedor já mostra
+   gravação e reenvio pendente por resposta. Reunir o estado do perfil na
+   tela Sincronizar e dar acesso pelo fim de um treino, com quantidade
+   pendente, última confirmação e ação para reenviar. **Aceite** — três
+   respostas feitas sem conexão continuam visíveis ao reabrir. Após
+   reconectar, cada tentativa é confirmada uma vez, e a tela explica o motivo
+   de qualquer item ainda pendente. Pontos de partida:
+   `client/src/components/question-bank/bankApi.ts`,
+   `client/src/pages/QuestionBank.tsx`, `client/src/pages/Sync.tsx`.
+
+3. **Dar prévia da restauração do backup.** Hoje a confirmação do JSON
+   mostra contagens básicas. Usar as mesmas regras de mescla para mostrar
+   inclusões, conflitos e o que já existe, agrupados por tipo de dado.
+   Indicar se aquele arquivo carrega só referências de PDFs ou também
+   arquivos. **Aceite** — a prévia é somente leitura, e repetir o mesmo
+   arquivo indica zero inclusões novas. Os testes usam backups sintéticos
+   com colisão de IDs, diferença de versão e importação parcial.
+   Pontos de partida: `client/src/pages/Sync.tsx`, `shared/merge.ts`.
+
+4. **Retomar entre Android e desktop.** Os rascunhos de treino e simulado
+   vivem no armazenamento deste aparelho. Incluir no backup e na
+   sincronização LAN um rascunho compacto por perfil, com IDs das
+   questões, posição, respostas, versão da base e prazo do simulado.
+   **Aceite** — responder no celular, sincronizar e abrir o mesmo bloco no
+   PC preserva posição e prazo. Uma resposta diferente para a mesma
+   questão nos dois aparelhos aparece para resolução no merge.
+   Se a base mudou, o app lista as questões faltantes antes de continuar.
+   Pontos de partida: `client/src/lib/questionDrafts.ts`,
+   `client/src/components/question-bank/BankSimulado.tsx`,
+   `client/src/components/home/StudyResume.tsx`.
+
+### 9.2. Melhorar questões, simulados e revisão
+
+5. **Permitir ajustar o vínculo entre edital e Base SOE.** A 6.19.0 usa
+   equivalências explícitas e recortes revisados. Acrescentar um seletor
+   por linha do edital para escolher os temas da base com prévia da
+   amostra, incluindo a opção de manter apenas um recorte revisado.
+   **Aceite** — um tópico com nome particular abre as questões do vínculo
+   escolhido, com a mesma quantidade na tela do edital e no treino.
+   Nomes iguais em disciplinas diferentes não compartilham o vínculo.
+   Pontos de partida:
+   `client/src/components/question-bank/bankStudyScope.ts`,
+   `client/src/components/question-bank/EditalBankCoverage.tsx`.
+
+6. **Montar simulado a partir do concurso ativo.** A montagem já tem
+   quotas manuais e recorte de uma prova anterior. Preparar quotas a
+   partir dos pesos, formato e tempo que o usuário informou no edital,
+   com uma tabela do pedido versus disponibilidade antes de iniciar.
+   **Aceite** — falta de questões em uma disciplina aparece antes do
+   cronômetro e qualquer troca de banca ou tema pede uma escolha.
+   A prova respeita a penalidade configurada e informa a regra na entrega.
+   Pontos de partida: `client/src/components/question-bank/BankSimulado.tsx`,
+   `shared/editalCoverage.ts`, `shared/mockExamStats.ts`.
+
+7. **Transformar o caderno de erros em revisão por causa.** Já existem
+   estado de revisão, reteste e explicação do erro. Adicionar marcação em
+   um toque para conteúdo, leitura do enunciado, distração, tempo ou chute.
+   Priorização usa erros que se repetem e permite filtrar por causa.
+   **Aceite** — depois de registrar dois erros de interpretação, abrir
+   um treino por essa causa traz os assuntos correspondentes e mostra o
+   resultado posterior em questões inéditas do recorte. Filtros e
+   marcações persistem offline. Pontos de partida:
+   `client/src/pages/QuestionErrors.tsx`, `shared/errorNotebook.ts`.
+
+8. **Usar os relatos de problema para manter a Base SOE.** Hoje o usuário
+   guarda relatos localmente e os exporta em JSON. Criar uma entrada para
+   a manutenção da base que recebe relatos já revisados pelo usuário e
+   agrupa por ID, versão e categoria, com referência à prova e ao
+   gabarito oficial. **Aceite** — um gabarito republicado sinaliza as
+   tentativas antigas, que mantêm o resultado original até revisão do
+   aluno. A exportação para manutenção oferece uma prévia dos campos e
+   omite anotações pessoais por padrão.
+   Pontos de partida: `client/src/components/question-bank/questionReports.ts`,
+   `scripts/build-question-package.mjs`.
+
+### 9.3. Melhorar decisões e uso diário
+
+9. **Mostrar evolução com amostras comparáveis.** Estatísticas agrupa
+   tentativas por disciplina, assunto, banca e formato. Acrescentar na
+   evolução semanal filtros por origem e período, com séries separadas
+   para primeira tentativa, questão refeita e simulado. Mostrar tamanho
+   da amostra e oferecer o treino correspondente ao indicador.
+   **Aceite** — refazer dez vezes a mesma questão melhora o indicador de
+   revisão sem alterar o de primeira tentativa. As contagens fecham com
+   o histórico filtrado, inclusive em recortes com poucas tentativas.
+   Pontos de partida: `client/src/pages/QuestionBank.tsx`,
+   `shared/attemptTrends.ts`, `shared/calibration.ts`.
+
+10. **Planejar a semana com tempo real disponível.** O plano e o Mentor
+    já sugerem o próximo bloco. Oferecer uma prévia de replanejamento
+    depois de um dia perdido ou mudança na data da prova. Mostrar o que
+    cabe no tempo informado, o que muda de dia e quais lacunas ficam
+    abertas. **Aceite** — com 30 minutos disponíveis, a soma sugerida
+    cabe em 30 minutos e respeita itens fixados. A mudança só é aplicada
+    depois da revisão do aluno. O fluxo padrão funciona sem IA externa.
+    Pontos de partida: `client/src/pages/StudyPlan.tsx`,
+    `shared/mentorWeek.ts`, `shared/decisions.ts`.
+
+11. **Reduzir a espera na primeira abertura de Questões e Edital.** Hoje
+    o app instala e carrega a versão ativa no IndexedDB, e o catálogo
+    usa o conjunto carregado para facilitar a exploração. Medir em
+    dispositivo físico o tempo até conseguir filtrar e responder
+    no primeiro uso e na reabertura. A partir dessas medições, usar
+    metadados e índices para listas, e ler questões completas ao abrir
+    o resolvedor ou carregar um recorte específico. **Aceite** — registrar
+    medições antes e depois no mesmo aparelho e pacote. Os testes
+    mantêm os mesmos totais, o resultado dos filtros e a recuperação
+    após interromper a instalação. Pontos de partida:
+    `client/src/lib/questionBankStore.ts`,
+    `client/src/components/question-bank/useBankStudyCatalogue.ts`.
+
+**Ordem sugerida.** Começar pelo estado de gravação, pela prévia do backup
+e pela correção de uma tentativa. São melhorias que reduzem trabalho
+perdido e deixam verificável o que entra nas estatísticas. Depois, usar
+o vínculo editável do edital como entrada para o simulado e ligar o
+resultado ao caderno de erros. A migração dos rascunhos merece uma rodada
+própria de mescla no Android e no desktop. A medição de desempenho pode
+começar junto da primeira rodada.
