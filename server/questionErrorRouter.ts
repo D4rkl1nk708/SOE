@@ -33,7 +33,7 @@ export const questionErrorRouter = router({
         distractorRationale: z.string().max(20000).optional(),
         /** v6.9.11 (B6/4.10): causa em 1 toque. */
         cause: z
-          .enum(["conceito", "literalidade", "leitura", "desatencao", "banca"])
+          .enum(["conceito", "literalidade", "leitura", "desatencao", "banca", "tempo", "chute"])
           .optional(),
         /** Confiança pré-gabarito e distrator escolhido (erro seguro fura a fila). */
         confidence: z.enum(["chute", "acho", "certeza"]).nullable().optional(),
@@ -104,6 +104,8 @@ export const questionErrorRouter = router({
           "leitura",
           "desatencao",
           "banca",
+          "tempo",
+          "chute",
         ]),
       }),
     )
@@ -144,6 +146,7 @@ export const questionErrorRouter = router({
         .object({
           topicId: z.number().optional(),
           disciplineId: z.number().optional(),
+          cause: z.enum(["conceito", "literalidade", "leitura", "desatencao", "banca", "tempo", "chute"]).optional(),
           limit: z.number().min(1).max(200).optional(),
           offset: z.number().min(0).optional(),
         })

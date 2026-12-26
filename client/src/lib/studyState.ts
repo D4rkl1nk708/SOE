@@ -35,6 +35,7 @@ export function invalidateStudyState(
 ): Promise<void> {
   const jobs: Array<Promise<unknown>> = [
     utils.study.overview.invalidate(),
+    utils.study.attemptEvolution?.invalidate(),
     utils.dashboard.getStats.invalidate(),
     utils.revision.list.invalidate(),
     utils.calendar.getActivities.invalidate(),

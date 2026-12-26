@@ -1,3 +1,7 @@
+import { applyWeekDates, weekReplanSchema } from "@shared/weekReplan";
+import { attemptEvolution, evolutionFilters } from "@shared/attemptEvolution";
+import { applyAttemptEdit, attemptEditSchema, type AttemptEdit } from "@shared/attemptCorrections";
+import { applyContinuityUpdate, continuityUpdateSchema, type ContinuityUpdate, type StudyContinuity } from "@shared/studyContinuity";
 import type { MentorActivityData } from "@shared/mentorActivities";
 import { declaredStudyPreference } from "@shared/mentorMemory";
 import {
@@ -479,7 +483,7 @@ interface QuestionError {
   errorOrigin?: "attention" | "forgetting" | "theory" | "trap";
   /** v6.9.11 (B3/B6): explicação do aluno e causa em 1 toque. */
   explanation?: string;
-  cause?: "conceito" | "literalidade" | "leitura" | "desatencao" | "banca";
+  cause?: "conceito" | "literalidade" | "leitura" | "desatencao" | "banca" | "tempo" | "chute";
   causeUpdatedAt?: string;
   reviewState?: "pendente" | "revisado" | "superado";
   reviewStateUpdatedAt?: string | null;
@@ -1076,6 +1080,28 @@ async function recoverLocalAttemptsFromStudyEvents(user: User): Promise<void> {
 
 export async function localAuthMe(): Promise<User | null> {
   return ensureLocalUser();
+}
+
+export async function localApplyWeekReplan(input: unknown) {
+  const changes = weekReplanSchema.parse(input);
+  return db.transaction("rw", db.revisions, async () => {
+    const revisions = await db.revisions.where("userId").equals(LOCAL_USER_ID).toArray();
+    const updated = applyWeekDates(revisions, changes);
+    for (const row of updated) await db.revisions.update(row.id, { scheduledDate: row.scheduledDate, updatedAt: now() });
+    return { moved: updated.length };
+  });
+}
+
+export async function localSetStudyContinuity(input: ContinuityUpdate) {
+  const update = continuityUpdateSchema.parse(input);
+  return db.transaction("rw", db.users, async () => {
+    const user = await db.users.get(LOCAL_USER_ID);
+    if (!user) throw new Error("Usuário local não encontrado.");
+    const current = user.settings.studyContinuity as StudyContinuity | undefined;
+    const studyContinuity = applyContinuityUpdate(current, update);
+    await db.users.update(LOCAL_USER_ID, { settings: { ...user.settings, studyContinuity } });
+    return studyContinuity;
+  });
 }
 
 export async function localUpdateSettings(
@@ -4318,7 +4344,7 @@ export async function localSaveQuestionError(input: {
   correctAnswer?: string;
   errorOrigin?: "attention" | "forgetting" | "theory" | "trap";
   explanation?: string;
-  cause?: "conceito" | "literalidade" | "leitura" | "desatencao" | "banca";
+  cause?: "conceito" | "literalidade" | "leitura" | "desatencao" | "banca" | "tempo" | "chute";
   confidence?: "chute" | "acho" | "certeza" | null;
   confidencePhase?: "before_result" | "after_result" | null;
   chosenDistractor?: string | null;
@@ -4418,6 +4444,7 @@ export interface LocalPaginatedResult<T> {
 export async function localGetQuestionErrors(opts?: {
   topicId?: number;
   disciplineId?: number;
+  cause?: QuestionError["cause"];
   limit?: number;
   offset?: number;
 }): Promise<LocalPaginatedResult<QuestionError>> {
@@ -4430,6 +4457,7 @@ export async function localGetQuestionErrors(opts?: {
     results = results.filter((e) => e.topicId === opts.topicId);
   if (opts?.disciplineId)
     results = results.filter((e) => e.disciplineId === opts.disciplineId);
+  if (opts?.cause) results = results.filter(error => error.cause === opts.cause);
   const total = results.length;
   const limit = Math.min(opts?.limit ?? 50, 200);
   const offset = opts?.offset ?? 0;
@@ -5746,6 +5774,7 @@ type LocalAttempt = {
   source?: string;
   questionId?: string;
   pendingClassification?: unknown;
+  context?: QuestionAttempt["context"];
 };
 
 async function localAttempts(): Promise<LocalAttempt[]> {
@@ -7008,7 +7037,7 @@ export async function localGetSectionRecalls(input: {
 /** Paridade offline da causa do erro (B6/4.10). */
 export async function localSetQuestionErrorCause(input: {
   id: number;
-  cause: "conceito" | "literalidade" | "leitura" | "desatencao" | "banca";
+  cause: "conceito" | "literalidade" | "leitura" | "desatencao" | "banca" | "tempo" | "chute";
 }): Promise<{ success: boolean; changed: boolean }> {
   const error = await db.questionErrors.get(input.id);
   if (!error || error.userId !== LOCAL_USER_ID) {
@@ -7074,6 +7103,8 @@ export async function localGetErrorCauses(): Promise<{ rows: any[] }> {
         leitura: 0,
         desatencao: 0,
         banca: 0,
+      tempo: 0,
+      chute: 0,
       },
     };
     row.total += 1;
@@ -10514,6 +10545,37 @@ export async function localExplainBankError(input: {
   return { success: true };
 }
 
+export async function localAttemptEvolution(input: unknown) {
+  return attemptEvolution((await localAttempts() as QuestionAttempt[]).filter(localAttemptOwner), evolutionFilters.parse(input));
+}
+
+export async function localAttemptsForHistory(input?: { offset?: number; limit?: number }) {
+  const attempts = (await localAttempts() as QuestionAttempt[]).filter(a => localAttemptOwner(a) && a.answered && a.context !== "pretest");
+  const offset = input?.offset ?? 0;
+  return { items: attempts.reverse().slice(offset, offset + (input?.limit ?? 20)), total: attempts.length };
+}
+
+export async function localEditQuestionAttempt(input: AttemptEdit) {
+  const edit = attemptEditSchema.parse(input);
+  return db.transaction("rw", db.users, db.topics, async () => {
+    const user = await db.users.get(LOCAL_USER_ID);
+    if (!user) throw new Error("Usuário não encontrado.");
+    const settings = user.settings as unknown as import("@shared/types").UserSettings;
+    const attempts = settings.questionAttempts ?? [];
+    const index = attempts.findIndex(a => a.id === edit.id && localAttemptOwner(a));
+    if (index < 0) throw new Error("Tentativa não encontrada.");
+    const topics = await db.topics.where("userId").equals(LOCAL_USER_ID).toArray();
+    const before = attempts[index];
+    const next = applyAttemptEdit(before, edit, topics as unknown as import("@shared/types").Topic[], settings, now());
+    attempts[index] = next;
+    for (const topic of topics.filter(t => t.id === before.topicId || t.id === next.topicId)) {
+      await db.topics.update(topic.id, { performance: topic.performance });
+    }
+    await db.users.update(LOCAL_USER_ID, { settings: { ...settings } });
+    return next;
+  });
+}
+
 export async function localListBaseAttempts(input?: {
   limit?: number;
   source?: "base";
@@ -10558,6 +10620,7 @@ export async function localListBaseAttempts(input?: {
         id: attempt.id,
         questionId: String(attempt.questionId),
         source: "base" as const,
+        studyMode: attempt.studyMode as QuestionAttempt["studyMode"],
         answered: attempt.answered,
         correct: attempt.correct === true,
         chosenAnswer: attempt.chosenAnswer ?? null,

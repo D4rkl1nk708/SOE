@@ -1,3 +1,5 @@
+import type { AttemptCorrection } from "./attemptCorrections";
+import type { StudyContinuity } from "./studyContinuity";
 /**
  * Unified Canonical Type Definitions — SOE
  *
@@ -320,6 +322,7 @@ export interface PendingClassification {
 }
 
 export interface QuestionAttempt {
+  correction?: AttemptCorrection;
   id: string;
   /** Dono da tentativa (a coleção é global desde a v6.9.4). */
   userId?: number;
@@ -423,6 +426,7 @@ export interface PersonalCalendarEvent {
 }
 
 export interface UserSettings {
+  studyContinuity?: StudyContinuity;
   personalCalendarEvents?: PersonalCalendarEvent[];
   examDate?: string;
   examName?: string;
@@ -666,7 +670,7 @@ export interface UserSettings {
   errorCauseByDiscipline?: Record<
     string,
     Record<
-      "conceito" | "literalidade" | "leitura" | "desatencao" | "banca",
+      "conceito" | "literalidade" | "leitura" | "desatencao" | "banca" | "tempo" | "chute",
       number
     >
   >;
@@ -730,6 +734,7 @@ export interface UserSettings {
     accuracy: number;
     disciplineId?: number;
     /** Sessão guiada: início e fim reais (ISO). */
+    attemptsEditedAt?: string;
     startedAt?: string;
     endedAt?: string;
     topicId?: number;
@@ -864,7 +869,7 @@ export interface QuestionError {
   errorOrigin?: "attention" | "forgetting" | "theory" | "trap";
   /** v6.9.11 (B3/B6): explicação do aluno e causa em 1 toque. */
   explanation?: string;
-  cause?: "conceito" | "literalidade" | "leitura" | "desatencao" | "banca";
+  cause?: "conceito" | "literalidade" | "leitura" | "desatencao" | "banca" | "tempo" | "chute";
   causeUpdatedAt?: string;
   // AI analysis saved per question
   aiAnalysis?: string;

@@ -1,3 +1,7 @@
+import { includePendingDrafts } from "@/lib/portableDrafts";
+import { BankSaveStatus } from "@/components/question-bank/BankSaveStatus";
+import { previewBackupMerge } from "@shared/backupPreview";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
 import { useAppearanceLayout } from "@/contexts/ThemeContext";
 import QRCode from "qrcode";
@@ -177,6 +181,7 @@ type BackupEntry = {
 
 export default function Sync() {
   const appearanceLayout = useAppearanceLayout();
+  const profileId = trpc.auth.me.useQuery().data?.id;
   const trpcUtils = trpc.useUtils();
   const { data: dataHealth, isError: healthError } =
     trpc.study.dataHealth.useQuery(undefined, { enabled: !isAndroid });
@@ -534,7 +539,7 @@ export default function Sync() {
       // paridade, então nada de "100% concluído".
       let pushBackFailed = false;
       try {
-        const mergedJson = await localImportExportBackup();
+        const mergedJson = includePendingDrafts(await localImportExportBackup(), profileId);
         const pushUrl = url.replace("/export", "/receive");
         const pushRes = await nativeFetch(pushUrl, {
           method: "POST",
@@ -583,7 +588,7 @@ export default function Sync() {
     } finally {
       setPulling(false);
     }
-  }, [nativeFetch, refreshSyncedQueries]);
+  }, [nativeFetch, profileId, refreshSyncedQueries]);
 
   const handlePush = useCallback(async () => {
     setPushing(true);
@@ -613,7 +618,7 @@ export default function Sync() {
 
       const { localImportExportBackup, localImportImportBackup } =
         await import("@/lib/localDb");
-      const json = await localImportExportBackup();
+      const json = includePendingDrafts(await localImportExportBackup(), profileId);
 
       setSyncProgress({
         active: true,
@@ -690,7 +695,7 @@ export default function Sync() {
     } finally {
       setPushing(false);
     }
-  }, [nativeFetch, refreshSyncedQueries]);
+  }, [nativeFetch, profileId, refreshSyncedQueries]);
 
   const handleExportFile = async () => {
     try {
@@ -702,6 +707,7 @@ export default function Sync() {
         json = await localImportExportBackup();
       }
 
+      json = includePendingDrafts(json, profileId);
       // Validação dura: nunca deixa baixar um backup vazio.
       let parsedBackup: any = null;
       try {
@@ -794,43 +800,36 @@ export default function Sync() {
     }
   };
 
-  const confirmBackupImport = (json: string, source: string): boolean => {
-    let parsed: any;
+  const [backupPreview, setBackupPreview] = useState<(ReturnType<typeof previewBackupMerge> & { source: string; json?: string; localFile?: { name: string; source?: string } }) | null>(null);
+
+  const prepareBackupImport = async (json: string, source: string) => {
+    const current = isDesktop
+      ? await trpcUtils.import.exportBackup.fetch()
+      : await (await import("@/lib/localDb")).localImportExportBackup();
+    setBackupPreview({ ...previewBackupMerge(current, json), json, source });
+  };
+
+  const applyBackupPreview = async () => {
+    if (!backupPreview || importLoading) return;
+    setImportLoading(true);
     try {
-      parsed = JSON.parse(json);
-    } catch {
-      toast.error("O arquivo não é um JSON válido.");
-      return false;
+      if (backupPreview.localFile) {
+        await importLocalMutation.mutateAsync(backupPreview.localFile);
+      } else if (backupPreview.json != null) {
+        if (isDesktop) await importBackupMutation.mutateAsync({ json: backupPreview.json, fileName: backupPreview.source });
+        else {
+          const { localImportImportBackup } = await import("@/lib/localDb");
+          await localImportImportBackup({ json: backupPreview.json });
+        }
+      }
+      setBackupPreview(null);
+      toast.success("Backup mesclado.");
+      await refreshSyncedQueries().catch(() => {});
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Falha ao importar o backup.");
+    } finally {
+      setImportLoading(false);
     }
-    const disciplines = Array.isArray(parsed?.disciplines)
-      ? parsed.disciplines.length
-      : 0;
-    const topics = Array.isArray(parsed?.topics) ? parsed.topics.length : 0;
-    const revisions = Array.isArray(parsed?.revisions)
-      ? parsed.revisions.length
-      : 0;
-    const errors = Array.isArray(parsed?.questionErrors)
-      ? parsed.questionErrors.length
-      : 0;
-    if (!disciplines && !topics && !revisions) {
-      toast.error(
-        "Backup sem disciplinas, tópicos ou revisões. Importação bloqueada.",
-      );
-      return false;
-    }
-    return window.confirm(
-      `Importar ${source}?
-
-` +
-        `Disciplinas: ${disciplines}
-Tópicos: ${topics}
-Revisões: ${revisions}
-Erros: ${errors}
-
-` +
-        `O SOE fará MESCLA com os dados atuais, não substituição total. ` +
-        `Mesmo assim, exporte um backup antes de continuar.`,
-    );
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -839,15 +838,7 @@ Erros: ${errors}
     setImportLoading(true);
     try {
       const json = await file.text();
-      if (!confirmBackupImport(json, file.name)) return;
-      if (isDesktop) {
-        await importBackupMutation.mutateAsync({ json, fileName: file.name });
-      } else {
-        const { localImportImportBackup } = await import("@/lib/localDb");
-        await localImportImportBackup({ json });
-      }
-      toast.success("Banco de dados importado com sucesso!");
-      await refreshSyncedQueries().catch(() => {});
+      await prepareBackupImport(json, file.name);
     } catch (err: any) {
       toast.error(err.message || "Arquivo inválido ou vazio");
     } finally {
@@ -871,11 +862,7 @@ Erros: ${errors}
       );
       if (!res.ok) throw new Error("Acesso negado ao arquivo");
       const json = await res.text();
-      if (!confirmBackupImport(json, "backup do Google Drive")) return;
-      const { localImportImportBackup } = await import("@/lib/localDb");
-      await localImportImportBackup({ json });
-      toast.success("Sincronizado com a nuvem!");
-      await refreshSyncedQueries().catch(() => {});
+      await prepareBackupImport(json, "Backup do Google Drive");
     } catch (e: any) {
       toast.error(e.message);
     } finally {
@@ -968,6 +955,28 @@ Erros: ${errors}
 
   return (
     <div className="soe-sync-page w-full max-w-6xl mx-auto space-y-8 pb-12">
+      <BankSaveStatus />
+      <Dialog open={Boolean(backupPreview)} onOpenChange={open => { if (!open && !importLoading) setBackupPreview(null); }}>
+        <DialogContent className="max-h-[85dvh] overflow-auto">
+          <DialogTitle>Prévia da mescla</DialogTitle>
+          <DialogDescription>{backupPreview?.source}. Confira os efeitos antes de importar. {backupPreview?.pdfReferences ? backupPreview.pdfReferences + " referências de PDFs. " : ""}Os arquivos PDF continuam no dispositivo de origem.</DialogDescription>
+          <table className="w-full text-left text-xs">
+            <thead><tr><th>Dados</th><th>Novos</th><th>Atualizados</th><th>Já no perfil</th></tr></thead>
+            <tbody>{backupPreview?.rows.map(row => (
+              <tr key={row.key} className="border-t border-border"><th scope="row" className="py-2 font-normal">{row.label}</th><td>{row.added}</td><td>{row.changed}</td><td>{row.existing}</td></tr>
+            ))}</tbody>
+          </table>
+          {!!backupPreview?.overlap.length && (
+            <details className="text-xs"><summary>Registros correspondentes nos dois arquivos</summary>
+              <ul>{backupPreview.overlap.map(entry => <li key={entry.type + entry.name}>{entry.type} · {entry.name}</li>)}</ul>
+            </details>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" onClick={() => setBackupPreview(null)} disabled={importLoading}>Cancelar</Button>
+            <Button onClick={() => void applyBackupPreview()} disabled={importLoading}>{importLoading ? "Mesclando…" : "Mesclar backup"}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <PageHeader
         eyebrow="Continuidade"
         title={appearanceLayout !== "previous" ? "Sincronizar" : "Sync & Backup"}
@@ -1665,32 +1674,16 @@ Erros: ${errors}
                       <div className="flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
                         <button
                           onClick={async () => {
-                            if (
-                              !confirm(
-                                "Restaurar este backup? Os dados atuais serão apagados.",
-                              )
-                            )
-                              return;
                             try {
-                              toast.info(
-                                "Iniciando restauração do histórico...",
-                              );
-                              await importLocalMutation.mutateAsync({
-                                name: b.name,
-                                source: b.source,
-                              });
-                              toast.success("Backup restaurado!");
-                              // A restauração substitui o banco inteiro pelo
-                              // conteúdo do arquivo. O reload garante que
-                              // nenhum estado em memória continue apontando
-                              // para os dados antigos.
-                              setTimeout(() => window.location.reload(), 800);
-                            } catch (e: any) {
-                              toast.error(e.message);
+                              const localFile = { name: b.name, source: b.source };
+                              const preview = await trpcUtils.client.import.previewLocalBackup.query(localFile);
+                              setBackupPreview({ ...preview, source: b.name, localFile });
+                            } catch (e) {
+                              toast.error(e instanceof Error ? e.message : "Não foi possível ler este backup.");
                             }
                           }}
                           className="p-1.5 hover:bg-secondary/60 rounded-md text-white/70"
-                          title="Importar"
+                          title="Prévia do backup"
                         >
                           <Download size={14} />
                         </button>

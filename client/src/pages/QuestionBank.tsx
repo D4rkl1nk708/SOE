@@ -1,3 +1,8 @@
+import { AttemptEvolution } from "@/components/AttemptEvolution";
+import { PortableDraftResume } from "@/components/question-bank/PortableDraftResume";
+import { usePortableDrafts } from "@/lib/portableDrafts";
+import type { PortableDraft } from "@shared/studyContinuity";
+import { Link } from "wouter";
 import { BankOwner, bankKey } from "@/lib/bankOwner";
 import {
   TopicFilter,
@@ -111,6 +116,7 @@ import {
   QUESTION_REPORTS_CHANGED_EVENT,
   clearQuestionReports,
   downloadQuestionReports,
+  questionReportExport,
   readQuestionReports,
   type QuestionReport,
 } from "@/components/question-bank/questionReports";
@@ -233,14 +239,28 @@ function UserQuestionBank({
   userId: number;
   guided?: GuidedBankRun;
 }) {
+  const { draft: syncedTraining, save: saveTraining } =
+    usePortableDrafts("train");
+  const trainResolutions = useRef<PortableDraft["resolutions"]>(undefined);
   const [initial] = useState(initialFilterFromUrl);
   const [scope] = useState(() =>
     bankScopeFromUrl(new URLSearchParams(window.location.search)),
   );
   const draftKey = guided ? SESSION_KEY + "-" + guided.id : SESSION_KEY;
+  const [causeTargets] = useState(() =>
+    new URLSearchParams(window.location.search)
+      .getAll("temaRevisao")
+      .slice(0, 4),
+  );
+  const [causeSummary, setCauseSummary] = useState<{
+    correct: number;
+    answered: number;
+  } | null>(null);
   const [scopeReleased, releaseScope] = useState(false);
   const [tab, setTab] = useState<Tab>(() =>
-    new URLSearchParams(window.location.search).get("retomar") === "simulado"
+    ["simulado", "simulado-sinc"].includes(
+      new URLSearchParams(window.location.search).get("retomar") ?? "",
+    )
       ? "simulado"
       : "explorar",
   );
@@ -258,12 +278,16 @@ function UserQuestionBank({
   const [reports, setReports] = useState<QuestionReport[]>(() =>
     readQuestionReports(userId),
   );
+  const [reportPreview, setReportPreview] = useState(false);
+  const [includeReportNotes, setIncludeReportNotes] = useState(false);
   const [confirmClearReports, setConfirmClearReports] = useState(false);
   const [confirmDeleteSetId, setConfirmDeleteSetId] = useState<number | null>(
     null,
   );
   const [trainCount, setTrainCount] = useState(initial.n);
-  const [onlyNew, setOnlyNew] = useState(false);
+  const [onlyNew, setOnlyNew] = useState(
+    () => new URLSearchParams(window.location.search).get("ineditas") === "1",
+  );
   const [queue, setQueue] = useState<BankQuestion[] | null>(null);
   const [queueIndex, setQueueIndex] = useState(0);
   const [queueKind, setQueueKind] =
@@ -275,12 +299,18 @@ function UserQuestionBank({
   } | null>(null);
   const [loadedQuestions, setLoadedQuestions] = useState<BankQuestion[]>([]);
   const scopedIds = useMemo(() => {
-    if (!scope || scopeReleased) return undefined;
-    const index = indexBankStudyScopes(loadedQuestions, scope);
-    const questions =
-      index.get(bankScopeKey(scope.discipline, scope.topic)) ?? [];
-    return questions.length ? questions.map((q) => q.id) : [EMPTY_SCOPE_ID];
-  }, [scope, scopeReleased, loadedQuestions]);
+    if (scopeReleased || (!scope && !causeTargets.length)) return undefined;
+    const index = indexBankStudyScopes(loadedQuestions, scope ?? undefined);
+    const keys = scope
+      ? [bankScopeKey(scope.discipline, scope.topic)]
+      : causeTargets;
+    const ids = [
+      ...new Set(
+        keys.flatMap((key) => (index.get(key) ?? []).map((q) => q.id)),
+      ),
+    ];
+    return ids.length ? ids : [EMPTY_SCOPE_ID];
+  }, [causeTargets, scope, scopeReleased, loadedQuestions]);
   const filter = useMemo(
     () => (scopedIds ? { ...filters, onlyIds: scopedIds } : filters),
     [filters, scopedIds],
@@ -839,6 +869,15 @@ function UserQuestionBank({
   );
 
   const sending = useRef(new Set<string>());
+  const [reconnect, setReconnect] = useState(0);
+  useEffect(() => {
+    const retry = () => {
+      setReconnect(value => value + 1);
+      void flushPendingReviews();
+    };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [flushPendingReviews]);
   const flushingAttempts = useRef(false);
   const sendAttempt = recordAttempt.mutateAsync;
   const refetchAttempts = baseAttemptsQuery.refetch;
@@ -895,6 +934,7 @@ function UserQuestionBank({
       }
     })();
   }, [
+    reconnect,
     topicsQuery.isSuccess,
     disciplines,
     topics,
@@ -1009,6 +1049,7 @@ function UserQuestionBank({
       return;
     }
     sessionId.current = guided?.id ?? newBankAttemptId();
+    trainResolutions.current = undefined;
     setRecoveryIds(retryIds);
     setRecoverySummary(null);
     setSaveStates({});
@@ -1039,6 +1080,19 @@ function UserQuestionBank({
       skippedIds,
       recoveryIds,
     };
+    if (!guided && saved.sessionId)
+      saveTraining({
+        mode: "train",
+        id: saved.sessionId,
+        ids: saved.ids,
+        index: saved.index,
+        answers: saved.results ?? {},
+        skipped: saved.skippedIds,
+        kind: saved.kind,
+        retryIds: saved.recoveryIds,
+        resolutions: trainResolutions.current,
+        version: status?.version,
+      });
     try {
       localStorage.setItem(bankKey(draftKey, userId), JSON.stringify(saved));
     } catch {
@@ -1054,10 +1108,19 @@ function UserQuestionBank({
     skippedIds,
     recoveryIds,
     draftKey,
+    guided,
+    saveTraining,
+    status?.version,
     userId,
   ]);
 
   const clearSavedSession = () => {
+    if (
+      !guided &&
+      (!syncedTraining ||
+        syncedTraining.id === (sessionId.current || savedSession?.sessionId))
+    )
+      saveTraining(null, sessionId.current || savedSession?.sessionId);
     try {
       localStorage.removeItem(bankKey(draftKey, userId));
     } catch {
@@ -1067,6 +1130,7 @@ function UserQuestionBank({
   };
 
   const endQueue = () => {
+    if (causeTargets.length && !scopeReleased) setCauseSummary(sessionScore);
     if (queueKind === "recuperacao") {
       const summary = {
         fresh: { correct: 0, total: 0 },
@@ -1085,6 +1149,53 @@ function UserQuestionBank({
     clearSavedSession();
     setMockDraft(readMockDraftSummary(userId));
     guided?.onClose();
+  };
+
+  const resumeSyncedTraining = async (draft: PortableDraft) => {
+    try {
+      const result = await Promise.all(draft.ids.map(getBankQuestion));
+      if (result.some((question) => !question)) {
+        toast.error(
+          `${result.filter((question) => !question).length} questões deste rascunho faltam na versão instalada.`,
+        );
+        return;
+      }
+      const questions = result.filter((q): q is BankQuestion => q != null);
+      const results = Object.fromEntries(
+        questions.flatMap((q) => {
+          const a = draft.answers[q.id];
+          return a
+            ? [
+                [
+                  q.id,
+                  { ...a, correct: a.correct ?? isCorrectAnswer(q, a.chosen) },
+                ],
+              ]
+            : [];
+        }),
+      );
+      const answered = Object.values(results);
+      const index = Math.min(draft.index, questions.length - 1);
+      sessionId.current = draft.id;
+      trainResolutions.current = draft.resolutions;
+      setQueue(questions);
+      setQueueIndex(index);
+      setQueueKind(draft.kind ?? "treino");
+      setSessionResults(results);
+      setAnsweredCurrentId(
+        results[questions[index].id] ? questions[index].id : null,
+      );
+      setSessionScore({
+        answered: answered.length,
+        correct: answered.filter((a) => a.correct).length,
+      });
+      setSkippedIds(draft.skipped ?? []);
+      setRecoveryIds(draft.retryIds ?? []);
+      void loadHistory(questions[index]);
+      scrollQuestionBankToTop();
+    } catch {
+      toast.error("Não foi possível abrir o rascunho sincronizado.");
+    }
   };
 
   const resumeSavedSession = async () => {
@@ -1665,6 +1776,40 @@ function UserQuestionBank({
         BANK_FOCUS_CLS,
       )}
     >
+      <Dialog open={reportPreview} onOpenChange={setReportPreview}>
+        <DialogContent>
+          <DialogTitle>Relatos para manutenção da base</DialogTitle>
+          <DialogDescription>
+            Confira os campos antes de exportar. O arquivo será salvo no
+            aparelho.
+          </DialogDescription>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={includeReportNotes}
+              onChange={(event) => setIncludeReportNotes(event.target.checked)}
+            />{" "}
+            Incluir minhas observações
+          </label>
+          <pre className="max-h-64 overflow-auto rounded bg-secondary/40 p-2 text-xs">
+            {JSON.stringify(
+              questionReportExport(reports, includeReportNotes).reports,
+              null,
+              2,
+            )}
+          </pre>
+          <button
+            type="button"
+            className="min-h-11 rounded-md bg-primary px-3 text-sm text-primary-foreground"
+            onClick={() => {
+              downloadQuestionReports(userId, includeReportNotes);
+              setReportPreview(false);
+            }}
+          >
+            Baixar JSON revisado
+          </button>
+        </DialogContent>
+      </Dialog>
       {!queue && !guided && (
         <PageTitle
           title="Questões"
@@ -1672,6 +1817,14 @@ function UserQuestionBank({
         />
       )}
 
+      {!guided && !queue && pendingAttempts.length > 0 && (
+        <Link
+          href="/sync#respostas-pendentes"
+          className="inline-flex min-h-11 items-center text-sm text-primary"
+        >
+          {pendingAttempts.length} respostas aguardam confirmação · Ver gravação
+        </Link>
+      )}
       {guided && !queue && (
         <div className="flex items-center gap-3">
           <p role="status" className="text-sm text-muted-foreground">
@@ -1890,6 +2043,20 @@ function UserQuestionBank({
               </button>
             </Card>
           )}
+          {causeTargets.length > 0 && !scopeReleased && (
+            <section className="apple-card p-4">
+              <h2 className="font-semibold">Treino por causa do erro</h2>
+              <p className="text-sm text-muted-foreground">
+                Inéditas dos assuntos mais recorrentes nesse grupo de erros.
+              </p>
+              {causeSummary && (
+                <p role="status" className="text-sm">
+                  {causeSummary.correct} de {causeSummary.answered} acertos no
+                  novo treino.
+                </p>
+              )}
+            </section>
+          )}
           {recoverySummary && (
             <section
               className="apple-card space-y-2 p-4"
@@ -1916,6 +2083,20 @@ function UserQuestionBank({
               </p>
             </section>
           )}
+          {tab === "explorar" &&
+            syncedTraining &&
+            (!savedSession ||
+              syncedTraining.id !== savedSession.sessionId ||
+              syncedTraining.index > savedSession.index ||
+              Object.keys(syncedTraining.answers).length >
+                savedSession.score.answered ||
+              Object.keys(syncedTraining.conflicts ?? {}).length > 0) && (
+              <PortableDraftResume
+                key={syncedTraining.id}
+                draft={syncedTraining}
+                onResume={resumeSyncedTraining}
+              />
+            )}
           {(savedSession || mockDraft) && (
             <Card className="flex flex-wrap items-center gap-3 border-primary/40 bg-primary/5 p-4">
               <div className="min-w-0 flex-1">
@@ -2191,10 +2372,8 @@ function UserQuestionBank({
               <button
                 type="button"
                 onClick={() => {
-                  const total = downloadQuestionReports(userId);
-                  toast.success(
-                    `JSON exportado com ${total} ${total === 1 ? "reporte" : "reportes"}.`,
-                  );
+                  setIncludeReportNotes(false);
+                  setReportPreview(true);
                 }}
                 className="flex h-11 items-center gap-1.5 rounded-[9px] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-secondary/60 md:h-9"
               >
@@ -2644,7 +2823,12 @@ function UserQuestionBank({
             />
           )}
 
-          {tab === "estatisticas" && <BankStats attempts={allAttempts} />}
+          {tab === "estatisticas" && (
+            <>
+              <AttemptEvolution base />
+              <BankStats attempts={allAttempts} />
+            </>
+          )}
 
           <BankInstallPanel status={status} onChanged={refreshStatus} />
         </>

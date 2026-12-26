@@ -1,3 +1,4 @@
+import { WeekReplan } from "@/components/WeekReplan";
 import { useAppearanceLayout } from "@/contexts/ThemeContext";
 import { addDays, format, isSameDay, startOfWeek } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -137,6 +138,9 @@ export default function StudyPlan() {
   const { data: errorIntel } = trpc.study.errorPatterns.useQuery();
   const { data: disciplines } = trpc.discipline.list.useQuery();
   const { data: weekly } = trpc.study.weeklyReview.useQuery();
+  const { data: activeEdital } = trpc.edital.overview.useQuery();
+  const examDate = activeEdital?.exams?.find(exam => exam.id === activeEdital.activeExamId)?.date;
+
 
   const plan = data?.plan;
   const coverage = data?.coverage;
@@ -212,6 +216,7 @@ export default function StudyPlan() {
       />
 
       <PlanWeek openDay={(date) => navigate(`/calendar?dia=${localDayISO(date)}`)} />
+      <WeekReplan minutes={minutes ?? plan?.dailyMinutes ?? 30} examDate={examDate} />
 
       {plan?.blocks?.length ? (
         <section className="modern-only soe-card soe-plan-agenda space-y-2 p-4" aria-label="Agenda do plano">

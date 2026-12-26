@@ -1,3 +1,7 @@
+import { Link } from "wouter";
+import { bankScopeKey } from "@/components/question-bank/bankStudyScope";
+import { readJson, writeJson } from "@/lib/safeStorage";
+import { bankKey } from "@/lib/bankOwner";
 import { useSearch } from "wouter";
 import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
 import { useState, useEffect } from "react";
@@ -215,6 +219,16 @@ function AIResultPanel({
   );
 }
 
+const causes = [
+  ["conceito", "Conteúdo"],
+  ["literalidade", "Literalidade"],
+  ["leitura", "Leitura do enunciado"],
+  ["desatencao", "Distração"],
+  ["banca", "Estilo da banca"],
+  ["tempo", "Tempo"],
+  ["chute", "Chute"],
+] as const;
+
 export default function QuestionErrors() {
   const [filterDisc, setFilterDisc] = useState<number | "">("");
   const [filterTopic, setFilterTopic] = useState<number | "">("");
@@ -242,6 +256,12 @@ export default function QuestionErrors() {
     action: string;
   } | null>(null);
 
+  const profile = trpc.auth.me.useQuery().data?.id;
+  const [filterCause, setFilterCause] = useState("");
+  useEffect(() => {
+    if (profile)
+      setFilterCause(readJson(bankKey("soe-error-cause-filter", profile), ""));
+  }, [profile]);
   const utils = trpc.useUtils();
   const { data: stats } = trpc.dashboard.getStats.useQuery();
   const { data: disciplines } = trpc.discipline.list.useQuery();
@@ -257,6 +277,7 @@ export default function QuestionErrors() {
     refetch,
   } = trpc.questionError.list.useQuery({
     disciplineId: filterDisc || undefined,
+    cause: causes.find(([id]) => id === filterCause)?.[0],
     topicId: filterTopic || undefined,
     limit: 200,
   });
@@ -387,7 +408,9 @@ export default function QuestionErrors() {
   });
 
   const filtered = errors.filter(
-    (e) => !filterOrigin || e.errorOrigin === filterOrigin,
+    (e) =>
+      (!filterOrigin || e.errorOrigin === filterOrigin) &&
+      (!filterCause || e.cause === filterCause),
   );
   const discName = (id: number) =>
     (disciplines as any[])?.find((d: any) => d.id === id)?.name ?? "Disciplina";
@@ -400,6 +423,24 @@ export default function QuestionErrors() {
       : e.bankDisciplina || "Base SOE";
   const topicLabel = (e: any) =>
     e.topicId > 0 ? topicName(e.topicId) : e.bankAssunto || "";
+
+  const causeScopes = new Map<string, number>();
+  if (filterCause)
+    for (const error of filtered) {
+      const discipline = error.bankDisciplina || discLabel(error);
+      const topic = error.bankAssunto || topicLabel(error);
+      if (!discipline || !topic) continue;
+      const key = bankScopeKey(discipline, topic);
+      causeScopes.set(key, (causeScopes.get(key) ?? 0) + 1);
+    }
+  const scopeParams = new URLSearchParams({
+    causa: filterCause,
+    ineditas: "1",
+  });
+  [...causeScopes]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .forEach(([key]) => scopeParams.append("temaRevisao", key));
 
   // Selo A3: ao abrir um erro da base, confere o gabarito vigente no
   // pacote contra o hash gravado na resposta.
@@ -523,6 +564,39 @@ export default function QuestionErrors() {
         );
       })()}
 
+      <section
+        className="soe-card flex flex-wrap items-end gap-3 p-4"
+        aria-label="Revisão por causa"
+      >
+        <label className="grid gap-1 text-sm">
+          Causa dos erros
+          <select
+            value={filterCause}
+            onChange={(event) => {
+              const value = event.target.value;
+              setFilterCause(value);
+              if (profile)
+                writeJson(bankKey("soe-error-cause-filter", profile), value);
+            }}
+            className="min-h-11 rounded-md border border-border bg-background px-2"
+          >
+            <option value="">Todas as causas</option>
+            {causes.map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {causeScopes.size > 0 && (
+          <Link
+            href={"/questoes?" + scopeParams}
+            className="inline-flex min-h-11 items-center px-3 text-sm font-medium text-primary"
+          >
+            Treinar inéditas por causa
+          </Link>
+        )}
+      </section>
       <div className="soe-card grid grid-cols-1 gap-3 p-4 md:grid-cols-4">
         <div className="md:col-span-1 space-y-2">
           <label
@@ -862,15 +936,7 @@ export default function QuestionErrors() {
                         <span className="text-[9px] font-black uppercase tracking-widest opacity-40">
                           Causa:
                         </span>
-                        {(
-                          [
-                            ["conceito", "Conceito"],
-                            ["literalidade", "Literalidade"],
-                            ["leitura", "Leitura"],
-                            ["desatencao", "Desatenção"],
-                            ["banca", "Banca"],
-                          ] as const
-                        ).map(([value, label]) => (
+                        {causes.map(([value, label]) => (
                           <button
                             key={value}
                             type="button"

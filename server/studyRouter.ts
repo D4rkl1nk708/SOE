@@ -1,3 +1,7 @@
+import { weekReplanSchema } from "../shared/weekReplan";
+import { attemptEvolution, evolutionFilters } from "../shared/attemptEvolution";
+import { attemptEditSchema } from "../shared/attemptCorrections";
+import { continuityUpdateSchema } from "../shared/studyContinuity";
 import { buildRevisionScreen } from "../shared/revisionScreen";
 import { protectedProcedure, router } from "./_core/trpc";
 import { callAiProvider } from "./aiProviders";
@@ -52,6 +56,23 @@ const bankRefSchema = z.object({
 });
 
 export const studyRouter = router({
+  updateContinuity: protectedProcedure.input(continuityUpdateSchema).mutation(({ ctx, input }) =>
+    storage.setStudyContinuity(ctx.user.id, input),
+  ),
+
+  applyWeekReplan: protectedProcedure.input(weekReplanSchema).mutation(({ ctx, input }) => storage.applyWeekReplan(ctx.user.id, input)),
+  attemptEvolution: protectedProcedure.input(evolutionFilters).query(async ({ ctx, input }) =>
+    attemptEvolution(await storage.getAllQuestionAttempts(ctx.user.id), input),
+  ),
+  editAttempt: protectedProcedure.input(attemptEditSchema).mutation(({ ctx, input }) => storage.editQuestionAttempt(ctx.user.id, input)),
+  attemptsForHistory: protectedProcedure.input(z.object({
+    offset: z.number().int().nonnegative().max(200000).default(0),
+    limit: z.number().int().positive().max(100).default(20),
+  })).query(async ({ ctx, input }) => {
+    const attempts = (await storage.getAllQuestionAttempts(ctx.user.id)).filter(a => a.answered && a.context !== "pretest");
+    return { items: attempts.reverse().slice(input.offset, input.offset + input.limit), total: attempts.length };
+  }),
+
   ledger: protectedProcedure
     .input(
       z
@@ -961,6 +982,7 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
             id: attempt.id,
             questionId: attempt.questionId as string,
             source: "base" as const,
+            studyMode: attempt.studyMode,
             answered: attempt.answered,
             correct: attempt.correct === true,
             chosenAnswer: attempt.chosenAnswer ?? null,

@@ -1,3 +1,6 @@
+import { applyWeekDates, weekReplanSchema } from "../shared/weekReplan";
+import { applyAttemptEdit, type AttemptEdit } from "../shared/attemptCorrections";
+import { applyContinuityUpdate, type ContinuityUpdate } from "../shared/studyContinuity";
 import { listDocuments } from "./learningService";
 import {
   availableMentorAction,
@@ -274,6 +277,15 @@ export async function getUserSettings(
     ...(user.settings || {}),
     questionAttempts: attempts,
   } as UserSettings;
+}
+
+export function setStudyContinuity(userId: number, input: ContinuityUpdate) {
+  const db = readDatabase();
+  const user = db.users.find(entry => entry.id === userId);
+  if (!user) throw new Error("Usuário não encontrado.");
+  user.settings.studyContinuity = applyContinuityUpdate(user.settings.studyContinuity, input);
+  writeDatabase(db);
+  return user.settings.studyContinuity;
 }
 
 export async function updateUserSettings(
@@ -824,6 +836,23 @@ export async function logAutoRevisionEvent(
     source: "auto",
   });
   writeDatabase(db);
+}
+
+export function editQuestionAttempt(userId: number, input: AttemptEdit) {
+  const db = readDatabase();
+  const user = db.users.find(entry => entry.id === userId);
+  const attempts = db.questionAttempts ?? [];
+  const index = attempts.findIndex(a => a.id === input.id && ownsAttempt(db, a, userId));
+  if (!user || index < 0) throw new Error("Tentativa não encontrada.");
+  const topics = db.topics.filter(topic => topic.userId === userId);
+  const before = attempts[index];
+  const next = applyAttemptEdit(before, input, topics, user.settings, now());
+  attempts[index] = next;
+  for (const id of new Set([before.topicId, next.topicId])) {
+    if (id != null) writeTopicMastery(user, id, recallsForTopic(db, userId, id));
+  }
+  writeDatabase(db);
+  return next;
 }
 
 export async function getQuestionAttempts(
@@ -2017,6 +2046,18 @@ export async function applyDataHealthFix(
 
   if (affected > 0) writeDatabase(db);
   return { affected, backup };
+}
+
+export function applyWeekReplan(userId: number, input: unknown) {
+  const changes = weekReplanSchema.parse(input);
+  const db = readDatabase();
+  const updated = applyWeekDates(db.revisions.filter(row => row.userId === userId), changes);
+  const byId = new Map(updated.map(row => [row.id, row]));
+  db.revisions = db.revisions.map(row => row.userId === userId && byId.has(row.id)
+    ? { ...byId.get(row.id)!, updatedAt: now() }
+    : row);
+  writeDatabase(db);
+  return { moved: updated.length };
 }
 
 export async function rescheduleRevision(
@@ -3860,6 +3901,7 @@ export interface QuestionErrorFilters {
   limit?: number;
   /** Offset para paginação */
   offset?: number;
+  cause?: ErrorCause;
 }
 
 export interface PaginatedResult<T> {
@@ -3878,6 +3920,7 @@ export async function getQuestionErrorsByUser(
   if (opts?.topicId) errors = errors.filter((e) => e.topicId === opts.topicId);
   if (opts?.disciplineId)
     errors = errors.filter((e) => e.disciplineId === opts.disciplineId);
+  if (opts?.cause) errors = errors.filter(error => error.cause === opts.cause);
   errors.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
   errors = errors.map((error) => sanitizeQuestionErrorData(error));
 
@@ -7026,7 +7069,7 @@ export type ErrorCause =
   | "literalidade"
   | "leitura"
   | "desatencao"
-  | "banca";
+  | "banca" | "tempo" | "chute";
 
 export const ERROR_CAUSES: ErrorCause[] = [
   "conceito",
@@ -7034,6 +7077,8 @@ export const ERROR_CAUSES: ErrorCause[] = [
   "leitura",
   "desatencao",
   "banca",
+  "tempo",
+  "chute",
 ];
 
 /** Classificação da causa em 1 toque — com backup e recálculo do resumo. */
@@ -7065,6 +7110,8 @@ export async function setQuestionErrorCause(
       leitura: 0,
       desatencao: 0,
       banca: 0,
+      tempo: 0,
+      chute: 0,
     };
     for (const item of db.questionErrors) {
       if (item.userId !== userId) continue;
@@ -7142,6 +7189,8 @@ export async function getErrorCauseSummary(
           leitura: 0,
           desatencao: 0,
           banca: 0,
+      tempo: 0,
+      chute: 0,
         },
       } as ErrorCauseSummaryRow);
     row.total += 1;

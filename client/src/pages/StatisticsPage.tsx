@@ -1,3 +1,4 @@
+import { AttemptEvolution } from "@/components/AttemptEvolution";
 import { useState } from "react";
 import { motion } from "framer-motion";
 import { BarChart3, PieChart, FlaskConical, CalendarDays } from "lucide-react";
@@ -130,12 +131,12 @@ export default function StatisticsPage() {
                 Relatórios e ferramentas
               </summary>
               <div className="pt-4">
-                <StatisticsContent />
+                <><AttemptEvolution /><StatisticsContent /></>
               </div>
             </details>
           </>
         ) : (
-          <StatisticsContent />
+          <><AttemptEvolution /><StatisticsContent /></>
         ))}
       {tab === "topics" && <TopicStatsContent />}
       {tab === "analytics" && <SOEAnalytics />}

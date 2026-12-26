@@ -775,6 +775,17 @@ export const appRouter = router({
     pullFromSupabase: protectedProcedure.mutation(async ({ ctx }) => {
       throw new Error("Sincronização com Supabase desativada no modo offline.");
     }),
+    previewLocalBackup: protectedProcedure
+      .input(z.object({ name: z.string().min(1).max(255), source: z.string().optional() }))
+      .query(async ({ ctx, input }) => {
+        const [{ readFile }, path, { previewBackupMerge }] = await Promise.all([
+          import("node:fs/promises"), import("node:path"), import("../shared/backupPreview"),
+        ]);
+        if (path.basename(input.name) !== input.name || !input.name.endsWith(".json")) throw new Error("Nome de backup inválido.");
+        const dataDir = process.env.DATA_DIR || path.join(process.cwd(), "data");
+        const file = safeJoin(dataDir, input.source === "root" ? input.name : path.join("backups", input.name));
+        return previewBackupMerge(await storage.exportDatabaseForUser(ctx.user.id), await readFile(file, "utf8"));
+      }),
     importLocalBackup: protectedProcedure
       .input(z.object({ name: z.string(), source: z.string().optional() }))
       .mutation(async ({ ctx, input }) => {

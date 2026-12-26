@@ -173,7 +173,7 @@ export function EditalCoveragePanel() {
             </div>
           </div>
 
-          <EditalBankCoverage rows={rows} />
+          <EditalBankCoverage rows={rows} examId={coverage?.activeExamId} />
           <div className="space-y-2">
             {blocks.map((block) => {
               const caderno = cadernoFor(block.discipline);
