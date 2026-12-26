@@ -1,4 +1,7 @@
-﻿/**
+import { changeAttemptCounters } from "./attemptCorrections";
+import type { QuestionAttempt, Topic } from "./types";
+import { mergeStudyContinuity } from "./studyContinuity";
+/**
  * Smart Database Merge Engine for SOE
  * Unifies records from two devices (PC and Mobile) with:
  * - Entity deduplication and canonical matching (Disciplines, Topics, QuestionErrors, Revisions, etc.)
@@ -161,6 +164,34 @@ export function smartMergeDatabases(
   const settingsA = (userA?.settings as Record<string, any>) || {};
   const settingsB = (userB?.settings as Record<string, any>) || {};
 
+  const sideAttempts = (db: Database, settings: Record<string, any>) => {
+    const map = new Map<string, QuestionAttempt>();
+    for (const attempt of [
+      ...(Array.isArray(db.questionAttempts) ? db.questionAttempts : []),
+      ...(Array.isArray(settings.questionAttempts) ? settings.questionAttempts : []),
+    ]) {
+      if (attempt?.id && (!map.has(attempt.id) || (attempt.correction?.at ?? "") > (map.get(attempt.id)?.correction?.at ?? "")))
+        map.set(attempt.id, attempt);
+    }
+    return map;
+  };
+  const attemptsA = sideAttempts(safeA, settingsA);
+  const attemptsB = sideAttempts(safeB, settingsB);
+  const editedIds = new Set([...attemptsA.values(), ...attemptsB.values()].filter(a => a.correction).map(a => a.id));
+  function correctionBaseline(db: Database, attempts: Map<string, QuestionAttempt>) {
+    if (!editedIds.size) return db.topics;
+    const topics = db.topics.map(topic => ({ ...topic }));
+    const byId = new Map<number, Topic>(topics.map(topic => [topic.id, topic]));
+    for (const id of editedIds) {
+      const entry = attempts.get(id);
+      if (entry?.topicId != null) {
+        const topic = byId.get(entry.topicId);
+        if (topic && (entry.userId == null || topic.userId === entry.userId)) changeAttemptCounters(topic, entry, -1);
+      }
+    }
+    return topics;
+  }
+
   const examsA = Array.isArray(settingsA.exams) ? settingsA.exams : [];
   const examsB = Array.isArray(settingsB.exams) ? settingsB.exams : [];
   const examMap = new Map<string, any>();
@@ -194,10 +225,13 @@ export function smartMergeDatabases(
     }
     return [...map.values()];
   };
-  const mergedStudySessionLog = mergeActivityList(
-    settingsA.studySessionLog,
-    settingsB.studySessionLog,
-  ).slice(-500);
+  const sessionLog = new Map<string, any>();
+  for (const row of mergeActivityList(settingsA.studySessionLog, settingsB.studySessionLog)) {
+    const key = row.startedAt ? JSON.stringify([row.startedAt, row.blockId, row.topicName]) : JSON.stringify(row);
+    const previous = sessionLog.get(key);
+    if (!previous || (row.attemptsEditedAt ?? "") > (previous.attemptsEditedAt ?? "")) sessionLog.set(key, row);
+  }
+  const mergedStudySessionLog = [...sessionLog.values()].slice(-500);
   const recallBySection = new Map<string, any>();
   for (const recall of [
     ...(Array.isArray(settingsA.sectionRecalls)
@@ -296,6 +330,9 @@ export function smartMergeDatabases(
     ),
     exams: Array.from(examMap.values()),
     studyStreak: mergedStreak,
+    ...(settingsA.studyContinuity || settingsB.studyContinuity ? {
+      studyContinuity: mergeStudyContinuity(settingsA.studyContinuity, settingsB.studyContinuity),
+    } : {}),
     studySessionLog: mergedStudySessionLog,
     studyEvents: mergedStudyEvents,
     mentorProactiveFeedback: mergedFeedback,
@@ -615,8 +652,8 @@ export function smartMergeDatabases(
     }
   };
 
-  processTopics(safeA.topics || [], mapDiscIdA, mapTopIdA);
-  processTopics(safeB.topics || [], mapDiscIdB, mapTopIdB);
+  processTopics(correctionBaseline(safeA, attemptsA) || [], mapDiscIdA, mapTopIdA);
+  processTopics(correctionBaseline(safeB, attemptsB) || [], mapDiscIdB, mapTopIdB);
 
   // 4. Question Errors (Deduplicated by fingerprint)
   const canonicalErrors = new Map<string, any>();
@@ -1232,12 +1269,18 @@ export function smartMergeDatabases(
         attempt.id ||
           `${attempt.questionId || ""}::${attempt.topicId || ""}::${attempt.createdAt || ""}`,
       );
-      if (canonicalAttempts.has(key)) continue;
+      const previous = canonicalAttempts.get(key);
+      if (previous && (previous.correction?.at ?? "") >= (attempt.correction?.at ?? "")) continue;
       const rawTopic = Number(attempt.topicId);
       const rawDisc =
         attempt.disciplineId != null ? Number(attempt.disciplineId) : undefined;
       canonicalAttempts.set(key, {
         ...attempt,
+        ...(attempt.correction ? { correction: {
+          ...attempt.correction,
+          originalTopicId: topMap.get(attempt.correction.originalTopicId) ?? attempt.correction.originalTopicId,
+          originalDisciplineId: discMap.get(attempt.correction.originalDisciplineId) ?? attempt.correction.originalDisciplineId,
+        } } : {}),
         topicId: attempt.topicId == null ? null : (topMap.get(rawTopic) ?? rawTopic),
         disciplineId:
           rawDisc === undefined ? undefined : (discMap.get(rawDisc) ?? rawDisc),
@@ -1266,6 +1309,11 @@ export function smartMergeDatabases(
 
   // 12. Recalculate Discipline Performance based on merged topics
   const finalTopics = Array.from(canonicalTopics.values());
+  const correctedTopics = new Map<number, Topic>(finalTopics.map(topic => [topic.id, topic]));
+  for (const attempt of finalAttempts) {
+    if (attempt.correction && attempt.topicId != null)
+      changeAttemptCounters(correctedTopics.get(attempt.topicId), attempt, 1);
+  }
   for (const disc of canonicalDisciplines.values()) {
     const discTopics = finalTopics.filter((t) => t.disciplineId === disc.id);
     const resolved = discTopics.reduce(

@@ -1,3 +1,4 @@
+import { AttemptHistory } from "@/components/AttemptHistory";
 import { useState, useMemo, useEffect } from "react";
 import { trpc } from "@/lib/trpc";
 import { invalidateStudyState } from "@/lib/studyState";
@@ -375,6 +376,7 @@ export default function History() {
         </div>
       </div>
 
+      <AttemptHistory />
       {ledger?.events?.length ? (
         <section className="soe-card p-4">
           <div className="flex items-center justify-between">

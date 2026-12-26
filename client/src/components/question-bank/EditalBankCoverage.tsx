@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { trpc } from "@/lib/trpc";
+import { toast } from "sonner";
 import { Link } from "wouter";
 import { normalizeBankText } from "@shared/questionBank";
 import type { EditalRowLike } from "@shared/editalCoverage";
@@ -13,7 +15,33 @@ const VISIBLE_ROWS = 20;
 const field =
   "min-h-11 min-w-0 rounded-md border border-border bg-background px-2 text-sm";
 
-export function EditalBankCoverage({ rows }: { rows: EditalRowLike[] }) {
+export function EditalBankCoverage({
+  rows,
+  examId,
+}: {
+  rows: EditalRowLike[];
+  examId?: string | null;
+}) {
+  const utils = trpc.useUtils();
+  const { data: stats } = trpc.dashboard.getStats.useQuery();
+  const links = stats?.settings?.studyContinuity?.links;
+  const [editing, setEditing] = useState<string | null>(null);
+  const [selected, select] = useState("");
+  const saveLink = trpc.study.updateContinuity.useMutation({
+    onSuccess: (next) => {
+      utils.dashboard.getStats.setData(undefined, (old) =>
+        old
+          ? { ...old, settings: { ...old.settings, studyContinuity: next } }
+          : old,
+      );
+      void utils.dashboard.getStats.invalidate();
+      setEditing(null);
+    },
+    onError: (error) => toast.error(error.message),
+  });
+  const linkKey = (id: string) => JSON.stringify([examId ?? null, id]);
+  const linkFor = (id: string) => links?.[linkKey(id)]?.value;
+
   const [open, setOpen] = useState(false);
   const [banca, setBanca] = useState("");
   const [since, setSince] = useState("");
@@ -50,9 +78,26 @@ export function EditalBankCoverage({ rows }: { rows: EditalRowLike[] }) {
         .sort((a, b) => a.localeCompare(b, "pt-BR")),
     [questions],
   );
-  const covered = topics.filter((row) =>
-    index.has(bankScopeKey(row.discipline, row.topic)),
-  ).length;
+  const available = useMemo(() => {
+    const byKey = new Map<string, { discipline: string; topic: string }>();
+    for (const q of questions ?? []) {
+      if (!q.assunto || q.atualidade === "revisar") continue;
+      byKey.set(bankScopeKey(q.disciplina, q.assunto), {
+        discipline: q.disciplina,
+        topic: q.assunto,
+      });
+    }
+    return [...byKey].sort(([a], [b]) => a.localeCompare(b, "pt-BR"));
+  }, [questions]);
+  const covered = topics.filter((row) => {
+    const link = linkFor(row.id);
+    return index.has(
+      bankScopeKey(
+        link?.discipline ?? row.discipline,
+        link?.topic ?? row.topic,
+      ),
+    );
+  }).length;
   const invalid = !!(
     filters.since &&
     filters.until &&
@@ -155,10 +200,11 @@ export function EditalBankCoverage({ rows }: { rows: EditalRowLike[] }) {
                   </p>
                   <ul className="divide-y divide-border">
                     {topics.slice(0, limit).map((row) => {
+                      const linked = linkFor(row.id);
                       const scope = {
                         ...filters,
-                        discipline: row.discipline,
-                        topic: row.topic,
+                        discipline: linked?.discipline ?? row.discipline,
+                        topic: linked?.topic ?? row.topic,
                       };
                       const count =
                         index.get(bankScopeKey(scope.discipline, scope.topic))
@@ -171,8 +217,10 @@ export function EditalBankCoverage({ rows }: { rows: EditalRowLike[] }) {
                           <div>
                             <p className="text-sm font-medium">{row.topic}</p>
                             <p className="text-xs text-muted-foreground">
-                              {row.discipline} · {count}{" "}
-                              {count === 1 ? "questão" : "questões"}
+                              {linked
+                                ? linked.discipline + " · " + linked.topic
+                                : row.discipline}{" "}
+                              · {count} {count === 1 ? "questão" : "questões"}
                               {count > 0 && count < 5
                                 ? " · amostra pequena"
                                 : ""}
@@ -186,6 +234,66 @@ export function EditalBankCoverage({ rows }: { rows: EditalRowLike[] }) {
                             >
                               Treinar
                             </Link>
+                          )}
+                          <button
+                            type="button"
+                            className="min-h-11 px-2 text-xs text-primary"
+                            onClick={() => {
+                              setEditing(editing === row.id ? null : row.id);
+                              select(
+                                linked
+                                  ? bankScopeKey(
+                                      linked.discipline,
+                                      linked.topic,
+                                    )
+                                  : "",
+                              );
+                            }}
+                          >
+                            Ajustar vínculo
+                          </button>
+                          {editing === row.id && (
+                            <div className="flex w-full flex-wrap items-end gap-2">
+                              <label className="grid min-w-0 flex-1 gap-1 text-xs">
+                                Tema para {row.topic}
+                                <select
+                                  className={field}
+                                  value={selected}
+                                  onChange={(e) => select(e.target.value)}
+                                >
+                                  <option value="">
+                                    Recorte automático ou revisado
+                                  </option>
+                                  {available.map(([key, value]) => (
+                                    <option key={key} value={key}>
+                                      {value.discipline} · {value.topic} (
+                                      {index.get(key)?.length ?? 0})
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <button
+                                type="button"
+                                className={field}
+                                disabled={saveLink.isPending}
+                                onClick={() => {
+                                  const value =
+                                    available.find(
+                                      ([key]) => selected === key,
+                                    )?.[1] ?? null;
+                                  saveLink.mutate({
+                                    type: "link",
+                                    key: linkKey(row.id),
+                                    entry: {
+                                      changed: new Date().toISOString(),
+                                      value,
+                                    },
+                                  });
+                                }}
+                              >
+                                Salvar vínculo
+                              </button>
+                            </div>
                           )}
                         </li>
                       );

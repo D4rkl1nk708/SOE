@@ -1,3 +1,9 @@
+import { trpc } from "@/lib/trpc";
+import { weightedQuotas } from "@shared/weightedQuotas";
+import { bankScopeKey, indexBankStudyScopes } from "./bankStudyScope";
+import { PortableDraftResume } from "./PortableDraftResume";
+import { usePortableDrafts } from "@/lib/portableDrafts";
+import type { PortableDraft } from "@shared/studyContinuity";
 import { BankOwner, bankKey } from "@/lib/bankOwner";
 import { useContext } from "react";
 import { topicLabel, type TopicGroups } from "./TopicFilter";
@@ -8,12 +14,13 @@ import { AlertTriangle, Clock, Flag, Plus, Trash2 } from "lucide-react";
 import { Card, SectionLabel } from "@/components/apple";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { isCorrectAnswer } from "@shared/questionBank";
+import { isCorrectAnswer, gabaritoHashOf } from "@shared/questionBank";
 import {
   bankLabel,
   drawBank,
   emptyFilter,
   groupRecorteQuestions,
+  getBankQuestion,
   isCertoErrado,
   loadAllBankQuestions,
   normalizeName,
@@ -40,6 +47,8 @@ type Quota = {
   anoMax: string;
   formato: string;
   quantidade: number;
+  onlyIds?: string[];
+  editalTopic?: string;
 };
 
 export type BankMockResult = {
@@ -131,7 +140,28 @@ export function BankSimulado({
   onFinish: (result: BankMockResult) => void | Promise<void>;
   onRecovery?: (result: BankMockResult) => Promise<void>;
 }) {
+  const { draft: syncedExam, save: saveMock } = usePortableDrafts("mock");
   const mockDraftKey = bankKey("soe-bank-mock-draft", useContext(BankOwner));
+  const [editalOpen, openEdital] = useState(false);
+  const [desired, setDesired] = useState(30);
+  const [editalFormat, setEditalFormat] = useState("");
+  const [editalBanca, setEditalBanca] = useState("");
+  const [preview, setPreview] = useState<(Quota & { available: number })[]>([]);
+  const edital = trpc.edital.coverage.useQuery(undefined, {
+    enabled: editalOpen,
+  });
+  const { data: settingsData } = trpc.dashboard.getStats.useQuery();
+  const utils = trpc.useUtils();
+  const examKey = edital.data?.activeExamId ?? "edital";
+  const profile =
+    settingsData?.settings?.studyContinuity?.exams?.[examKey]?.value;
+  const saveExamProfile = trpc.study.updateContinuity.useMutation({
+    onSuccess: () => {
+      void utils.dashboard.getStats.invalidate();
+      toast.success("Configuração do concurso salva.");
+    },
+    onError: (error) => toast.error(error.message),
+  });
   const [openingRecovery, setOpeningRecovery] = useState(false);
   const [draft] = useState(() => readMockDraft(mockDraftKey));
   const [mode, setMode] = useState<"quotas" | "recorte">(
@@ -186,8 +216,15 @@ export function BankSimulado({
   const [confirmBlank, setConfirmBlank] = useState(false);
   const startedAt = useRef(draft?.startedAt ?? 0);
   const submissionId = useRef(draft?.submissionId ?? "");
+  const mockResolutions = useRef<PortableDraft["resolutions"]>(undefined);
   const examVersion = useRef(draft?.bankVersion);
   const submittedRef = useRef(Boolean(draft?.submission));
+  const currentSyncedConflict =
+    syncedExam &&
+    syncedExam.id === submissionId.current &&
+    Object.keys(syncedExam.conflicts ?? {}).length > 0
+      ? syncedExam
+      : null;
 
   useEffect(() => {
     try {
@@ -229,10 +266,117 @@ export function BankSimulado({
     saved,
   ]);
 
+  useEffect(() => {
+    if (!exam || !submissionId.current || !startedAt.current) return;
+    if (saved) {
+      saveMock(null, submissionId.current);
+      return;
+    }
+    if (submitted) return;
+    saveMock({
+      mode: "mock",
+      id: submissionId.current,
+      ids: exam.map((q) => q.id),
+      choiceOrder: Object.fromEntries(
+        exam.map((q) => [q.id, q.alternativas.map((a) => a.letra)]),
+      ),
+      keyHashes: Object.fromEntries(
+        exam.flatMap((q) => {
+          const hash = gabaritoHashOf(q);
+          return hash ? [[q.id, hash]] : [];
+        }),
+      ),
+      index: current,
+      answers: Object.fromEntries(
+        Object.entries(answers).map(([id, chosen]) => [id, { chosen }]),
+      ),
+      startedAt: startedAt.current,
+      duration: durationMinutes,
+      negative: netCebraspe,
+      resolutions: mockResolutions.current,
+      version: examVersion.current,
+      recorte: mode === "recorte" ? recorte : undefined,
+    });
+  }, [
+    answers,
+    current,
+    durationMinutes,
+    exam,
+    mode,
+    netCebraspe,
+    recorte,
+    saved,
+    saveMock,
+    submitted,
+  ]);
+
+  const resumeSyncedMock = async (snapshot: PortableDraft) => {
+    if (!snapshot.startedAt || !snapshot.duration) return;
+    try {
+      const loaded = await Promise.all(snapshot.ids.map(getBankQuestion));
+      const questions = loaded.filter((q): q is BankQuestion => q != null);
+      if (questions.length !== snapshot.ids.length) {
+        setWarning(
+          `${snapshot.ids.length - questions.length} questões do simulado faltam nesta versão da Base SOE.`,
+        );
+        return;
+      }
+      const changed = questions.filter(
+        (q) =>
+          snapshot.keyHashes?.[q.id] &&
+          snapshot.keyHashes[q.id] !== gabaritoHashOf(q),
+      );
+      if (changed.length) {
+        setWarning(
+          `O gabarito de ${changed.length} questões mudou. Instale a versão ${snapshot.version ?? "anterior"} da base para retomar esse simulado.`,
+        );
+        return;
+      }
+      const ordered = questions.map((q) => {
+        const order = snapshot.choiceOrder?.[q.id];
+        if (!order?.length) return q;
+        const alternatives = [...q.alternativas].sort(
+          (a, b) => order.indexOf(a.letra) - order.indexOf(b.letra),
+        );
+        return { ...q, alternativas: alternatives };
+      });
+      startedAt.current = snapshot.startedAt;
+      submissionId.current = snapshot.id;
+      examVersion.current = snapshot.version;
+      mockResolutions.current = snapshot.resolutions;
+      submittedRef.current = false;
+      setSaved(false);
+      setWarning("");
+      setMode(snapshot.recorte ? "recorte" : "quotas");
+      if (snapshot.recorte) setRecorte(snapshot.recorte);
+      setDurationMinutes(snapshot.duration);
+      setRemaining(
+        Math.max(
+          0,
+          snapshot.duration * 60 -
+            Math.floor((Date.now() - snapshot.startedAt) / 1000),
+        ),
+      );
+      setNetCebraspe(Boolean(snapshot.negative));
+      setAnswers(
+        Object.fromEntries(
+          Object.entries(snapshot.answers).map(([id, answer]) => [
+            id,
+            answer.chosen,
+          ]),
+        ),
+      );
+      setCurrent(Math.min(snapshot.index, questions.length - 1));
+      setExam(ordered);
+    } catch {
+      setWarning("Não foi possível retomar o simulado sincronizado.");
+    }
+  };
+
   const totalQuota = quotas.reduce((sum, q) => sum + (q.quantidade || 0), 0);
 
   useEffect(() => {
-    if (!exam || submitted) return;
+    if (!exam || submitted || currentSyncedConflict) return;
     const timer = setInterval(() => {
       const left =
         durationMinutes * 60 -
@@ -242,7 +386,7 @@ export function BankSimulado({
     }, 1000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exam, submitted, durationMinutes, answers]);
+  }, [exam, submitted, durationMinutes, answers, currentSyncedConflict]);
 
   const quotaFilter = (q: Quota): BankFilterState => ({
     ...emptyFilter(),
@@ -252,7 +396,81 @@ export function BankSimulado({
     anoMin: q.anoMin ? Number(q.anoMin) : null,
     anoMax: q.anoMax ? Number(q.anoMax) : null,
     formatos: q.formato ? [q.formato] : [],
+    onlyIds: q.onlyIds,
   });
+
+  const restoreExamProfile = () => {
+    if (!profile) return;
+    setDesired(profile.total);
+    setDurationMinutes(profile.minutes);
+    setEditalBanca(profile.banca);
+    setEditalFormat(profile.format);
+    setNetCebraspe(profile.negative);
+    setPreview([]);
+  };
+
+  const prepareEdital = async () => {
+    setPreview([]);
+    const rows =
+      edital.data?.rows?.filter((row) => !row.isHeader && row.topic?.trim()) ??
+      [];
+    const anyExplicitWeight = rows.some((row) => Number(row.incidencia) > 0);
+    const links = settingsData?.settings?.studyContinuity?.links;
+    try {
+      const available = (await loadAllBankQuestions()).filter(
+        (q) => !editalFormat || q.formato === editalFormat,
+      );
+      const index = indexBankStudyScopes(available, { banca: editalBanca });
+      const scopes = new Map<
+        string,
+        { discipline: string; topic: string; weight: number }
+      >();
+      for (const row of rows) {
+        const link =
+          links?.[JSON.stringify([edital.data?.activeExamId ?? null, row.id])]
+            ?.value;
+        const discipline = link?.discipline ?? row.discipline;
+        const topic = link?.topic ?? row.topic;
+        const key = bankScopeKey(discipline, topic);
+        if (!scopes.has(key)) scopes.set(key, { discipline, topic, weight: 0 });
+        scopes.get(key)!.weight += anyExplicitWeight
+          ? Math.max(0, Number(row.incidencia) || 0)
+          : 1;
+      }
+      const assigned = new Set<string>();
+      const quotaPlan = weightedQuotas([...scopes.values()], desired)
+        .filter((row) => row.quantity > 0)
+        .map((row) => {
+          const pool = (
+            index.get(bankScopeKey(row.discipline, row.topic)) ?? []
+          ).filter((q) => !assigned.has(q.id));
+          for (let i = pool.length - 1; i > 0; i--) {
+            const swap = Math.floor(Math.random() * (i + 1));
+            [pool[i], pool[swap]] = [pool[swap], pool[i]];
+          }
+          const allocated = pool.slice(0, row.quantity);
+          for (const q of allocated) assigned.add(q.id);
+          return {
+            disciplina: "",
+            banca: editalBanca,
+            formato: editalFormat,
+            anoMin: "",
+            anoMax: "",
+            quantidade: row.quantity,
+            editalTopic: row.discipline + " · " + row.topic,
+            available: pool.length,
+            onlyIds: allocated.length
+              ? allocated.map((q) => q.id)
+              : ["__soe_empty_topic__"],
+          };
+        });
+      setPreview(quotaPlan);
+      if (!quotaPlan.length)
+        setWarning("O edital ativo ainda não tem tópicos para distribuir.");
+    } catch {
+      setWarning("Não foi possível consultar a disponibilidade da Base SOE.");
+    }
+  };
 
   const build = async () => {
     setBuilding(true);
@@ -387,6 +605,7 @@ export function BankSimulado({
       startedAt.current = Date.now();
       submissionId.current = nanoid();
       examVersion.current = bankVersion;
+      mockResolutions.current = undefined;
       setSaved(false);
       setSaveFailed(false);
       setRemaining(durationMinutes * 60);
@@ -597,6 +816,15 @@ export function BankSimulado({
     );
   }
 
+  if (exam && currentSyncedConflict) {
+    return (
+      <PortableDraftResume
+        draft={currentSyncedConflict}
+        onResume={resumeSyncedMock}
+      />
+    );
+  }
+
   if (exam) {
     const q = exam[current];
     const blankCount = exam.length - answeredCount;
@@ -732,6 +960,182 @@ export function BankSimulado({
 
   return (
     <div className={cn("space-y-4", BANK_FOCUS_CLS)}>
+      {syncedExam && (
+        <PortableDraftResume
+          key={syncedExam.id}
+          draft={syncedExam}
+          onResume={resumeSyncedMock}
+        />
+      )}
+      <details
+        className="apple-card space-y-3 p-4"
+        onToggle={(event) => openEdital(event.currentTarget.open)}
+      >
+        <summary className="cursor-pointer font-semibold">
+          Montar pelo concurso ativo
+        </summary>
+        <p className="text-sm text-muted-foreground">
+          Distribuição por incidência do edital. Se os pesos estiverem vazios,
+          cada linha recebe o mesmo peso.
+        </p>
+        <div className="flex flex-wrap gap-2 text-sm">
+          <label className="grid gap-1">
+            Total de questões
+            <input
+              type="number"
+              min={1}
+              max={200}
+              value={desired}
+              className={inputCls}
+              onChange={(e) => {
+                setDesired(Number(e.target.value));
+                setPreview([]);
+              }}
+            />
+          </label>
+          <label className="grid gap-1">
+            Banca do concurso
+            <select
+              value={editalBanca}
+              className={inputCls}
+              onChange={(e) => {
+                setEditalBanca(e.target.value);
+                setPreview([]);
+              }}
+            >
+              <option value="">Qualquer</option>
+              {bancas.map((b) => (
+                <option key={b.value} value={b.value}>
+                  {b.value}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1">
+            Formato do concurso
+            <select
+              value={editalFormat}
+              className={inputCls}
+              onChange={(e) => {
+                setEditalFormat(e.target.value);
+                setPreview([]);
+              }}
+            >
+              <option value="">Qualquer</option>
+              <option value="certo_errado">Certo/Errado</option>
+              <option value="multipla_escolha">Múltipla escolha</option>
+            </select>
+          </label>
+        </div>
+        <div className="flex flex-wrap items-end gap-2 text-sm">
+          <label className="grid gap-1">
+            Duração da prova (min)
+            <input
+              type="number"
+              min={1}
+              max={1440}
+              value={durationMinutes}
+              className={inputCls}
+              onChange={(e) =>
+                setDurationMinutes(
+                  Math.min(1440, Math.max(1, Number(e.target.value))),
+                )
+              }
+            />
+          </label>
+          <label className="flex min-h-11 items-center gap-2">
+            <input
+              type="checkbox"
+              checked={netCebraspe}
+              onChange={(e) => setNetCebraspe(e.target.checked)}
+            />{" "}
+            −1 por erro em Certo/Errado
+          </label>
+          {profile && (
+            <button
+              type="button"
+              className="min-h-11 px-2 text-primary"
+              onClick={restoreExamProfile}
+            >
+              Carregar configuração salva
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={saveExamProfile.isPending || desired < 1 || desired > 200}
+            className="min-h-11 px-2 text-primary"
+            onClick={() => {
+              saveExamProfile.mutate({
+                type: "exam",
+                key: examKey,
+                entry: {
+                  changed: new Date().toISOString(),
+                  value: {
+                    total: desired,
+                    minutes: durationMinutes,
+                    banca: editalBanca,
+                    format: editalFormat as
+                      | ""
+                      | "certo_errado"
+                      | "multipla_escolha",
+                    negative: netCebraspe,
+                  },
+                },
+              });
+            }}
+          >
+            Salvar configuração do concurso
+          </button>
+        </div>
+        <button
+          type="button"
+          disabled={edital.isPending || desired < 1 || desired > 200}
+          onClick={() => void prepareEdital()}
+          className="min-h-11 rounded-md border border-border px-3 text-sm"
+        >
+          Conferir disponibilidade
+        </button>
+        {preview.length > 0 && (
+          <>
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr>
+                  <th>Tema</th>
+                  <th>Pedidas</th>
+                  <th>Disponíveis</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.map((q) => (
+                  <tr className="border-t border-border" key={q.editalTopic}>
+                    <th className="py-2 font-normal">{q.editalTopic}</th>
+                    <td>{q.quantidade}</td>
+                    <td>{q.available}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {preview.some((q) => q.available < q.quantidade) ? (
+              <p role="status" className="text-sm">
+                Algumas quotas estão incompletas. Ajuste o total, a banca ou o
+                formato e confira de novo.
+              </p>
+            ) : (
+              <button
+                type="button"
+                className="min-h-11 rounded-md bg-primary px-3 text-sm text-primary-foreground"
+                onClick={() => {
+                  setMode("quotas");
+                  setQuotas(preview);
+                  setWarning("");
+                }}
+              >
+                Usar estas quotas
+              </button>
+            )}
+          </>
+        )}
+      </details>
       <div
         className="flex gap-1.5"
         role="tablist"
@@ -767,7 +1171,9 @@ export function BankSimulado({
             <Card key={i} className="p-3.5">
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
                 <label className="space-y-1">
-                  <span className={labelCls}>Disciplina</span>
+                  <span className={labelCls}>
+                    {q.editalTopic || "Disciplina"}
+                  </span>
                   <select
                     className={inputCls}
                     value={q.disciplina}
@@ -779,6 +1185,8 @@ export function BankSimulado({
                                 ...item,
                                 disciplina: e.target.value,
                                 assunto: "",
+                                onlyIds: undefined,
+                                editalTopic: undefined,
                               }
                             : item,
                         ),
@@ -802,7 +1210,14 @@ export function BankSimulado({
                     onChange={(e) =>
                       setQuotas((prev) =>
                         prev.map((item, j) =>
-                          j === i ? { ...item, assunto: e.target.value } : item,
+                          j === i
+                            ? {
+                                ...item,
+                                assunto: e.target.value,
+                                onlyIds: undefined,
+                                editalTopic: undefined,
+                              }
+                            : item,
                         ),
                       )
                     }

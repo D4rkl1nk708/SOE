@@ -629,6 +629,14 @@ export function appendLocalAttempt(attempt: LocalBaseAttempt, userId = 1) {
 
 export const newBankAttemptId = () => `base-${nanoid()}`;
 
+export const BANK_QUEUE_CHANGED = "soe-bank-save-status";
+export const BANK_LAST_SAVED = "soe-bank-last-confirmation";
+
+export function markBankSaved(userId: number) {
+  try { localStorage.setItem(bankKey(BANK_LAST_SAVED, userId), new Date().toISOString()); } catch {}
+  window.dispatchEvent(new Event(BANK_QUEUE_CHANGED));
+}
+
 export function queuePendingAttempt(payload: Record<string, any>, userId = 1) {
   const pending = readPendingAttempts(userId);
   if (!pending.some((item) => item.attemptId === payload.attemptId)) {
@@ -636,6 +644,7 @@ export function queuePendingAttempt(payload: Record<string, any>, userId = 1) {
       bankKey(PENDING_KEY, userId),
       JSON.stringify([...pending, payload]),
     );
+    window.dispatchEvent(new Event(BANK_QUEUE_CHANGED));
   }
 }
 
@@ -665,6 +674,7 @@ export function acknowledgePendingAttempt(attemptId: string, userId = 1) {
     (item) => item.attemptId !== attemptId,
   );
   localStorage.setItem(bankKey(PENDING_KEY, userId), JSON.stringify(remaining));
+  markBankSaved(userId);
 }
 
 /**
@@ -823,6 +833,7 @@ export function writePendingReviews(list: PendingQuestionReview[], userId = 1) {
         bankKey(PENDING_REVIEW_KEY, userId),
         JSON.stringify(list.slice(-500)),
       );
+    window.dispatchEvent(new Event(BANK_QUEUE_CHANGED));
   } catch {
     /* armazenamento indisponível: quem chamou já avisou o usuário */
   }

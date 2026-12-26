@@ -246,13 +246,7 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
       ),
     ),
   "questionError.list": (i) =>
-    loadDb().then((db) =>
-      db.localGetQuestionErrors(
-        i as
-          | { topicId?: number; disciplineId?: number; limit?: number }
-          | undefined,
-      ),
-    ),
+    loadDb().then(db => db.localGetQuestionErrors(i as Parameters<typeof db.localGetQuestionErrors>[0])),
   "questionError.delete": (i) =>
     loadDb().then((db) => db.localDeleteQuestionError(i as { id: number })),
   "questionError.setCause": (i) =>
@@ -439,6 +433,12 @@ const PROCEDURES: Record<string, (input: unknown) => Promise<unknown>> = {
         i as Parameters<typeof db.localQuestionHistory>[0],
       ),
     ),
+  "study.applyWeekReplan": (i) => loadDb().then(db => db.localApplyWeekReplan(i)),
+  "study.attemptEvolution": (i) => loadDb().then(db => db.localAttemptEvolution(i)),
+  "study.editAttempt": (i) => loadDb().then(db => db.localEditQuestionAttempt(i as Parameters<typeof db.localEditQuestionAttempt>[0])),
+  "study.attemptsForHistory": (i) => loadDb().then(db => db.localAttemptsForHistory(i as Parameters<typeof db.localAttemptsForHistory>[0])),
+  "study.updateContinuity": (i) =>
+    loadDb().then(db => db.localSetStudyContinuity(i as Parameters<typeof db.localSetStudyContinuity>[0])),
   "study.listBaseAttempts": (i) =>
     loadDb().then((db) =>
       db.localListBaseAttempts(

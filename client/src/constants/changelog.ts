@@ -11,6 +11,30 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.20.0",
+    date: "26/12/2026",
+    title: "Mais controle sobre o estudo",
+    categories: [
+      {
+        title: "Histórico e continuidade",
+        type: "feature",
+        items: [
+          "Edite uma tentativa pelo histórico e confira quais respostas aguardam confirmação.",
+          "Veja a prévia da mescla do backup e retome rascunhos de treino e simulado após sincronizar.",
+        ],
+      },
+      {
+        title: "Questões e planejamento",
+        type: "feature",
+        items: [
+          "Ajuste o vínculo de cada tema do edital e confira as quotas do simulado pelo concurso ativo.",
+          "Filtre o caderno por causa do erro e pratique inéditas dos assuntos recorrentes.",
+          "Revise o JSON de relatos antes de exportar, compare tentativas semana a semana e confirme o replanejamento das revisões.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.19.0",
     date: "26/12/2026",
     title: "Do edital ao treino do tema",

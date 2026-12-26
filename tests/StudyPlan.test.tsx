@@ -41,7 +41,17 @@ vi.mock("@/lib/trpc", () => ({
       },
       delete: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
     },
+    revision: { list: { useQuery: () => ({ data: [] }) } },
+    topic: { list: { useQuery: () => ({ data: { topics: [] } }) } },
     edital: {
+      overview: {
+        useQuery: () => ({
+          data: {
+            activeExamId: "e1",
+            exams: [{ id: "e1", date: "2099-03-21" }],
+          },
+        }),
+      },
       coverage: {
         useQuery: () => ({
           data: {
@@ -73,6 +83,9 @@ vi.mock("@/lib/trpc", () => ({
       list: { useQuery: () => ({ data: [] }) },
     },
     study: {
+      applyWeekReplan: {
+        useMutation: () => ({ mutate: vi.fn(), isPending: false }),
+      },
       overview: {
         useQuery: () => ({
           isLoading: false,
@@ -164,7 +177,9 @@ vi.mock("@/lib/trpc", () => ({
 describe("StudyPlan", () => {
   test("renderiza cobertura, plano e prioridades", () => {
     render(<StudyPlan />);
-    expect(screen.getByRole("heading", { name: "Plano de estudos" })).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: "Plano de estudos" }),
+    ).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Concursos" })).toBeTruthy();
     expect(screen.getByText("Receita Federal")).toBeTruthy();
     expect(screen.getByText("Cobertura do edital")).toBeTruthy();

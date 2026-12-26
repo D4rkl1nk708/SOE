@@ -1188,7 +1188,8 @@ frequência de uso e quanto trabalho manual cada mudança poupa.
     Pontos de partida: `client/src/pages/StudyPlan.tsx`,
     `shared/mentorWeek.ts`, `shared/decisions.ts`.
 
-11. **Reduzir a espera na primeira abertura de Questões e Edital.** Hoje
+11. **Reduzir a espera na primeira abertura de Questões e Edital.**
+    Adiada a pedido do usuário. Hoje
     o app instala e carrega a versão ativa no IndexedDB, e o catálogo
     usa o conjunto carregado para facilitar a exploração. Medir em
     dispositivo físico o tempo até conseguir filtrar e responder
@@ -1206,5 +1207,46 @@ e pela correção de uma tentativa. São melhorias que reduzem trabalho
 perdido e deixam verificável o que entra nas estatísticas. Depois, usar
 o vínculo editável do edital como entrada para o simulado e ligar o
 resultado ao caderno de erros. A migração dos rascunhos merece uma rodada
-própria de mescla no Android e no desktop. A medição de desempenho pode
-começar junto da primeira rodada.
+própria de mescla no Android e no desktop. A medição de desempenho foi
+adiada no escopo da 6.20.0.
+
+### 9.4. Implementação da 6.20.0
+
+1. Histórico → Tentativas de questões edita resultado ou tópico e permite
+   recuperar o valor original. A correção usa o mesmo ID da tentativa,
+   altera contadores por fonte e acerta os recibos vinculados. No merge,
+   a correção mais recente entra uma vez, sem somar a versão antiga.
+2. Sincronizar → Gravação de respostas mostra a fila da Base SOE armazenada
+   neste aparelho, última confirmação e reenvio. O resolvedor aponta para a
+   fila ao voltar do treino e tenta reenviar na reconexão.
+3. Sincronizar calcula a prévia de mescla em memória para arquivos do
+   histórico, JSON do aparelho e links de importação. A confirmação mostra
+   inclusões e atualizações por coleção. PDFs permanecem locais.
+4. Os rascunhos de treino e simulado passam a viajar no backup e na LAN por
+   perfil. A prévia para retomar resolve respostas diferentes explicitamente.
+   O cronômetro mantém o prazo, e a retomada avisa se o pacote mudou e
+   faltam questões. As pendências de rascunho entram no próximo backup.
+5. A cobertura do edital aceita um vínculo editável por linha e concurso.
+   A prévia de disponibilidade e o treino usam o mesmo recorte. Restaurar
+   o automático recupera o recorte revisado quando disponível.
+6. Questões → Simulado → Montar pelo concurso ativo distribui quotas pela
+   incidência, mostra a disponibilidade e salva banca, formato, duração e
+   penalidade por concurso. A prova começa depois da conferência e o
+   app apresenta a nota pela regra selecionada na entrega.
+7. O caderno mantém a causa por erro e por perfil no filtro. O atalho de
+   inéditas usa os assuntos mais recorrentes da causa escolhida, e o
+   treino mostra o resultado ao encerrar.
+8. O exportador de relatos mostra a prévia com ID, versão, motivo e links de
+   origem quando presentes. Observações ficam de fora por padrão.
+   `node scripts/group-question-reports.mjs arquivo.json` agrupa relatos
+   exportados para manutenção. Revisões no gabarito continuam usando
+   hashes para sinalizar tentativas antigas.
+9. A evolução semanal usa o histórico para distinguir primeiras tentativas,
+   questões refeitas e simulados, com filtros por origem e período e
+   indicação de amostra. A Base SOE abre o treino do assunto com mais erros.
+10. Plano → Replanejar revisões da semana tem estimativa de duração,
+    tempo por dia, prazo e revisões fixadas. A agenda só muda após a
+    confirmação do aluno e recusa uma prévia desatualizada.
+
+O item 11 não integra esta entrega. As verificações físicas de Android e
+Electron continuam no checklist da seção 6.

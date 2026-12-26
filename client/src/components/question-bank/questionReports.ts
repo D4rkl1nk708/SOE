@@ -31,6 +31,9 @@ export interface QuestionReport {
   numeroNaProva?: number | null;
   enunciadoTrecho?: string;
   reportedAt: string;
+  bankVersion?: string;
+  fonteProvaUrl?: string | null;
+  fonteGabaritoUrl?: string | null;
 }
 
 const STORAGE_KEY = "soe-bank-question-reports";
@@ -85,10 +88,14 @@ export function addQuestionReport(
   reason: QuestionReportReason,
   note?: string,
   userId = 1,
+  bankVersion?: string,
 ): boolean {
   const report: QuestionReport = {
     questionId: question.id,
     reason,
+    bankVersion,
+    fonteProvaUrl: safeSource(question.fonteProvaUrl),
+    fonteGabaritoUrl: safeSource(question.fonteGabaritoUrl),
     ...(note?.trim() ? { note: note.trim() } : {}),
     disciplina: question.disciplina,
     assunto: question.assunto,
@@ -115,14 +122,52 @@ export function clearQuestionReports(userId = 1): boolean {
   return writeQuestionReports([], userId);
 }
 
-/** Baixa a lista local como JSON (sem passar por servidor nenhum). */
-export function downloadQuestionReports(userId = 1): number {
-  const reports = readQuestionReports(userId);
-  const payload = {
+function safeSource(url?: string | null) {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password
+      ? parsed.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function questionReportExport(
+  reports: QuestionReport[],
+  includeNotes = false,
+) {
+  return {
+    format: "soe-question-maintenance",
+    version: 1,
     exportadoEm: new Date().toISOString(),
     total: reports.length,
-    reports,
+    reports: reports.map((report) => ({
+      questionId: report.questionId,
+      bankVersion: report.bankVersion ?? null,
+      reason: report.reason,
+      disciplina: report.disciplina,
+      assunto: report.assunto,
+      banca: report.banca,
+      ano: report.ano,
+      concurso: report.concurso,
+      numeroNaProva: report.numeroNaProva,
+      fonteProvaUrl: safeSource(report.fonteProvaUrl),
+      fonteGabaritoUrl: safeSource(report.fonteGabaritoUrl),
+      ...(includeNotes && report.note ? { note: report.note } : {}),
+    })),
   };
+}
+
+export function downloadQuestionReports(
+  userId = 1,
+  includeNotes = false,
+): number {
+  const payload = questionReportExport(
+    readQuestionReports(userId),
+    includeNotes,
+  );
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
     type: "application/json",
   });
@@ -134,5 +179,5 @@ export function downloadQuestionReports(userId = 1): number {
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
-  return reports.length;
+  return payload.total;
 }

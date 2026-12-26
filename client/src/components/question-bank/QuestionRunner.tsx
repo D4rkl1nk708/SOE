@@ -1,3 +1,4 @@
+import { bankStatus } from "./bankApi";
 import { BankOwner } from "@/lib/bankOwner";
 import { useContext, useEffect, useRef, useState } from "react";
 import {
@@ -219,8 +220,11 @@ export function ReportQuestionButton({ question }: { question: BankQuestion }) {
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() => {
-            if (!addQuestionReport(question, reason, note, userId)) {
+          onClick={async () => {
+            const version = await bankStatus()
+              .then((status) => status.version)
+              .catch(() => undefined);
+            if (!addQuestionReport(question, reason, note, userId, version)) {
               // localStorage recusou: não dizer salvo, manter o
               // formulário aberto para a observação não se perder.
               setSaved(hasQuestionReport(question.id, userId));

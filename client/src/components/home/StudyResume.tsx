@@ -20,16 +20,20 @@ function MockClock({ deadline }: { deadline: number }) {
 
 export function StudyResume({ examOnly = false }: { examOnly?: boolean }) {
   const userId = trpc.auth.me.useQuery().data?.id;
+  const { data } = trpc.dashboard.getStats.useQuery();
+  const synced = data?.settings?.studyContinuity?.drafts;
   if (!userId) return null;
   const training = examOnly ? null : readSavedTrainSession(userId);
   const exam = readMockDraftSummary(userId);
-  if (!training && !exam) return null;
+  if (!training && !exam && !synced?.train?.value && !synced?.mock?.value) return null;
 
   return (
     <section
       className="modern-only soe-resume"
       aria-label="Estudos em andamento"
     >
+      {!training && !examOnly && synced?.train?.value && <Link className="soe-resume-action" href="/questoes">Retomar treino sincronizado</Link>}
+      {!exam && synced?.mock?.value && <Link className="soe-resume-action" href="/questoes?retomar=simulado-sinc">Retomar simulado sincronizado</Link>}
       {training && (
         <div className="soe-resume-row">
           <Play size={20} aria-hidden="true" />
