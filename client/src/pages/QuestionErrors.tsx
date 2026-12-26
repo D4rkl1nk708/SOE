@@ -56,7 +56,9 @@ import { getBankQuestion } from "@/components/question-bank/bankApi";
 import { ERROR_INTERVENTIONS } from "@shared/tutorPolicy";
 import { localDayISO } from "@shared/localDay";
 
-const ORIGIN_LABELS: Record<string, { label: string; color: string }> = {
+const PAGE_SIZE = 200;
+
+const ORIGIN_LABELS = {
   attention: { label: "Atenção", color: "#f59e0b" },
   forgetting: { label: "Esquecimento", color: "#3b82f6" },
   theory: { label: "Teoria", color: "#8b5cf6" },
@@ -232,7 +234,10 @@ const causes = [
 export default function QuestionErrors() {
   const [filterDisc, setFilterDisc] = useState<number | "">("");
   const [filterTopic, setFilterTopic] = useState<number | "">("");
-  const [filterOrigin, setFilterOrigin] = useState<string>("");
+  const [filterOrigin, setFilterOrigin] = useState<
+    keyof typeof ORIGIN_LABELS | ""
+  >("");
+  const [pagination, setPagination] = useState({ key: "", offset: 0 });
   const [expanded, setExpanded] = useState<number | null>(null);
   // Refazer com gabarito oculto: escolha local até conferir.
   const [redo, setRedo] = useState<{
@@ -258,10 +263,6 @@ export default function QuestionErrors() {
 
   const profile = trpc.auth.me.useQuery().data?.id;
   const [filterCause, setFilterCause] = useState("");
-  useEffect(() => {
-    if (profile)
-      setFilterCause(readJson(bankKey("soe-error-cause-filter", profile), ""));
-  }, [profile]);
   const utils = trpc.useUtils();
   const { data: stats } = trpc.dashboard.getStats.useQuery();
   const { data: disciplines } = trpc.discipline.list.useQuery();
@@ -271,24 +272,75 @@ export default function QuestionErrors() {
     ? topics.filter((t: any) => t.disciplineId === filterDisc)
     : topics;
 
+  const updateFilterCause = (value: string) => {
+    setFilterCause(value);
+    if (profile) writeJson(bankKey("soe-error-cause-filter", profile), value);
+  };
+
+  const search = useSearch();
+  const params = new URLSearchParams(search);
+  const linkedErrorId = Number(params.get("errorId"));
+  const requestedIds = [params.get("erros"), params.get("errorId")]
+    .flatMap((value) => value?.split(",") ?? [])
+    .map(Number)
+    .filter((id) => Number.isSafeInteger(id) && id > 0)
+    .slice(0, PAGE_SIZE);
+  const isFocusedNotebook = requestedIds.length > 0;
+  useEffect(() => {
+    setFilterCause(
+      profile && !isFocusedNotebook
+        ? readJson(bankKey("soe-error-cause-filter", profile), "")
+        : "",
+    );
+  }, [profile, isFocusedNotebook]);
+  const disciplineName = disciplines?.find(
+    (discipline) => discipline.id === filterDisc,
+  )?.name;
+  const cause = causes.find(([id]) => id === filterCause)?.[0];
+  const filters = {
+    disciplineId: filterDisc || undefined,
+    disciplineName,
+    cause,
+    topicId: filterTopic || undefined,
+    errorOrigin: filterOrigin || undefined,
+    ids: requestedIds.length ? requestedIds : undefined,
+  };
+  const hasActiveFilters = Object.values(filters).some(Boolean);
+  const filterKey = JSON.stringify(filters);
+  const offset = pagination.key === filterKey ? pagination.offset : 0;
+  const goToPage = (nextOffset: number) => {
+    setExpanded(null);
+    setRedo(null);
+    setPagination({ key: filterKey, offset: nextOffset });
+    document
+      .getElementById("question-errors-results")
+      ?.scrollIntoView({ block: "start" });
+  };
   const {
     data: errorsPage,
     isLoading,
+    isError,
+    isFetching,
     refetch,
   } = trpc.questionError.list.useQuery({
-    disciplineId: filterDisc || undefined,
-    cause: causes.find(([id]) => id === filterCause)?.[0],
-    topicId: filterTopic || undefined,
-    limit: 200,
+    ...filters,
+    limit: PAGE_SIZE,
+    offset,
   });
-  const search = useSearch();
-  const mentorErrorIds = new URLSearchParams(search)
-    .get("erros")
-    ?.split(",")
-    .map(Number);
-  const errors = (errorsPage?.items ?? []).filter(
-    (error) => !mentorErrorIds || mentorErrorIds.includes(error.id),
-  );
+  const errors = errorsPage?.items ?? [];
+  useEffect(() => {
+    if (pagination.key !== filterKey) {
+      setPagination({ key: filterKey, offset: 0 });
+    } else if (errorsPage && offset > 0 && errorsPage.items.length === 0) {
+      setPagination({
+        key: filterKey,
+        offset: Math.max(
+          0,
+          Math.floor((errorsPage.total - 1) / PAGE_SIZE) * PAGE_SIZE,
+        ),
+      });
+    }
+  }, [errorsPage, filterKey, offset, pagination.key]);
 
   const aiSettings = (stats?.settings as any) || {};
   const dbApiKey = aiSettings.aiApiKey || "";
@@ -322,15 +374,9 @@ export default function QuestionErrors() {
 
   // Deep link do recado de re-teste: abre o erro cobrado.
   useEffect(() => {
-    try {
-      const errorId = Number(
-        new URLSearchParams(window.location.search).get("errorId"),
-      );
-      if (Number.isFinite(errorId) && errorId > 0) setExpanded(errorId);
-    } catch {
-      // Sem deep link, lista normal.
-    }
-  }, []);
+    if (Number.isSafeInteger(linkedErrorId) && linkedErrorId > 0)
+      setExpanded(linkedErrorId);
+  }, [linkedErrorId]);
 
   const recordIntervention = trpc.questionError.recordIntervention.useMutation({
     onSuccess: () => utils.questionError.list.invalidate(),
@@ -339,7 +385,7 @@ export default function QuestionErrors() {
 
   const deleteError = trpc.questionError.delete.useMutation({
     onSuccess: () => {
-      refetch();
+      utils.questionError.list.invalidate();
       toast.success("Questão removida.");
       setDeleting(null);
     },
@@ -407,11 +453,6 @@ export default function QuestionErrors() {
     },
   });
 
-  const filtered = errors.filter(
-    (e) =>
-      (!filterOrigin || e.errorOrigin === filterOrigin) &&
-      (!filterCause || e.cause === filterCause),
-  );
   const discName = (id: number) =>
     (disciplines as any[])?.find((d: any) => d.id === id)?.name ?? "Disciplina";
   const topicName = (id: number) =>
@@ -425,8 +466,8 @@ export default function QuestionErrors() {
     e.topicId > 0 ? topicName(e.topicId) : e.bankAssunto || "";
 
   const causeScopes = new Map<string, number>();
-  if (filterCause)
-    for (const error of filtered) {
+  if (filters.cause)
+    for (const error of errors) {
       const discipline = error.bankDisciplina || discLabel(error);
       const topic = error.bankAssunto || topicLabel(error);
       if (!discipline || !topic) continue;
@@ -572,12 +613,7 @@ export default function QuestionErrors() {
           Causa dos erros
           <select
             value={filterCause}
-            onChange={(event) => {
-              const value = event.target.value;
-              setFilterCause(value);
-              if (profile)
-                writeJson(bankKey("soe-error-cause-filter", profile), value);
-            }}
+            onChange={(event) => updateFilterCause(event.target.value)}
             className="min-h-11 rounded-md border border-border bg-background px-2"
           >
             <option value="">Todas as causas</option>
@@ -664,7 +700,9 @@ export default function QuestionErrors() {
           <select
             id="question-errors-filter-origin"
             value={filterOrigin}
-            onChange={(e) => setFilterOrigin(e.target.value)}
+            onChange={(e) =>
+              setFilterOrigin(e.target.value as typeof filterOrigin)
+            }
             className="h-11 w-full rounded-md border border-border bg-secondary/30 px-3 text-xs font-semibold text-foreground outline-none focus:border-primary md:h-9"
           >
             <option value="">Qualquer Origem</option>
@@ -682,6 +720,8 @@ export default function QuestionErrors() {
               setFilterDisc("");
               setFilterTopic("");
               setFilterOrigin("");
+              updateFilterCause("");
+              setPagination({ key: "", offset: 0 });
             }}
             className="flex min-h-11 w-full items-center justify-center gap-2 rounded-md border border-border bg-secondary/30 text-[9px] font-bold uppercase tracking-wider text-muted-foreground hover:text-foreground md:min-h-9"
           >
@@ -690,6 +730,7 @@ export default function QuestionErrors() {
         </div>
       </div>
 
+      <div id="question-errors-results" className="!mt-0 scroll-mt-4" />
       {isLoading ? (
         <div className="py-20 text-center space-y-4">
           <div className="w-12 h-12 rounded-full border-4 border-[var(--primary)]/10 border-t-[var(--primary)] animate-spin mx-auto" />
@@ -697,29 +738,57 @@ export default function QuestionErrors() {
             Sincronizando banco de erros...
           </p>
         </div>
-      ) : filtered.length === 0 ? (
+      ) : isError ? (
+        <div role="alert" className="soe-card space-y-3 p-6 text-center">
+          <p className="text-sm font-semibold">
+            Não foi possível carregar os erros
+          </p>
+          <button
+            type="button"
+            className="min-h-11 rounded-md border border-border px-4 text-sm"
+            disabled={isFetching}
+            onClick={() => void refetch()}
+          >
+            Tentar novamente
+          </button>
+        </div>
+      ) : errors.length === 0 ? (
         <div className="soe-card flex flex-col items-center justify-center gap-3 border-dashed p-12 text-center">
           <CheckCircle2 size={26} className="text-muted-foreground/40" />
-          <p className="text-sm font-semibold">Nenhum erro registrado</p>
-          <p className="text-[11px] text-muted-foreground">
-            Suas questões incorretas aparecerão aqui automaticamente.
+          <p className="text-sm font-semibold">
+            {hasActiveFilters
+              ? "Nenhum erro encontrado para este recorte"
+              : "Nenhum erro registrado"}
           </p>
+          <p className="text-[11px] text-muted-foreground">
+            {hasActiveFilters
+              ? "Ajuste os filtros ou abra o caderno completo."
+              : "Suas questões incorretas aparecerão aqui automaticamente."}
+          </p>
+          {requestedIds.length > 0 && (
+            <Link
+              href="/question-errors"
+              className="text-sm font-medium text-primary"
+            >
+              Abrir caderno completo
+            </Link>
+          )}
         </div>
       ) : (
         <div className="space-y-6">
           <div className="flex items-center justify-between px-1">
             <span className="text-[10px] font-semibold text-muted-foreground">
-              {filtered.length} questões salvas
+              {errorsPage?.total ?? errors.length} questões encontradas
               {(() => {
-                const due = filtered.filter((error) =>
+                const due = errors.filter((error) =>
                   questionErrorRetestDue(error as any, localDayISO()),
                 ).length;
-                const superados = filtered.filter(
+                const superados = errors.filter(
                   (error) =>
                     normalizeQuestionErrorReview(error as any).reviewState ===
                     "superado",
                 ).length;
-                return ` · ${due} re-teste(s) vencido(s) · ${superados} superado(s)`;
+                return ` · nesta página: ${due} re-teste(s) vencido(s) · ${superados} superado(s)`;
               })()}
             </span>
             <span className="text-[9px] text-muted-foreground/60">
@@ -727,7 +796,7 @@ export default function QuestionErrors() {
             </span>
           </div>
 
-          {filtered.map((e) => {
+          {errors.map((e) => {
             const isExpanded = expanded === e.id;
             const originInfo = e.errorOrigin
               ? ORIGIN_LABELS[e.errorOrigin]
@@ -1403,6 +1472,33 @@ export default function QuestionErrors() {
             );
           })}
         </div>
+      )}
+
+      {errorsPage && !isError && (offset > 0 || errorsPage.hasMore) && (
+        <nav
+          aria-label="Páginas de questões erradas"
+          className="flex flex-wrap items-center justify-center gap-3"
+        >
+          <button
+            type="button"
+            className="min-h-11 rounded-md border border-border px-3 text-sm disabled:opacity-40"
+            disabled={offset === 0 || isFetching}
+            onClick={() => goToPage(Math.max(0, offset - PAGE_SIZE))}
+          >
+            Página anterior
+          </button>
+          <span className="text-sm tabular-nums" aria-live="polite">
+            {offset + 1}–{offset + errors.length} de {errorsPage.total}
+          </span>
+          <button
+            type="button"
+            className="min-h-11 rounded-md border border-border px-3 text-sm disabled:opacity-40"
+            disabled={!errorsPage.hasMore || isFetching}
+            onClick={() => goToPage(errorsPage.nextOffset)}
+          >
+            Próxima página
+          </button>
+        </nav>
       )}
 
       <Dialog

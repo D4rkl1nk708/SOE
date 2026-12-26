@@ -11,6 +11,22 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.20.1",
+    date: "26/12/2026",
+    title: "Correções no caderno de erros",
+    categories: [
+      {
+        title: "Questões erradas e Treino adaptativo",
+        type: "fix",
+        items: [
+          "Limpe todos os filtros e encontre erros da Base SOE mesmo antes de vinculá-los ao plano.",
+          "Percorra todo o caderno, acesse erros antigos por link e tente novamente se o carregamento falhar.",
+          "Deslize o menu do Treino adaptativo em telas estreitas para acessar todas as abas.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.20.0",
     date: "26/12/2026",
     title: "Mais controle sobre o estudo",

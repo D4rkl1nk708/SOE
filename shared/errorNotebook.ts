@@ -13,6 +13,48 @@
 import { addLocalDays, localDayFrom, localDayISO } from "./localDay";
 import { recordStatementSignatures } from "./officialExamImport";
 import { normalizeString } from "./utils";
+import { normalizeDisciplineKey } from "./disciplineDuplicates";
+
+export interface QuestionErrorListFilters {
+  topicId?: number;
+  disciplineId?: number;
+  disciplineName?: string;
+  cause?: string;
+  errorOrigin?: string;
+  ids?: readonly number[];
+  limit?: number;
+  offset?: number;
+}
+
+export function filterQuestionErrorRecords<
+  T extends {
+    id?: number;
+    topicId?: number;
+    disciplineId?: number;
+    bankDisciplina?: string;
+    cause?: string;
+    errorOrigin?: string;
+  },
+>(errors: T[], filters?: QuestionErrorListFilters): T[] {
+  if (!filters) return errors;
+  const ids = filters.ids ? new Set(filters.ids) : undefined;
+  const disciplineKey = normalizeDisciplineKey(filters.disciplineName);
+  return errors.filter((error) => {
+    const matchesDiscipline =
+      error.disciplineId === filters.disciplineId ||
+      (!error.disciplineId &&
+        disciplineKey &&
+        normalizeDisciplineKey(error.bankDisciplina) === disciplineKey);
+
+    return (
+      (!ids || (error.id != null && ids.has(error.id))) &&
+      (!filters.topicId || error.topicId === filters.topicId) &&
+      (!filters.disciplineId || matchesDiscipline) &&
+      (!filters.cause || error.cause === filters.cause) &&
+      (!filters.errorOrigin || error.errorOrigin === filters.errorOrigin)
+    );
+  });
+}
 
 export type QuestionErrorReviewState = "pendente" | "revisado" | "superado";
 export type QuestionErrorReviewAction =

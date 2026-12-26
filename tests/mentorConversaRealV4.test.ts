@@ -56,6 +56,8 @@ const NO_NICKNAME =
 
 beforeEach(async () => {
   process.env.TZ = TZ;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-26T12:00:00Z"));
   captured.length = 0;
   aiState.reply = "Resposta do mentor.";
   transcript.length = 0;
@@ -184,6 +186,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   if (dir && fs.existsSync(dir))
     fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -223,13 +226,8 @@ describe("conversa real v4 — recado rico, repetição livre, concursos visíve
     expect(plan.slots.length).toBeGreaterThan(0);
 
     // 3. Recado rico de simulado, entregue por iniciativa, com número real.
-    // Horário fixo (próxima 10h local) só para a transcrição não
-    // depender da hora do CI; madrugada também entregaria.
-    const slotBase = new Date();
-    slotBase.setHours(10, 0, 0, 0);
-    if (slotBase.getTime() <= Date.now())
-      slotBase.setDate(slotBase.getDate() + 1);
-    const slotPlanDay = localDayISO(slotBase) === localDayISO() ? 0 : 1;
+    const slotBase = new Date("2026-12-26T13:00:00Z");
+    const slotPlanDay = 0;
     const turn1 = await caller.mentor.proactiveTurn({
       intent: "simulado",
       planDay: slotPlanDay,

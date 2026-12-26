@@ -399,16 +399,18 @@ export default function Lab() {
         />
       )}
 
-      <div className="flex items-center gap-8 border-b border-border">
+      <div className="flex max-w-full items-center gap-4 overflow-x-auto border-b border-border md:gap-8">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           return (
             <button
               key={tab.id}
+              type="button"
+              aria-pressed={isActive}
               onClick={() => setActiveTab(tab.id as Tab)}
               className={cn(
-                "flex items-center gap-2 pb-4 -mb-[1px] text-[11px] font-bold uppercase tracking-wider transition-all relative",
+                "relative flex shrink-0 items-center gap-2 whitespace-nowrap pb-4 text-[11px] font-bold uppercase tracking-wider transition-all",
                 isActive
                   ? "text-primary"
                   : "text-muted-foreground hover:text-foreground opacity-60 hover:opacity-100",

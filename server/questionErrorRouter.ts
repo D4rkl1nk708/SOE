@@ -146,7 +146,22 @@ export const questionErrorRouter = router({
         .object({
           topicId: z.number().optional(),
           disciplineId: z.number().optional(),
-          cause: z.enum(["conceito", "literalidade", "leitura", "desatencao", "banca", "tempo", "chute"]).optional(),
+          disciplineName: z.string().max(200).optional(),
+          errorOrigin: z
+            .enum(["attention", "forgetting", "theory", "trap"])
+            .optional(),
+          ids: z.array(z.number().int().positive()).max(200).optional(),
+          cause: z
+            .enum([
+              "conceito",
+              "literalidade",
+              "leitura",
+              "desatencao",
+              "banca",
+              "tempo",
+              "chute",
+            ])
+            .optional(),
           limit: z.number().min(1).max(200).optional(),
           offset: z.number().min(0).optional(),
         })
@@ -172,11 +187,12 @@ export const questionErrorRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { items: errors } = await storage.getQuestionErrorsByUser(
-        ctx.user.id,
-        { limit: 200 },
-      );
-      const e = errors.find((err) => err.id === input.id);
+      const {
+        items: [e],
+      } = await storage.getQuestionErrorsByUser(ctx.user.id, {
+        ids: [input.id],
+        limit: 1,
+      });
       if (!e) throw new Error("Questão não encontrada.");
 
       const chosenText =
@@ -238,11 +254,12 @@ Responda em português, máximo 300 palavras. Sem introduções — vá direto a
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { items: errors } = await storage.getQuestionErrorsByUser(
-        ctx.user.id,
-        { limit: 200 },
-      );
-      const e = errors.find((err) => err.id === input.id);
+      const {
+        items: [e],
+      } = await storage.getQuestionErrorsByUser(ctx.user.id, {
+        ids: [input.id],
+        limit: 1,
+      });
       if (!e) throw new Error("Questão não encontrada.");
 
       const correctText =
@@ -288,11 +305,12 @@ Escreva uma dica de revisão com exatamente este formato:
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { items: errors } = await storage.getQuestionErrorsByUser(
-        ctx.user.id,
-        { limit: 200 },
-      );
-      const e = errors.find((err) => err.id === input.id);
+      const {
+        items: [e],
+      } = await storage.getQuestionErrorsByUser(ctx.user.id, {
+        ids: [input.id],
+        limit: 1,
+      });
       if (!e) throw new Error("Questão não encontrada.");
 
       const prompt = `Você é um professor de concursos públicos. Com base na questão abaixo, sugira 3 questões variantes (mesmo conceito, enunciado diferente) para o aluno resolver SEM ajuda depois do erro. Não inclua gabarito nem explicação das variantes: elas são o reteste sem IA.
@@ -352,11 +370,12 @@ Por que praticar: [1 linha]`;
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { items: errors } = await storage.getQuestionErrorsByUser(
-        ctx.user.id,
-        { limit: 200 },
-      );
-      const e = errors.find((err) => err.id === input.id);
+      const {
+        items: [e],
+      } = await storage.getQuestionErrorsByUser(ctx.user.id, {
+        ids: [input.id],
+        limit: 1,
+      });
       if (!e) throw new Error("Questão não encontrada.");
 
       const correctText =

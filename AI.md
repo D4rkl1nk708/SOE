@@ -5,8 +5,8 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.18.0. **Última release publicada
-verificada:** 6.17.0, com APK, instalador Windows, AppImage, metadados
+**Versão do checkout:** 6.20.1. **Última release publicada
+verificada:** 6.20.0, com APK, instalador Windows, AppImage, metadados
 de atualização e pacote da base.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
 a seção 5 lista o estado validado e a seção 6 concentra as pendências.
@@ -1250,3 +1250,13 @@ adiada no escopo da 6.20.0.
 
 O item 11 não integra esta entrega. As verificações físicas de Android e
 Electron continuam no checklist da seção 6.
+
+### 9.5. Correções verificadas no QA da 6.20.0
+
+Em **Questões erradas**, limpar filtros inclui a causa persistida. A lista
+aplica os filtros antes da paginação tanto no servidor quanto no Dexie, inclui
+erros sem vínculo com o plano quando o nome da disciplina coincide com a Base
+SOE e diferencia consulta com falha de caderno vazio. Links de reteste e do
+Mentor consultam os IDs solicitados, inclusive quando o erro ficou em uma
+página antiga. No **Treino adaptativo**, a faixa de abas tem rolagem horizontal
+em telas estreitas.

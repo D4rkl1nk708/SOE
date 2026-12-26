@@ -234,6 +234,8 @@ import {
   transitionQuestionErrorReview,
   type ErrorInterventionUse,
   type QuestionErrorReviewAction,
+  filterQuestionErrorRecords,
+  type QuestionErrorListFilters,
 } from "@shared/errorNotebook";
 import {
   collectStudyActivity,
@@ -4441,23 +4443,18 @@ export interface LocalPaginatedResult<T> {
   nextOffset: number;
 }
 
-export async function localGetQuestionErrors(opts?: {
-  topicId?: number;
-  disciplineId?: number;
-  cause?: QuestionError["cause"];
-  limit?: number;
-  offset?: number;
-}): Promise<LocalPaginatedResult<QuestionError>> {
-  let results = await db.questionErrors
+export async function localGetQuestionErrors(
+  opts?: QuestionErrorListFilters,
+): Promise<LocalPaginatedResult<QuestionError>> {
+  const errors = await db.questionErrors
     .where("userId")
     .equals(LOCAL_USER_ID)
-    .reverse()
-    .sortBy("createdAt");
-  if (opts?.topicId)
-    results = results.filter((e) => e.topicId === opts.topicId);
-  if (opts?.disciplineId)
-    results = results.filter((e) => e.disciplineId === opts.disciplineId);
-  if (opts?.cause) results = results.filter(error => error.cause === opts.cause);
+    .toArray();
+  const results = filterQuestionErrorRecords(errors, opts).sort(
+    (a, b) =>
+      (b.createdAt || "").localeCompare(a.createdAt || "") ||
+      (b.id ?? 0) - (a.id ?? 0),
+  );
   const total = results.length;
   const limit = Math.min(opts?.limit ?? 50, 200);
   const offset = opts?.offset ?? 0;

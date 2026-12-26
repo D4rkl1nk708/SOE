@@ -115,6 +115,8 @@ import {
   transitionQuestionErrorReview,
   type ErrorInterventionUse,
   type QuestionErrorReviewAction,
+  filterQuestionErrorRecords,
+  type QuestionErrorListFilters,
 } from "../shared/errorNotebook";
 import {
   recordStatementSignatures,
@@ -3894,16 +3896,6 @@ export async function deleteQuestionSet(
   return { success: db.questionSets.length !== before };
 }
 
-export interface QuestionErrorFilters {
-  topicId?: number;
-  disciplineId?: number;
-  /** Máximo de resultados por página (padrão 50, máx 200) */
-  limit?: number;
-  /** Offset para paginação */
-  offset?: number;
-  cause?: ErrorCause;
-}
-
 export interface PaginatedResult<T> {
   items: T[];
   total: number;
@@ -3913,21 +3905,23 @@ export interface PaginatedResult<T> {
 
 export async function getQuestionErrorsByUser(
   userId: number,
-  opts?: QuestionErrorFilters,
+  opts?: QuestionErrorListFilters,
 ): Promise<PaginatedResult<QuestionError>> {
   const db = readDatabase();
-  let errors = db.questionErrors.filter((e) => e.userId === userId);
-  if (opts?.topicId) errors = errors.filter((e) => e.topicId === opts.topicId);
-  if (opts?.disciplineId)
-    errors = errors.filter((e) => e.disciplineId === opts.disciplineId);
-  if (opts?.cause) errors = errors.filter(error => error.cause === opts.cause);
-  errors.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  errors = errors.map((error) => sanitizeQuestionErrorData(error));
+  const errors = filterQuestionErrorRecords(
+    db.questionErrors.filter((error) => error.userId === userId),
+    opts,
+  ).sort(
+    (a, b) =>
+      (b.createdAt || "").localeCompare(a.createdAt || "") || b.id - a.id,
+  );
 
   const total = errors.length;
   const limit = Math.min(opts?.limit ?? 50, 200);
   const offset = opts?.offset ?? 0;
-  const items = errors.slice(offset, offset + limit);
+  const items = errors
+    .slice(offset, offset + limit)
+    .map(sanitizeQuestionErrorData);
   return {
     items,
     total,

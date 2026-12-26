@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   dueQuestionErrorRetests,
+  filterQuestionErrorRecords,
   initialQuestionErrorReview,
   mergeQuestionErrorReview,
   normalizeQuestionErrorReview,
@@ -38,6 +39,41 @@ import {
 const NOW = new Date("2026-12-18T10:00:00").getTime();
 
 describe("caderno de erros vivo", () => {
+  it("combina disciplina do plano e disciplina da base sem atribuir outro vínculo", () => {
+    const errors = [
+      { id: 1, disciplineId: 4, topicId: 2, cause: "leitura" },
+      {
+        id: 2,
+        disciplineId: 0,
+        bankDisciplina: "Direito Administrativo (Doutrina e Leis Federais)",
+        cause: "leitura",
+      },
+      {
+        id: 3,
+        disciplineId: 7,
+        bankDisciplina: "Direito Administrativo",
+        cause: "leitura",
+      },
+      { id: 4, disciplineId: 4, topicId: 2, cause: "conceito" },
+    ];
+    const scope = {
+      disciplineId: 4,
+      disciplineName: "Direito Administrativo",
+      cause: "leitura",
+    };
+    expect(
+      filterQuestionErrorRecords(errors, scope).map((error) => error.id),
+    ).toEqual([1, 2]);
+    expect(
+      filterQuestionErrorRecords(errors, { ...scope, topicId: 2 }).map(
+        (error) => error.id,
+      ),
+    ).toEqual([1]);
+    expect(filterQuestionErrorRecords(errors, { ids: [4] })).toEqual([
+      errors[3],
+    ]);
+  });
+
   it("nasce pendente com re-teste em 1 dia; revisado agenda 3 dias", () => {
     const initial = initialQuestionErrorReview("2026-12-18T09:00:00.000Z");
     expect(initial.reviewState).toBe("pendente");
