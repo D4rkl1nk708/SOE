@@ -1,5 +1,5 @@
 import { useSearch } from "wouter";
-import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
+import { invalidateStudyState } from "@/lib/studyState";
 import { formatPlainTextHtml } from "@/lib/sanitize";
 import { trpc } from "@/lib/trpc";
 import { PageShell } from "@/components/layout/PageShell";
@@ -72,7 +72,7 @@ function ReviewSession({
   const reviewCard = trpc.flashcard.review.useMutation({
     onSuccess: () => {
       void utils.flashcard.list.invalidate();
-      window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
+      void invalidateStudyState(utils);
     },
   });
 

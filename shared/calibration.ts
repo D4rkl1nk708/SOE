@@ -138,7 +138,9 @@ export function summarizeCalibration(
 
   for (const attempt of list) {
     if (!attempt) continue;
-    const level = normalizeCalibrationLevel(attempt.confidence);
+    const level = normalizeCalibrationLevel(
+      attempt.confidencePhase === "before_result" ? attempt.confidence : null,
+    );
     const bucket = buckets[level];
     bucket.total += 1;
     if (!attempt.answered) continue;

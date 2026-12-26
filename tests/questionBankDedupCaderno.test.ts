@@ -43,6 +43,11 @@ import {
 import { sameQuestionError } from "../shared/errorNotebook";
 import { smartMergeDatabases } from "../shared/merge";
 import * as storage from "../server/jsonStorage";
+import { getDataHealth } from "../server/studyIntelligence";
+import { handleBrowserAnswer } from "../server/browserCaptureService";
+import { reconcileMentorProgress } from "../shared/mentorEpisode";
+import { buildMentorStudentModel } from "../shared/mentorModel";
+import type { MentorOpportunityRecord } from "../shared/types";
 
 const ISO = "2026-01-01T00:00:00.000Z";
 const ENUNCIADO =
@@ -345,6 +350,239 @@ describe("caderno no servidor (A8/A2)", () => {
     storage.closeDatabase();
     storage.resetCache();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const material = {
+    statement: ENUNCIADO,
+    alternatives: [
+      { letter: "C", text: "Certo" },
+      { letter: "E", text: "Errado" },
+    ],
+    correctAnswer: "C",
+  };
+  const base = {
+    id: "base-regressao-01",
+    topicId: 10,
+    disciplineId: 1,
+    answered: true,
+    correct: false,
+    source: "base" as const,
+    questionId: "base:teste",
+    createdAt: ISO,
+    bankDisciplina: "Direito Administrativo",
+    bankAssunto: "Atos Administrativos",
+    confidence: null,
+    confidencePhase: null,
+    chosenAnswer: "E",
+  };
+
+  it("grava uma vez, conserva o reteste e reconcilia correção antiga nos dois sentidos", async () => {
+    await storage.recordQuestionAttempt(1, base, material);
+    storage.closeDatabase();
+    storage.resetCache();
+    const old = structuredClone(storage.readDatabase());
+    expect(old.questionErrors).toHaveLength(1);
+    expect(old.questionReviewState?.[0].appliedAttemptIds).toEqual([base.id]);
+    const id = old.questionErrors[0].id;
+    await storage.setQuestionErrorCause(1, id, "conceito");
+    await storage.setQuestionErrorReviewState(1, id, "superado");
+    for (let i = 0; i < 2; i++)
+      await storage.recordQuestionAttempt(1, base, material);
+    expect(storage.readDatabase().questionErrors[0].reviewState).toBe(
+      "superado",
+    );
+    expect(
+      storage.readDatabase().topics[0].performance?.questionsResolved,
+    ).toBe(1);
+    const edit = { id: base.id, topicId: 10, correct: true };
+    storage.editQuestionAttempt(1, edit);
+    const corrected = structuredClone(storage.readDatabase());
+    expect(corrected.questionErrors).toHaveLength(0);
+    for (const pair of [
+      [old, corrected],
+      [corrected, old],
+    ]) {
+      const a = smartMergeDatabases(
+        structuredClone(pair[0]),
+        structuredClone(pair[1]),
+        1,
+      );
+      const b = smartMergeDatabases(a, structuredClone(old), 1);
+      expect(b.questionErrors).toHaveLength(0);
+      expect(b.topics[0].performance).toMatchObject({
+        questionsResolved: 1,
+        correctCount: 1,
+      });
+      expect(b.questionReviewState[0].dueAt).toBe(
+        corrected.questionReviewState?.[0].dueAt,
+      );
+    }
+    storage.editQuestionAttempt(1, { ...edit, undo: true });
+    expect(storage.readDatabase().questionErrors[0]).toMatchObject({
+      cause: "conceito",
+      reviewState: "superado",
+    });
+    for (const i of [2, 3]) {
+      await storage.recordQuestionAttempt(
+        1,
+        {
+          ...base,
+          id: base.id + i,
+          correct: i === 2,
+          createdAt: "2026-02-0" + i + "T10:00:00.000Z",
+        },
+        material,
+      );
+    }
+    storage.editQuestionAttempt(1, edit);
+    const after = storage.readDatabase();
+    expect(after.questionErrors).toHaveLength(1);
+    expect(after.questionErrors[0].lastWrongAt).toBe(
+      "2026-02-03T10:00:00.000Z",
+    );
+    expect(after.questionReviewState?.[0].appliedAttemptIds).toHaveLength(3);
+    expect(after.topics[0].performance).toMatchObject({
+      questionsResolved: 3,
+      correctCount: 2,
+    });
+  });
+
+  it("Ficha 0/0 é válida, tópico positivo ausente é diagnosticado e o outro perfil fica isolado", async () => {
+    await storage.recordQuestionAttempt(
+      1,
+      { ...base, topicId: null, disciplineId: undefined },
+      material,
+    );
+    expect((await getDataHealth(1)).orphanErrors).toBe(0);
+    const db = storage.readDatabase();
+    db.questionErrors[0].topicId = 999;
+    storage.writeDatabase(db);
+    expect((await getDataHealth(1)).orphanErrors).toBe(1);
+    expect((await storage.getQuestionErrorsByUser(2, {})).total).toBe(0);
+  });
+
+  it("jornada de Direito: 18/30 no Browser, eco, correção, desfazer, treino inédito 9/10", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const day = Date.parse("2026-12-12T15:00:00.000Z");
+      vi.setSystemTime(day);
+      const db = syntheticDb();
+      db.users.push({ ...db.users[0], id: 2, openId: "controle" });
+      db.users[0].settings.exams = [
+        { id: "x", name: "Outra", date: "2026-12-15" },
+        {
+          id: "a",
+          name: "Alvo",
+          date: "2027-01-01",
+          editalRows: [{ incidencia: 50, topicIds: [10] }],
+        },
+      ];
+      db.users[0].settings.activeExamId = "a";
+      db.topics[0].name = "Administração Indireta";
+      db.topics.push({
+        ...db.topics[0],
+        id: 11,
+        name: "Orientação a Objetos",
+        disciplineId: 2,
+      });
+      db.disciplines.push({ ...db.disciplines[0], id: 2, name: "TI" });
+      db.users[0].settings.studySessionLog = [
+        {
+          startedAt: new Date(day - 1000).toISOString(),
+          endedAt: new Date(day + 10000).toISOString(),
+          topicId: 11,
+          questions: 0,
+          correct: 0,
+        },
+      ];
+      storage.writeDatabase(db);
+      for (let i = 0; i < 30; i++) {
+        const captureId = "browser-1234567890-" + i;
+        const input = {
+          captureId,
+          assunto: "Administração Indireta",
+          disciplina: "Direito Administrativo",
+          questionId: "q" + i,
+          correctAdd: i < 18 ? 1 : 0,
+          errorAdd: i >= 18 ? 1 : 0,
+        };
+        await handleBrowserAnswer(1, input);
+        if (i === 29) await handleBrowserAnswer(1, input);
+        if (i >= 18)
+          await storage.saveQuestionError({
+            userId: 1,
+            topicId: 10,
+            disciplineId: 1,
+            source: "browser",
+            questionId: "q" + i,
+            statement: "Item sintético " + i,
+            alternatives: [],
+            cause: i < 26 ? "conceito" : "leitura",
+            attemptIds: [captureId],
+          });
+      }
+      const first = storage.readDatabase();
+      expect(first.topics[0].performance).toMatchObject({
+        questionsResolved: 30,
+        correctCount: 18,
+        accuracy: 60,
+      });
+      expect(first.questionErrors).toHaveLength(12);
+      expect(
+        first.questionErrors.filter((e) => e.cause === "conceito"),
+      ).toHaveLength(8);
+      const edit = { id: "browser-1234567890-29", correct: true, topicId: 10 };
+      storage.editQuestionAttempt(1, edit);
+      expect(storage.readDatabase().questionErrors).toHaveLength(11);
+      storage.closeDatabase();
+      storage.resetCache();
+      vi.setSystemTime(day + 2000);
+      storage.editQuestionAttempt(1, { ...edit, undo: true });
+      const restored = storage.readDatabase();
+      expect(restored.questionErrors).toHaveLength(12);
+      expect(restored.users[0].settings.studySessionLog?.[0].questions).toBe(0);
+      const model = buildMentorStudentModel({
+        topics: restored.topics,
+        disciplines: restored.disciplines,
+        errors: restored.questionErrors,
+        revisions: [],
+        facts: [],
+        now: day + 2000,
+        settings: restored.users[0].settings,
+      });
+      expect(model.examName).toBe("Alvo");
+      expect(model.topics[0]).toMatchObject({
+        errorsLast30: 12,
+        examWeight: 50,
+      });
+      const offer = {
+        state: "accepted",
+        reactionAt: new Date(day + 3000).toISOString(),
+        topicId: 10,
+        prepared: { type: "questoes", count: 10, questionErrorIds: [] },
+      } as unknown as MentorOpportunityRecord;
+      for (let i = 0; i < 10; i++) {
+        const row = {
+          ...base,
+          id: "base-treino-000" + i,
+          questionId: "base:treino-" + i,
+          createdAt: new Date(day + 4000 + i).toISOString(),
+          correct: i < 9,
+        };
+        await storage.recordQuestionAttempt(1, row, material);
+        if (i === 9) await storage.recordQuestionAttempt(1, row, material);
+      }
+      const attempts = await storage.getAllQuestionAttempts(1);
+      expect(attempts).toHaveLength(40);
+      const result = reconcileMentorProgress(offer, [], attempts, day + 5000);
+      expect(result?.comparison?.fresh).toEqual({
+        before: { correct: 18, total: 30 },
+        after: { correct: 9, total: 10 },
+      });
+      expect(await storage.getAllQuestionAttempts(2)).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   const baseError = {

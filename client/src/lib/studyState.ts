@@ -50,6 +50,18 @@ export function invalidateStudyState(
   if (scope === "all" || scope === "attempt") {
     jobs.push(utils.study.calibration.invalidate());
     jobs.push(utils.study.attemptTrends.invalidate());
+    jobs.push(
+      utils.questionError?.list?.invalidate(),
+      utils.questionError?.causes?.invalidate(),
+      utils.study.listQuestionReviewDue?.invalidate(),
+      utils.study.listBaseAttempts?.invalidate(),
+      utils.study.questionHistory?.invalidate(),
+      utils.study.ledger?.invalidate(),
+      utils.study.attemptsForHistory?.invalidate(),
+      utils.study.recentSessions?.invalidate(),
+      utils.mentor?.contextOverview?.invalidate(),
+      utils.topic?.list?.invalidate(),
+    );
   }
   if (scope === "all" || scope === "session") {
     jobs.push(utils.study.recentSessions.invalidate());

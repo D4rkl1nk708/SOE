@@ -30,14 +30,7 @@ export function AttemptHistory() {
     onSuccess: async () => {
       setEdit(null);
       toast.success("Tentativa atualizada.");
-      await Promise.all([
-        invalidateStudyState(utils, "attempt"),
-        utils.study.attemptsForHistory.invalidate(),
-        utils.study.listBaseAttempts.invalidate(),
-        utils.study.recentSessions.invalidate(),
-        utils.study.ledger.invalidate(),
-        utils.study.questionHistory.invalidate(),
-      ]);
+      await invalidateStudyState(utils, "attempt");
     },
     onError: (error) => toast.error(error.message),
   });

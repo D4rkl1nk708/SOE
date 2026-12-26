@@ -32,7 +32,14 @@ export function attemptEvolution(
   >();
   const gaps = new Map<
     string,
-    { discipline: string; topic: string; misses: number }
+    {
+      discipline: string;
+      topic: string;
+      misses: number;
+      total: number;
+      sample: number;
+      weightedMisses: number;
+    }
   >();
   for (const attempt of ordered) {
     const source = attempt.source ?? "manual";
@@ -43,18 +50,17 @@ export function attemptEvolution(
       source === "simulado" ||
       attempt.studyMode === "simulado" ||
       attempt.context === "simulado";
-    const kind = simulado
-      ? "Simulado"
-      : history.has(key) || attempt.fresh === false
-        ? "Refeitas"
-        : "Primeiras";
+    const repeated = history.has(key) || attempt.fresh === false;
+    const kind = simulado ? "Simulado" : repeated ? "Refeitas" : "Primeiras";
     history.add(key);
     const day = localDayFrom(attempt.createdAt);
     if (
       !day ||
       day < start ||
       day > today ||
-      (filter.source !== "all" && source !== filter.source)
+      (filter.source !== "all" &&
+        source !== filter.source &&
+        !(filter.source === "simulado" && simulado))
     )
       continue;
     const anchor = new Date(day + "T12:00:00");
@@ -68,21 +74,58 @@ export function attemptEvolution(
     item.total++;
     if (attempt.correct) item.correct++;
     buckets.set(week + kind, item);
-    if (!attempt.correct && attempt.bankDisciplina && attempt.bankAssunto) {
+    if (attempt.bankDisciplina && attempt.bankAssunto) {
       const k = JSON.stringify([attempt.bankDisciplina, attempt.bankAssunto]);
       const gap = gaps.get(k) ?? {
         discipline: attempt.bankDisciplina,
         topic: attempt.bankAssunto,
         misses: 0,
+        total: 0,
+        sample: 0,
+        weightedMisses: 0,
       };
-      gap.misses++;
+      gap.total++;
+      const weight = repeated ? 0.5 : 1;
+      gap.sample += weight;
+      if (!attempt.correct) {
+        gap.misses++;
+        gap.weightedMisses += weight;
+      }
       gaps.set(k, gap);
     }
   }
+  // Limite inferior de Wilson como heurística conservadora. Uma repetição
+  // pesa metade na ordenação, mas segue inteira nos totais visíveis.
+  const score = ({
+    sample: n,
+    weightedMisses,
+  }: {
+    sample: number;
+    weightedMisses: number;
+  }) => {
+    const p = weightedMisses / n;
+    const z = 1.96;
+    return (
+      (p +
+        (z * z) / (2 * n) -
+        z * Math.sqrt((p * (1 - p) + (z * z) / (4 * n)) / n)) /
+      (1 + (z * z) / n)
+    );
+  };
+  const best = [...gaps.values()]
+    .filter((gap) => gap.misses > 0)
+    .sort((a, b) => score(b) - score(a) || b.total - a.total)[0];
   return {
     rows: [...buckets.values()]
       .reverse()
       .sort((a, b) => b.date.localeCompare(a.date)),
-    focus: [...gaps.values()].sort((a, b) => b.misses - a.misses)[0] ?? null,
+    focus: best
+      ? {
+          discipline: best.discipline,
+          topic: best.topic,
+          misses: best.misses,
+          total: best.total,
+        }
+      : null,
   };
 }

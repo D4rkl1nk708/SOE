@@ -1,3 +1,4 @@
+import { lastWrongAt } from "./errorNotebook";
 /**
  * Catálogo de sinais como dado (P0).
  *
@@ -1126,12 +1127,14 @@ function prepareAction(input: {
   const errors = input.errors
     .filter(
       (error) =>
-        (!error.createdAt ||
-          error.createdAt >=
+        error.reviewState !== "superado" &&
+        (!input.topicIds || input.topicIds.includes(error.topicId)) &&
+        (!lastWrongAt(error) ||
+          lastWrongAt(error) >=
             new Date(input.now - 30 * 86_400_000).toISOString()) &&
         (input.topicId == null || error.topicId === input.topicId),
     )
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    .sort((a, b) => lastWrongAt(b).localeCompare(lastWrongAt(a)));
 
   if (input.action === "revisao") {
     if (open.length === 0) return null;
@@ -1173,6 +1176,11 @@ function prepareAction(input: {
       windowDays == null
         ? null
         : new Date(input.now - windowDays * 86_400_000).toISOString();
+    const resolved = new Set(
+      input.errors
+        .filter((e) => e.reviewState === "superado" && e.questionId)
+        .map((e) => e.questionId),
+    );
     const wrong = (input.attempts ?? []).filter(
       (attempt) =>
         attempt.answered === true &&
@@ -1180,6 +1188,7 @@ function prepareAction(input: {
         attempt.context !== "pretest" &&
         typeof attempt.questionId === "string" &&
         attempt.questionId.trim() !== "" &&
+        !resolved.has(attempt.questionId) &&
         (input.topicId == null || attempt.topicId === input.topicId) &&
         (!input.topicIds || input.topicIds.includes(attempt.topicId ?? -1)) &&
         (windowStart == null ||

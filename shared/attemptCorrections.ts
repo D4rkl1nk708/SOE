@@ -1,5 +1,10 @@
 import { z } from "zod";
-import type { QuestionAttempt, Topic, UserSettings } from "./types";
+import type {
+  QuestionAttempt,
+  QuestionError,
+  Topic,
+  UserSettings,
+} from "./types";
 import { applyPerformanceDelta } from "./questionPerformance";
 import { guidedBankSessionId } from "./bankActivity";
 
@@ -17,6 +22,7 @@ export type AttemptCorrection = {
   originalCorrect: boolean;
   originalDisciplineId?: number;
   undone?: boolean;
+  archivedError?: QuestionError;
 };
 
 export function changeAttemptCounters(
@@ -66,7 +72,9 @@ export function applyAttemptEdit(
     ...before,
     correct: afterCorrect,
     topicId,
-    disciplineId: afterTopic?.disciplineId,
+    disciplineId:
+      afterTopic?.disciplineId ??
+      (input.undo ? original.originalDisciplineId : undefined),
     pendingClassification:
       topicId == null ? before.pendingClassification : undefined,
     correction: { ...original, at, undone: input.undo || undefined },
@@ -122,6 +130,9 @@ export function applyAttemptEdit(
   );
   if (event) {
     event.correct = next.correct;
+    event.title = `${next.correct ? "Acertou" : "Errou"}: ${afterTopic?.name ?? next.bankAssunto ?? "questão"}`;
+    if (before.disciplineId !== next.disciplineId)
+      event.disciplineName = undefined;
     event.topicId = next.topicId ?? undefined;
     event.topicName = afterTopic?.name;
     event.disciplineId = afterTopic?.disciplineId;

@@ -6,6 +6,7 @@
  * Regra: sem dado, o contexto diz que não há dado. Nada aqui inventa número,
  * lê storage, rede ou IA.
  */
+import { lastWrongAt } from "./errorNotebook";
 import { computeEditalCoverage } from "./editalCoverage";
 import { localDayFrom, localDayISO } from "./localDay";
 import { countableMockExams, mockExamScorePct } from "./mockExamStats";
@@ -848,7 +849,7 @@ export function buildMentorFullContext(
     shown: errors.length,
     truncated: errorsTotal > errors.length,
     last30d: errors.filter(
-      (error) => !error.createdAt || String(error.createdAt) >= cutoff30,
+      (error) => !lastWrongAt(error) || lastWrongAt(error) >= cutoff30,
     ).length,
     dominantCause: dominant(errors.map((error) => error.cause)),
     dominantOrigin: dominant(errors.map((error) => error.errorOrigin)),
@@ -1079,7 +1080,7 @@ export function buildMentorFullContext(
       detail: errorNotebook.truncated
         ? `${errorNotebook.total} no total; detalhe calculado sobre os ${errorNotebook.shown} mais recentes (${errorNotebook.last30d} deles nos últimos 30 dias)`
         : `${errorNotebook.last30d} nos últimos 30 dias`,
-      updatedAt: latestDate(errors.map((error) => error.createdAt)),
+      updatedAt: latestDate(errors.map((error) => lastWrongAt(error))),
     },
     {
       id: "revisoes",
@@ -1140,7 +1141,8 @@ export function buildMentorFullContext(
         ? `${discipline} > ${topicName}`
         : String(topicName)
       : discipline;
-    const at = error.createdAt ? Date.parse(String(error.createdAt)) : NaN;
+    if (error.reviewState === "superado") continue;
+    const at = Date.parse(lastWrongAt(error));
     if (!label || !Number.isFinite(at)) continue;
     errorAttempts.push({
       id: error.id != null ? `erro-${error.id}` : undefined,

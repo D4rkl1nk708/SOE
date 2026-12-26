@@ -14,7 +14,7 @@ const attempt = (
   answered: true,
   correct,
   confidence,
-  confidencePhase: confidence ? "after_result" : null,
+  confidencePhase: confidence ? "before_result" : null,
   ...extra,
 });
 

@@ -417,7 +417,7 @@ async function learnFactsForUser(
         storage.getDashboardStats(userId),
         storage.getDisciplineRebalanceReport(userId),
         storage
-          .getQuestionErrorsByUser(userId, { limit: 60 })
+          .getQuestionErrorsByUser(userId, { allForAnalysis: true })
           .then((result) => result.items),
         storage.getTopicsByUser(userId),
         storage.getRevisionsByUser(userId),
@@ -431,6 +431,8 @@ async function learnFactsForUser(
         topicId: error.topicId ?? null,
         disciplineId: error.disciplineId ?? null,
         createdAt: error.createdAt ?? null,
+        lastWrongAt: error.lastWrongAt,
+        reviewState: error.reviewState,
       })),
       topics: topics.map((topic: any) => ({
         id: topic.id,
@@ -710,7 +712,7 @@ async function mentorFullContextFor(
     read("revisoes", () => storage.getRevisionsByUser(userId), [] as any[]),
     read(
       "caderno_erros",
-      () => storage.getQuestionErrorsByUser(userId, {}),
+      () => storage.getQuestionErrorsByUser(userId, { allForAnalysis: true }),
       { items: [] as any[], total: 0 } as any,
     ),
     read("simulados", () => storage.getMockExamsByUser(userId), [] as any[]),
@@ -778,7 +780,7 @@ async function mentorPolicyDataFor(
     storage.getDashboardStats(userId),
     storage.getRevisionsByUser(userId),
     storage.getDisciplineRebalanceReport(userId),
-    storage.getQuestionErrorsByUser(userId, { limit: 200 }),
+    storage.getQuestionErrorsByUser(userId, { allForAnalysis: true }),
     storage.getTopicsByUser(userId),
     storage.getDisciplinesByUser(userId),
     storage.listMentorFacts(userId),
@@ -1140,7 +1142,9 @@ export const mentorRouter = router({
         storage.getDisciplinesByUser(ctx.user.id),
         storage.getTopicsByUser(ctx.user.id),
         storage.getRevisionsByUser(ctx.user.id),
-        storage.getQuestionErrorsByUser(ctx.user.id, {}).then((r) => r.items),
+        storage
+          .getQuestionErrorsByUser(ctx.user.id, { allForAnalysis: true })
+          .then((r) => r.items),
         storage.getDisciplineRebalanceReport(ctx.user.id),
         storage.getForgettingVelocityByDiscipline(ctx.user.id),
       ]);
@@ -3015,7 +3019,7 @@ Mentor:`;
         let errors: any = { items: [] };
         try {
           errors = await storage.getQuestionErrorsByUser(ctx.user.id, {
-            limit: 200,
+            allForAnalysis: true,
           });
         } catch {
           errors = { items: [] };
@@ -3710,7 +3714,7 @@ TUTOR: responda ao aluno agora, em português, seguindo a política acima. Se a 
             matchTopicId = weakTopics[0].id;
             const errors = await storage.getQuestionErrorsByUser(ctx.user.id, {
               topicId: matchTopicId,
-              limit: 1000,
+              allForAnalysis: true,
             });
             bankQuestionCount = errors.items.filter(
               (q) => q.source === "mined",
@@ -5393,10 +5397,10 @@ DADOS:
       storage.getUserSettings(ctx.user.id) as Promise<any>,
       storage.getRevisionsByUser(ctx.user.id),
       storage
-        .getQuestionErrorsByUser(ctx.user.id, { limit: 200 })
+        .getQuestionErrorsByUser(ctx.user.id, { allForAnalysis: true })
         .then((rows) => rows.items),
       storage.listMentorOpportunities(ctx.user.id, { limit: 500 }),
-      storage.getQuestionAttempts(ctx.user.id, 3000),
+      storage.getAllQuestionAttempts(ctx.user.id),
     ]);
     const deliveredCount =
       agenda.filter((item) => item.kind !== "follow_up").length +

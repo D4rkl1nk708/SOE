@@ -108,7 +108,7 @@ describe("contexto honesto no servidor", () => {
     expect(source?.count).toBe(1);
   });
 
-  it("caderno truncado mostra total real no painel do servidor", async () => {
+  it("caderno inteiro entra no agregado do painel do servidor", async () => {
     const db = storage.readDatabase() as any;
     db.questionErrors = Array.from({ length: 60 }, (_, index) => ({
       id: index + 1,
@@ -123,13 +123,13 @@ describe("contexto honesto no servidor", () => {
     const overview = await caller.mentor.contextOverview();
     expect(overview.errorNotebook).toMatchObject({
       total: 60,
-      shown: 50,
-      truncated: true,
+      shown: 60,
+      truncated: false,
     });
     const source = overview.sources.find(
       (row: any) => row.id === "caderno_erros",
     );
     expect(source?.count).toBe(60);
-    expect(source?.detail).toContain("50 mais recentes");
+    expect(source?.detail).not.toContain("50 mais recentes");
   });
 });

@@ -64,6 +64,55 @@ describe.skipIf(!hasSqlite)("Motor SQLite (node:sqlite)", () => {
     expect(sqliteEngine.isSqliteAvailable()).toBe(true);
   });
 
+  it.each(["questionAttempts", "questionErrors", "questionReviewState"])(
+    "reverte escrita interrompida em %s no SQLite",
+    async (collection) => {
+      await storage.upsertUser({
+        openId: "atomic-base",
+        name: "Perfil sintético",
+      });
+      const { id } = (await storage.getUserByOpenId("atomic-base"))!;
+      const base = {
+        id: "base-regressao-sqlite",
+        source: "base" as const,
+        questionId: "base:sqlite",
+        topicId: null,
+        correct: false,
+        answered: true,
+        confidence: null,
+        confidencePhase: null,
+      };
+      const material = {
+        statement: "Enunciado sintético",
+        alternatives: [],
+        correctAnswer: "B",
+      };
+      const { DatabaseSync } = await import("node:sqlite");
+      const sqlite = new DatabaseSync(path.join(dataDir, "soe.sqlite"));
+      try {
+        sqlite.exec(
+          `CREATE TRIGGER abort_test BEFORE INSERT ON records WHEN NEW.collection = '${collection}' BEGIN SELECT RAISE(ABORT, 'falha de teste'); END`,
+        );
+        await expect(
+          storage.recordQuestionAttempt(id, base, material),
+        ).rejects.toThrow("falha de teste");
+        sqlite.exec("DROP TRIGGER abort_test");
+        const interrupted = storage.readDatabase();
+        expect(interrupted.questionAttempts).toHaveLength(0);
+        expect(interrupted.questionErrors).toHaveLength(0);
+        expect(interrupted.questionReviewState).toHaveLength(0);
+        await storage.recordQuestionAttempt(id, base, material);
+        await storage.recordQuestionAttempt(id, base, material);
+        const recovered = storage.readDatabase();
+        expect(recovered.questionAttempts).toHaveLength(1);
+        expect(recovered.questionErrors).toHaveLength(1);
+        expect(recovered.questionReviewState).toHaveLength(1);
+      } finally {
+        sqlite.close();
+      }
+    },
+  );
+
   it("faz o CRUD básico e cria o arquivo soe.sqlite", async () => {
     await storage.upsertUser({ openId: "u-sql", name: "SQL User" });
     const user = (await storage.getUserByOpenId("u-sql"))!;

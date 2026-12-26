@@ -5,7 +5,7 @@ Consulte a arquitetura antes de alterar fluxos compartilhados, siga as decisões
 produto da seção 3 e atualize o estado e as pendências na mesma mudança que alterar
 o comportamento. Os caminhos no catálogo são relativos à raiz do repositório.
 
-**Versão do checkout:** 6.20.1. **Última release publicada
+**Versão do checkout:** 6.21.0. **Última release publicada
 verificada:** 6.20.1, com APK, instalador Windows, AppImage, metadados
 de atualização e pacote da base.
 As seções 1 a 3 descrevem o produto e seus contratos, a seção 4 registra o histórico,
@@ -1264,13 +1264,10 @@ em telas estreitas.
 
 ## 10. Consolidação do SOE
 
-**Estado do plano — pendente de implementação.** Referência para a análise:
-`v6.20.1`, commit `d46ef3b`. A versão sugerida para a consolidação é
-`6.21.0`. Os itens 1 a 8 registram problemas identificados por leitura do
-código e os testes necessários para reproduzi-los. Os itens 9 a 16 descrevem
-ajustes de decisão do Mentor. As integrações do §10.4 aproveitam capacidades
-existentes, algumas já parciais. Conferir cada caminho na versão em que
-começar o trabalho e registrar a evidência antes de marcar um item.
+**Implementação registrada na versão 6.21.0.** O diagnóstico parte da
+v6.20.1, commit `d46ef3b`. O plano foi enviado separadamente no commit
+`b5b033b`. Os itens abaixo descrevem a entrega e seus critérios de aceite.
+Veja a cobertura local e as lacunas por plataforma no §10.5.
 
 **Objetivo.** Depois de responder, corrigir, refazer ou sincronizar uma
 questão, o aluno deve conseguir reconhecer a mesma atividade em Questões,
@@ -1310,7 +1307,7 @@ têm agendas próprias. Uma ação só conclui o compromisso ao qual está vincu
 
 ### 10.2. Correções de dados, filtros e recomendações
 
-- [ ] **1. Corrigir a sequência de erros informada pelo Mentor.**
+- [x] **1. Corrigir a sequência de erros informada pelo Mentor.**
   `shared/mentorModel.ts` calcula `errorsLast30` a partir de registros do
   caderno. `shared/mentorCycle.ts` passa esse total como `errorStreak`
   e `shared/mentorIntervention.ts` pode citar “erros seguidos” e elevar a
@@ -1323,7 +1320,7 @@ têm agendas próprias. Uma ação só conclui o compromisso ao qual está vincu
   dois. Corrigir o último para acerto zera a sequência. Uma amostra
   truncada exige buscar o restante ou declarar apenas o mínimo conhecido.
 
-- [ ] **2. Recuperar gravações parciais de uma resposta.**
+- [x] **2. Recuperar gravações parciais de uma resposta.**
   Em `client/src/pages/QuestionBank.tsx`, `recordAnswer` grava tentativa,
   erro e revisão em operações separadas. A fila de tentativa pode ser
   confirmada antes de `questionError.save` falhar. Reutilizar a identidade
@@ -1338,7 +1335,7 @@ têm agendas próprias. Uma ação só conclui o compromisso ao qual está vincu
   de erro, uma entrada no caderno. A mensagem de gravação deve indicar
   as pendências reais. Reenvio tardio não pode reabrir erro já superado.
 
-- [ ] **3. Propagar edição e desfazer do Histórico.**
+- [x] **3. Propagar edição e desfazer do Histórico.**
   Partir de `shared/attemptCorrections.ts`, `editQuestionAttempt` em
   `server/jsonStorage.ts`, `localEditQuestionAttempt` em
   `client/src/lib/localDb.ts` e `client/src/components/AttemptHistory.tsx`.
@@ -1353,7 +1350,7 @@ têm agendas próprias. Uma ação só conclui o compromisso ao qual está vincu
   tópico e correção da primeira de três tentativas. Reabrir e mesclar com
   uma cópia anterior. Conferir totais, estado e prazos nos dois aparelhos.
 
-- [ ] **4. Remover o corte de 200 dos indicadores globais.**
+- [x] **4. Remover o corte de 200 dos indicadores globais.**
   `getQuestionErrorsByUser` e `localGetQuestionErrors` limitam cada página
   a 200. Rastrear os consumidores em `server/mentorRouter.ts`,
   `server/mentorProactive.ts`, `server/studyIntelligence.ts`,
@@ -1366,7 +1363,7 @@ têm agendas próprias. Uma ação só conclui o compromisso ao qual está vincu
   retestes vencidos de A entre os mais antigos. O caderno, o contexto do
   Mentor e o resumo usado nas notificações de A devem encontrar os cinco.
 
-- [ ] **5. Respeitar os filtros ao tocar em Revisar erros.**
+- [x] **5. Respeitar os filtros ao tocar em Revisar erros.**
   Em `QuestionBank.tsx`, `startWrongReview` inicia com `emptyFilter()` e o
   contador usa todos os IDs errados. Compartilhar o recorte da lista com
   o contador e o sorteio. Cruzar os IDs elegíveis com disciplina, assunto,
@@ -1377,7 +1374,7 @@ têm agendas próprias. Uma ação só conclui o compromisso ao qual está vincu
   Conferir contador e IDs do treino. Se faltar material, informar a
   quantidade disponível e manter o filtro.
 
-- [ ] **6. Distinguir ausência de vínculo de referência quebrada.**
+- [x] **6. Distinguir ausência de vínculo de referência quebrada.**
   Em `getDataHealth` de `server/studyIntelligence.ts`, o teste de
   `orphanErrors` inclui IDs zero. A Base SOE admite registros sem vínculo
   com o plano. Usar a mesma interpretação na verificação, na prévia de
@@ -1386,7 +1383,7 @@ têm agendas próprias. Uma ação só conclui o compromisso ao qual está vincu
   **Aceite.** O registro válido com IDs 0/0 e matéria da base permanece
   utilizável. Uma referência positiva a tópico removido entra no diagnóstico.
 
-- [ ] **7. Unificar a classificação da disciplina e do assunto.**
+- [x] **7. Unificar a classificação da disciplina e do assunto.**
   `getErrorCauseSummary` agrupa erros sem vínculo no ID zero. Reutilizar
   os nomes originais `bankDisciplina` e `bankAssunto` no resumo, seletores
   e filtros. Usar o vínculo explícito quando válido e as normalizações
@@ -1396,7 +1393,7 @@ têm agendas próprias. Uma ação só conclui o compromisso ao qual está vincu
   vínculo compõem o mesmo total quando a equivalência é segura. Assuntos
   homônimos de disciplinas diferentes permanecem separados.
 
-- [ ] **8. Desvincular treino por causa e fila de retestes da página aberta.**
+- [x] **8. Desvincular treino por causa e fila de retestes da página aberta.**
   Em `client/src/pages/QuestionErrors.tsx`, `causeScopes` e
   `variantRetestQueue` recebem apenas a página atual. Reusar os critérios
   de `shared/errorNotebook.ts` no conjunto filtrado do perfil. Aplicar os
@@ -1414,44 +1411,44 @@ sem chamadas adicionais de IA no fluxo padrão. Para cada mudança, testar
 o dado de entrada, a prioridade resultante, a justificativa exibida e
 o destino aberto. Respeitar as regras de comunicação do §3.
 
-- [ ] **9. Erros superados.** Em `shared/mentorCycle.ts` e
+- [x] **9. Erros superados.** Em `shared/mentorCycle.ts` e
   `shared/mentorOpportunity.ts`, separar histórico de dificuldade e
   necessidade atual. Dois erros conceituais antigos já superados, seguidos
   de acertos recentes, devem perder prioridade diante de uma dificuldade
   ativa comparável. Preservar a revisão futura quando ela estiver agendada.
-- [ ] **10. Reincidência.** A deduplicação do caderno conserva `createdAt`.
+- [x] **10. Reincidência.** A deduplicação do caderno conserva `createdAt`.
   Usar a ocorrência real mais recente para calcular recência e reabertura.
   Testar uma questão criada há 60 dias, superada e errada hoje. Ela volta
   a pendente uma vez. Editar uma nota, classificar a causa ou importar o
   mesmo backup não equivale a errar novamente.
-- [ ] **11. Volume e dificuldade.** Confrontar erros com total respondido,
+- [x] **11. Volume e dificuldade.** Confrontar erros com total respondido,
   janela, tamanho da amostra, primeiras tentativas e repetições.
   `shared/attemptEvolution.ts` ordena o foco pelo número bruto de falhas.
   Manter o significado dos totais exibidos e usar a taxa com amostra na
   recomendação. Em condições comparáveis, distinguir 20/500 erros (4%)
   de 10/15 (67%). Uma única resposta deve ter peso proporcional à incerteza.
-- [ ] **12. Confiança.** Reusar `shared/calibration.ts` e
+- [x] **12. Confiança.** Reusar `shared/calibration.ts` e
   `shared/mentorIntervention.ts`. Testar erro com certeza, erro por chute,
   acerto inseguro e acerto consistente. Verificar se a ação adequada é
   reparar o conceito, pedir justificativa ou seguir o plano. Usar apenas
   confiança declarada antes do gabarito para medir calibração. Manter
   confiança ausente como desconhecida.
-- [ ] **13. Recuperação.** Ao encerrar o treino recomendado, vincular o
+- [x] **13. Recuperação.** Ao encerrar o treino recomendado, vincular o
   resultado à oferta e ao tópico corretos. Reutilizar `shared/mentorEpisode.ts`,
   `shared/mentorEfficacy.ts` e o histórico de tentativas. Comparar inéditas
   e repetidas separadamente. Com melhora sustentada, reordenar o próximo
   bloco. Se houver só repetição imediata, manter a incerteza sobre retenção.
-- [ ] **14. Coerência entre Hoje, Plano e Mentor.** Conferir os consumidores
+- [x] **14. Coerência entre Hoje, Plano e Mentor.** Conferir os consumidores
   de `study.overview`, a sugestão aceita e a agenda. Compartilhar fatos,
   prioridades e estado de conclusão. Uma tarefa fixada, um compromisso
   aceito ou uma diferença de período devem explicar divergências. Ao
   concluir uma revisão, as três telas deixam de cobrá-la na próxima leitura.
-- [ ] **15. Concurso ativo.** Reutilizar `shared/reviewQueue.ts`,
+- [x] **15. Concurso ativo.** Reutilizar `shared/reviewQueue.ts`,
   `shared/editalCoverage.ts` e `shared/mentorExam.ts` para conciliar peso,
   incidência, prazo, desempenho e disponibilidade de questões. Trocar o
   concurso deve atualizar prioridade e destino do treino. Preservar
   ausência de medidas e vínculos manuais do edital.
-- [ ] **16. Eficácia das orientações.** Verificar a comparação de sete dias
+- [x] **16. Eficácia das orientações.** Verificar a comparação de sete dias
   antes e depois e o mínimo de cinco tentativas elegíveis em cada janela
   do §8.10. Aproveitar comparações repetidas do mesmo tema e intervenção
   para ajustar a preferência entre estratégias disponíveis. Distinguir abrir,
@@ -1517,8 +1514,40 @@ virada do dia e falhas de gravação. Executar os comandos do §7 para tipos,
 lint, testes, jornadas, build limpo e Playwright. Validar a conversa do
 Mentor com variações inéditas, dados sintéticos e registro do resultado.
 
-**Estado de entrega.** Marcar cada item concluído somente depois de ligar
-o fluxo real e validar o resultado após reabrir. Registrar aqui o commit,
-os testes, os cenários observados e as lacunas por plataforma. Distinguir
-Chromium em largura móvel, Android com Dexie emulado, APK em aparelho e
-Electron instalado. Seguir os §§3 e 7 para privacidade e publicação.
+**Validação da 6.21.0.** Os testes de gravação provocaram falhas na tentativa,
+no caderno e na revisão no SQLite e nas escritas equivalentes no Dexie.
+A operação voltou ao estado anterior. Reabrir e reenviar o mesmo ID
+preservou uma única tentativa e um único efeito por registro. A mescla
+nos dois sentidos manteve a correção mais recente e o prazo da revisão.
+A jornada sintética registrou 18 acertos em 30 respostas do Browser,
+doze erros, correção e desfazer, e depois nove acertos em dez inéditas.
+O perfil de controle permaneceu isolado. O caso de recuperação por oferta
+também cobre repetição imediata, recaída, falta de amostra, ajuda e tentativa
+de outro assunto ou fora da janela.
+
+Os 23 testes Playwright passaram no build de produção em Chromium, em
+resolução de desktop e de celular. Também passaram as 41 jornadas do
+projeto e os 12 testes do armazenamento SQLite. No modo Android emulado, o Dexie
+gravou tentativa, revisão e favorito sem RPC. A segunda página do
+caderno e a recuperação de falha de consulta foram exercitadas com dados
+sintéticos. Em Revisar erros, o contador e o treino devolveram a mesma
+questão de TI, Redes e CEBRASPE no recorte de 2020. A opção Só inéditas
+bloqueou o início desse treino. O teste de volume cobre 0, 1, 200, 201,
+205 e 1.001 erros.
+
+A confirmação da resposta usa ID da tentativa. O Browser atualizado envia
+um ID de captura e os clientes antigos continuam usando a proteção por
+tempo e identidade. A repetição na mesma tela com um banner que só
+reaparece permanece indistinguível de um redesenho. O catálogo de
+alternativas e o gabarito são conservados quando existe material
+suficiente. Uma correção de dado legado pode ter apenas o trecho original
+e não cria um gabarito por inferência. As comparações de evolução durante
+a semana são provisórias. O Mentor só usa os resultados para reordenar
+estratégias após a janela de sete dias e com amostras suficientes de
+questões inéditas em mais de um episódio comparável.
+
+**Cobertura de plataforma.** A validação desta rodada foi local, com
+SQLite, Dexie, Chromium e as suítes de conversa com dados sintéticos.
+APK em aparelho físico, Electron instalado, captura ao vivo no TEC e
+chamada a um provedor de IA ficam fora do que foi verificado. Nenhuma
+chave, backup pessoal ou dado de aluno integra os commits.

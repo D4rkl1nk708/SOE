@@ -16,7 +16,10 @@ import { localDayISO } from "@shared/localDay";
 import { isCorrectAnswer, makeBankRef } from "@shared/questionBank";
 import { statementSignatureOf } from "@shared/officialExamImport";
 import {
+  acknowledgePendingAttempt,
   bankStatus,
+  newBankAttemptId,
+  queuePendingAttempt,
   drawBank,
   emptyFilter,
   isCertoErrado,
@@ -26,6 +29,9 @@ import {
 export type SimuladoMode = "multiple" | "cebraspe";
 
 export type GeneratedQuestion = {
+  submissionKey?: string;
+  bankDisciplina?: string;
+  bankAssunto?: string;
   id: string;
   number: number;
   disciplineId: number;
@@ -149,13 +155,16 @@ export function SimuladoGenerationProvider({
 }) {
   const [, navigate] = useLocation();
   const utils = trpc.useUtils();
+  const ownerId = trpc.auth.me.useQuery().data?.id;
   const generate = trpc.mentor.generateAdaptiveQuestion.useMutation();
   const createExam = trpc.mockExam.create.useMutation();
   const updateExam = trpc.mockExam.update.useMutation();
   const reviewSimulado = trpc.mentor.reviewSimulado.useMutation();
+  const pendingWrites = useRef(0);
   const recordAttempt = trpc.study.recordAttempt.useMutation({
     onSettled: () => {
-      void invalidateStudyState(utils, "attempt");
+      if (--pendingWrites.current === 0)
+        void invalidateStudyState(utils, "attempt");
     },
   });
 
@@ -253,6 +262,8 @@ export function SimuladoGenerationProvider({
                 topicId: discipline.topicId,
                 topicName: discipline.topicName,
                 banca: bankQuestion.banca,
+                bankDisciplina: bankQuestion.disciplina,
+                bankAssunto: bankQuestion.assunto ?? undefined,
                 statement: bankQuestion.textoApoio
                   ? `${bankQuestion.textoApoio}\n\n${bankQuestion.enunciado}`
                   : bankQuestion.enunciado,
@@ -515,9 +526,12 @@ export function SimuladoGenerationProvider({
         }
         setReviewSummary(reviewSummaryValue);
 
-        const finalQuestions = generated.filter(
-          (question): question is GeneratedQuestion => Boolean(question),
-        );
+        const submissionKey = newBankAttemptId();
+        const finalQuestions = generated
+          .filter((question): question is GeneratedQuestion =>
+            Boolean(question),
+          )
+          .map((q) => ({ ...q, submissionKey }));
         if (finalQuestions.length === 0)
           throw new Error(
             "Nenhuma questão válida foi gerada. Verifique a chave/cota da IA e tente novamente.",
@@ -667,85 +681,100 @@ export function SimuladoGenerationProvider({
           utils.mockExam.list.invalidate();
         } catch (caught: any) {
           toast.error(
-            `Prova encerrada, mas falhou ao salvar: ${caught.message}`,
+            `Falha ao salvar a prova. Tente entregar novamente. ${caught.message}`,
           );
+          setStatus("ready");
+          return null;
         }
       }
 
-      // v6.9.4 (item 2): cada questão respondida também vira tentativa com
-      // horário, para a evolução por questão deixar de ser só total do Browser.
-      await Promise.all(
-        questions
-          .filter(
-            (question) =>
-              typeof question.topicId === "number" &&
-              Boolean(answers[question.id]),
-          )
-          .map((question) =>
-            recordAttempt
-              .mutateAsync({
-                topicId: question.topicId as number,
-                disciplineId: question.disciplineId,
-                questionId: question.id,
-                answered: true,
-                correct: isCorrectAnswer(question, answers[question.id]),
-                confidence: null,
-                confidencePhase: null,
-                banca: question.banca,
-                chosenAnswer: answers[question.id],
-                source:
-                  question.source === "base" || question.id.startsWith("base:")
-                    ? "base"
-                    : "simulado",
-                ...(question.id.startsWith("base:") && question.bankRef
-                  ? { bankRef: question.bankRef }
-                  : {}),
-                ...(question.statementSignature
-                  ? { statementSignature: question.statementSignature }
-                  : {}),
-              } as any)
-              .catch(() => null),
+      // A chave viaja com a prova. Reabrir, sincronizar e reenviar a mesma
+      // entrega não pode aplicar de novo os efeitos de uma resposta.
+      let failures = 0;
+      const submittedAt = new Date().toISOString();
+      const session = questions[0]?.submissionKey ?? `base-simulado-${examId}`;
+      const entries = questions.flatMap((question, index) => {
+        const choice = answers[question.id];
+        if (!choice) return [];
+        const base =
+          question.source === "base" || question.id.startsWith("base:");
+        const attemptId = `${session}-item-${index}`;
+        const payload = {
+          attemptId,
+          answeredAt: submittedAt,
+          topicId: question.topicId ?? null,
+          disciplineId: question.disciplineId,
+          questionId:
+            base && !question.id.startsWith("base:")
+              ? "base:" + question.id
+              : question.id,
+          answered: true,
+          correct: isCorrectAnswer(question, choice),
+          confidence: null,
+          confidencePhase: null,
+          banca: question.banca,
+          chosenAnswer: choice,
+          context: "simulado" as const,
+          studyMode: "simulado" as const,
+          bankSessionId: session,
+          seconds: Math.min(
+            86400,
+            Math.max(0, timings?.[question.id]?.seconds ?? 0),
           ),
-      );
-      // B3: SM-2 nasce também no simulado adaptativo, para toda questão
-      // da base respondida (mesmo sem topicId para a tentativa).
-      await Promise.all(
-        questions
-          .filter(
-            (question) =>
-              (question.source === "base" || question.id.startsWith("base:")) &&
-              Boolean(answers[question.id]),
-          )
-          .map((question) =>
-            (utils.study as any).upsertQuestionReview
-              .mutate({
-                questionId: question.id.startsWith("base:")
-                  ? question.id
-                  : `base:${question.id}`,
-                correct: isCorrectAnswer(question, answers[question.id]),
-                quality: isCorrectAnswer(question, answers[question.id])
-                  ? 4
-                  : 2,
-                ...(question.bankRef?.bankVersion &&
-                question.bankRef?.contentHash
-                  ? { bankRef: question.bankRef }
-                  : {}),
-              })
-              .catch(() => null),
-          ),
-      );
+          statementSignature: question.statementSignature,
+          statementSnippet: question.statement.slice(0, 600),
+          source: base ? ("base" as const) : ("simulado" as const),
+          ...(base
+            ? {
+                bankDisciplina:
+                  question.bankDisciplina ?? question.disciplineName,
+                bankAssunto: question.bankAssunto ?? question.topicName,
+                bankAnswer: {
+                  statement: question.statement,
+                  alternatives: question.alternatives,
+                  correctAnswer: question.correctAnswer,
+                  imageName: question.imageName,
+                },
+                bankRef:
+                  question.bankRef?.contentHash && question.bankRef.bankVersion
+                    ? {
+                        ...question.bankRef,
+                        contentHash: question.bankRef.contentHash,
+                        bankVersion: question.bankRef.bankVersion,
+                      }
+                    : undefined,
+              }
+            : {}),
+        };
+        let queued = false;
+        if (ownerId) {
+          try {
+            queuePendingAttempt({ ...payload, _fixedMapping: true }, ownerId);
+            queued = true;
+          } catch {
+            /* Sem espaço local, ainda tentamos confirmar no armazenamento. */
+          }
+        }
+        return [{ payload, queued }];
+      });
+      pendingWrites.current += entries.length;
+      for (const { payload, queued } of entries) {
+        try {
+          await recordAttempt.mutateAsync(payload);
+          if (queued && ownerId)
+            acknowledgePendingAttempt(payload.attemptId, ownerId);
+        } catch {
+          failures++;
+        }
+      }
+      if (failures)
+        toast.warning(
+          `Prova salva. ${failures} resposta(s) sem confirmação no Histórico. Confira as pendências.`,
+        );
       setStatus("completed");
       return result;
     },
-    [
-      examId,
-      meta?.mode,
-      questions,
-      recordAttempt,
-      updateExam,
-      utils.mockExam.list,
-      utils.study,
-    ],
+    [examId, meta?.mode, questions, recordAttempt, updateExam, utils, ownerId],
   );
 
   const loadExam = useCallback((exam: any) => {

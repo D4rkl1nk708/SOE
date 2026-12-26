@@ -1,3 +1,6 @@
+import { selectMentorExam } from "./mentorExam";
+import { examPriorityFromSettings } from "./reviewQueue";
+import { lastWrongAt } from "./errorNotebook";
 /**
  * Retrato do aluno para o motor de proatividade (F1, modo silencioso).
  *
@@ -16,7 +19,6 @@ import {
   buildMentorSignals,
   daysSinceLocalDay,
   latestStudyDay,
-  nextExamInDays,
   type MentorSignals,
 } from "./mentorSignals";
 import { addLocalDays, localDayISO } from "./localDay";
@@ -40,7 +42,8 @@ export interface MentorTopicState {
   maxOverdueDays: number;
   /** questionErrors do tópico na janela de 30 (MENTOR_RECENT_ERROR_WINDOW). */
   errorsLast30: number;
-  /** questionErrors.createdAt mais recente do tópico. */
+  examWeight?: number;
+  /** Ocorrência de erro ativa mais recente do tópico. */
   lastErrorAt?: string;
 }
 
@@ -48,7 +51,7 @@ export interface MentorStudentModel {
   topics: MentorTopicState[];
   /** Dias desde a evidência de estudo mais recente (dia local). */
   daysWithoutStudy?: number;
-  /** settings.exams[].date via nextExamInDays. */
+  /** Concurso ativo ou próxima prova válida. */
   daysToExam?: number;
   /** Nome da prova mais próxima. */
   examName?: string;
@@ -167,16 +170,23 @@ export function buildMentorStudentModel(input: {
 
   for (const error of errors) {
     if (!error.topicId) continue;
-    if (error.createdAt && error.createdAt < errorCutoff) continue;
+    const at = lastWrongAt(error);
+    if (error.reviewState === "superado" || (at && at < errorCutoff)) continue;
     const row = rowFor(error.topicId);
     row.errors += 1;
-    if (error.createdAt && (!row.lastErrorAt || error.createdAt > row.lastErrorAt)) {
-      row.lastErrorAt = error.createdAt;
+    if (at && (!row.lastErrorAt || at > row.lastErrorAt)) {
+      row.lastErrorAt = at;
     }
   }
 
   const disciplineNames = new Map(
     (input.disciplines ?? []).map((row) => [row.id, row.name]),
+  );
+  const exam = selectMentorExam(settings, today);
+  const daysToExam = exam?.daysRemaining ?? undefined;
+  const { editalWeightByTopic } = examPriorityFromSettings(
+    { ...settings, activeExamId: exam?.exam?.id ?? settings.activeExamId },
+    new Date(now),
   );
   const topicStates: MentorTopicState[] = topics.map((topic) => {
     const row = byTopic.get(topic.id);
@@ -196,6 +206,7 @@ export function buildMentorStudentModel(input: {
       overdueRevisions: row?.overdue ?? 0,
       maxOverdueDays: row?.maxOverdueDays ?? 0,
       errorsLast30: row?.errors ?? 0,
+      examWeight: editalWeightByTopic.get(topic.id),
       lastErrorAt: row?.lastErrorAt,
     };
   });
@@ -239,18 +250,13 @@ export function buildMentorStudentModel(input: {
   const lastStudy = latestStudyDay(studyDays, now);
   const daysWithoutStudy = daysSinceLocalDay(lastStudy, now);
 
-  const exam = (settings.exams ?? [])
-    .filter((row) => row?.date && String(row.date) >= today)
-    .sort((a, b) => String(a.date).localeCompare(String(b.date)))[0];
-  const daysToExam = nextExamInDays(settings.exams, now);
-
   const signals = buildMentorSignals(
     {
       errors,
       topics,
       disciplines: input.disciplines ?? [],
       studyDays,
-      exams: settings.exams,
+      exams: exam?.date ? [{ date: exam.date }] : [],
     },
     now,
   );

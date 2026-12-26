@@ -1,5 +1,6 @@
 import { weekReplanSchema } from "../shared/weekReplan";
 import { attemptEvolution, evolutionFilters } from "../shared/attemptEvolution";
+import { bankAnswerSchema } from "../shared/attemptEffects";
 import { attemptEditSchema } from "../shared/attemptCorrections";
 import { continuityUpdateSchema } from "../shared/studyContinuity";
 import { buildRevisionScreen } from "../shared/revisionScreen";
@@ -261,6 +262,7 @@ export const studyRouter = router({
           .regex(/^base-[a-zA-Z0-9_-]{10,80}$/)
           .optional(),
         answeredAt: z.iso.datetime().optional(),
+        bankAnswer: bankAnswerSchema.optional(),
         bankDisciplina: z.string().max(255).optional(),
         bankAssunto: z.string().max(500).optional(),
         bankFormato: z.string().max(40).optional(),
@@ -314,16 +316,20 @@ export const studyRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { attemptId, answeredAt, ...attempt } = input;
-      return storage.recordQuestionAttempt(ctx.user.id, {
-        ...attempt,
-        ...(input.source === "base"
-          ? { id: attemptId, createdAt: answeredAt }
-          : {}),
-        confidencePhase: input.confidence
-          ? (input.confidencePhase ?? "before_result")
-          : null,
-      });
+      const { attemptId, answeredAt, bankAnswer, ...attempt } = input;
+      return storage.recordQuestionAttempt(
+        ctx.user.id,
+        {
+          ...attempt,
+          ...(input.source === "base" || input.source === "simulado"
+            ? { id: attemptId, createdAt: answeredAt }
+            : {}),
+          confidencePhase: input.confidence
+            ? (input.confidencePhase ?? "before_result")
+            : null,
+        },
+        input.source === "base" && attemptId ? bankAnswer : undefined,
+      );
     }),
 
   /**

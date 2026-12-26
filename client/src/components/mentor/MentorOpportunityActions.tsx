@@ -127,6 +127,17 @@ export function MentorOpportunityActions({ opportunity, onReact }: Props) {
             {progress.comparison.before.total} antes e{" "}
             {progress.comparison.after.correct}/
             {progress.comparison.after.total} depois no tema
+            {progress.comparison.fresh && progress.comparison.repeated && (
+              <>
+                {" "}
+                · Inéditas {progress.comparison.fresh.after.correct}/
+                {progress.comparison.fresh.after.total} · Refeitas{" "}
+                {progress.comparison.repeated.after.correct}/
+                {progress.comparison.repeated.after.total}
+                {progress.comparison.fresh.after.total < 5 &&
+                  " · Poucas inéditas para avaliar a recuperação"}
+              </>
+            )}
           </span>
         )}
       </p>

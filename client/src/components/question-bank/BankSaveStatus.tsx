@@ -44,7 +44,14 @@ export function BankSaveStatus() {
       const { topics, disciplines } = await utils.client.topic.list.query();
       let failed = 0;
       for (const entry of attempts) {
-        const { _disciplina, _assunto, _at, _guidedTopic, ...payload } = entry;
+        const {
+          _disciplina,
+          _assunto,
+          _at,
+          _guidedTopic,
+          _fixedMapping,
+          ...payload
+        } = entry;
         const selected = topics.find((t) => t.id === _guidedTopic);
         const mapping =
           _guidedTopic == null
@@ -64,12 +71,15 @@ export function BankSaveStatus() {
             answered: payload.answered,
             correct: payload.correct,
             confidence: payload.confidence ?? null,
-            source: "base",
-            topicId:
-              (mapping &&
-                ("topicId" in mapping ? mapping.topicId : mapping.id)) ??
-              null,
-            disciplineId: mapping?.disciplineId,
+            source: payload.source === "simulado" ? "simulado" : "base",
+            topicId: _fixedMapping
+              ? (payload.topicId ?? null)
+              : ((mapping &&
+                  ("topicId" in mapping ? mapping.topicId : mapping.id)) ??
+                null),
+            disciplineId: _fixedMapping
+              ? payload.disciplineId
+              : mapping?.disciplineId,
           });
           acknowledgePendingAttempt(entry.attemptId, userId);
         } catch {

@@ -1090,7 +1090,7 @@ export async function getErrorIntelligence(
   userId: number,
 ): Promise<ErrorIntelligence> {
   const [errorsPage, topics, disciplines, settings] = await Promise.all([
-    storage.getQuestionErrorsByUser(userId, { limit: 200 }),
+    storage.getQuestionErrorsByUser(userId, { allForAnalysis: true }),
     storage.getTopicsByUser(userId),
     storage.getDisciplinesByUser(userId),
     storage.getUserSettings(userId),
@@ -1228,7 +1228,7 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
     storage.getDisciplinesByUser(userId),
     storage.getTopicsByUser(userId),
     storage.getRevisionsByUser(userId),
-    storage.getQuestionErrorsByUser(userId, { limit: 1000 }),
+    storage.getQuestionErrorsByUser(userId, { allForAnalysis: true }),
     storage.getUserSettings(userId),
     storage.getMockExamsByUser(userId),
     storage.getFlashcardsByUser(userId),
@@ -1256,9 +1256,14 @@ export async function getDataHealth(userId: number): Promise<DataHealth> {
   }
   const orphanTopics = topics.filter((t) => !disciplineIds.has(t.disciplineId));
   const orphanRevisions = revisions.filter((r) => !topicIds.has(r.topicId));
-  const orphanErrors = errorsPage.items.filter(
-    (e) => !topicIds.has(e.topicId) || !disciplineIds.has(e.disciplineId),
-  );
+  const ownerByTopic = new Map(topics.map((t) => [t.id, t.disciplineId]));
+  const orphanErrors = errorsPage.items.filter((error) => {
+    if (error.disciplineId > 0 && !disciplineIds.has(error.disciplineId))
+      return true;
+    if (error.topicId > 0)
+      return ownerByTopic.get(error.topicId) !== error.disciplineId;
+    return error.source !== "base" && !error.bankDisciplina;
+  });
   const orphanAttempts = (settings?.questionAttempts || []).filter(
     (attempt) =>
       attempt.topicId !== null &&

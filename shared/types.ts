@@ -832,6 +832,7 @@ export interface Flashcard {
   nextReviewDate: string; // YYYY-MM-DD
   archived?: boolean;
   lastReviewedAt?: string;
+  lastReviewQuality?: number;
   /** Erro do Caderno de Erros que originou este card (evita duplicar). */
   sourceErrorId?: number;
   /** Deck do cartão: ausente = deck normal; "lei-seca" = literalidade (v6.9.7). */
@@ -849,6 +850,10 @@ export interface Flashcard {
 }
 
 export interface QuestionError {
+  /** Tentativas vinculadas ao mesmo item, mesmo entre fontes. */
+  attemptIds?: string[];
+  independentError?: boolean;
+  lastWrongAt?: string;
   id: number;
   userId: number;
   /** 0 = sem tópico mapeado no edital (erro da base entra mesmo assim). */
@@ -954,6 +959,10 @@ export interface QuestionReviewState {
   id: string;
   userId: number;
   appliedAttemptIds?: string[];
+  baseline?: Pick<
+    QuestionReviewState,
+    "easeFactor" | "intervalDays" | "repetitions"
+  >;
   questionId: string;
   easeFactor: number;
   intervalDays: number;
@@ -1356,6 +1365,14 @@ export interface MentorOpportunityRecord {
     comparison?: {
       before: { total: number; correct: number };
       after: { total: number; correct: number };
+      fresh?: {
+        before: { total: number; correct: number };
+        after: { total: number; correct: number };
+      };
+      repeated?: {
+        before: { total: number; correct: number };
+        after: { total: number; correct: number };
+      };
     };
   };
   /** F2: quando o item entrou na conversa (base do "24 h sem ação"). */

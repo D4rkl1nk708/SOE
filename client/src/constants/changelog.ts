@@ -11,6 +11,30 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.21.0",
+    date: "26/12/2026",
+    title: "Histórico, caderno e Mentor conectados",
+    categories: [
+      {
+        title: "Gravação e revisão de questões",
+        type: "fix",
+        items: [
+          "A Base SOE salva resposta, erro e revisão juntos. Reenvios da mesma resposta não duplicam o histórico.",
+          "Corrigir ou desfazer uma tentativa atualiza os contadores, o caderno e a revisão da questão.",
+          "Os filtros separam assuntos por disciplina, e a fila de retestes considera todo o recorte.",
+        ],
+      },
+      {
+        title: "Mentor e simulados",
+        type: "improvement",
+        items: [
+          "O Mentor distingue erros seguidos de erros acumulados e considera a confiança registrada antes do gabarito.",
+          "Os treinos distinguem questões inéditas de refeitas. Os simulados da base usam o mesmo registro de respostas.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.20.1",
     date: "26/12/2026",
     title: "Correções no caderno de erros",

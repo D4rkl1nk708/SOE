@@ -60,7 +60,7 @@ export async function getStudyLedger(
       storage.getTopicsByUser(userId),
       storage.getDisciplinesByUser(userId),
       storage.getRevisionsByUser(userId),
-      storage.getQuestionErrorsByUser(userId, { limit: 200 }),
+      storage.getQuestionErrorsByUser(userId, { allForAnalysis: true }),
     ]);
 
   const topicById = new Map(topics.map((topic) => [topic.id, topic]));

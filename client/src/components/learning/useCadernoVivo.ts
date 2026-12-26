@@ -1,5 +1,5 @@
 import { useSearch } from "wouter";
-import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
+import { invalidateStudyState } from "@/lib/studyState";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
@@ -125,7 +125,7 @@ export function useCadernoVivo() {
   );
   const saveSectionRecall = trpc.learning.saveSectionRecall.useMutation({
     onSuccess: async () => {
-      window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
+      void invalidateStudyState(utils);
       await utils.learning.sectionRecalls.invalidate();
       setRecallGate(false);
       const target = pendingSection ?? sectionIndex;

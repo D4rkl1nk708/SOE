@@ -143,6 +143,22 @@ describe("núcleo: motor de captura", () => {
     }
   });
 
+  it("registra outra resposta para a mesma questão após resolver uma questão diferente", () => {
+    const engine = createCaptureEngine();
+    const first = BODY_WITH_QUESTION;
+    const second = first.replace("#12345", "#54321");
+    for (const bodyText of [first, second, first]) {
+      expect(engine.ingest(snapshot({ bodyText }))).toBeNull();
+      expect(
+        engine.ingest(snapshot({ bodyText: bodyText + "\nVocê errou!" }))?.kind,
+      ).toBe("wrong");
+      expect(
+        engine.ingest(snapshot({ bodyText: bodyText + "\nVocê errou!" })),
+      ).toBeNull();
+    }
+    expect(engine.state().counted).toBe(3);
+  });
+
   it("nova questão na mesma URL gera assinatura nova", () => {
     let now = 0;
     const engine = createCaptureEngine({ now: () => now });

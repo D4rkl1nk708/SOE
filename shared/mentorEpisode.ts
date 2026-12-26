@@ -98,10 +98,12 @@ export function availableMentorAction(
       count: pending.length,
     };
   }
-  if (action.route.startsWith("/questoes?"))
-    return isBankMetaFresh(data.settings.questionBankMeta, data.now)
-      ? action
-      : null;
+  if (action.route.startsWith("/questoes?")) {
+    if (!isBankMetaFresh(data.settings.questionBankMeta, data.now)) return null;
+    const params = new URLSearchParams(action.route.split("?")[1]);
+    params.set("oferta", `mentor-${row.id}-${Date.parse(row.createdAt)}`);
+    return { ...action, route: "/questoes?" + params.toString() };
+  }
   if (action.questionErrorIds.length) {
     const ids = data.errors
       .filter(
@@ -201,7 +203,9 @@ export function reconcileMentorProgress(
       evaluatedAt: completedAt,
     };
   }
-  const practice = attempts.filter(
+  const practice = Array.from(
+    new Map(attempts.map((a) => [a.id, a])).values(),
+  ).filter(
     (attempt) =>
       row.topicId != null &&
       attempt.topicId === row.topicId &&
@@ -209,25 +213,42 @@ export function reconcileMentorProgress(
       attempt.context !== "pretest" &&
       attempt.assisted !== true,
   );
+  const offerId = new URLSearchParams(action.route?.split("?")[1] ?? "").get(
+    "oferta",
+  );
   const after = practice
-    .filter(({ createdAt }) => validTime(createdAt))
+    .filter(
+      ({ createdAt, bankSessionId }) =>
+        validTime(createdAt) && (!offerId || bankSessionId === offerId),
+    )
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   if (!after.length) return null;
   const before = practice.filter(({ createdAt }) => {
     const at = Date.parse(createdAt);
     return at >= accepted - 7 * 86_400_000 && at < accepted;
   });
+  const sample = (rows: QuestionAttempt[], fresh: boolean) => {
+    const group = rows.filter((a) => a.fresh === fresh);
+    return {
+      total: group.length,
+      correct: group.filter((a) => a.correct).length,
+    };
+  };
   const complete = after.length >= action.count;
   const assess = complete && before.length >= 5 && after.length >= 5;
-  if (row.progress?.completedCount === after.length && !assess) return null;
-  return {
+  const progress: EpisodeProgress = {
     ...row.progress,
     startedAt: after[0].createdAt,
     completedAt: complete ? after[action.count - 1].createdAt : undefined,
-    evaluatedAt: assess ? new Date(now).toISOString() : undefined,
+    evaluatedAt: assess && now >= accepted + 7 * 86_400_000 ? new Date(now).toISOString() : undefined,
     completedCount: after.length,
     comparison: assess
       ? {
+          fresh: { before: sample(before, true), after: sample(after, true) },
+          repeated: {
+            before: sample(before, false),
+            after: sample(after, false),
+          },
           before: {
             total: before.length,
             correct: before.filter(({ correct }) => correct).length,
@@ -239,6 +260,7 @@ export function reconcileMentorProgress(
         }
       : undefined,
   };
+  return JSON.stringify(progress) === JSON.stringify(row.progress) ? null : progress;
 }
 
 export function nextMentorOpportunity(

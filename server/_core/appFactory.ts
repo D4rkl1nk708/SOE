@@ -805,8 +805,11 @@ export async function configureApp(): Promise<{
 
         // Deduplicação por identidade da questão: vale 10 minutos e é o que
         // impede a mesma resposta de contar duas vezes.
-        if (questionSignature) {
-          const signatureKey = `${user.id}:${String(questionSignature).slice(0, 120)}`;
+        const captureId = /^browser-[a-z0-9-]{10,60}$/.test(req.body.captureId)
+          ? String(req.body.captureId)
+          : undefined;
+        if (!captureId && questionSignature) {
+          const signatureKey = `${user.id}:${String(questionSignature).slice(0, 120)}:${Number(errorAdd) > 0}`;
           const now = Date.now();
           const seenAt = browserSignatureCache.get(signatureKey);
           if (seenAt && now - seenAt < BROWSER_SIGNATURE_TTL_MS) {
@@ -826,16 +829,16 @@ export async function configureApp(): Promise<{
         }
 
         // Deduplicação básica: se a mesma questão for enviada em menos de 15s, ignora
-        if (dedupKey) {
+        if (!captureId && dedupKey) {
           const now = Date.now();
-          const lastSeen = browserDedupCache.get(dedupKey);
+          const lastSeen = browserDedupCache.get(`${user.id}:${dedupKey}`);
           if (lastSeen && now - lastSeen < 15000) {
             console.log(
               `[Browser SERVER] Deduplicando requisição para ${dedupKey}`,
             );
             return res.json({ ok: true, duplicated: true });
           }
-          browserDedupCache.set(dedupKey, now);
+          browserDedupCache.set(`${user.id}:${dedupKey}`, now);
           if (browserDedupCache.size > 1000) browserDedupCache.clear();
         }
 
@@ -860,6 +863,7 @@ export async function configureApp(): Promise<{
           dedupKey,
           questionSignature,
           questionId: req.body.questionId,
+          captureId,
         });
 
         // Feature 3: Sirene de Ilusão de Competência (só quando a questão foi
@@ -1038,6 +1042,10 @@ export async function configureApp(): Promise<{
         // Garantir que o topicId e disciplineId sejam passados corretamente para o storage
         await storage.saveQuestionError({
           userId: user.id,
+          source: "browser",
+          ...(/^browser-[a-z0-9-]{10,60}$/.test(req.body.captureId)
+            ? { attemptIds: [String(req.body.captureId)] }
+            : {}),
           disciplineId: discId || 0,
           topicId: topId || 0,
           questionId,
@@ -1085,7 +1093,9 @@ export async function configureApp(): Promise<{
         if (!questionId)
           return res.status(400).json({ error: "ID da questão ausente" });
 
-        const errors = await storage.getQuestionErrorsByUser(user.id);
+        const errors = await storage.getQuestionErrorsByUser(user.id, {
+          allForAnalysis: true,
+        });
         const e = errors.items.find(
           (err: any) => err.questionId === questionId,
         );
@@ -1378,7 +1388,9 @@ ${questionText}`;
         // Feature: Salvar como explicação da questão errada (Questões Erradas)
         if (user && questionId) {
           try {
-            const errors = await storage.getQuestionErrorsByUser(user.id);
+            const errors = await storage.getQuestionErrorsByUser(user.id, {
+              allForAnalysis: true,
+            });
             const match = errors.items.find(
               (e: any) => e.questionId === questionId,
             );
@@ -1491,14 +1503,14 @@ ${questionText}`;
 
       if (dedupKey) {
         const now = Date.now();
-        const lastSeen = browserBancaDedupCache.get(dedupKey);
+        const lastSeen = browserBancaDedupCache.get(`${user.id}:${dedupKey}`);
         if (lastSeen && now - lastSeen < 15000) {
           console.log(
             `[Browser SERVER] Deduplicando banca-increment para ${dedupKey}`,
           );
           return res.json({ ok: true, duplicated: true });
         }
-        browserBancaDedupCache.set(dedupKey, now);
+        browserBancaDedupCache.set(`${user.id}:${dedupKey}`, now);
         if (browserBancaDedupCache.size > 1000) browserBancaDedupCache.clear();
       }
 

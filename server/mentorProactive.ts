@@ -288,13 +288,13 @@ async function runCycle(
     storage.getDisciplinesByUser(userId),
     storage.getRevisionsByUser(userId),
     storage
-      .getQuestionErrorsByUser(userId, { limit: 200 })
+      .getQuestionErrorsByUser(userId, { allForAnalysis: true })
       .then((page) => page.items),
     storage.getUserSettings(userId),
     storage.listMentorFacts(userId),
     storage.getFlashcardsByUser(userId),
     storage.getEssaysByUser(userId),
-    storage.getQuestionAttempts(userId, 500),
+    storage.getAllQuestionAttempts(userId),
   ]);
   const documents = await listDocuments(userId);
   const activities = {

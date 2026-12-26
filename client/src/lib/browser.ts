@@ -22,10 +22,13 @@ export const Browser =
 
 export async function handleBrowserEvent(eventData: any, pushToken?: string) {
   if (!eventData) return;
-  const { payload } = eventData;
+  const payload = eventData.payload ? { ...eventData.payload } : undefined;
   // Extensão antiga instalada emite o tipo anterior à renomeação.
   const type = String(eventData.type || "").replace("SOE_TEC_", "SOE_BROWSER_");
-  console.log("[SOE Browser Handler] Evento recebido:", type, payload);
+  if (type === "SOE_BROWSER_INCREMENT_STATS" && payload && !payload.captureId) {
+    payload.captureId =
+      "browser-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+  }
   try {
     localStorage.setItem(
       "soe_browser_last_event",
@@ -102,25 +105,12 @@ export async function handleBrowserEvent(eventData: any, pushToken?: string) {
       localTopicList,
       localTopicCreate,
       localTopicSetPerformance,
+      localRecordQuestionAttempt,
       localTopicAddStudyTime,
       localSaveQuestionError,
     } = await import("./localDb");
 
     if (type === "SOE_BROWSER_INCREMENT_STATS" && payload?.assunto) {
-      try {
-        window.dispatchEvent(
-          new CustomEvent("soe-browser-answer", {
-            detail: {
-              disciplina: payload.disciplina || "Browser",
-              assunto: payload.assunto,
-              correct: (payload.correctAdd || 0) > 0,
-              seconds: payload.timeSpentSeconds,
-              questionId: payload.questionId,
-              banca: payload.banca,
-            },
-          }),
-        );
-      } catch {}
       const discName = payload.disciplina || "Browser";
       const discList = await localDisciplineList();
       const foundDisc = discList.find(
@@ -151,13 +141,38 @@ export async function handleBrowserEvent(eventData: any, pushToken?: string) {
             ).id;
 
         if (topicId) {
-          const prevCorrect = foundTopic?.performance?.correctCount ?? 0;
-          const prevErrors = foundTopic?.performance?.errorCount ?? 0;
-          await localTopicSetPerformance({
+          const questionId =
+            payload.questionSignature || payload.questionId || payload.dedupKey;
+          const correct = Number(payload.correctAdd) > 0;
+          const attempt = await localRecordQuestionAttempt({
+            attemptId: payload.captureId,
             topicId,
-            correctCount: prevCorrect + (payload.correctAdd || 0),
-            errorCount: prevErrors + (payload.errorAdd || 0),
+            disciplineId: discId,
+            questionId,
+            answered: true,
+            correct,
+            seconds: payload.timeSpentSeconds,
+            banca: payload.banca,
+            source: "browser",
+            context: "browser",
+            statementSnippet: payload.questionStatement?.slice(0, 600),
+            browserLabel: payload.questionLabel || payload.assunto,
+            browserDiscipline: discName,
           });
+          if (!attempt || attempt.id !== payload.captureId || attempt.duplicate)
+            return;
+          window.dispatchEvent(
+            new CustomEvent("soe-browser-answer", {
+              detail: {
+                disciplina: discName,
+                assunto: payload.assunto,
+                correct,
+                seconds: payload.timeSpentSeconds,
+                questionId,
+                banca: payload.banca,
+              },
+            }),
+          );
           if (payload.timeSpentSeconds) {
             await localTopicAddStudyTime({
               topicId,
@@ -208,6 +223,8 @@ export async function handleBrowserEvent(eventData: any, pushToken?: string) {
           ).id;
 
       await localSaveQuestionError({
+        source: "browser",
+        ...(payload.captureId ? { attemptIds: [payload.captureId] } : {}),
         disciplineId: discId || 1,
         topicId: topicId || 1,
         questionId: payload.questionId,

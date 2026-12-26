@@ -1,3 +1,4 @@
+import { lastWrongAt } from "./errorNotebook";
 /**
  * Sinais que alimentam a memória durável do Mentor (6.10.0).
  *
@@ -29,6 +30,8 @@ export interface MentorSignalError {
   topicId?: number | null;
   disciplineId?: number | null;
   createdAt?: string | null;
+  reviewState?: string;
+  lastWrongAt?: string;
 }
 
 export interface MentorSignalTopic {
@@ -241,10 +244,8 @@ export function buildMentorSignals(
   const disciplines = input?.disciplines ?? [];
 
   const recent = (input?.errors ?? [])
-    .slice()
-    .sort((a, b) =>
-      String(b?.createdAt ?? "").localeCompare(String(a?.createdAt ?? "")),
-    )
+    .filter((error) => !!error && error.reviewState !== "superado")
+    .sort((a, b) => lastWrongAt(b).localeCompare(lastWrongAt(a)))
     .slice(0, MENTOR_RECENT_ERROR_WINDOW);
 
   const byTopic = new Map<string, number>();

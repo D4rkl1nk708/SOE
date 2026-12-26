@@ -1,3 +1,4 @@
+import { lastWrongAt } from "./errorNotebook";
 /**
  * Oportunidade com trabalho pronto (F1).
  *
@@ -74,9 +75,10 @@ function recentErrors(errors: QuestionError[], topicId: number, now: number) {
     .filter(
       (error) =>
         error.topicId === topicId &&
-        (!error.createdAt || error.createdAt >= cutoff),
+        error.reviewState !== "superado" &&
+        (!lastWrongAt(error) || lastWrongAt(error) >= cutoff),
     )
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    .sort((a, b) => lastWrongAt(b).localeCompare(lastWrongAt(a)));
 }
 
 export function prepareMentorOpportunity(input: {

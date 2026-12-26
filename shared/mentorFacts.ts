@@ -1,3 +1,4 @@
+import { lastWrongAt } from "./errorNotebook";
 /**
  * Tabela de fatos observados (`studentFacts`), v1 do P0.
  *
@@ -220,7 +221,9 @@ export function buildStudentFacts(input: MentorFactsInput): StudentFactDraft[] {
   const rows: StudentFactDraft[] = [];
   const today = localDayISO(new Date(now));
   const recentErrors = errors.filter(
-    (error) => !error.createdAt || error.createdAt >= dayCutoff(now, 30),
+    (error) =>
+      error.reviewState !== "superado" &&
+      (!lastWrongAt(error) || lastWrongAt(error) >= dayCutoff(now, 30)),
   );
   const recentAttempts = attempts;
 
@@ -472,6 +475,10 @@ export function buildStudentFacts(input: MentorFactsInput): StudentFactDraft[] {
     const confidentErrors = recentAttempts.filter(
       (attempt) =>
         attempt.topicId === topic.id &&
+        attempt.answered &&
+        attempt.context !== "pretest" &&
+        attempt.createdAt >= dayCutoff(now, 30) &&
+        attempt.confidencePhase === "before_result" &&
         attempt.confidence === "certeza" &&
         !attempt.correct,
     );

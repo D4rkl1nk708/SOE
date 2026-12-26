@@ -85,14 +85,13 @@ import {
   getBankQuestion,
   importBankFile,
   importBankUrl,
-  isCertoErrado,
   loadAllBankQuestions,
   mapQuestionToTopic,
   mergeBaseAttempts,
   pendingAttemptsAsLocal,
   queryBank,
   queuePendingAttempt,
-  queuePendingReview,
+  bankAnswerSnapshot,
   readLocalAttempts,
   readPendingAttempts,
   readPendingReviews,
@@ -145,6 +144,20 @@ const PAGE_SIZE = 50;
 const MANIFEST_URL_KEY = "soe-bank-manifest-url";
 const PACKAGE_URL_KEY = "soe-bank-package-url";
 type Tab = "explorar" | "simulado" | "favoritas" | "revisao" | "estatisticas";
+
+// Volta na mesma sessão do aplicativo. Um link explícito sempre define seu
+// próprio recorte. Nenhum enunciado, resposta ou dado pessoal é persistido.
+const lastBankView = new Map<
+  number,
+  {
+    filters: BankFilterState;
+    page: number;
+    tab: Tab;
+    onlyNew: boolean;
+    trainCount: number;
+    top: number;
+  }
+>();
 
 const inputCls =
   "h-11 w-full rounded-[9px] border border-border bg-card px-2.5 text-[12.5px] text-foreground outline-none focus:border-primary md:h-9";
@@ -243,6 +256,14 @@ function UserQuestionBank({
     usePortableDrafts("train");
   const trainResolutions = useRef<PortableDraft["resolutions"]>(undefined);
   const [initial] = useState(initialFilterFromUrl);
+  const [savedView] = useState(() =>
+    !guided && !window.location.search ? lastBankView.get(userId) : undefined,
+  );
+  const scrollBack = useRef<number | undefined>(savedView?.top);
+  const [offerId] = useState(() => {
+    const key = new URLSearchParams(window.location.search).get("oferta");
+    return key && /^mentor-\d+-\d+$/.test(key) ? key : undefined;
+  });
   const [scope] = useState(() =>
     bankScopeFromUrl(new URLSearchParams(window.location.search)),
   );
@@ -262,12 +283,14 @@ function UserQuestionBank({
       new URLSearchParams(window.location.search).get("retomar") ?? "",
     )
       ? "simulado"
-      : "explorar",
+      : (savedView?.tab ?? "explorar"),
   );
   const [status, setStatus] = useState<BankStatus | null>(null);
-  const [filters, setFilter] = useState<BankFilterState>(initial.filter);
+  const [filters, setFilter] = useState<BankFilterState>(
+    savedView?.filters ?? initial.filter,
+  );
   const [facets, setFacets] = useState<BankFacets>({});
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(savedView?.page ?? 0);
   const [list, setList] = useState<{ total: number; items: BankQuestion[] }>({
     total: 0,
     items: [],
@@ -284,11 +307,47 @@ function UserQuestionBank({
   const [confirmDeleteSetId, setConfirmDeleteSetId] = useState<number | null>(
     null,
   );
-  const [trainCount, setTrainCount] = useState(initial.n);
+  const [trainCount, setTrainCount] = useState(
+    savedView?.trainCount ?? initial.n,
+  );
   const [onlyNew, setOnlyNew] = useState(
-    () => new URLSearchParams(window.location.search).get("ineditas") === "1",
+    () =>
+      savedView?.onlyNew ??
+      new URLSearchParams(window.location.search).get("ineditas") === "1",
   );
   const [queue, setQueue] = useState<BankQuestion[] | null>(null);
+  useEffect(() => {
+    if (guided || queue || window.location.search) return;
+    const remember = () => {
+      lastBankView.set(userId, {
+        filters,
+        page,
+        tab,
+        trainCount,
+        onlyNew,
+        top: document.querySelector("main")?.scrollTop || window.scrollY,
+      });
+    };
+    remember();
+    window.addEventListener("scroll", remember, true);
+    return () => window.removeEventListener("scroll", remember, true);
+  }, [filters, guided, page, queue, tab, userId, trainCount, onlyNew]);
+  useEffect(() => {
+    if (
+      queue ||
+      loadingList ||
+      !list.items.length ||
+      scrollBack.current == null
+    )
+      return;
+    const frame = requestAnimationFrame(() => {
+      const top = scrollBack.current ?? 0;
+      scrollBack.current = undefined;
+      document.querySelector("main")?.scrollTo?.({ top });
+      window.scrollTo({ top });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [queue, loadingList, list]);
   const [queueIndex, setQueueIndex] = useState(0);
   const [queueKind, setQueueKind] =
     useState<SavedTrainSession["kind"]>("treino");
@@ -386,7 +445,10 @@ function UserQuestionBank({
   const reviewDueQuery = studyAny.listQuestionReviewDue.useQuery(undefined, {
     retry: false,
   });
-  const errorsQuery = trpc.questionError.list.useQuery({ limit: 200 });
+  const errorsQuery = trpc.questionError.list.useQuery({
+    limit: 1,
+    includeBankIds: true,
+  });
   // I4: fonte primária de status/histórico/estatísticas. Procedure da
   // frente G3 (server+local): tentativas source=base do usuário. Sem
   // sondagem de nomes alternativos — se falhar (offline/build antigo),
@@ -414,7 +476,7 @@ function UserQuestionBank({
       void utils.topic.list.invalidate();
     },
   });
-  const saveError = trpc.questionError.save.useMutation();
+
   const createMock = trpc.mockExam.create.useMutation();
 
   // Lista local de questões reportadas (sem servidor): o runner grava e
@@ -520,10 +582,7 @@ function UserQuestionBank({
       if (attempt.correct) wrong.delete(attempt.questionId);
       else wrong.add(attempt.questionId);
     }
-    for (const item of errorsQuery.data?.items ?? []) {
-      const qid = String((item as any).questionId ?? "");
-      if (!qid.startsWith("base:")) continue;
-      const id = qid.slice(5);
+    for (const id of errorsQuery.data?.bankIds ?? []) {
       // O caderno mantém o erro histórico, mas a lista reflete a última tentativa.
       if (!answered.has(id)) wrong.add(id);
     }
@@ -560,6 +619,17 @@ function UserQuestionBank({
     };
   }, [guided, installed, status?.version]);
 
+  const wrongFilter = useMemo(() => {
+    const withinScope = filter.onlyIds?.length
+      ? new Set(filter.onlyIds.map((id) => id.replace(/^base:/, "")))
+      : null;
+    const ids = userState.wrongIds.filter(
+      (id) => !withinScope || withinScope.has(id),
+    );
+    return { ...filter, onlyIds: ids.length ? ids : [EMPTY_SCOPE_ID] };
+  }, [filter, userState.wrongIds]);
+  const [wrongCount, setWrongCount] = useState(0);
+
   // Facetas + lista (debounce curto para busca textual).
   useEffect(() => {
     if (!installed || guided) return;
@@ -567,7 +637,10 @@ function UserQuestionBank({
     setLoadingList(true);
     const timer = setTimeout(async () => {
       try {
-        const [facetResult, listResult] = await Promise.all([
+        const [mistakes, facetResult, listResult] = await Promise.all([
+          onlyNew
+            ? { total: 0 }
+            : queryBank(wrongFilter, userState, { limit: 0, offset: 0 }),
           facetsBank(filter, userState).catch(() => ({})),
           queryBank(filter, userState, {
             limit: PAGE_SIZE,
@@ -577,6 +650,7 @@ function UserQuestionBank({
         if (cancelled) return;
         setFacets(facetResult);
         setList(listResult);
+        setWrongCount(mistakes.total);
         setListError(null);
       } catch (err: any) {
         if (!cancelled)
@@ -589,7 +663,17 @@ function UserQuestionBank({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [guided, installed, filter, page, listRetry, userState, status?.version]);
+  }, [
+    guided,
+    installed,
+    filter,
+    wrongFilter,
+    onlyNew,
+    page,
+    listRetry,
+    userState,
+    status?.version,
+  ]);
 
   const updateFilter = (patch: Partial<BankFilterState>) => {
     setFilter((prev) => ({ ...prev, ...patch }));
@@ -702,6 +786,7 @@ function UserQuestionBank({
         bankDisciplina: q.disciplina,
         bankAssunto: q.assunto ?? undefined,
         bankFormato: q.formato,
+        bankAnswer: bankAnswerSnapshot(q),
         bankSessionId: opts?.submissionId ?? sessionId.current,
         questionId: `base:${q.id}`,
         banca: q.banca,
@@ -740,15 +825,7 @@ function UserQuestionBank({
       };
       sending.current.add(attemptId);
       showStatus("Salvando resposta…");
-      const reviewPayload = {
-        questionId: `base:${q.id}`,
-        correct,
-        quality: correct ? 4 : 2,
-        attemptId,
-        ...(bankRef ? { bankRef } : {}),
-      };
-      // A aba pode ser fechada enquanto a primeira requisição ainda está em voo.
-      queuePendingReview({ ...reviewPayload, queuedAt: attempt.at }, userId);
+      // O mesmo envio grava tentativa, revisão e caderno na transação do perfil.
       let queued = false;
       let confirmed = false;
       try {
@@ -790,71 +867,7 @@ function UserQuestionBank({
       }
 
       sending.current.delete(attemptId);
-      if (!correct) {
-        try {
-          await saveError.mutateAsync({
-            // Sem mapeamento: 0/0 + disciplina/assunto da base — o erro
-            // entra no caderno mesmo assim, não some até existir tópico.
-            topicId: mapping?.topicId ?? 0,
-            disciplineId: mapping?.disciplineId ?? 0,
-            bankDisciplina: q.disciplina,
-            bankAssunto: q.assunto,
-            questionId: `base:${q.id}`,
-            banca: q.banca,
-            year: q.ano,
-            contest: q.concurso,
-            statement: q.enunciado,
-            alternatives: (isCertoErrado(q)
-              ? [
-                  { letra: "C", texto: "Certo" },
-                  { letra: "E", texto: "Errado" },
-                ]
-              : q.alternativas
-            ).map((a) => ({
-              letter: a.letra,
-              text: a.texto,
-            })),
-            userAnswer: result.chosen,
-            // Gabarito em letra (C/E), não "Certo"/"Errado".
-            correctAnswer: isCertoErrado(q)
-              ? isCorrectAnswer(q, "C")
-                ? "C"
-                : "E"
-              : q.gabarito,
-            confidence: result.confidence,
-            confidencePhase: result.confidence ? "before_result" : null,
-            chosenDistractor: result.chosen,
-            source: "base",
-            supportText: q.textoApoio ?? undefined,
-            imageName: q.imagem ?? undefined,
-            statementSignature: statementSignatureOf(q.enunciado),
-            ...(bankRef ? { bankRef } : {}),
-          } as any);
-          void utils.questionError.list.invalidate();
-        } catch (err: any) {
-          // Falha real: não afirmar que o erro foi guardado no caderno.
-          console.warn(
-            "[banco-questoes] saveError falhou; erro NÃO guardado no caderno.",
-            q.id,
-            err?.message || err,
-          );
-          toast.error(
-            `Não foi possível guardar este erro no caderno (${err?.message || "erro"}). Ele não foi guardado.`,
-          );
-        }
-      }
-
-      if (readPendingReviews(userId).some((r) => r.attemptId === attemptId)) {
-        await flushPendingReviews();
-      } else {
-        // Se o armazenamento estiver cheio, a gravação direta ainda pode funcionar.
-        try {
-          await utils.client.study.upsertQuestionReview.mutate(reviewPayload);
-          void reviewDueQuery.refetch();
-        } catch {
-          toast.error("Não foi possível salvar a revisão desta questão.");
-        }
-      }
+      if (confirmed) void reviewDueQuery.refetch();
       void answeredSignaturesQuery.refetch();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -863,7 +876,7 @@ function UserQuestionBank({
       topics,
       guided,
       status?.version,
-      flushPendingReviews,
+      userId,
       refreshPendingAttempts,
     ],
   );
@@ -891,8 +904,14 @@ function UserQuestionBank({
     void (async () => {
       try {
         for (const payload of pending) {
-          const { _disciplina, _assunto, _at, _guidedTopic, ...clean } =
-            payload;
+          const {
+            _disciplina,
+            _assunto,
+            _at,
+            _guidedTopic,
+            _fixedMapping,
+            ...clean
+          } = payload;
           const guidedTopic = topics.find((t) => t.id === _guidedTopic);
           const mapping =
             _guidedTopic != null
@@ -913,8 +932,12 @@ function UserQuestionBank({
           try {
             await sendAttempt({
               ...clean,
-              topicId: mapping?.topicId ?? null,
-              disciplineId: mapping?.disciplineId,
+              topicId: _fixedMapping
+                ? (clean.topicId ?? null)
+                : (mapping?.topicId ?? null),
+              disciplineId: _fixedMapping
+                ? clean.disciplineId
+                : mapping?.disciplineId,
               bankDisciplina: clean.bankDisciplina ?? _disciplina,
               bankAssunto: clean.bankAssunto ?? _assunto,
             } as Parameters<typeof sendAttempt>[0]);
@@ -1048,7 +1071,14 @@ function UserQuestionBank({
       toast.info("Nenhuma questão nessa fatia.");
       return;
     }
-    sessionId.current = guided?.id ?? newBankAttemptId();
+    scrollBack.current =
+      document.querySelector("main")?.scrollTop || window.scrollY;
+    sessionId.current =
+      guided?.id ??
+      (kind === "treino" && initial.auto && !scopeReleased
+        ? offerId
+        : undefined) ??
+      newBankAttemptId();
     trainResolutions.current = undefined;
     setRecoveryIds(retryIds);
     setRecoverySummary(null);
@@ -1496,26 +1526,7 @@ function UserQuestionBank({
           number: i + 1,
           disciplineName: q.disciplina,
           banca: q.banca,
-          statement: q.enunciado,
-          supportText: q.textoApoio ?? undefined,
-          imageName: q.imagem ?? undefined,
-          alternatives: (isCertoErrado(q)
-            ? [
-                { letra: "C", texto: "Certo" },
-                { letra: "E", texto: "Errado" },
-              ]
-            : q.alternativas
-          ).map((a) => ({
-            letter: a.letra,
-            text: a.texto,
-          })),
-          // Gabarito salvo em letra (C/E), não "Certo"/"Errado", para os
-          // consumidores legados do simulado corrigirem certo.
-          correctAnswer: isCertoErrado(q)
-            ? isCorrectAnswer(q, "C")
-              ? "C"
-              : "E"
-            : q.gabarito,
+          ...bankAnswerSnapshot(q),
           source: "base",
           origin: bankLabel(q),
         })),
@@ -1735,7 +1746,6 @@ function UserQuestionBank({
     ? distinctFacetValues(loadedQuestions, "concurso")
     : facet(facets, ["concurso", "concursos"]);
   const reviewDueCount = normalizeIdList(reviewDueQuery.data).length;
-  const wrongCount = userState.wrongIds.length;
   const filterChips = getFilterChips(
     scopedIds ? { ...filter, onlyIds: undefined } : filter,
   );
@@ -1762,10 +1772,13 @@ function UserQuestionBank({
     filter.assuntosPorDisciplina?.[heroDisciplina] ?? filter.assuntos;
   const startWrongReview = async () => {
     const drawn = await drawBank(
-      { ...emptyFilter(), onlyIds: userState.wrongIds },
+      wrongFilter,
       Math.min(100, Math.max(1, trainCount)),
       { userState },
     );
+    if (!drawn.length) return toast.info("Nenhum erro neste recorte.");
+    if (drawn.length < trainCount)
+      toast.info(`${drawn.length} de ${trainCount} disponíveis neste recorte.`);
     startQueue(drawn, "revisao");
   };
 
@@ -2284,13 +2297,20 @@ function UserQuestionBank({
             <div className="flex flex-wrap gap-1.5 border-t border-border pt-3">
               <button
                 type="button"
-                disabled={wrongCount === 0}
+                disabled={
+                  onlyNew || loadingList || !!listError || wrongCount === 0
+                }
                 onClick={() => void startWrongReview()}
                 className="flex min-h-11 items-center gap-1.5 rounded-full border border-border px-3.5 text-[12.5px] font-medium text-foreground hover:bg-secondary/60 disabled:opacity-40 md:min-h-9"
               >
                 <RotateCcw size={13} /> Revisar {wrongCount}{" "}
                 {wrongCount === 1 ? "erro" : "erros"}
               </button>
+              {onlyNew && userState.wrongIds.length > 0 && (
+                <span className="self-center text-xs text-muted-foreground">
+                  Desmarque “Só inéditas” para revisar erros.
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2776,20 +2796,40 @@ function UserQuestionBank({
           )}
 
           {tab === "simulado" && (
-            <BankSimulado
-              bankVersion={status.version}
-              disciplinas={disciplinaFacets}
-              topicGroups={topicGroups}
-              bancas={bancaFacets}
-              orgaos={orgaoFacets}
-              cargos={cargoFacets}
-              concursos={concursoFacets}
-              userState={userState}
-              favoriteIds={favoriteIds}
-              onToggleFavorite={toggleFavorite}
-              onFinish={finishMock}
-              onRecovery={startRecovery}
-            />
+            <>
+              <nav
+                aria-label="Opções de simulado"
+                className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm"
+              >
+                <strong>Montar com a Base SOE</strong>
+                <Link
+                  className="inline-flex min-h-11 items-center text-primary underline"
+                  href="/simulado-inteligente"
+                >
+                  Simulado inteligente
+                </Link>
+                <Link
+                  className="inline-flex min-h-11 items-center text-primary underline"
+                  href="/mock-exams"
+                >
+                  Resultados e provas salvas
+                </Link>
+              </nav>
+              <BankSimulado
+                bankVersion={status.version}
+                disciplinas={disciplinaFacets}
+                topicGroups={topicGroups}
+                bancas={bancaFacets}
+                orgaos={orgaoFacets}
+                cargos={cargoFacets}
+                concursos={concursoFacets}
+                userState={userState}
+                favoriteIds={favoriteIds}
+                onToggleFavorite={toggleFavorite}
+                onFinish={finishMock}
+                onRecovery={startRecovery}
+              />
+            </>
           )}
 
           {tab === "favoritas" && (

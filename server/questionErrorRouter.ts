@@ -147,6 +147,10 @@ export const questionErrorRouter = router({
           topicId: z.number().optional(),
           disciplineId: z.number().optional(),
           disciplineName: z.string().max(200).optional(),
+          includeSummary: z.boolean().optional(),
+          includeBankIds: z.boolean().optional(),
+          disciplineKey: z.string().max(512).optional(),
+          topicKey: z.string().max(1024).optional(),
           errorOrigin: z
             .enum(["attention", "forgetting", "theory", "trap"])
             .optional(),
@@ -418,6 +422,7 @@ Retorne APENAS um JSON válido, sem markdown, sem explicação, exatamente assim
           userId: ctx.user.id,
           disciplineId: e.disciplineId,
           topicId: e.topicId || undefined,
+          sourceErrorId: e.id,
           front: parsed.front,
           back: parsed.back,
         });

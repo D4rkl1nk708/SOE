@@ -97,7 +97,7 @@ describe("calibração visível (M6)", () => {
     })),
     { answered: true, correct: true, confidence: "chute", disciplineId: 1 },
     { answered: true, correct: true, confidence: "certeza", disciplineId: 2 },
-  ];
+  ].map((a) => ({ ...a, confidencePhase: "before_result" }));
 
   it("confiança × acerto por disciplina com discriminação", () => {
     const rows = summarizeCalibrationByDiscipline(attempts, [

@@ -1,13 +1,14 @@
 import { Link } from "wouter";
-import { bankScopeKey } from "@/components/question-bank/bankStudyScope";
+import { isCorrectAnswer } from "@shared/questionBank";
 import { readJson, writeJson } from "@/lib/safeStorage";
 import { bankKey } from "@/lib/bankOwner";
 import { useSearch } from "wouter";
-import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
+import { invalidateStudyState } from "@/lib/studyState";
 import { useState, useEffect } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import {
+  Star,
   XCircle,
   Trash2,
   Filter,
@@ -47,11 +48,13 @@ import {
   isHighConfidenceError,
   normalizeQuestionErrorReview,
   questionErrorRetestDue,
-  variantRetestQueue,
 } from "@shared/errorNotebook";
 import { confidenceLabel } from "@shared/feedbackMode";
 import { gabaritoChangedSince } from "@shared/questionBank";
-import { BankQuestionImage } from "@/components/question-bank/QuestionRunner";
+import {
+  BankQuestionImage,
+  moveBankRadioFocus,
+} from "@/components/question-bank/QuestionRunner";
 import { getBankQuestion } from "@/components/question-bank/bankApi";
 import { ERROR_INTERVENTIONS } from "@shared/tutorPolicy";
 import { localDayISO } from "@shared/localDay";
@@ -231,14 +234,73 @@ const causes = [
   ["chute", "Chute"],
 ] as const;
 
+type NotebookView = {
+  discipline: string;
+  topic: string;
+  origin: keyof typeof ORIGIN_LABELS | "";
+  pagination: { key: string; offset: number };
+  expanded: number | null;
+};
+const lastNotebookView = new Map<number, NotebookView>();
+
 export default function QuestionErrors() {
-  const [filterDisc, setFilterDisc] = useState<number | "">("");
-  const [filterTopic, setFilterTopic] = useState<number | "">("");
+  const me = trpc.auth.me.useQuery();
+  const profile = me.data?.id;
+  const search = useSearch();
+  return profile ? (
+    <ProfileErrors
+      key={profile + ":" + search}
+      profile={profile}
+      search={search}
+    />
+  ) : me.isLoading ? (
+    <p role="status">Abrindo caderno…</p>
+  ) : (
+    <button type="button" onClick={() => void me.refetch()}>
+      Não foi possível abrir o caderno. Tentar novamente
+    </button>
+  );
+}
+
+function ProfileErrors({
+  profile,
+  search,
+}: {
+  profile: number;
+  search: string;
+}) {
+  const [previous] = useState(() =>
+    !search ? lastNotebookView.get(profile) : undefined,
+  );
+  const [filterDisc, setFilterDisc] = useState(previous?.discipline ?? "");
+  const [filterTopic, setFilterTopic] = useState(previous?.topic ?? "");
   const [filterOrigin, setFilterOrigin] = useState<
     keyof typeof ORIGIN_LABELS | ""
-  >("");
-  const [pagination, setPagination] = useState({ key: "", offset: 0 });
-  const [expanded, setExpanded] = useState<number | null>(null);
+  >(previous?.origin ?? "");
+  const [pagination, setPagination] = useState(
+    previous?.pagination ?? { key: "", offset: 0 },
+  );
+  const [expanded, setExpanded] = useState<number | null>(
+    previous?.expanded ?? null,
+  );
+  useEffect(() => {
+    if (!search)
+      lastNotebookView.set(profile, {
+        discipline: filterDisc,
+        topic: filterTopic,
+        origin: filterOrigin,
+        pagination,
+        expanded,
+      });
+  }, [
+    expanded,
+    filterDisc,
+    filterOrigin,
+    filterTopic,
+    pagination,
+    profile,
+    search,
+  ]);
   // Refazer com gabarito oculto: escolha local até conferir.
   const [redo, setRedo] = useState<{
     id: number;
@@ -261,23 +323,28 @@ export default function QuestionErrors() {
     action: string;
   } | null>(null);
 
-  const profile = trpc.auth.me.useQuery().data?.id;
-  const [filterCause, setFilterCause] = useState("");
+  const [filterCause, setFilterCause] = useState(() =>
+    search
+      ? ""
+      : readJson<string>(bankKey("soe-error-cause-filter", profile), ""),
+  );
   const utils = trpc.useUtils();
+  const favorites = trpc.study.listQuestionBookmarks.useQuery();
+  const toggleFavorite = trpc.study.toggleQuestionBookmark.useMutation({
+    onSuccess: () => void utils.study.listQuestionBookmarks.invalidate(),
+    onError: () =>
+      toast.error("Falha ao atualizar favoritas. Tente novamente."),
+  });
+  const bookmarked = new Set(favorites.data?.map((row) => row.questionId));
   const { data: stats } = trpc.dashboard.getStats.useQuery();
   const { data: disciplines } = trpc.discipline.list.useQuery();
   const { data: topicsData } = trpc.topic.list.useQuery({});
   const topics = (topicsData as any)?.topics ?? [];
-  const filterTopics = filterDisc
-    ? topics.filter((t: any) => t.disciplineId === filterDisc)
-    : topics;
-
   const updateFilterCause = (value: string) => {
     setFilterCause(value);
     if (profile) writeJson(bankKey("soe-error-cause-filter", profile), value);
   };
 
-  const search = useSearch();
   const params = new URLSearchParams(search);
   const linkedErrorId = Number(params.get("errorId"));
   const requestedIds = [params.get("erros"), params.get("errorId")]
@@ -293,15 +360,11 @@ export default function QuestionErrors() {
         : "",
     );
   }, [profile, isFocusedNotebook]);
-  const disciplineName = disciplines?.find(
-    (discipline) => discipline.id === filterDisc,
-  )?.name;
   const cause = causes.find(([id]) => id === filterCause)?.[0];
   const filters = {
-    disciplineId: filterDisc || undefined,
-    disciplineName,
+    disciplineKey: filterDisc || undefined,
     cause,
-    topicId: filterTopic || undefined,
+    topicKey: filterTopic || undefined,
     errorOrigin: filterOrigin || undefined,
     ids: requestedIds.length ? requestedIds : undefined,
   };
@@ -324,10 +387,21 @@ export default function QuestionErrors() {
     refetch,
   } = trpc.questionError.list.useQuery({
     ...filters,
+    includeSummary: true,
     limit: PAGE_SIZE,
     offset,
   });
   const errors = errorsPage?.items ?? [];
+  const summary = errorsPage?.summary;
+  const filterTopics =
+    summary?.disciplines.find((d) => d.id === filterDisc)?.topics ?? [];
+  useEffect(() => {
+    if (expanded && errorsPage?.items.some((error) => error.id === expanded)) {
+      document
+        .getElementById("notebook-error-" + expanded)
+        ?.scrollIntoView?.({ block: "start" });
+    }
+  }, [expanded, errorsPage]);
   useEffect(() => {
     if (pagination.key !== filterKey) {
       setPagination({ key: filterKey, offset: 0 });
@@ -349,8 +423,7 @@ export default function QuestionErrors() {
   // v6.9.11 (B6/4.10): causa do erro em 1 toque (opcional, nunca bloqueia).
   const setCause = trpc.questionError.setCause.useMutation({
     onSuccess: () => {
-      utils.questionError.list.invalidate();
-      utils.questionError.causes.invalidate();
+      void invalidateStudyState(utils, "attempt");
     },
     onError: (error) => toast.error(error.message),
   });
@@ -358,8 +431,7 @@ export default function QuestionErrors() {
   // Caderno vivo: estado e re-teste do mesmo erro, em 1 toque.
   const setReviewState = trpc.questionError.setReviewState.useMutation({
     onSuccess: (result) => {
-      utils.questionError.list.invalidate();
-      window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
+      void invalidateStudyState(utils, "attempt");
       const state = result.error?.reviewState;
       toast.success(
         state === "superado"
@@ -385,7 +457,7 @@ export default function QuestionErrors() {
 
   const deleteError = trpc.questionError.delete.useMutation({
     onSuccess: () => {
-      utils.questionError.list.invalidate();
+      void invalidateStudyState(utils, "attempt");
       toast.success("Questão removida.");
       setDeleting(null);
     },
@@ -465,23 +537,12 @@ export default function QuestionErrors() {
   const topicLabel = (e: any) =>
     e.topicId > 0 ? topicName(e.topicId) : e.bankAssunto || "";
 
-  const causeScopes = new Map<string, number>();
-  if (filters.cause)
-    for (const error of errors) {
-      const discipline = error.bankDisciplina || discLabel(error);
-      const topic = error.bankAssunto || topicLabel(error);
-      if (!discipline || !topic) continue;
-      const key = bankScopeKey(discipline, topic);
-      causeScopes.set(key, (causeScopes.get(key) ?? 0) + 1);
-    }
+  const causeScopes = summary?.scopes ?? [];
   const scopeParams = new URLSearchParams({
     causa: filterCause,
     ineditas: "1",
   });
-  [...causeScopes]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 4)
-    .forEach(([key]) => scopeParams.append("temaRevisao", key));
+  for (const key of causeScopes) scopeParams.append("temaRevisao", key);
 
   // Selo A3: ao abrir um erro da base, confere o gabarito vigente no
   // pacote contra o hash gravado na resposta.
@@ -576,23 +637,24 @@ export default function QuestionErrors() {
       </div>
 
       {(() => {
-        const queue = variantRetestQueue(errors as any[], localDayISO());
+        const queue = summary?.queue ?? [];
         if (queue.length === 0) return null;
         return (
           <div className="soe-card space-y-2 p-4">
             <p className="text-[10px] font-black uppercase tracking-widest text-[var(--primary)]">
               Fila de reteste variante
             </p>
-            {queue.slice(0, 5).map((row: any) => (
+            {queue.map((row) => (
               <button
-                key={row.error.id}
+                key={row.id}
                 type="button"
-                onClick={() => setExpanded(row.error.id)}
+                onClick={() => {
+                  goToPage(row.offset);
+                  setExpanded(row.id);
+                }}
                 className="flex min-h-11 w-full flex-wrap items-center gap-2 rounded-md border border-border bg-secondary/20 px-3 py-2 text-left text-[11px] md:min-h-9"
               >
-                <span className="font-bold">
-                  {topicLabel(row.error) || discLabel(row.error)}
-                </span>
+                <span className="font-bold">{row.label}</span>
                 {row.highConfidence && (
                   <span className="rounded-full border border-rose-500/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-rose-500">
                     Erro seguro
@@ -624,7 +686,7 @@ export default function QuestionErrors() {
             ))}
           </select>
         </label>
-        {causeScopes.size > 0 && (
+        {causeScopes.length > 0 && (
           <Link
             href={"/questoes?" + scopeParams}
             className="inline-flex min-h-11 items-center px-3 text-sm font-medium text-primary"
@@ -645,13 +707,13 @@ export default function QuestionErrors() {
             id="question-errors-filter-disc"
             value={filterDisc}
             onChange={(e) => {
-              setFilterDisc(e.target.value ? Number(e.target.value) : "");
+              setFilterDisc(e.target.value);
               setFilterTopic("");
             }}
             className="h-11 w-full rounded-md border border-border bg-secondary/30 px-3 text-xs font-semibold text-foreground outline-none focus:border-primary md:h-9"
           >
             <option value="">Todas as Matérias</option>
-            {(disciplines as any[])?.map((d: any) => (
+            {summary?.disciplines.map((d) => (
               <option
                 key={d.id}
                 value={d.id}
@@ -672,9 +734,7 @@ export default function QuestionErrors() {
           <select
             id="question-errors-filter-topic"
             value={filterTopic}
-            onChange={(e) =>
-              setFilterTopic(e.target.value ? Number(e.target.value) : "")
-            }
+            onChange={(e) => setFilterTopic(e.target.value)}
             disabled={!filterDisc}
             className="h-11 w-full rounded-md border border-border bg-secondary/30 px-3 text-xs font-semibold text-foreground outline-none focus:border-primary disabled:opacity-40 md:h-9"
           >
@@ -779,17 +839,8 @@ export default function QuestionErrors() {
           <div className="flex items-center justify-between px-1">
             <span className="text-[10px] font-semibold text-muted-foreground">
               {errorsPage?.total ?? errors.length} questões encontradas
-              {(() => {
-                const due = errors.filter((error) =>
-                  questionErrorRetestDue(error as any, localDayISO()),
-                ).length;
-                const superados = errors.filter(
-                  (error) =>
-                    normalizeQuestionErrorReview(error as any).reviewState ===
-                    "superado",
-                ).length;
-                return ` · nesta página: ${due} re-teste(s) vencido(s) · ${superados} superado(s)`;
-              })()}
+              {summary &&
+                ` · ${summary.due} reteste(s) vencido(s) · ${summary.overcome} superado(s)`}
             </span>
             <span className="text-[9px] text-muted-foreground/60">
               clique em detalhes para ver alternativas e IA
@@ -812,6 +863,7 @@ export default function QuestionErrors() {
             return (
               <div
                 key={e.id}
+                id={"notebook-error-" + e.id}
                 className={`soe-card group overflow-hidden transition-all duration-300 ${isExpanded ? "border-[var(--primary-border)] shadow-2xl shadow-[var(--primary-shadow)]/5" : "hover:border-border"}`}
               >
                 <div className="p-5">
@@ -865,7 +917,9 @@ export default function QuestionErrors() {
                         <div className="flex items-center gap-2 opacity-30">
                           <Clock size={12} />
                           <span className="text-[9px] font-black uppercase tracking-widest">
-                            {new Date(e.createdAt).toLocaleDateString("pt-BR")}
+                            {new Date(
+                              e.lastWrongAt ?? e.createdAt,
+                            ).toLocaleDateString("pt-BR")}
                           </span>
                         </div>
                       </div>
@@ -1167,7 +1221,40 @@ export default function QuestionErrors() {
                       />
                     </div>
 
-                    <div className="flex items-center gap-3 w-full sm:w-auto">
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                      {e.questionId?.startsWith("base:") && (
+                        <button
+                          type="button"
+                          aria-label={
+                            bookmarked.has(e.questionId)
+                              ? "Remover das favoritas"
+                              : "Adicionar às favoritas"
+                          }
+                          aria-pressed={bookmarked.has(e.questionId)}
+                          disabled={
+                            toggleFavorite.isPending || favorites.isLoading
+                          }
+                          onClick={() =>
+                            toggleFavorite.mutate({
+                              questionId: e.questionId!,
+                              snippet: e.statement.slice(0, 600),
+                              disciplina: e.bankDisciplina,
+                              assunto: e.bankAssunto,
+                              banca: e.banca,
+                            })
+                          }
+                          className="inline-flex size-11 items-center justify-center rounded-md border border-border text-amber-500"
+                        >
+                          <Star
+                            size={16}
+                            fill={
+                              bookmarked.has(e.questionId)
+                                ? "currentColor"
+                                : "none"
+                            }
+                          />
+                        </button>
+                      )}
                       {e.alternatives?.length > 0 && e.correctAnswer && (
                         <button
                           type="button"
@@ -1275,20 +1362,39 @@ export default function QuestionErrors() {
                             <p className="text-[10px] font-black uppercase tracking-widest text-primary">
                               Refazer com gabarito oculto
                             </p>
-                            <div className="grid grid-cols-1 gap-2">
+                            <div
+                              className="grid grid-cols-1 gap-2"
+                              role="radiogroup"
+                              aria-label="Alternativas do reteste"
+                              onKeyDown={(event) =>
+                                moveBankRadioFocus(event, (chosen) =>
+                                  setRedo({ ...redo, chosen }),
+                                )
+                              }
+                            >
                               {(e.alternatives ?? []).map((a: any) => {
                                 const selected = redo.chosen === a.letter;
                                 const isCorrect =
-                                  redo.revealed && a.letter === e.correctAnswer;
+                                  redo.revealed &&
+                                  isCorrectAnswer(e.correctAnswer, a.letter);
                                 const isWrong =
                                   redo.revealed &&
                                   selected &&
-                                  a.letter !== e.correctAnswer;
+                                  !isCorrectAnswer(e.correctAnswer, a.letter);
                                 return (
                                   <button
                                     key={a.letter}
                                     type="button"
-                                    aria-pressed={selected}
+                                    role="radio"
+                                    aria-checked={selected}
+                                    data-letter={a.letter}
+                                    tabIndex={
+                                      selected ||
+                                      (!redo.chosen &&
+                                        e.alternatives[0]?.letter === a.letter)
+                                        ? 0
+                                        : -1
+                                    }
                                     disabled={redo.revealed}
                                     onClick={() =>
                                       setRedo({ ...redo, chosen: a.letter })
@@ -1337,12 +1443,15 @@ export default function QuestionErrors() {
                               <div className="flex flex-wrap items-center gap-2">
                                 <span
                                   className={`text-[12px] font-bold ${
-                                    redo.chosen === e.correctAnswer
+                                    isCorrectAnswer(
+                                      e.correctAnswer,
+                                      redo.chosen,
+                                    )
                                       ? "text-emerald-600"
                                       : "text-rose-500"
                                   }`}
                                 >
-                                  {redo.chosen === e.correctAnswer
+                                  {isCorrectAnswer(e.correctAnswer, redo.chosen)
                                     ? "Acertou no refazer."
                                     : `Errou de novo. Gabarito: ${e.correctAnswer}.`}
                                 </span>
@@ -1350,14 +1459,18 @@ export default function QuestionErrors() {
                                   type="button"
                                   disabled={setReviewState.isPending}
                                   onClick={() => {
-                                    setReviewState.mutate({
-                                      id: e.id,
-                                      action:
-                                        redo.chosen === e.correctAnswer
+                                    setReviewState.mutate(
+                                      {
+                                        id: e.id,
+                                        action: isCorrectAnswer(
+                                          e.correctAnswer,
+                                          redo.chosen,
+                                        )
                                           ? "acertei"
                                           : "errei",
-                                    });
-                                    setRedo(null);
+                                      },
+                                      { onSuccess: () => setRedo(null) },
+                                    );
                                   }}
                                   className="flex min-h-11 items-center rounded-md border border-primary/40 px-4 text-[11px] font-bold text-primary hover:bg-primary/10 disabled:opacity-40 md:min-h-9"
                                 >
@@ -1384,8 +1497,10 @@ export default function QuestionErrors() {
                               <div className="grid grid-cols-1 gap-3">
                                 {e.alternatives.map((a: any) => {
                                   const isUser = a.letter === e.userAnswer;
-                                  const isCorrect =
-                                    a.letter === e.correctAnswer;
+                                  const isCorrect = isCorrectAnswer(
+                                    e.correctAnswer,
+                                    a.letter,
+                                  );
                                   return (
                                     <div
                                       key={a.letter}
@@ -1424,7 +1539,10 @@ export default function QuestionErrors() {
                             </div>
                           )}
 
-                        <div className="grid grid-cols-1 gap-6 pt-6 border-t border-border/70">
+                        <div
+                          hidden={redo?.id === e.id && !redo.revealed}
+                          className="grid grid-cols-1 gap-6 pt-6 border-t border-border/70"
+                        >
                           {hasAnalysis && (
                             <AIResultPanel
                               title="Análise Cognitiva & Diagnóstico"

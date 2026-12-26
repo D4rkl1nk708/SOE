@@ -808,7 +808,8 @@ var SOE_BROWSER_CORE = (() => {
     let lastResultKind = null;
     let transitionCount = 0;
     let resultBaseline = null;
-    const counted = /* @__PURE__ */ new Set();
+    let lastCounted = "";
+    let counted = 0;
     function ingest(snapshot) {
       var _a2, _b, _c;
       const nowMs = typeof snapshot.now === "number" ? snapshot.now : clock();
@@ -851,14 +852,15 @@ var SOE_BROWSER_CORE = (() => {
         transitionCount,
         pathname: loc.pathname
       });
-      if (counted.has(signature)) {
+      if (lastCounted === signature) {
         lastResultKind = result.kind;
         return null;
       }
       const startedAt = questionStartAt != null ? questionStartAt : nowMs;
       const rawSeconds = Math.floor((nowMs - startedAt) / 1e3);
       const timeSpentSeconds = Math.min(maxSeconds, Math.max(1, rawSeconds));
-      counted.add(signature);
+      lastCounted = signature;
+      counted += 1;
       lastResultKind = result.kind;
       resultBaseline = result.kind;
       const alternatives = extractAlternatives(doc, bodyText);
@@ -892,7 +894,7 @@ var SOE_BROWSER_CORE = (() => {
         lastIdentityKey,
         lastResultKind,
         transitionCount,
-        counted: counted.size
+        counted
       })
     };
   }
@@ -1012,9 +1014,6 @@ var SOE_BROWSER_CORE = (() => {
     }
     return payload;
   }
-  function sanitizeStorageKey(value) {
-    return String(value || "unknown").replace(/[^a-z0-9]/gi, "_").slice(0, 80);
-  }
   function bodyTextOf(doc) {
     const body = doc == null ? void 0 : doc.body;
     if (!body) return "";
@@ -1079,18 +1078,20 @@ var SOE_BROWSER_CORE = (() => {
         return null;
       }
       if (!event) return null;
-      const storageKey = "soe_scored_" + sanitizeStorageKey(event.signature);
+      const storageKey = "soe_last_scored_question";
       try {
-        if (storage && storage.getItem(storageKey)) return null;
-        if (storage) storage.setItem(storageKey, "1");
+        if ((storage == null ? void 0 : storage.getItem(storageKey)) === event.signature) return null;
+        storage == null ? void 0 : storage.setItem(storageKey, event.signature);
       } catch (_) {
       }
       const disciplina = event.disciplina;
       const assunto = event.assunto || fallbackAssunto();
       const isError = event.kind === "wrong";
+      const captureId = "browser-" + Date.now() + "-" + Math.random().toString(36).slice(2);
       post({
         type: "SOE_BROWSER_INCREMENT_STATS",
         payload: {
+          captureId,
           cadernoId: options.cadernoId || String((_c2 = loc == null ? void 0 : loc.pathname) != null ? _c2 : "").split("/").filter(Boolean).pop() || "unknown",
           cadernoUrl: String((_d2 = loc == null ? void 0 : loc.href) != null ? _d2 : ""),
           disciplina,
@@ -1127,37 +1128,24 @@ var SOE_BROWSER_CORE = (() => {
         });
       }
       if (isError) {
-        const wrongKey = storageKey + "_wq";
-        let alreadySent = false;
-        try {
-          alreadySent = !!(storage && storage.getItem(wrongKey));
-        } catch (_) {
-          alreadySent = false;
-        }
-        if (!alreadySent) {
-          try {
-            if (storage) storage.setItem(wrongKey, "1");
-          } catch (_) {
-          }
-          const wrong = scrapeWrongQuestion({
-            bodyText: bodyTextOf(doc),
-            doc,
-            questionId: event.questionId,
-            disciplina,
-            assunto,
-            banca: event.banca,
-            year: event.year,
-            contest: event.contest,
-            dedupKey: event.dedupKey
+        const wrong = scrapeWrongQuestion({
+          bodyText: bodyTextOf(doc),
+          doc,
+          questionId: event.questionId,
+          disciplina,
+          assunto,
+          banca: event.banca,
+          year: event.year,
+          contest: event.contest,
+          dedupKey: event.dedupKey
+        });
+        wrong.timeSpentSeconds = event.timeSpentSeconds;
+        if (wrong.statement || wrong.questionId) {
+          post({
+            type: "SOE_BROWSER_WRONG_QUESTION",
+            payload: { ...wrong, captureId },
+            _soe_internal: true
           });
-          wrong.timeSpentSeconds = event.timeSpentSeconds;
-          if (wrong.statement || wrong.questionId) {
-            post({
-              type: "SOE_BROWSER_WRONG_QUESTION",
-              payload: wrong,
-              _soe_internal: true
-            });
-          }
         }
       }
       try {

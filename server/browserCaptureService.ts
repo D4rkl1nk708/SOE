@@ -13,6 +13,7 @@
  * - nunca mexe na geração 25/50 (`shared/scheduling.ts` intocado): só conclui
  *   revisões que já existem, e o desfazer é `markRevisionCompleted(..., false)`.
  */
+import { randomUUID } from "node:crypto";
 import * as storage from "./jsonStorage";
 import { classifyBrowserQuestion } from "./browserQuestionClassifier";
 import {
@@ -29,6 +30,7 @@ export const BROWSER_MAX_SECONDS = 600;
 export const DEFAULT_AUTO_COMPLETE_TEST_AFTER = 5;
 
 export type BrowserAnswerInput = {
+  captureId?: string;
   cadernoId?: string;
   cadernoUrl?: string;
   disciplina?: string;
@@ -173,6 +175,7 @@ export async function handleBrowserAnswer(
     id?: string;
     createdAt?: string;
   } = {
+    id: input.captureId ?? "att-" + randomUUID(),
     topicId: resolvedTopic ? resolvedTopic.id : null,
     disciplineId: resolvedDisciplineId ?? undefined,
     questionId: questionKey,
@@ -197,13 +200,22 @@ export async function handleBrowserAnswer(
         },
   };
 
-  const attempt = await storage.recordQuestionAttempt(userId, attemptPayload);
+  let duplicate = false;
+  const attempt = await storage.recordQuestionAttempt(
+    userId,
+    attemptPayload,
+    undefined,
+    () => {
+      duplicate = true;
+    },
+  );
 
-  if (!resolvedTopic) {
+  // A persistência pode ter reconhecido um eco após o cache HTTP expirar.
+  if (!resolvedTopic || duplicate) {
     return {
       ok: true,
-      pending: true,
-      topicId: null,
+      pending: !resolvedTopic,
+      topicId: resolvedTopic?.id ?? null,
       disciplineId: resolvedDisciplineId,
       attemptId: attempt?.id ?? null,
       reason: classification.reason,

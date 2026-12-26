@@ -130,7 +130,7 @@ export function prepareMentorActivities(
       label: "Flashcard para revisar",
       reason:
         "Um cartão do seu acervo está na hora de revisar. Abra o cartão e registre como foi a recuperação.",
-      topicId: card.topicId,
+      topicId: card.topicId ?? card.sourceTopicId,
       action: {
         type: "atividade",
         count: 1,
@@ -253,6 +253,7 @@ export function mentorActivityReceipt(
       (item) =>
         target.blockId &&
         item.blockId === target.blockId &&
+        (item.topicId == null || item.topicId === target.topicId) &&
         inWindow(item.startedAt) &&
         inWindow(item.endedAt) &&
         (item.questions ?? 0) > 0,
@@ -262,10 +263,16 @@ export function mentorActivityReceipt(
       : null;
   }
   if (target.kind === "flashcard") {
-    const at = data.flashcards.find(
-      (item) => item.id === target.cardId,
-    )?.lastReviewedAt;
-    return at && inWindow(at) ? { at } : null;
+    const card = data.flashcards.find((item) => item.id === target.cardId);
+    const at = card?.lastReviewedAt;
+    return at && inWindow(at)
+      ? {
+          at,
+          ...(card?.lastReviewQuality != null && card.lastReviewQuality < 3
+            ? { needsPractice: true }
+            : {}),
+        }
+      : null;
   }
   if (target.kind === "redacao") {
     const essay = data.essays.find(

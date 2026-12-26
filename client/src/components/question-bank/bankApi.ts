@@ -1,3 +1,4 @@
+import { isCorrectAnswer } from "@shared/questionBank";
 import { bankKey } from "@/lib/bankOwner";
 import { nanoid } from "nanoid";
 /**
@@ -558,6 +559,24 @@ export function distinctFacetValues(
     .slice(0, limit);
 }
 
+export function bankAnswerSnapshot(q: BankQuestion) {
+  const binary = isCertoErrado(q);
+  return {
+    statement: q.enunciado,
+    year: q.ano ?? undefined,
+    contest: q.concurso ?? undefined,
+    supportText: q.textoApoio ?? undefined,
+    imageName: q.imagem ?? undefined,
+    alternatives: binary
+      ? [
+          { letter: "C", text: "Certo" },
+          { letter: "E", text: "Errado" },
+        ]
+      : q.alternativas.map((a) => ({ letter: a.letra, text: a.texto })),
+    correctAnswer: binary ? (isCorrectAnswer(q, "C") ? "C" : "E") : q.gabarito,
+  };
+}
+
 export function isCertoErrado(q: BankQuestion): boolean {
   const f = (q.formato || "").toLowerCase();
   if (f.includes("certo") || f === "ce" || f.includes("c/e")) return true;
@@ -705,12 +724,15 @@ export function pendingAttemptsAsLocal(
   const usedLog = new Set<number>();
   const out: LocalBaseAttempt[] = [];
   for (const payload of pending) {
+    if (payload?.source === "simulado") continue;
     const questionId = String(payload?.questionId ?? "").replace(/^base:/, "");
     if (!questionId) continue;
     const chosenAnswer = String(payload?.chosenAnswer ?? "");
     const correct = Boolean(payload?.correct);
-    let at = typeof payload?._at === "string" ? payload._at : "";
-    let disciplina = String(payload?._disciplina ?? "");
+    let at = String(payload?.answeredAt ?? payload?._at ?? "");
+    let disciplina = String(
+      payload?.bankDisciplina ?? payload?._disciplina ?? "",
+    );
     if (!at) {
       const idx = localLog.findIndex(
         (entry, i) =>

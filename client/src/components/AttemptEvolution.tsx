@@ -90,7 +90,8 @@ export function AttemptEvolution({ base = false }: { base?: boolean }) {
           href={bankScopeUrl(data.focus)}
           className="inline-flex min-h-11 items-center text-sm font-medium text-primary"
         >
-          Treinar {data.focus.topic}
+          Treinar {data.focus.topic} · {data.focus.misses} erros em{" "}
+          {data.focus.total} respostas
         </Link>
       )}
     </section>

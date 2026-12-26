@@ -357,7 +357,7 @@ describe("poda local", () => {
 });
 
 describe("janela de erros", () => {
-  it("lê os 200 mais novos, como o servidor", async () => {
+  it("inclui também os cinco erros mais antigos para a decisão local", async () => {
     await withDb(seedUser);
     await withDb(async (db) => {
       const now = Date.now();
@@ -373,10 +373,10 @@ describe("janela de erros", () => {
       await db.table("questionErrors").bulkPut(rows);
     });
     const inputs = await local.localMentorProactiveInputs();
-    expect(inputs.errors).toHaveLength(200);
+    expect(inputs.errors).toHaveLength(205);
     const ids = new Set(inputs.errors.map((row) => row.id));
     expect(ids.has(205)).toBe(true);
-    expect(ids.has(1)).toBe(false);
+    expect(ids.has(1)).toBe(true);
   });
 });
 

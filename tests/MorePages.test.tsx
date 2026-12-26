@@ -133,6 +133,8 @@ vi.mock("@/lib/trpc", () => {
             if (!queryResultCache.has(cacheKey)) {
               let data: any = undefined;
               if (path === "dashboard.getStats") data = MOCK_STATS;
+              else if (path === "auth.me") data = { id: 1 };
+              else if (path === "study.listQuestionBookmarks") data = [];
               else if (path === "v10.getPreExamStatus")
                 data = { active: false };
               else if (path === "discipline.list")

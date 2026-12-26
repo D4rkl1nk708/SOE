@@ -11,6 +11,10 @@ const mockUpdate = vi.fn();
 const mockDelete = vi.fn();
 const mockReview = vi.fn();
 
+vi.mock("@/lib/studyState", () => ({
+  invalidateStudyState: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({

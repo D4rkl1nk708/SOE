@@ -19,6 +19,12 @@ export interface QuestionErrorListFilters {
   topicId?: number;
   disciplineId?: number;
   disciplineName?: string;
+  disciplineKey?: string;
+  topicKey?: string;
+  includeSummary?: boolean;
+  includeBankIds?: boolean;
+  /** Uso interno por leitores que agregam o perfil antes de selecionar exemplos. */
+  allForAnalysis?: boolean;
   cause?: string;
   errorOrigin?: string;
   ids?: readonly number[];
@@ -54,6 +60,21 @@ export function filterQuestionErrorRecords<
       (!filters.errorOrigin || error.errorOrigin === filters.errorOrigin)
     );
   });
+}
+
+/** Uma reclassificação, edição ou sincronização não constitui recaída. */
+export function lastWrongAt(error: {
+  createdAt?: string | null;
+  lastWrongAt?: string;
+  lastRetestAt?: string | null;
+  lastRetestResult?: string | null;
+}) {
+  const saved = error.lastWrongAt || error.createdAt || "";
+  return error.lastRetestResult === "errei" &&
+    error.lastRetestAt &&
+    error.lastRetestAt > saved
+    ? error.lastRetestAt
+    : saved;
 }
 
 export type QuestionErrorReviewState = "pendente" | "revisado" | "superado";

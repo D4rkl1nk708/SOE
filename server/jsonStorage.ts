@@ -1,4 +1,6 @@
 import { applyWeekDates, weekReplanSchema } from "../shared/weekReplan";
+import { notebookPage, summarizeCauses } from "../shared/notebookQueries";
+import { attemptEffects, type BankAnswer } from "../shared/attemptEffects";
 import { applyAttemptEdit, type AttemptEdit } from "../shared/attemptCorrections";
 import { applyContinuityUpdate, type ContinuityUpdate } from "../shared/studyContinuity";
 import { listDocuments } from "./learningService";
@@ -115,7 +117,6 @@ import {
   transitionQuestionErrorReview,
   type ErrorInterventionUse,
   type QuestionErrorReviewAction,
-  filterQuestionErrorRecords,
   type QuestionErrorListFilters,
 } from "../shared/errorNotebook";
 import {
@@ -411,12 +412,60 @@ export async function explainBankError(
   });
 }
 
+function syncAttemptEffects(
+  db: Database,
+  userId: number,
+  attempt: QuestionAttempt,
+  material?: BankAnswer,
+) {
+  const reviews = (db.questionReviewState ??= []);
+  const existing = reviews.find(
+    (r) => r.userId === userId && r.questionId === attempt.questionId,
+  );
+  const effects = attemptEffects(
+    attempt,
+    (db.questionAttempts ?? []).filter((a) => ownsAttempt(db, a, userId)),
+    db.questionErrors.filter((e) => e.userId === userId),
+    existing,
+    userId,
+    material,
+  );
+  if (effects.review) {
+    if (existing) Object.assign(existing, effects.review);
+    else reviews.push(effects.review);
+  }
+  if (effects.removeId) {
+    db.questionErrors = db.questionErrors.filter(
+      (e) => e.userId !== userId || e.id !== effects.removeId,
+    );
+  }
+  if (effects.error) {
+    const row = effects.error;
+    const previous = db.questionErrors.find(
+      (e) => e.userId === userId && e.id === row.id,
+    );
+    if (previous) Object.assign(previous, row);
+    else {
+      db.counters.questionErrors =
+        counterFloor(db.questionErrors, db.counters.questionErrors) + 1;
+      row.id = db.counters.questionErrors;
+      row.distractorPattern = detectDistractorPattern(
+        row.userAnswer,
+        row.alternatives,
+      );
+      db.questionErrors.push(row);
+    }
+  }
+}
+
 export async function recordQuestionAttempt(
   userId: number,
   attempt: Omit<QuestionAttempt, "id" | "createdAt"> & {
     id?: string;
     createdAt?: string;
   },
+  material?: BankAnswer,
+  onDuplicate?: () => void,
 ): Promise<QuestionAttempt> {
   const db = readDatabase();
   const user = db.users.find((u) => u.id === userId);
@@ -437,12 +486,18 @@ export async function recordQuestionAttempt(
   }
 
   if (!Array.isArray(db.questionAttempts)) db.questionAttempts = [];
-  const hasStableId = record.source === "base" && Boolean(attempt.id);
+  const hasStableId =
+    ((record.source === "base" || record.source === "simulado") &&
+      Boolean(attempt.id)) ||
+    (record.source === "browser" && attempt.id?.startsWith("browser-"));
   if (hasStableId) {
     const existing = db.questionAttempts.find(
       (item) => item.userId === userId && item.id === record.id,
     );
-    if (existing) return existing;
+    if (existing) {
+      onDuplicate?.();
+      return existing;
+    }
   }
 
   // v6.9.11 (A2/4.9): questão nova = nunca vista por este aluno antes desta
@@ -464,7 +519,14 @@ export async function recordQuestionAttempt(
     const createdMs = Date.parse(record.createdAt);
     const duplicate = db.questionAttempts.find((existing) => {
       if (!ownsAttempt(db, existing, userId)) return false;
-      if (existing.questionId !== record.questionId) return false;
+      if (
+        existing.questionId !== record.questionId &&
+        !(
+          record.source === "browser" &&
+          existing.questionId === "qid:" + record.questionId
+        )
+      )
+        return false;
       if (existing.topicId !== record.topicId) return false;
       if ((existing.source || "manual") !== (record.source || "manual"))
         return false;
@@ -475,6 +537,7 @@ export async function recordQuestionAttempt(
       return Math.abs(createdMs - existingMs) <= 10 * 60 * 1000;
     });
     if (duplicate) {
+      onDuplicate?.();
       // v6.9.7 (item 1.3): a confiança chega DEPOIS da captura do Browser (o prompt
       // abre no evento soe-browser-answer). Antes o eco era descartado e o
       // `confidence` nunca era gravado; agora ele anota a tentativa original.
@@ -602,6 +665,7 @@ export async function recordQuestionAttempt(
     }
   }
 
+  if (material && hasStableId) syncAttemptEffects(db, userId, record, material);
   writeDatabase(db);
   return record;
 }
@@ -849,7 +913,9 @@ export function editQuestionAttempt(userId: number, input: AttemptEdit) {
   const topics = db.topics.filter(topic => topic.userId === userId);
   const before = attempts[index];
   const next = applyAttemptEdit(before, input, topics, user.settings, now());
+  if (next === before) return before;
   attempts[index] = next;
+  syncAttemptEffects(db, userId, next);
   for (const id of new Set([before.topicId, next.topicId])) {
     if (id != null) writeTopicMastery(user, id, recallsForTopic(db, userId, id));
   }
@@ -3342,6 +3408,7 @@ export async function reviewFlashcard(
   card.nextReviewDate = localDayISO(next);
   card.updatedAt = now();
   card.lastReviewedAt = card.updatedAt;
+  card.lastReviewQuality = quality;
 
   db.flashcards[idx] = card;
   writeDatabase(db);
@@ -3513,9 +3580,19 @@ export async function saveQuestionError(
       sanitized,
     );
     if (existing) {
+      if (sanitized.attemptIds?.some((id) => existing.attemptIds?.includes(id)))
+        return existing;
       const updatedAt = now();
       Object.assign(existing, {
         ...sanitized,
+        ...(sanitized.attemptIds
+          ? {
+              attemptIds: [
+                ...(existing.attemptIds ?? []),
+                ...sanitized.attemptIds,
+              ],
+            }
+          : {}),
         id: existing.id,
         createdAt: existing.createdAt,
         // Mapeamento conhecido vence o "sem tópico" (0) e vice-versa:
@@ -3541,6 +3618,11 @@ export async function saveQuestionError(
         aiSimilarQuestionsAt: existing.aiSimilarQuestionsAt,
         aiFlashcardGenerated: existing.aiFlashcardGenerated,
         distractorPattern: distractorPattern ?? existing.distractorPattern,
+        independentError:
+          existing.independentError ||
+          !sanitized.attemptIds?.length ||
+          !existing.attemptIds?.length,
+        lastWrongAt: updatedAt,
         ...initialQuestionErrorReview(updatedAt),
         retestCount: (existing.retestCount ?? 0) + 1,
         lastRetestAt: updatedAt,
@@ -3549,7 +3631,8 @@ export async function saveQuestionError(
       writeDatabase(db);
       return existing;
     }
-    db.counters.questionErrors++;
+    db.counters.questionErrors =
+      counterFloor(db.questionErrors, db.counters.questionErrors) + 1;
     const createdAt = now();
     const record: QuestionError = {
       ...sanitized,
@@ -3901,6 +3984,8 @@ export interface PaginatedResult<T> {
   total: number;
   hasMore: boolean;
   nextOffset: number;
+  bankIds?: string[];
+  summary?: ReturnType<typeof notebookPage>["summary"];
 }
 
 export async function getQuestionErrorsByUser(
@@ -3908,26 +3993,18 @@ export async function getQuestionErrorsByUser(
   opts?: QuestionErrorListFilters,
 ): Promise<PaginatedResult<QuestionError>> {
   const db = readDatabase();
-  const errors = filterQuestionErrorRecords(
-    db.questionErrors.filter((error) => error.userId === userId),
+  const catalogue =
+    opts?.includeSummary || opts?.disciplineKey || opts?.topicKey;
+  const page = notebookPage(
+    db.questionErrors.filter((e) => e.userId === userId),
     opts,
-  ).sort(
-    (a, b) =>
-      (b.createdAt || "").localeCompare(a.createdAt || "") || b.id - a.id,
+    catalogue ? db.disciplines.filter((d) => d.userId === userId) : [],
+    catalogue ? db.topics.filter((t) => t.userId === userId) : [],
   );
-
-  const total = errors.length;
-  const limit = Math.min(opts?.limit ?? 50, 200);
-  const offset = opts?.offset ?? 0;
-  const items = errors
-    .slice(offset, offset + limit)
-    .map(sanitizeQuestionErrorData);
-  return {
-    items,
-    total,
-    hasMore: offset + limit < total,
-    nextOffset: offset + limit,
-  };
+  // Os agregadores internos só leem os dados. Sanear textos é necessário na página visível.
+  return opts?.allForAnalysis
+    ? page
+    : { ...page, items: page.items.map(sanitizeQuestionErrorData) };
 }
 
 /**
@@ -7130,6 +7207,7 @@ export async function setQuestionErrorReviewState(
   );
   if (!error) return { success: false, error: null };
   Object.assign(error, transitionQuestionErrorReview(error, action));
+  if (action === "errei") error.lastWrongAt = error.lastRetestAt ?? now();
   writeDatabase(db);
   return { success: true, error: sanitizeQuestionErrorData(error) };
 }
@@ -7164,44 +7242,10 @@ export async function getErrorCauseSummary(
   userId: number,
 ): Promise<{ rows: ErrorCauseSummaryRow[] }> {
   const db = readDatabase();
-  const byDiscipline = new Map<number, ErrorCauseSummaryRow>();
-  for (const error of db.questionErrors) {
-    if (error.userId !== userId) continue;
-    const id = error.disciplineId || 0;
-    const discipline = db.disciplines.find((item) => item.id === id);
-    const row =
-      byDiscipline.get(id) ||
-      ({
-        disciplineId: id,
-        disciplineName: discipline?.name || "Sem disciplina",
-        total: 0,
-        classified: 0,
-        dominant: null,
-        counts: {
-          conceito: 0,
-          literalidade: 0,
-          leitura: 0,
-          desatencao: 0,
-          banca: 0,
-      tempo: 0,
-      chute: 0,
-        },
-      } as ErrorCauseSummaryRow);
-    row.total += 1;
-    if (error.cause) {
-      row.classified += 1;
-      row.counts[error.cause] += 1;
-    }
-    byDiscipline.set(id, row);
-  }
-  const rows = [...byDiscipline.values()];
-  for (const row of rows) {
-    const entries = Object.entries(row.counts) as Array<[ErrorCause, number]>;
-    const top = entries.sort((a, b) => b[1] - a[1])[0];
-    row.dominant = top && top[1] > 0 ? top[0] : null;
-  }
-  rows.sort((a, b) => b.total - a.total);
-  return { rows };
+  return summarizeCauses(
+    db.questionErrors.filter((error) => error.userId === userId),
+    db.disciplines.filter((discipline) => discipline.userId === userId),
+  );
 }
 
 /** v6.9.11 (B7/4.11): salva a micro-recuperação de uma seção do leitor. */

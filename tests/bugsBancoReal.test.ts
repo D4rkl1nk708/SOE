@@ -283,7 +283,7 @@ describe("4: attempts recuperados de studyEvents/settings legados", () => {
     },
   ];
 
-  it("reconstrói sem inventar fase e revive a calibração", () => {
+  it("recupera o histórico sem usar confiança sem fase na calibração", () => {
     const recovered = recoverAttemptsFromStudyEvents({
       events,
       existingIds: new Set(["2"]),
@@ -305,8 +305,8 @@ describe("4: attempts recuperados de studyEvents/settings legados", () => {
         userId: 1,
       }) as any,
     );
-    expect(summary.declared).toBe(2);
-    expect(summary.calibrated).toBe(true);
+    expect(summary.declared).toBe(0);
+    expect(summary.calibrated).toBe(false);
   });
 
   it("normalize migra legado + eventos e é idempotente", () => {

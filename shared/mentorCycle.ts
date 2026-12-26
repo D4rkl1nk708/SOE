@@ -1,3 +1,6 @@
+import { normalizeCalibrationLevel } from "./calibration";
+import { attemptOrder } from "./attemptEffects";
+import { lastWrongAt } from "./errorNotebook";
 /**
  * Plano puro de um ciclo: fatos -> candidatos do catálogo -> veredito.
  *
@@ -336,8 +339,7 @@ function decisionLoadProxies(input: {
   settings: UserSettings;
   now: number;
 }): { proxies: LoadProxies; overdueQueue: number } {
-  const recent = [...input.attempts]
-    .filter((attempt) => Number.isFinite(Date.parse(attempt.createdAt)))
+  const recent = validPractice(input.attempts, input.now)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .slice(0, 20);
   const subjectOf = (attempt: QuestionAttempt) =>
@@ -601,22 +603,14 @@ function decisionCandidate(input: {
       input.boundarySubjects.has(normalizeSubject(subject))) ||
     (candidate.disciplineName != null &&
       input.boundarySubjects.has(normalizeSubject(candidate.disciplineName)));
-  const topicErrors = input.errors.filter(
-    (error) =>
-      (candidate.topicId != null && error.topicId === candidate.topicId) ||
-      (candidate.topicId == null &&
-        candidate.disciplineId != null &&
-        error.disciplineId === candidate.disciplineId),
-  );
-  const recentTopicAttempts = [...input.attempts]
-    .filter(
-      (attempt) =>
-        (candidate.topicId != null && attempt.topicId === candidate.topicId) ||
-        (candidate.topicId == null &&
-          candidate.disciplineId != null &&
-          attempt.disciplineId === candidate.disciplineId),
-    )
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const belongsToCandidate = (row: {
+    topicId?: number | null;
+    disciplineId?: number | null;
+  }) => candidate.topicId != null
+    ? row.topicId === candidate.topicId
+    : candidate.disciplineId != null && row.disciplineId === candidate.disciplineId;
+  const topicErrors = input.errors.filter(belongsToCandidate);
+  const recentTopicAttempts = input.attempts.filter(belongsToCandidate);
   // Domínio sem questões observadas é desconhecido, não zero. A referência
   // neutra abaixo é uma hipótese de ordenação, não uma métrica do aluno.
   const hasMastery = Boolean(topicState && topicState.questionsResolved > 0);
@@ -648,23 +642,54 @@ function decisionCandidate(input: {
     topicErrors.filter(
       (error) => error.cause === "conceito" || error.cause === "literalidade",
     ).length >= 2 ||
-    recentTopicAttempts.some((attempt) => attempt.hypercorrected);
+    recentTopicAttempts
+      .slice(0, 5)
+      .some(
+        (a) =>
+          !a.correct &&
+          a.confidencePhase === "before_result" &&
+          normalizeCalibrationLevel(a.confidence) === "certeza",
+      );
   const correctButUnsure = recentTopicAttempts
     .slice(0, 5)
     .some(
       (attempt) =>
         attempt.correct &&
+        attempt.confidencePhase === "before_result" &&
         (attempt.confidence === "chute" || attempt.confidence === "acho"),
     );
-  const comparisons = input.history.filter((row) =>
-    row.signalId === candidate.signalId && row.topicId === candidate.topicId &&
-    row.progress?.comparison,
-  ).map((row) => row.progress!.comparison!);
-  const observedAdjustment = comparisons.length >= 2
-    ? comparisons.reduce((sum, { before, after }) =>
-        sum + (after.correct / after.total - before.correct / before.total), 0
-      ) / comparisons.length * 0.1
-    : 0;
+  const comparisons = input.history
+    .filter(
+      (row) =>
+        row.signalId === candidate.signalId &&
+        row.topicId === candidate.topicId &&
+        row.prepared.type === candidate.prepared.type &&
+        row.progress?.completedAt &&
+        row.progress.evaluatedAt,
+    )
+    .map((row) => row.progress?.comparison?.fresh)
+    .filter((pair) => pair && pair.before.total >= 5 && pair.after.total >= 5);
+  // Repetição imediata ou amostra única não demonstram transferência.
+  const observedAdjustment =
+    comparisons.length >= 2
+      ? (comparisons.reduce(
+          (sum, pair) =>
+            sum +
+            (pair!.after.correct / pair!.after.total -
+              pair!.before.correct / pair!.before.total),
+          0,
+        ) /
+          comparisons.length) *
+        0.1
+      : 0;
+  const weight = topicState?.examWeight ?? 0;
+  const examPriority =
+    decisionClamp01(weight > 1 ? weight / 100 : weight) *
+    (input.model.daysToExam != null &&
+    input.model.daysToExam >= 0 &&
+    input.model.daysToExam <= 30
+      ? 0.2
+      : 0.1);
   return {
     id: candidate.key,
     signalType: candidate.signalId,
@@ -673,7 +698,7 @@ function decisionCandidate(input: {
       stuckAttempts: recentTopicAttempts
         .slice(0, 5)
         .filter((attempt) => attempt.answered && !attempt.correct).length,
-      errorStreak: topicState?.errorsLast30 ?? topicErrors.length,
+      errorStreak: consecutiveWrong(recentTopicAttempts),
       daysOverdue: topicState?.maxOverdueDays ?? daysSinceSignal,
       lossRisk: decisionClamp01(candidate.urgency * 0.6 + (1 - mastery) * 0.4),
       daysToDeadline: input.model.daysToExam ?? null,
@@ -695,7 +720,9 @@ function decisionCandidate(input: {
     gain: {
       expectedGain: decisionClamp01(
         (candidate.urgency * 0.6 + materialityRatio * 0.4) *
-          (0.5 + 0.5 * evidenceConfidence) + Math.max(-0.1, Math.min(0.1, observedAdjustment)),
+          (0.5 + 0.5 * evidenceConfidence) +
+          examPriority +
+          Math.max(-0.1, Math.min(0.1, observedAdjustment)),
       ),
       // Heurística de ordenação, não previsão causal de aprendizagem.
       baselineGain: decisionClamp01(mastery * 0.5),
@@ -920,12 +947,19 @@ function applyMentorDecisionStages(input: {
     responseMemory,
     explicitPreferences: preferences,
   };
+  const eligibleAttempts = validPractice(input.attempts, input.now)
+    .sort((a, b) => attemptOrder(b, a));
+  const cutoff = new Date(input.now - 30 * DECISION_DAY_MS).toISOString();
+  const activeErrors = input.errors.filter(error => {
+    const at = lastWrongAt(error);
+    return error.reviewState !== "superado" && (!at || at >= cutoff);
+  });
   const interventionCandidates = choices.map((choice) =>
     decisionCandidate({
       choice,
       model: input.model,
-      errors: input.errors,
-      attempts: input.attempts,
+      errors: activeErrors,
+      attempts: eligibleAttempts,
       history: input.history,
       boundary: boundaryInfo.boundary,
       boundarySubjects: boundaryInfo.subjectKeys,
@@ -1469,4 +1503,25 @@ export function catalogPolicyData(
     data.recentErrors!.push(...rows);
   }
   return data;
+}
+
+export function validPractice(attempts: QuestionAttempt[], now: number) {
+  return [
+    ...new Map(
+      attempts
+        .filter(
+          (a) =>
+            a.answered &&
+            a.context !== "pretest" &&
+            Date.parse(a.createdAt) <= now,
+        )
+        .map((a) => [a.id, a]),
+    ).values(),
+  ];
+}
+
+/** Recebe o recorte do assunto em ordem decrescente, sem corte de página. */
+export function consecutiveWrong(recent: QuestionAttempt[]) {
+  const firstCorrect = recent.findIndex((a) => a.correct);
+  return firstCorrect < 0 ? recent.length : firstCorrect;
 }

@@ -79,13 +79,25 @@ for (const viewport of [
     await page.keyboard.press("ArrowRight");
     await expect(choices.nth(1)).toBeChecked();
     await expect(progress).toHaveAttribute("value", "1");
-    const review = page.waitForResponse(
+    const saved = page.waitForResponse(
       (response) =>
-        response.url().includes("study.upsertQuestionReview") && response.ok(),
+        response.url().includes("study.recordAttempt") && response.ok(),
     );
     await page.getByRole("button", { name: "Confirmar resposta" }).click();
     await expect(page.getByText("Resposta salva no histórico")).toBeVisible();
-    await review;
+    const receipt = await (await saved).json();
+    const questionId = (receipt[0] ?? receipt).result.data.json.questionId;
+    const states = await page.request.get(
+      "/api/trpc/study.listQuestionReviewDue?input=" +
+        encodeURIComponent(
+          JSON.stringify({ json: { nowIso: "2099-01-01T00:00:00.000Z" } }),
+        ),
+    );
+    expect(
+      (await states.json()).result.data.json.some(
+        (state: { questionId: string }) => state.questionId === questionId,
+      ),
+    ).toBe(true);
     await expect
       .poll(() =>
         page.evaluate(() => localStorage.getItem("soe-base-review-pending-v1")),

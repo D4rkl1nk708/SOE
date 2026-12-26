@@ -14,7 +14,13 @@ import { preferredMentorProgress } from "./mentorEpisode";
 import { localDayFrom } from "./localDay";
 import { mergeMentorReactions } from "./mentorReactions";
 import { migrateLegacyBrowserData } from "./legacyBrowserData";
-import { mergeQuestionErrorReview, sameQuestionError } from "./errorNotebook";
+import { attemptEffects, reviewFromAttempts } from "./attemptEffects";
+import { masteryFromRecalls } from "./mastery";
+import {
+  lastWrongAt,
+  mergeQuestionErrorReview,
+  sameQuestionError,
+} from "./errorNotebook";
 import { recordStatementSignatures } from "./officialExamImport";
 import { deriveStudyStreakFromData } from "./studyStreak";
 import {
@@ -786,7 +792,18 @@ export function smartMergeDatabases(
         existing.causeUpdatedAt = qe.causeUpdatedAt;
       }
       // Caderno vivo: a transição mais recente manda no estado/re-teste.
+      const latest = [lastWrongAt(existing), lastWrongAt(qe)].sort().at(-1);
+      if (existing.attemptIds || qe.attemptIds) {
+        existing.attemptIds = [
+          ...new Set([
+            ...(existing.attemptIds ?? []),
+            ...(qe.attemptIds ?? []),
+          ]),
+        ];
+        existing.independentError ||= qe.independentError;
+      }
       Object.assign(existing, mergeQuestionErrorReview(existing, qe));
+      if (latest) existing.lastWrongAt = latest;
     }
   };
 
@@ -955,10 +972,20 @@ export function smartMergeDatabases(
       const canonicalTopId = f.topicId
         ? topMap.get(f.topicId) || topMap.get(Number(f.topicId)) || 0
         : 0;
+      const errorMap = ids === flashRemapA ? errorRemapA : errorRemapB;
+      const links = {
+        sourceErrorId: f.sourceErrorId
+          ? errorMap.get(f.sourceErrorId)
+          : undefined,
+        sourceTopicId: f.sourceTopicId
+          ? topMap.get(f.sourceTopicId)
+          : undefined,
+      };
       const key = `${canonicalDiscId}::${canonicalTopId}::${normalizeString(f.front)}::${normalizeString(f.back)}`;
       if (!canonicalFlashcards.has(key)) {
         canonicalFlashcards.set(key, {
           ...f,
+          ...links,
           id: nextFlashId++,
           userId: effectiveUserId,
           disciplineId: canonicalDiscId,
@@ -974,9 +1001,16 @@ export function smartMergeDatabases(
         const curRep = Number(existing.repetitions) || 0;
         const newUpdated = String(f.updatedAt || "");
         const curUpdated = String(existing.updatedAt || "");
-        if (newRep > curRep || (newRep === curRep && newUpdated > curUpdated)) {
+        if (
+          (receipt &&
+            f.lastReviewedAt === receipt &&
+            existing.lastReviewedAt !== receipt) ||
+          (f.lastReviewedAt === existing.lastReviewedAt &&
+            (newRep > curRep || (newRep === curRep && newUpdated > curUpdated)))
+        ) {
           canonicalFlashcards.set(key, {
             ...f,
+            ...links,
             id: existing.id,
             userId: effectiveUserId,
             disciplineId: canonicalDiscId,
@@ -1276,6 +1310,7 @@ export function smartMergeDatabases(
         attempt.disciplineId != null ? Number(attempt.disciplineId) : undefined;
       canonicalAttempts.set(key, {
         ...attempt,
+        userId: effectiveUserId,
         ...(attempt.correction ? { correction: {
           ...attempt.correction,
           originalTopicId: topMap.get(attempt.correction.originalTopicId) ?? attempt.correction.originalTopicId,
@@ -1306,6 +1341,59 @@ export function smartMergeDatabases(
     // Teto alto de segurança; tentativa source=base sobrevive igual às
     // demais (spread preserva source/bankRef/statementSignature).
     .slice(-MAX_QUESTION_ATTEMPTS);
+
+  // O adaptador local também lê a cópia em settings.
+  mergedSettings.questionAttempts = finalAttempts.filter((a) =>
+    attemptMap.has(a.id),
+  );
+  const changedTopics = new Set<number>();
+  for (const attempt of finalAttempts) {
+    if (!attempt.correction) continue;
+    for (const topicId of [
+      attempt.correction.originalTopicId,
+      attempt.topicId,
+    ]) {
+      if (topicId) changedTopics.add(topicId);
+    }
+  }
+  if (changedTopics.size) {
+    const mastery = {
+      ...(settingsB.topicMastery ?? {}),
+      ...(settingsA.topicMastery ?? {}),
+    };
+    for (const topicId of changedTopics) {
+      const rows = finalAttempts.filter(
+        (a) => a.topicId === topicId && a.answered && a.context !== "pretest",
+      );
+      const recalls = rows
+        .filter((a) => a.correct)
+        .map((a) => ({
+          day: localDayFrom(a.createdAt) || "",
+          fresh: !!a.fresh,
+          correct: true as const,
+        }))
+        .filter((r) => !!r.day);
+      const result = masteryFromRecalls(recalls);
+      const updatedAt =
+        rows
+          .map((a) => a.correction?.at ?? a.createdAt)
+          .sort()
+          .at(-1) ??
+        mastery[topicId]?.updatedAt ??
+        nowIso();
+      mastery[topicId] = {
+        recalls,
+        ...result,
+        updatedAt,
+        masteredAt:
+          result.level >= 3
+            ? (mastery[topicId]?.masteredAt ??
+              (result.level === 4 ? updatedAt : undefined))
+            : undefined,
+      };
+    }
+    Object.assign(mergedSettings, { topicMastery: mastery });
+  }
 
   // 12. Recalculate Discipline Performance based on merged topics
   const finalTopics = Array.from(canonicalTopics.values());
@@ -2054,8 +2142,51 @@ export function smartMergeDatabases(
       row.id || row.questionId
         ? `qid:${row.id ?? row.questionId}`
         : `raw:${JSON.stringify(row)}`,
-    newerOf(["updatedAt"]),
+    (a, b) => {
+      const latest = newerOf(["updatedAt"])(a, b);
+      if (!a.appliedAttemptIds && !b.appliedAttemptIds) return latest;
+      return {
+        ...latest,
+        baseline: latest.baseline ?? a.baseline ?? b.baseline,
+        appliedAttemptIds: [
+          ...new Set([
+            ...(a.appliedAttemptIds ?? []),
+            ...(b.appliedAttemptIds ?? []),
+          ]),
+        ],
+      };
+    },
   );
+  const byAttempt = new Map(finalAttempts.map((a) => [a.id, a]));
+  for (const review of mergedQuestionReviewState) {
+    const ids: string[] = review.appliedAttemptIds ?? [];
+    if (!ids.length || !ids.every((id) => byAttempt.has(id))) continue;
+    const rows = ids.map((id) => byAttempt.get(id)!);
+    Object.assign(
+      review,
+      reviewFromAttempts(review, rows, effectiveUserId, review.questionId),
+    );
+  }
+  // Uma cópia antiga pode trazer de volta o erro que a edição removeu.
+  for (const id of editedIds) {
+    const attempt = byAttempt.get(id);
+    if (!attempt?.correction) continue;
+    const effects = attemptEffects(
+      attempt,
+      finalAttempts,
+      finalErrors,
+      undefined,
+      effectiveUserId,
+    );
+    if (effects.removeId) {
+      const index = finalErrors.findIndex((e) => e.id === effects.removeId);
+      if (index >= 0) finalErrors.splice(index, 1);
+    }
+    if (effects.error?.id) {
+      const target = finalErrors.find((e) => e.id === effects.error?.id);
+      if (target) Object.assign(target, effects.error);
+    }
+  }
   const mergedQuestionSets = mergeKeyedCollection(
     "questionSets",
     (row) =>
