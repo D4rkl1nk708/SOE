@@ -922,6 +922,7 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
           limit: z.number().int().min(1).max(20000).optional(),
           // A aba já chama com { source: "base" }; aceito e fixo.
           source: z.literal("base").optional(),
+          bankSessionId: z.string().min(1).max(100).optional(),
         })
         .optional(),
     )
@@ -943,7 +944,8 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
           (attempt) =>
             attempt.source === "base" &&
             attempt.questionId &&
-            attempt.context !== "pretest",
+            attempt.context !== "pretest" &&
+            (!input?.bankSessionId || attempt.bankSessionId === input.bankSessionId),
         )
         .sort((a, b) =>
           String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
@@ -959,6 +961,7 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
             id: attempt.id,
             questionId: attempt.questionId as string,
             source: "base" as const,
+            answered: attempt.answered,
             correct: attempt.correct === true,
             chosenAnswer: attempt.chosenAnswer ?? null,
             createdAt: attempt.createdAt,
@@ -975,6 +978,7 @@ Responda SOMENTE JSON: {"questions":[{"statement":"...","alternatives":[{"letter
             disciplineId: disciplineId ?? null,
             topicId: attempt.topicId ?? null,
             confidence: attempt.confidence ?? null,
+            confidencePhase: attempt.confidencePhase ?? null,
             seconds: attempt.seconds ?? null,
             // bankRef (com gabaritoHash) alimenta o selo "gabarito
             // corrigido desde sua resposta" no histórico da questão.

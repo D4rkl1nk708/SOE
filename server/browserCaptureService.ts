@@ -391,6 +391,7 @@ export async function buildBrowserLiveActivity(
   );
 
   const inWindow = attempts.filter((attempt) => {
+    if (attempt.source === "base") return false;
     const at = Date.parse(String(attempt.createdAt || ""));
     return Number.isFinite(at) && at >= safeSince && at <= safeUntil;
   });
@@ -561,7 +562,7 @@ export async function undoLastAnswer(
     const at = Date.parse(String(attempt.createdAt || ""));
     if (!Number.isFinite(at)) return false;
     if (Number.isFinite(sinceMs) && at < sinceMs) return false;
-    return attempt.source !== "simulado";
+    return attempt.source !== "simulado" && attempt.source !== "base";
   });
   const last = candidates[candidates.length - 1];
   if (!last) return { ok: false, message: "Nenhuma resposta para desfazer." };

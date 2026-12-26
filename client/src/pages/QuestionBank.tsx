@@ -119,6 +119,22 @@ import {
   type BankMockResult,
 } from "@/components/question-bank/BankSimulado";
 
+import {
+  bankScopeFromUrl,
+  bankScopeKey,
+  buildBankRecovery,
+  indexBankStudyScopes,
+} from "@/components/question-bank/bankStudyScope";
+
+export type GuidedBankRun = {
+  id: string;
+  topicId: number;
+  disciplineId: number;
+  questions: BankQuestion[];
+  onClose: () => void;
+};
+
+const EMPTY_SCOPE_ID = "__soe_empty_topic__";
 const PAGE_SIZE = 50;
 const MANIFEST_URL_KEY = "soe-bank-manifest-url";
 const PACKAGE_URL_KEY = "soe-bank-package-url";
@@ -186,6 +202,10 @@ function normalizeIdList(raw: any): string[] {
 }
 
 export default function QuestionBank() {
+  return <QuestionBankView />;
+}
+
+export function QuestionBankView({ guided }: { guided?: GuidedBankRun }) {
   const me = trpc.auth.me.useQuery();
   if (!me.data?.id)
     return me.isLoading ? (
@@ -197,20 +217,35 @@ export default function QuestionBank() {
     );
   return (
     <BankOwner.Provider value={me.data.id}>
-      <UserQuestionBank key={me.data.id} userId={me.data.id} />
+      <UserQuestionBank
+        key={guided?.id ?? me.data.id}
+        userId={me.data.id}
+        guided={guided}
+      />
     </BankOwner.Provider>
   );
 }
 
-function UserQuestionBank({ userId }: { userId: number }) {
+function UserQuestionBank({
+  userId,
+  guided,
+}: {
+  userId: number;
+  guided?: GuidedBankRun;
+}) {
   const [initial] = useState(initialFilterFromUrl);
+  const [scope] = useState(() =>
+    bankScopeFromUrl(new URLSearchParams(window.location.search)),
+  );
+  const draftKey = guided ? SESSION_KEY + "-" + guided.id : SESSION_KEY;
+  const [scopeReleased, releaseScope] = useState(false);
   const [tab, setTab] = useState<Tab>(() =>
     new URLSearchParams(window.location.search).get("retomar") === "simulado"
       ? "simulado"
       : "explorar",
   );
   const [status, setStatus] = useState<BankStatus | null>(null);
-  const [filter, setFilter] = useState<BankFilterState>(initial.filter);
+  const [filters, setFilter] = useState<BankFilterState>(initial.filter);
   const [facets, setFacets] = useState<BankFacets>({});
   const [page, setPage] = useState(0);
   const [list, setList] = useState<{ total: number; items: BankQuestion[] }>({
@@ -231,10 +266,25 @@ function UserQuestionBank({ userId }: { userId: number }) {
   const [onlyNew, setOnlyNew] = useState(false);
   const [queue, setQueue] = useState<BankQuestion[] | null>(null);
   const [queueIndex, setQueueIndex] = useState(0);
-  const [queueKind, setQueueKind] = useState<
-    "treino" | "revisao" | "avulsa" | "caderno"
-  >("treino");
+  const [queueKind, setQueueKind] =
+    useState<SavedTrainSession["kind"]>("treino");
+  const [recoveryIds, setRecoveryIds] = useState<string[]>([]);
+  const [recoverySummary, setRecoverySummary] = useState<{
+    fresh: { correct: number; total: number };
+    retry: { correct: number; total: number };
+  } | null>(null);
   const [loadedQuestions, setLoadedQuestions] = useState<BankQuestion[]>([]);
+  const scopedIds = useMemo(() => {
+    if (!scope || scopeReleased) return undefined;
+    const index = indexBankStudyScopes(loadedQuestions, scope);
+    const questions =
+      index.get(bankScopeKey(scope.discipline, scope.topic)) ?? [];
+    return questions.length ? questions.map((q) => q.id) : [EMPTY_SCOPE_ID];
+  }, [scope, scopeReleased, loadedQuestions]);
+  const filter = useMemo(
+    () => (scopedIds ? { ...filters, onlyIds: scopedIds } : filters),
+    [filters, scopedIds],
+  );
   const [setName, setSetName] = useState("");
   const [savingSet, setSavingSet] = useState(false);
   const [sessionScore, setSessionScore] = useState({ correct: 0, answered: 0 });
@@ -252,7 +302,7 @@ function UserQuestionBank({ userId }: { userId: number }) {
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [savedSession, setSavedSession] = useState<SavedTrainSession | null>(
-    () => readSavedTrainSession(userId),
+    () => readSavedTrainSession(userId, draftKey),
   );
   const [mockDraft, setMockDraft] = useState(() =>
     readMockDraftSummary(userId),
@@ -466,7 +516,7 @@ function UserQuestionBank({ userId }: { userId: number }) {
   // (valores distintos com contagem, top 200) — facetCounts do shared não
   // cobre essas três facetas.
   useEffect(() => {
-    if (!installed) return;
+    if (!installed || guided) return;
     let cancelled = false;
     loadAllBankQuestions()
       .then((questions) => {
@@ -478,11 +528,11 @@ function UserQuestionBank({ userId }: { userId: number }) {
     return () => {
       cancelled = true;
     };
-  }, [installed, status?.version]);
+  }, [guided, installed, status?.version]);
 
   // Facetas + lista (debounce curto para busca textual).
   useEffect(() => {
-    if (!installed) return;
+    if (!installed || guided) return;
     let cancelled = false;
     setLoadingList(true);
     const timer = setTimeout(async () => {
@@ -509,7 +559,7 @@ function UserQuestionBank({ userId }: { userId: number }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [installed, filter, page, listRetry, userState, status?.version]);
+  }, [guided, installed, filter, page, listRetry, userState, status?.version]);
 
   const updateFilter = (patch: Partial<BankFilterState>) => {
     setFilter((prev) => ({ ...prev, ...patch }));
@@ -611,7 +661,9 @@ function UserQuestionBank({ userId }: { userId: number }) {
         answered: prev.answered + 1,
       }));
 
-      const mapping = mapQuestionToTopic(q, disciplines, topics);
+      const mapping = guided
+        ? { disciplineId: guided.disciplineId, topicId: guided.topicId }
+        : mapQuestionToTopic(q, disciplines, topics);
       const payload: Record<string, any> = {
         disciplineId: mapping?.disciplineId,
         topicId: mapping?.topicId ?? null,
@@ -645,6 +697,7 @@ function UserQuestionBank({ userId }: { userId: number }) {
             : undefined,
         // Guardados só para a fila pendente remapear/deduplicar depois
         // (_at = timestamp local da resposta, chave do dedup I4).
+        _guidedTopic: guided?.topicId,
         _disciplina: q.disciplina,
         _assunto: q.assunto,
         _at: attempt.at,
@@ -676,7 +729,7 @@ function UserQuestionBank({ userId }: { userId: number }) {
         // Ainda podemos gravar diretamente quando o armazenamento local está cheio.
       }
       try {
-        const { _disciplina, _assunto, _at, ...clean } = payload;
+        const { _disciplina, _assunto, _at, _guidedTopic, ...clean } = payload;
         await recordAttempt.mutateAsync(
           clean as Parameters<typeof recordAttempt.mutateAsync>[0],
         );
@@ -778,6 +831,7 @@ function UserQuestionBank({ userId }: { userId: number }) {
     [
       disciplines,
       topics,
+      guided,
       status?.version,
       flushPendingReviews,
       refreshPendingAttempts,
@@ -798,15 +852,25 @@ function UserQuestionBank({ userId }: { userId: number }) {
     void (async () => {
       try {
         for (const payload of pending) {
-          const { _disciplina, _assunto, _at, ...clean } = payload;
-          const mapping = mapQuestionToTopic(
-            {
-              disciplina: clean.bankDisciplina ?? _disciplina ?? "",
-              assunto: clean.bankAssunto ?? _assunto,
-            },
-            disciplines,
-            topics,
-          );
+          const { _disciplina, _assunto, _at, _guidedTopic, ...clean } =
+            payload;
+          const guidedTopic = topics.find((t) => t.id === _guidedTopic);
+          const mapping =
+            _guidedTopic != null
+              ? guidedTopic
+                ? {
+                    topicId: guidedTopic.id,
+                    disciplineId: guidedTopic.disciplineId,
+                  }
+                : null
+              : mapQuestionToTopic(
+                  {
+                    disciplina: clean.bankDisciplina ?? _disciplina ?? "",
+                    assunto: clean.bankAssunto ?? _assunto,
+                  },
+                  disciplines,
+                  topics,
+                );
           try {
             await sendAttempt({
               ...clean,
@@ -816,7 +880,10 @@ function UserQuestionBank({ userId }: { userId: number }) {
               bankAssunto: clean.bankAssunto ?? _assunto,
             } as Parameters<typeof sendAttempt>[0]);
             acknowledgePendingAttempt(payload.attemptId, userId);
-            setSaveStates(prev => ({ ...prev, [payload.attemptId]: "Resposta salva no histórico" }));
+            setSaveStates((prev) => ({
+              ...prev,
+              [payload.attemptId]: "Resposta salva no histórico",
+            }));
           } catch {
             // O mesmo ID permanece na fila até confirmação.
           }
@@ -932,12 +999,18 @@ function UserQuestionBank({ userId }: { userId: number }) {
 
   /* ---------------- treino / filas ---------------- */
 
-  const startQueue = (questions: BankQuestion[], kind: typeof queueKind) => {
+  const startQueue = (
+    questions: BankQuestion[],
+    kind: typeof queueKind,
+    retryIds: string[] = [],
+  ) => {
     if (!questions.length) {
       toast.info("Nenhuma questão nessa fatia.");
       return;
     }
-    sessionId.current = newBankAttemptId();
+    sessionId.current = guided?.id ?? newBankAttemptId();
+    setRecoveryIds(retryIds);
+    setRecoverySummary(null);
     setSaveStates({});
     setQueue(questions);
     setSkippedIds([]);
@@ -964,9 +1037,10 @@ function UserQuestionBank({ userId }: { userId: number }) {
       answeredCurrentId,
       results: sessionResults,
       skippedIds,
+      recoveryIds,
     };
     try {
-      localStorage.setItem(bankKey(SESSION_KEY, userId), JSON.stringify(saved));
+      localStorage.setItem(bankKey(draftKey, userId), JSON.stringify(saved));
     } catch {
       /* sem espaço: a sessão segue em memória */
     }
@@ -978,12 +1052,14 @@ function UserQuestionBank({ userId }: { userId: number }) {
     answeredCurrentId,
     sessionResults,
     skippedIds,
+    recoveryIds,
+    draftKey,
     userId,
   ]);
 
   const clearSavedSession = () => {
     try {
-      localStorage.removeItem(bankKey(SESSION_KEY, userId));
+      localStorage.removeItem(bankKey(draftKey, userId));
     } catch {
       /* nada a limpar */
     }
@@ -991,14 +1067,28 @@ function UserQuestionBank({ userId }: { userId: number }) {
   };
 
   const endQueue = () => {
+    if (queueKind === "recuperacao") {
+      const summary = {
+        fresh: { correct: 0, total: 0 },
+        retry: { correct: 0, total: 0 },
+      };
+      for (const [id, result] of Object.entries(sessionResults)) {
+        const totals = recoveryIds.includes(id) ? summary.retry : summary.fresh;
+        totals.total++;
+        if (result.correct) totals.correct++;
+      }
+      setRecoverySummary(summary);
+      setTab("explorar");
+    }
     setQueue(null);
     setAnsweredCurrentId(null);
     clearSavedSession();
     setMockDraft(readMockDraftSummary(userId));
+    guided?.onClose();
   };
 
   const resumeSavedSession = async () => {
-    const saved = readSavedTrainSession(userId);
+    const saved = readSavedTrainSession(userId, draftKey);
     if (!saved) {
       setSavedSession(null);
       return;
@@ -1033,6 +1123,7 @@ function UserQuestionBank({ userId }: { userId: number }) {
     setSkippedIds(saved.skippedIds ?? []);
     setQueueIndex(index);
     setQueueKind(saved.kind);
+    setRecoveryIds(saved.recoveryIds ?? []);
     setSessionScore(saved.score);
     setSessionResults(saved.results ?? {});
     setAnsweredCurrentId(saved.answeredCurrentId ?? null);
@@ -1040,10 +1131,23 @@ function UserQuestionBank({ userId }: { userId: number }) {
     void loadHistory(questions[index]);
   };
 
+  const guidedStarted = useRef(false);
+  const openGuidedQueue = useRef(() => {});
+  openGuidedQueue.current = () => {
+    if (!guided) return;
+    if (readSavedTrainSession(userId, draftKey)) void resumeSavedSession();
+    else startQueue(guided.questions, "treino");
+  };
+  useEffect(() => {
+    if (!guided || !installed || guidedStarted.current) return;
+    guidedStarted.current = true;
+    openGuidedQueue.current();
+  }, [guided, installed]);
+
   const resumeAction = useRef(resumeSavedSession);
   resumeAction.current = resumeSavedSession;
   useEffect(() => {
-    if (!installed) return;
+    if (!installed || guided) return;
     const url = new URL(window.location.href);
     const draft = url.searchParams.get("retomar");
     if (draft !== "treino" && draft !== "simulado") return;
@@ -1051,7 +1155,7 @@ function UserQuestionBank({ userId }: { userId: number }) {
     window.history.replaceState(window.history.state, "", url);
     if (draft === "treino") void resumeAction.current();
     else setTab("simulado");
-  }, [installed]);
+  }, [guided, installed]);
 
   const startTraining = useCallback(async () => {
     const drawn = await drawBank(filter, trainCount, {
@@ -1133,10 +1237,10 @@ function UserQuestionBank({ userId }: { userId: number }) {
 
   // Deep-link do Mentor: ?disciplina=&assunto=&banca=&anoMin=&anoMax=&formato=&n=&auto=1
   useEffect(() => {
-    if (!installed || !initial.auto || autoStarted.current) return;
+    if (guided || !installed || !initial.auto || autoStarted.current) return;
     autoStarted.current = true;
     void startTraining();
-  }, [installed, initial.auto, startTraining]);
+  }, [guided, installed, initial.auto, startTraining]);
 
   const openQuestion = async (q: BankQuestion) => {
     const full = (await getBankQuestion(q.id).catch(() => null)) ?? q;
@@ -1184,9 +1288,57 @@ function UserQuestionBank({ userId }: { userId: number }) {
       answeredCurrentId,
       results: sessionResults,
       skippedIds,
+      recoveryIds,
     });
     setQueue(null);
-    scrollQuestionBankToTop();
+    if (guided) guided.onClose();
+    else scrollQuestionBankToTop();
+  };
+
+  const startRecovery = async (result: BankMockResult) => {
+    if (readSavedTrainSession(userId, draftKey)) {
+      toast.info(
+        "Conclua ou descarte o treino em andamento antes de iniciar a recuperação.",
+      );
+      return;
+    }
+    try {
+      const [available, attempts, signatures] = await Promise.all([
+        loadAllBankQuestions(),
+        utils.client.study.listBaseAttempts.query(),
+        utils.client.study.listAnsweredSignatures.query(),
+      ]);
+      const recovery = buildBankRecovery(
+        result.questions,
+        result.answers,
+        available,
+        {
+          ...userState,
+          answeredIds: [
+            ...userState.answeredIds,
+            ...attempts
+              .filter((a) => a.answered !== false)
+              .map((a) => a.questionId.replace(/^base:/, "")),
+          ],
+          answeredSignatures: [
+            ...(userState.answeredSignatures ?? []),
+            ...signatures.signatures,
+          ],
+        },
+        result.bankScoring.negativeMarking,
+      );
+      if (!recovery.questions.length) {
+        toast.info(
+          "Nenhuma questão disponível nos assuntos que precisam de revisão.",
+        );
+        return;
+      }
+      startQueue(recovery.questions, "recuperacao", recovery.retryIds);
+    } catch {
+      toast.error(
+        "Não foi possível consultar seu histórico. Tente iniciar a recuperação novamente.",
+      );
+    }
   };
 
   const finishMock = async (result: BankMockResult) => {
@@ -1473,7 +1625,9 @@ function UserQuestionBank({ userId }: { userId: number }) {
     : facet(facets, ["concurso", "concursos"]);
   const reviewDueCount = normalizeIdList(reviewDueQuery.data).length;
   const wrongCount = userState.wrongIds.length;
-  const filterChips = getFilterChips(filter);
+  const filterChips = getFilterChips(
+    scopedIds ? { ...filter, onlyIds: undefined } : filter,
+  );
   const activeFilterCount = filterChips.length;
   const filtersPanel = (
     <FiltersPanel
@@ -1511,14 +1665,30 @@ function UserQuestionBank({ userId }: { userId: number }) {
         BANK_FOCUS_CLS,
       )}
     >
-      {!queue && (
+      {!queue && !guided && (
         <PageTitle
           title="Questões"
           subtitle="Base SOE de questões oficiais offline. Suas respostas ficam salvas no perfil local."
         />
       )}
 
-      {!installed && (
+      {guided && !queue && (
+        <div className="flex items-center gap-3">
+          <p role="status" className="text-sm text-muted-foreground">
+            {status && !installed
+              ? "Base SOE indisponível."
+              : "Abrindo treino do tema…"}
+          </p>
+          <button
+            type="button"
+            onClick={guided.onClose}
+            className="min-h-11 px-2 text-sm text-primary"
+          >
+            Voltar à sessão
+          </button>
+        </div>
+      )}
+      {!guided && !installed && (
         <BankInstallPanel status={status} onChanged={refreshStatus} />
       )}
 
@@ -1530,7 +1700,8 @@ function UserQuestionBank({ userId }: { userId: number }) {
               onClick={leaveQueue}
               className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-secondary"
             >
-              <ChevronLeft size={17} aria-hidden="true" /> Voltar à lista
+              <ChevronLeft size={17} aria-hidden="true" />{" "}
+              {guided ? "Voltar à sessão" : "Voltar à lista"}
             </button>
             <span className="hidden truncate text-sm text-muted-foreground sm:block">
               {queue[queueIndex].disciplina}
@@ -1633,6 +1804,13 @@ function UserQuestionBank({ userId }: { userId: number }) {
               </details>
             </aside>
             <div className="min-w-0 lg:col-start-1 lg:row-start-1">
+              {queueKind === "recuperacao" && (
+                <p className="mb-2 text-sm font-medium">
+                  {recoveryIds.includes(queue[queueIndex].id)
+                    ? "Questão refeita"
+                    : "Questão inédita"}
+                </p>
+              )}
               <BankQuestionCard
                 key={queue[queueIndex].id}
                 question={queue[queueIndex]}
@@ -1680,7 +1858,8 @@ function UserQuestionBank({ userId }: { userId: number }) {
                   }));
                   setAnsweredCurrentId(result.question.id);
                   return recordAnswer(result, {
-                    review: queueKind === "revisao",
+                    review:
+                      queueKind === "revisao" || queueKind === "recuperacao",
                   });
                 }}
                 onReflect={async (result, explanation) => {
@@ -1695,8 +1874,48 @@ function UserQuestionBank({ userId }: { userId: number }) {
             </div>
           </div>
         </section>
-      ) : (
+      ) : guided ? null : (
         <>
+          {scope && !scopeReleased && (
+            <Card className="flex flex-wrap items-center justify-between gap-2 p-4">
+              <p className="text-sm font-medium">
+                {scope.discipline} · {scope.topic}
+              </p>
+              <button
+                type="button"
+                className="min-h-11 text-sm text-primary"
+                onClick={() => releaseScope(true)}
+              >
+                Explorar toda a base
+              </button>
+            </Card>
+          )}
+          {recoverySummary && (
+            <section
+              className="apple-card space-y-2 p-4"
+              aria-label="Resultado da recuperação"
+            >
+              <h2 className="font-semibold">Resultado da recuperação</h2>
+              <p className="text-sm">
+                Inéditas:{" "}
+                {recoverySummary.fresh.total
+                  ? recoverySummary.fresh.correct +
+                    "/" +
+                    recoverySummary.fresh.total +
+                    " acertos"
+                  : "nenhuma respondida"}
+              </p>
+              <p className="text-sm">
+                Refeitas:{" "}
+                {recoverySummary.retry.total
+                  ? recoverySummary.retry.correct +
+                    "/" +
+                    recoverySummary.retry.total +
+                    " acertos"
+                  : "nenhuma respondida"}
+              </p>
+            </section>
+          )}
           {(savedSession || mockDraft) && (
             <Card className="flex flex-wrap items-center gap-3 border-primary/40 bg-primary/5 p-4">
               <div className="min-w-0 flex-1">
@@ -1823,7 +2042,8 @@ function UserQuestionBank({ userId }: { userId: number }) {
               <button
                 type="button"
                 onClick={() => void startTraining()}
-                className="flex h-11 items-center gap-1.5 rounded-[10px] bg-primary px-5 text-[13.5px] font-medium text-primary-foreground hover:opacity-90"
+                disabled={scopedIds?.[0] === EMPTY_SCOPE_ID}
+                className="flex h-11 items-center gap-1.5 rounded-[10px] bg-primary px-5 text-[13.5px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
               >
                 <Play size={15} /> Iniciar treino
               </button>
@@ -2389,6 +2609,7 @@ function UserQuestionBank({ userId }: { userId: number }) {
               favoriteIds={favoriteIds}
               onToggleFavorite={toggleFavorite}
               onFinish={finishMock}
+              onRecovery={startRecovery}
             />
           )}
 

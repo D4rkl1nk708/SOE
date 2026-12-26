@@ -3,6 +3,10 @@ import type { QuestionAttempt, UserSettings } from "./types";
 
 type StudySession = NonNullable<UserSettings["studySessionLog"]>[number];
 
+export function guidedBankSessionId(startedAt: number) {
+  return "guided-" + startedAt;
+}
+
 function answeredBankQuestion(a: QuestionAttempt) {
   return a.source === "base" && a.answered && a.context !== "pretest";
 }
@@ -32,6 +36,14 @@ export function recentSessionsWithBank(
   const inRange = (date: string) =>
     (!range?.since || date >= range.since) &&
     (!range?.until || date <= range.until);
+  const completedGuided = new Set(
+    log
+      .filter(
+        (session) =>
+          session.startedAt && session.endedAt && (session.questions ?? 0) > 0,
+      )
+      .map((session) => guidedBankSessionId(Date.parse(session.startedAt!))),
+  );
   const groups = new Map<
     string,
     {
@@ -46,7 +58,12 @@ export function recentSessionsWithBank(
     }
   >();
   for (const a of attempts) {
-    if (!answeredBankQuestion(a) || !a.questionId) continue;
+    if (
+      !answeredBankQuestion(a) ||
+      !a.questionId ||
+      (a.bankSessionId && completedGuided.has(a.bankSessionId))
+    )
+      continue;
     const time = Date.parse(a.createdAt);
     if (!Number.isFinite(time)) continue;
     const date = localDayISO(new Date(time));

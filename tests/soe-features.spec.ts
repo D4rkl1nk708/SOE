@@ -343,7 +343,9 @@ test("Calendário e Sessões gravam os novos formulários", async ({ page }) => 
   const event = "Revisão de teste " + Date.now();
   await calendar.getByLabel("Nome do evento").fill(event);
   await calendar.getByRole("button", { name: "Salvar evento" }).click();
-  await expect(calendar.and(page.locator('[data-state="open"]'))).toHaveCount(0);
+  await expect(calendar.and(page.locator('[data-state="open"]'))).toHaveCount(
+    0,
+  );
   await page.reload();
   await expect(
     page.getByRole("region", { name: "Eventos pessoais" }).getByText(event),
@@ -441,4 +443,141 @@ test("Hoje abre o cartão preparado e o Mentor mostra a revisão registrada depo
       data: { json: { id: card.id } },
     });
   }
+});
+
+test("Abre o recorte do edital com a banca e os anos selecionados", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90000);
+  const seeded = await request.post("/api/trpc/auth.updateSettings", {
+    data: {
+      json: {
+        editalRows: [
+          {
+            id: "scope-e2e",
+            discipline: "Desenvolvimento de Sistemas",
+            topic: "Orientação a Objetos",
+            completed: false,
+          },
+        ],
+      },
+    },
+  });
+  expect(seeded.ok()).toBe(true);
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/edital?no-splash");
+    await page
+      .getByText("Questões da Base SOE por tema", { exact: true })
+      .click();
+    const train = page.getByRole("link", {
+      name: "Treinar Orientação a Objetos",
+    });
+    await expect(train).toBeVisible({ timeout: 60000 });
+    const coverage = train.locator("xpath=ancestor::details");
+    await coverage
+      .getByRole("combobox", { name: "Banca", exact: true })
+      .selectOption("fgv");
+    await coverage.getByLabel("Ano inicial").fill("2026");
+    await coverage.getByLabel("Ano final").fill("2026");
+    await expect(
+      coverage.getByText(/1 questão · amostra pequena/),
+    ).toBeVisible();
+    await train.click();
+    await expect(
+      page.getByText("Desenvolvimento de Sistemas · Orientação a Objetos", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Iniciar treino", exact: true })
+      .click({ timeout: 60000 });
+    await expect(
+      page.getByRole("progressbar", { name: "Progresso da sessão" }),
+    ).toHaveAttribute("max", "1");
+    await expect(page.getByRole("radio").first()).toBeVisible();
+  } finally {
+    await request.post("/api/trpc/auth.updateSettings", {
+      data: { json: { editalRows: [] } },
+    });
+  }
+});
+
+test("Retoma o treino guiado e conta uma única resposta no recibo", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90000);
+  const disciplineResult = await request.post("/api/trpc/discipline.create", {
+    data: { json: { name: "Português" } },
+  });
+  expect(disciplineResult.ok()).toBe(true);
+  const disciplineId = (await disciplineResult.json()).result.data.json.id;
+  const created = await request.post("/api/trpc/topic.create", {
+    data: { json: { disciplineId, name: "Interpretação" } },
+  });
+  expect(created.ok()).toBe(true);
+  const topicId = (await created.json()).result.data.json.id;
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(
+      `/guided?no-splash&blocoMentor=base-e2e-${topicId}&topicId=${topicId}`,
+    );
+    await page
+      .getByRole("button", { name: /Treinar na Base SOE/ })
+      .click({ timeout: 60000 });
+    await page.getByRole("radio").first().check();
+    await page.getByRole("button", { name: "Confirmar resposta" }).click();
+    await expect(page.getByText("Resposta salva no histórico")).toBeVisible();
+    await page.reload();
+    await expect(page.getByText(/Você acertou|Você errou/)).toBeVisible();
+    await page.getByRole("button", { name: "Voltar à sessão" }).click();
+    const recorded = page.waitForRequest((req) =>
+      req.url().includes("study.recordSession"),
+    );
+    await page.getByRole("button", { name: /Encerrar sem/ }).click();
+    expect(JSON.stringify((await recorded).postDataJSON())).toMatch(
+      /"questions":1[,}]/,
+    );
+    await expect(page.getByText(/1 questão · [01] acertos?/)).toBeVisible();
+  } finally {
+    await request.post("/api/trpc/discipline.delete", {
+      data: { json: { id: disciplineId } },
+    });
+  }
+});
+
+test("O resultado do simulado abre treino de recuperação com inéditas", async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  await page.goto("/questoes?no-splash");
+  await page.getByRole("tab", { name: "Simulado" }).click({ timeout: 60000 });
+  await page
+    .getByRole("combobox", { name: "Disciplina", exact: true })
+    .selectOption("Português");
+  await page
+    .getByRole("combobox", { name: "Tema", exact: true })
+    .selectOption("interpretação");
+  await page.getByLabel("Quantidade", { exact: true }).fill("1");
+  await page
+    .getByRole("button", { name: "Montar simulado (1 questões)" })
+    .click();
+  await page.getByRole("button", { name: "Entregar (0/1)" }).click();
+  await page.getByRole("button", { name: "Entregar mesmo assim" }).click();
+  await page
+    .getByRole("button", { name: "Iniciar treino de recuperação" })
+    .click();
+  await expect(
+    page.getByText("Questão inédita", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("radio").first().check();
+  await page.getByRole("button", { name: "Confirmar resposta" }).click();
+  await expect(page.getByText("Resposta salva no histórico")).toBeVisible();
+  await page.getByText("Encerrar treino", { exact: true }).click();
+  await page.getByRole("button", { name: "Confirmar encerramento" }).click();
+  const result = page.getByRole("region", { name: "Resultado da recuperação" });
+  await expect(result.getByText(/Inéditas: [01]\/1 acertos/)).toBeVisible();
+  await expect(result.getByText("Refeitas: nenhuma respondida")).toBeVisible();
 });

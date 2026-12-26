@@ -1042,3 +1042,31 @@ Mentor exige pelo menos uma resposta do bloco para marcar conclusão.
 
 Após as correções do Browser, a suíte principal passou com 2.467 testes e
 o Chromium com 17 cenários. O APK de depuração foi recompilado.
+
+### 8.13. Treino do edital e recuperação pós-simulado na 6.19.0
+
+- Conteúdo Programático → Cobertura do edital → Questões da Base SOE por
+  tema mostra disponibilidade por linha, com banca e intervalo de anos.
+  A contagem usa a base local ativa e exclui questões marcadas para
+  revisão de atualidade. O link de treino preserva o recorte.
+- O índice cruza disciplina e assunto pela taxonomia da base e por
+  equivalências explícitas de nome. Orientação a Objetos e Administração
+  Indireta também usam listas iniciais de IDs revisados da versão 1.5.5.
+  Uma menção no enunciado não vincula uma questão automaticamente. Cobertura
+  ausente indica falta de classificação confirmada naquele recorte.
+- Na sessão guiada com cobertura, o resolvedor da Base SOE abre no próprio
+  bloco. As tentativas registradas trazem o ID da sessão e do tópico.
+  O recibo soma as tentativas desse treino junto das capturas do Browser
+  do tópico correto, incluindo envios pendentes sem duplicar os já
+  confirmados. O contador do Browser e a ação de desfazer ficam separados
+  das respostas da base. O rascunho da sessão pode ser retomado após
+  recarregar a mesma aba.
+- O resultado salvo do simulado oferece um bloco de recuperação com até
+  oito inéditas dos assuntos em que se perderam pontos e até quatro questões
+  erradas para refazer. A seleção exclui correspondências do histórico
+  por ID e assinatura de enunciado. O resultado do treino mostra os dois
+  grupos separadamente. Permanecem os registros normais de tentativa e
+  revisão de cada questão.
+- Os três caminhos são locais e determinísticos. A cobertura mais fina
+  de outros tópicos depende de curadoria da taxonomia. A experiência no
+  aparelho físico segue o checklist da seção 6.

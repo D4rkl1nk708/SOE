@@ -6,10 +6,11 @@ export type SavedTrainSession = {
   sessionId?: string;
   ids: string[];
   index: number;
-  kind: "treino" | "revisao" | "avulsa" | "caderno";
+  kind: "treino" | "revisao" | "avulsa" | "caderno" | "recuperacao";
   score: { correct: number; answered: number };
   answeredCurrentId?: string | null;
   skippedIds?: string[];
+  recoveryIds?: string[];
   /** Respostas já registradas na sessão (revisitar não duplica). */
   results?: Record<
     string,
@@ -17,10 +18,13 @@ export type SavedTrainSession = {
   >;
 };
 
-export function readSavedTrainSession(userId = 1): SavedTrainSession | null {
+export function readSavedTrainSession(
+  userId = 1,
+  draftKey = SESSION_KEY,
+): SavedTrainSession | null {
   try {
     const raw = JSON.parse(
-      localStorage.getItem(bankKey(SESSION_KEY, userId)) ?? "null",
+      localStorage.getItem(bankKey(draftKey, userId)) ?? "null",
     );
     if (
       raw &&
@@ -56,10 +60,15 @@ export function readMockDraftSummary(userId = 1): {
       return {
         total: raw.exam.length,
         answered: Object.keys(raw.answers ?? {}).length,
-        ...(Number.isFinite(raw.startedAt) && Number.isFinite(raw.durationMinutes) && raw.durationMinutes > 0
-          ? { deadline: raw.startedAt + raw.durationMinutes * 60_000 } : {}),
-        ...(typeof raw.recorte?.concurso === "string" && raw.recorte.concurso.trim()
-          ? { title: raw.recorte.concurso.trim() } : {}),
+        ...(Number.isFinite(raw.startedAt) &&
+        Number.isFinite(raw.durationMinutes) &&
+        raw.durationMinutes > 0
+          ? { deadline: raw.startedAt + raw.durationMinutes * 60_000 }
+          : {}),
+        ...(typeof raw.recorte?.concurso === "string" &&
+        raw.recorte.concurso.trim()
+          ? { title: raw.recorte.concurso.trim() }
+          : {}),
       };
   } catch {
     /* rascunho corrompido não trava a aba */
