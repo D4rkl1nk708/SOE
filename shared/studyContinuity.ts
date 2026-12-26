@@ -22,6 +22,7 @@ export const portableDraftSchema = z.object({
   startedAt: z.number().int().positive().optional(),
   duration: z.number().int().positive().max(1440).optional(),
   negative: z.boolean().optional(),
+  cleared: z.array(z.string().max(300)).max(1000).optional(),
   choiceOrder: z
     .record(z.string().max(300), z.array(choice).max(12))
     .optional(),
@@ -57,6 +58,7 @@ const draftEnvelope = z.object({
   changed: stamp,
   value: portableDraftSchema.nullable(),
   closedId: z.string().max(100).optional(),
+  device: z.string().max(100).optional(),
 });
 const linkEnvelope = z.object({
   changed: stamp,
@@ -100,6 +102,7 @@ export type StudyContinuity = {
 function mergeDraft(
   current: PortableDraft,
   next: PortableDraft,
+  sameDevice: boolean,
 ): PortableDraft {
   const answers = { ...current.answers, ...next.answers };
   const conflicts = { ...current.conflicts, ...next.conflicts };
@@ -108,14 +111,21 @@ function mergeDraft(
     if (!resolutions[id] || resolutions[id].at <= resolution.at)
       resolutions[id] = resolution;
   }
+  const cleared = new Set(next.cleared);
   for (const id of next.ids) {
+    if (sameDevice && cleared.has(id)) {
+      delete answers[id];
+      delete conflicts[id];
+      delete resolutions[id];
+      continue;
+    }
     const resolved = resolutions[id];
     const left = current.answers[id],
       right = next.answers[id];
     if (resolved) {
       answers[id] = resolved.answer;
       delete conflicts[id];
-    } else if (left && right && left.chosen !== right.chosen) {
+    } else if (!sameDevice && left && right && left.chosen !== right.chosen) {
       const choices = new Map(
         (conflicts[id] ?? []).map((item) => [item.chosen, item]),
       );
@@ -150,7 +160,14 @@ export function mergeStudyContinuity(
       newer.value &&
       older.value.id === newer.value.id
     ) {
-      drafts[key] = { ...newer, value: mergeDraft(older.value, newer.value) };
+      drafts[key] = {
+        ...newer,
+        value: mergeDraft(
+          older.value,
+          newer.value,
+          Boolean(older.device && older.device === newer.device),
+        ),
+      };
     } else drafts[key] = newer;
   }
   for (const [key, raw] of Object.entries(right.links ?? {})) {

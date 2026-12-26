@@ -216,6 +216,7 @@ export function BankSimulado({
   const [confirmBlank, setConfirmBlank] = useState(false);
   const startedAt = useRef(draft?.startedAt ?? 0);
   const submissionId = useRef(draft?.submissionId ?? "");
+  const mockCleared = useRef(new Set<string>());
   const mockResolutions = useRef<PortableDraft["resolutions"]>(undefined);
   const examVersion = useRef(draft?.bankVersion);
   const submittedRef = useRef(Boolean(draft?.submission));
@@ -294,6 +295,7 @@ export function BankSimulado({
       duration: durationMinutes,
       negative: netCebraspe,
       resolutions: mockResolutions.current,
+      cleared: [...mockCleared.current],
       version: examVersion.current,
       recorte: mode === "recorte" ? recorte : undefined,
     });
@@ -343,7 +345,10 @@ export function BankSimulado({
       startedAt.current = snapshot.startedAt;
       submissionId.current = snapshot.id;
       examVersion.current = snapshot.version;
-      mockResolutions.current = snapshot.resolutions;
+      mockResolutions.current = snapshot.resolutions
+        ? { ...snapshot.resolutions }
+        : undefined;
+      mockCleared.current = new Set(snapshot.cleared ?? []);
       submittedRef.current = false;
       setSaved(false);
       setWarning("");
@@ -606,6 +611,7 @@ export function BankSimulado({
       submissionId.current = nanoid();
       examVersion.current = bankVersion;
       mockResolutions.current = undefined;
+      mockCleared.current.clear();
       setSaved(false);
       setSaveFailed(false);
       setRemaining(durationMinutes * 60);
@@ -878,14 +884,24 @@ export function BankSimulado({
           key={q.id}
           question={q}
           chosen={answers[q.id] ?? null}
-          onChoose={(letra) =>
-            setAnswers((prev) => {
-              if (prev[q.id] !== letra) return { ...prev, [q.id]: letra };
-              const next = { ...prev };
+          onChoose={(letra) => {
+            const next = { ...answers };
+            if (next[q.id] === letra) {
               delete next[q.id];
-              return next;
-            })
-          }
+              mockCleared.current.add(q.id);
+              if (mockResolutions.current) delete mockResolutions.current[q.id];
+            } else {
+              next[q.id] = letra;
+              mockCleared.current.delete(q.id);
+              if (mockResolutions.current?.[q.id]) {
+                mockResolutions.current[q.id] = {
+                  answer: { chosen: letra },
+                  at: new Date().toISOString(),
+                };
+              }
+            }
+            setAnswers(next);
+          }}
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex gap-2">

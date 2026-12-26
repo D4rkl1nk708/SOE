@@ -1,3 +1,4 @@
+import { nanoid } from "nanoid";
 import { useCallback, useEffect, useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import { bankKey } from "@/lib/bankOwner";
@@ -12,6 +13,15 @@ type PendingDraft = Extract<ContinuityUpdate, { type: "draft" }>;
 const STORAGE_KEY = "soe-portable-draft-pending";
 const read = (userId: number) =>
   readJson<PendingDraft[]>(bankKey(STORAGE_KEY, userId), []);
+
+const instance = nanoid();
+function draftDevice(userId: number) {
+  const key = bankKey("soe-portable-draft-device", userId);
+  const existing = readJson<string>(key, "");
+  if (existing) return existing;
+  writeJson(key, instance);
+  return instance;
+}
 
 export function includePendingDrafts(json: string, userId: number | undefined) {
   if (!userId) return json;
@@ -87,7 +97,12 @@ export function usePortableDrafts(mode: "train" | "mock") {
       const entry: PendingDraft = {
         type: "draft",
         key: mode,
-        entry: { changed: new Date().toISOString(), value, closedId },
+        entry: {
+          changed: new Date().toISOString(),
+          value,
+          closedId,
+          device: draftDevice(userId),
+        },
       };
       const pending = [
         ...read(userId).filter((value) => value.key !== mode),

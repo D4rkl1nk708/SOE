@@ -181,6 +181,42 @@ describe("continuidade do estudo", () => {
     expect(mergeStudyContinuity(finished, next).drafts?.mock?.value).toBeNull();
   });
 
+  it("troca e desmarca uma resposta no mesmo aparelho sem gerar conflito", () => {
+    const base: PortableDraft = {
+      id: "simulado-local",
+      mode: "mock",
+      ids: ["q1"],
+      index: 0,
+      startedAt: Date.parse(start),
+      duration: 15,
+      answers: { q1: { chosen: "A" } },
+    };
+    const previous = {
+      drafts: { mock: { device: "aparelho-1", changed: start, value: base } },
+    };
+    const next = mergeStudyContinuity(previous, {
+      drafts: {
+        mock: {
+          device: "aparelho-1",
+          changed: end,
+          value: { ...base, answers: { q1: { chosen: "B" } } },
+        },
+      },
+    });
+    expect(next.drafts?.mock?.value?.conflicts).toEqual({});
+    expect(next.drafts?.mock?.value?.answers.q1).toEqual({ chosen: "B" });
+    const cleared = mergeStudyContinuity(next, {
+      drafts: {
+        mock: {
+          device: "aparelho-1",
+          changed: later,
+          value: { ...base, answers: {}, cleared: ["q1"] },
+        },
+      },
+    });
+    expect(cleared.drafts?.mock?.value?.answers).toEqual({});
+  });
+
   it("separa primeira resposta, refeito e prova na evolução", () => {
     const rows = attemptEvolution(
       [

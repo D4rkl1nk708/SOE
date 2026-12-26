@@ -118,6 +118,26 @@ test("Ajusta o vínculo do edital e usa o recorte nas quotas do simulado", async
     await expect(
       page.getByRole("button", { name: "Montar simulado (3 questões)" }),
     ).toBeEnabled();
+    await page
+      .getByRole("button", { name: "Montar simulado (3 questões)" })
+      .click();
+    const firstAnswer = page.waitForResponse(
+      (response) =>
+        response.url().includes("study.updateContinuity") && response.ok(),
+    );
+    await page.getByRole("radio").nth(0).click();
+    await firstAnswer;
+    const secondAnswer = page.waitForResponse(
+      (response) =>
+        response.url().includes("study.updateContinuity") && response.ok(),
+    );
+    const replacement = page.getByRole("radio").nth(1);
+    await replacement.click();
+    await secondAnswer;
+    await expect(replacement).toHaveAttribute("aria-checked", "true");
+    await expect(
+      page.getByRole("region", { name: "Rascunho sincronizado" }),
+    ).toHaveCount(0);
   } finally {
     await request.post("/api/trpc/auth.updateSettings", {
       data: { json: { editalRows: [] } },
