@@ -90,7 +90,7 @@ describe("recortes por tema", () => {
         answeredIds: ["vista na base"],
         wrongIds: [],
         favoriteIds: [],
-        answeredSignatures: [statementSignatureOf(browser.enunciado)],
+        answeredSignatures: [statementSignatureOf(browser.enunciado)!],
       },
     );
     expect(result.questions.map((q) => q.id)).toEqual([
