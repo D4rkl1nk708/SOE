@@ -5788,6 +5788,7 @@ export async function localBrowserLiveActivity(input: {
   const safeUntil = Number.isFinite(untilMs) ? untilMs : Date.now();
   const all = await localAttempts();
   const inWindow = all.filter((attempt) => {
+    if (attempt.source === "base") return false;
     const at = Date.parse(String(attempt.createdAt || ""));
     return Number.isFinite(at) && at >= safeSince && at <= safeUntil;
   });
@@ -5892,7 +5893,7 @@ export async function localBrowserUndoLastAnswer(input: {
     const at = Date.parse(String(attempt.createdAt || ""));
     if (!Number.isFinite(at)) return false;
     if (Number.isFinite(sinceMs) && at < sinceMs) return false;
-    return attempt.source !== "simulado";
+    return attempt.source !== "simulado" && attempt.source !== "base";
   });
   const last = candidates[candidates.length - 1];
   if (!last) return { ok: false, message: "Nenhuma resposta para desfazer." };
@@ -10516,6 +10517,7 @@ export async function localExplainBankError(input: {
 export async function localListBaseAttempts(input?: {
   limit?: number;
   source?: "base";
+  bankSessionId?: string;
 }) {
   const user = await db.users.get(LOCAL_USER_ID);
   const settings = (user?.settings || {}) as Record<string, any>;
@@ -10539,6 +10541,7 @@ export async function localListBaseAttempts(input?: {
         attempt?.source === "base" &&
         attempt.context !== "pretest" &&
         attempt?.questionId &&
+        (!input?.bankSessionId || attempt.bankSessionId === input.bankSessionId) &&
         localAttemptOwner(attempt),
     )
     .sort((a, b) =>
@@ -10555,6 +10558,7 @@ export async function localListBaseAttempts(input?: {
         id: attempt.id,
         questionId: String(attempt.questionId),
         source: "base" as const,
+        answered: attempt.answered,
         correct: attempt.correct === true,
         chosenAnswer: attempt.chosenAnswer ?? null,
         createdAt: attempt.createdAt,
@@ -10571,6 +10575,7 @@ export async function localListBaseAttempts(input?: {
         disciplineId: disciplineId ?? null,
         topicId: attempt.topicId ?? null,
         confidence: attempt.confidence ?? null,
+            confidencePhase: attempt.confidencePhase ?? null,
         seconds: attempt.seconds ?? null,
         bankRef: attempt.bankRef ?? null,
         statementSignature: attempt.statementSignature ?? null,

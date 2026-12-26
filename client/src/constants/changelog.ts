@@ -11,6 +11,22 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.19.0",
+    date: "26/12/2026",
+    title: "Do edital ao treino do tema",
+    categories: [
+      {
+        title: "Treino conectado",
+        type: "feature",
+        items: [
+          "Veja a disponibilidade da Base SOE por tema do edital, filtre por banca e ano e abra o treino desse recorte.",
+          "Pratique o tema dentro da sessão guiada e confira as respostas no recibo da própria sessão.",
+          "Depois do simulado, refaça questões erradas e pratique inéditas dos assuntos em que perdeu pontos. O resultado separa os dois grupos.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.18.0",
     date: "25/12/2026",
     title: "O Mentor acompanha suas atividades",

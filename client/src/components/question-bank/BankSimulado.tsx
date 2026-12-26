@@ -114,6 +114,7 @@ export function BankSimulado({
   favoriteIds,
   onToggleFavorite,
   onFinish,
+  onRecovery,
   bankVersion,
 }: {
   bankVersion?: string;
@@ -128,8 +129,10 @@ export function BankSimulado({
   favoriteIds: Set<string>;
   onToggleFavorite: (q: BankQuestion) => void;
   onFinish: (result: BankMockResult) => void | Promise<void>;
+  onRecovery?: (result: BankMockResult) => Promise<void>;
 }) {
   const mockDraftKey = bankKey("soe-bank-mock-draft", useContext(BankOwner));
+  const [openingRecovery, setOpeningRecovery] = useState(false);
   const [draft] = useState(() => readMockDraft(mockDraftKey));
   const [mode, setMode] = useState<"quotas" | "recorte">(
     draft?.mode ?? "quotas",
@@ -545,6 +548,32 @@ export function BankSimulado({
             Imprimir revisão
           </button>
         </Card>
+        {saved && onRecovery && submitted.wrong + submitted.blank > 0 && (
+          <Card className="space-y-2 p-4">
+            <h2 className="font-semibold">Treinar os pontos fracos</h2>
+            <p className="text-sm text-muted-foreground">
+              Questões inéditas dos assuntos com mais pontos perdidos e questões
+              erradas para refazer. Os resultados aparecem separados.
+            </p>
+            <button
+              type="button"
+              disabled={openingRecovery}
+              className="min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground disabled:opacity-50"
+              onClick={async () => {
+                setOpeningRecovery(true);
+                try {
+                  await onRecovery(submitted);
+                } finally {
+                  setOpeningRecovery(false);
+                }
+              }}
+            >
+              {openingRecovery
+                ? "Preparando treino…"
+                : "Iniciar treino de recuperação"}
+            </button>
+          </Card>
+        )}
         <SectionLabel>Revisão pós-prova</SectionLabel>
         {submitted.questions.map((q, i) => (
           <div key={q.id} className="space-y-1.5">

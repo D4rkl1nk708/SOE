@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { appRouter } from "../../server/routers";
+import { guidedBankSessionId } from "../../shared/bankActivity";
 import { buildSessionReportFromAttempts } from "../../shared/sessionReport";
 import { bootstrapJourney, JOURNEY_USER_ID, type JourneyMeta } from "./setup";
 
@@ -140,6 +141,79 @@ describe("Jornada 3 — N questões em sequência sem contagem dupla", () => {
     );
     expect(discipline.performance.errorCount).toBe(
       (disciplineBefore.performance?.errorCount ?? 0) + (total - correct),
+    );
+  });
+  it("o treino da Base SOE fica no bloco certo e o Browser não o desfaz", async () => {
+    const topic = ctx.meta.topics.find((item) => item.id === 20)!;
+    const since = new Date().toISOString();
+    const common = {
+      topicId: topic.id,
+      disciplineId: topic.disciplineId,
+      answered: true as const,
+      confidence: null,
+    };
+    await ctx.caller.study.recordAttempt({
+      ...common,
+      attemptId: "base-guided-run-a",
+      correct: true,
+      questionId: "base:a",
+      source: "base",
+      bankSessionId: guidedBankSessionId(Date.parse(since)),
+    });
+    await ctx.caller.study.recordAttempt({
+      ...common,
+      attemptId: "base-guided-run-b",
+      correct: false,
+      questionId: "base:b",
+      source: "base",
+      bankSessionId: "guided-b",
+    });
+    expect(
+      await ctx.caller.study.listBaseAttempts({
+        bankSessionId: guidedBankSessionId(Date.parse(since)),
+      }),
+    ).toMatchObject([
+      {
+        id: "base-guided-run-a",
+        topicId: topic.id,
+        answered: true,
+        correct: true,
+      },
+    ]);
+    expect((await ctx.caller.browser.liveActivity({ since })).count).toBe(0);
+    expect((await ctx.caller.browser.undoLastAnswer({ since })).ok).toBe(false);
+    expect(await ctx.caller.study.listBaseAttempts()).toHaveLength(2);
+    await ctx.caller.study.recordSession({
+      startedAt: since,
+      endedAt: new Date(Date.parse(since) + 60_000).toISOString(),
+      minutes: 1,
+      correct: 1,
+      questions: 1,
+      accuracy: 100,
+      topicId: topic.id,
+      topicName: topic.name,
+    });
+    const sessions = await ctx.caller.study.recentSessions({ limit: 20 });
+    expect(sessions.filter((session) => session.date === TODAY)).toHaveLength(
+      2,
+    );
+    expect(
+      sessions.find((session) => session.topicName === topic.name)?.questions,
+    ).toBe(1);
+  });
+  it("permite recriar manualmente a disciplina de um treino", async () => {
+    const sample = {
+      name: "Disciplina de treino sintética",
+      color: "#111111",
+      weight: 1,
+    };
+    const first = await ctx.caller.discipline.create(sample);
+    await ctx.caller.discipline.delete(first);
+    const restored = await ctx.caller.discipline.create(sample);
+    expect(restored.id).not.toBe(first.id);
+    const list = await ctx.caller.discipline.list();
+    expect(list.find((discipline) => discipline.id === restored.id)?.name).toBe(
+      sample.name,
     );
   });
 });

@@ -847,6 +847,7 @@ describe("listBaseAttempts no aparelho (paridade Android)", () => {
       correct: true,
       confidence: null,
       source: "base",
+      bankSessionId: "guided-local-a",
       chosenAnswer: "A",
     });
     await localDb.localRecordQuestionAttempt({
@@ -869,6 +870,22 @@ describe("listBaseAttempts no aparelho (paridade Android)", () => {
       banca: "FGV",
       disciplina: "Disciplina Sintética",
     });
+    expect(
+      await localDb.localListBaseAttempts({ bankSessionId: "guided-local-a" }),
+    ).toHaveLength(1);
+    expect(
+      await localDb.localListBaseAttempts({ bankSessionId: "guided-local-b" }),
+    ).toHaveLength(0);
+    const since = new Date(Date.now() - 60000).toISOString();
+    expect(
+      (await localDb.localBrowserLiveActivity({ since })).attempts.map(
+        (a) => a.source,
+      ),
+    ).toEqual(["browser"]);
+    expect((await localDb.localBrowserUndoLastAnswer({ since })).ok).toBe(true);
+    expect((await localDb.localBrowserUndoLastAnswer({ since })).ok).toBe(
+      false,
+    );
     expect(rows[0].answeredAt).toBe(rows[0].createdAt);
     expect(await localDb.localListBaseAttempts({ limit: 1 })).toHaveLength(1);
   });

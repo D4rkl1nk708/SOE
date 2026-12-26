@@ -1,4 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { QuestionBankView } from "./QuestionBank";
+import {
+  bankScopeKey,
+  indexBankStudyScopes,
+} from "@/components/question-bank/bankStudyScope";
+import { useBankStudyCatalogue } from "@/components/question-bank/useBankStudyCatalogue";
+import { readPendingAttempts } from "@/components/question-bank/bankApi";
+import { bankKey } from "@/lib/bankOwner";
+import { SESSION_KEY } from "@/lib/questionDrafts";
 import { useLocation, useSearch } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { invalidateStudyState } from "@/lib/studyState";
@@ -7,11 +16,13 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { openBrowser } from "@/lib/openBrowser";
 import { toast } from "sonner";
+import { guidedBankSessionId } from "@shared/bankActivity";
 import {
   buildSessionReport,
   buildSessionReportFromAttempts,
   sessionTopicAttempts,
   summarizeReport,
+  type SessionAttemptLite,
   type SessionReport,
   type TopicSnapshot,
 } from "@shared/sessionReport";
@@ -42,17 +53,19 @@ import {
   CheckCircle,
 } from "lucide-react";
 
+const GUIDED_BANK_SIZE = 10;
+
 type GuidedBlock = {
   id?: string;
-  revisionId?: number;
+  revisionId?: number | null;
   kind?: string;
   title: string;
   subtitle?: string;
   reason?: string;
   minutes?: number;
-  topicId?: number;
+  topicId?: number | null;
   topicName?: string;
-  disciplineId?: number;
+  disciplineId?: number | null;
   disciplineName?: string;
   color?: string;
   lens?: string;
@@ -84,6 +97,20 @@ function snapshot(stats: any) {
   };
 }
 
+type GuidedDraft = {
+  missionId: string | null;
+  startedAt: number;
+  block?: GuidedBlock;
+  before: ReturnType<typeof snapshot>;
+  mastery: TopicSnapshot[];
+  usedBank: boolean;
+  showBank: boolean;
+};
+
+function guidedDraftKey(userId: number) {
+  return bankKey("soe-guided-session-v1", userId);
+}
+
 export default function GuidedSession() {
   const [, navigate] = useLocation();
   const search = useSearch();
@@ -93,6 +120,12 @@ export default function GuidedSession() {
   );
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
+  const [openingSession, setOpeningSession] = useState(false);
+  const [showBank, setShowBank] = useState(false);
+  const bankUsed = useRef(false);
+  const runningBlock = useRef<GuidedBlock | undefined>(undefined);
+  const me = trpc.auth.me.useQuery();
+  const bankRunId = startedAt != null ? guidedBankSessionId(startedAt) : null;
   const [before, setBefore] = useState(() => ({
     questions: 0,
     correct: 0,
@@ -191,9 +224,33 @@ export default function GuidedSession() {
           reason: "Retomada sugerida pelo Mentor.",
         }
       : undefined;
-  const activeBlock = missionBlockId
-    ? mentorBlock
-    : (block ?? overview?.plan.blocks?.[0]);
+  const activeBlock =
+    runningBlock.current ??
+    (missionBlockId ? mentorBlock : (block ?? overview?.plan.blocks?.[0]));
+  const bankCatalogue = useBankStudyCatalogue(
+    Boolean(activeBlock?.topicId && activeBlock?.disciplineId),
+  );
+  const bankQuestions = useMemo(() => {
+    if (
+      !bankCatalogue.data ||
+      !activeBlock?.topicId ||
+      !activeBlock.disciplineId ||
+      !activeBlock.disciplineName
+    )
+      return [];
+    const key = bankScopeKey(
+      activeBlock.disciplineName,
+      activeBlock.topicName || activeBlock.title,
+    );
+    return indexBankStudyScopes(bankCatalogue.data.questions).get(key) ?? [];
+  }, [
+    activeBlock?.disciplineId,
+    activeBlock?.disciplineName,
+    activeBlock?.title,
+    activeBlock?.topicId,
+    activeBlock?.topicName,
+    bankCatalogue.data,
+  ]);
   const cadernoQuery = trpc.learning.cadernoForDiscipline.useQuery(
     { disciplineName: activeBlock?.disciplineName || "" },
     { enabled: !!activeBlock?.disciplineName },
@@ -246,8 +303,54 @@ export default function GuidedSession() {
     return () => clearInterval(timer);
   }, [phase, startedAt]);
 
-  const start = async () => {
-    if (missionBlockId && !activeBlock) return;
+  useEffect(() => {
+    if (phase !== "briefing" || !me.data?.id) return;
+    try {
+      const raw = sessionStorage.getItem(guidedDraftKey(me.data.id));
+      if (!raw) return;
+      const draft = JSON.parse(raw) as GuidedDraft;
+      if (
+        draft.missionId !== missionBlockId ||
+        !Number.isFinite(draft.startedAt) ||
+        (block?.id && draft.block?.id !== block.id)
+      )
+        return;
+      runningBlock.current = draft.block;
+      beforeMastery.current = draft.mastery;
+      bankUsed.current = draft.usedBank;
+      setBefore(draft.before);
+      setStartedAt(draft.startedAt);
+      setElapsed(
+        Math.max(0, Math.floor((Date.now() - draft.startedAt) / 1000)),
+      );
+      setShowBank(draft.showBank);
+      setPhase("running");
+    } catch {
+      // Um rascunho ilegível deixa o briefing disponível.
+    }
+  }, [block?.id, me.data?.id, missionBlockId, phase]);
+
+  useEffect(() => {
+    if (phase !== "running" || startedAt == null || !me.data?.id) return;
+    const draft: GuidedDraft = {
+      missionId: missionBlockId,
+      startedAt,
+      block: runningBlock.current,
+      before,
+      mastery: beforeMastery.current,
+      usedBank: bankUsed.current,
+      showBank,
+    };
+    try {
+      sessionStorage.setItem(guidedDraftKey(me.data.id), JSON.stringify(draft));
+    } catch {
+      // A sessão corrente continua em memória.
+    }
+  }, [before, me.data?.id, missionBlockId, phase, showBank, startedAt]);
+
+  const start = async (withBank = false) => {
+    if (openingSession || (missionBlockId && !activeBlock)) return;
+    setOpeningSession(true);
     setBefore(snapshot(stats));
     setReport(null);
     setRevisionDone(false);
@@ -257,19 +360,28 @@ export default function GuidedSession() {
     } catch {
       beforeMastery.current = masteryQuery.data?.topics ?? [];
     }
-    setStartedAt(Date.now());
+    const time = Date.now();
+    runningBlock.current = activeBlock;
+    bankUsed.current = withBank;
+    setStartedAt(time);
     setElapsed(0);
+    setShowBank(withBank);
     setPhase("running");
+    setOpeningSession(false);
     try {
       localStorage.setItem(
         "soe_active_mission",
-        JSON.stringify({ block: activeBlock, startedAt: Date.now() }),
+        JSON.stringify({ block: activeBlock, startedAt: time }),
       );
     } catch {}
+  };
+
+  const openSessionBrowser = () => {
     setBrowserOpenedAt(Date.now());
-    setTimeout(() => {
-      void openBrowser(pushTokenData?.token || "");
-    }, 250);
+    void openBrowser(
+      pushTokenData?.token || "",
+      cadernoQuery.data?.url ?? undefined,
+    );
   };
 
   const saveFinishedSession = async () => {
@@ -297,43 +409,66 @@ export default function GuidedSession() {
       globalAfter: afterSnapshot.accuracy,
     });
     let sessionReport: SessionReport = deltaReport;
-    try {
-      const live = (await utils.browser.liveActivity.fetch({
-        since: startedIso,
-        until: endedIso,
-      })) as any;
-      const activity = sessionTopicAttempts((live?.attempts as any[]) || []);
+    const pending = () =>
+      bankRunId && me.data?.id
+        ? readPendingAttempts(me.data.id)
+            .filter(
+              (entry) => entry.bankSessionId === bankRunId && entry.answered,
+            )
+            .map((entry) => ({
+              id: String(entry.attemptId),
+              topicId: entry.topicId ?? null,
+              correct: entry.correct === true,
+              createdAt: entry.answeredAt,
+              confidence: entry.confidence,
+              confidencePhase: entry.confidencePhase,
+              source: "base",
+            }))
+        : [];
+    const pendingBeforeFetch = pending();
+    const [captured, bankAttempts] = await Promise.all([
+      utils.browser.liveActivity
+        .fetch({ since: startedIso, until: endedIso })
+        .catch(() => null),
+      bankRunId
+        ? utils.client.study.listBaseAttempts
+            .query({ bankSessionId: bankRunId })
+            .catch(() => null)
+        : null,
+    ]);
+    const base = new Map<string, SessionAttemptLite>(
+      [...pendingBeforeFetch, ...pending(), ...(bankAttempts ?? [])].map(
+        (a) => [a.id, a],
+      ),
+    );
+    const activity = sessionTopicAttempts([
+      ...(captured?.attempts.filter((a) => a.source !== "base") ?? []),
+      ...base.values(),
+    ]);
+    if (activity.length > 0 || (bankUsed.current && bankAttempts !== null)) {
       const forReport = sessionTopicAttempts(activity, targetId);
-      const fromAttempts = buildSessionReportFromAttempts({
-        attempts: forReport,
-        startedAt: startedIso,
-        endedAt: endedIso,
-        topics: (((topicsData as any)?.topics as any[]) || []).map(
-          (topic: any) => ({
+      sessionReport = {
+        ...buildSessionReportFromAttempts({
+          attempts: forReport,
+          startedAt: startedIso,
+          endedAt: endedIso,
+          topics: (topicsData?.topics ?? []).map((topic) => ({
             id: topic.id,
             name: topic.name,
             disciplineId: topic.disciplineId,
-          }),
-        ),
-        disciplines: ((disciplinesData as any[]) || []).map((d: any) => ({
-          id: d.id,
-          name: d.name,
-        })),
-        before: beforeMastery.current,
-        after: freshMastery.data?.topics ?? [],
-        globalBefore: before.accuracy,
-        globalAfter: afterSnapshot.accuracy,
-      });
-      if (activity.length > 0) {
-        sessionReport = {
-          ...fromAttempts,
-          outsideTopicCount: activity.length - forReport.length,
-        };
-      }
-      // v6.9.7 (item 1): a calibração da sessão vem das mesmas tentativas.
+          })),
+          disciplines: (disciplinesData ?? []).map((d) => ({
+            id: d.id,
+            name: d.name,
+          })),
+          before: beforeMastery.current,
+          after: freshMastery.data?.topics ?? [],
+          globalBefore: before.accuracy,
+          globalAfter: afterSnapshot.accuracy,
+        }),
+        outsideTopicCount: activity.length - forReport.length,
+      };
       setSessionAttempts(forReport);
-    } catch {
-      // servidor antigo/offline: mantém o relatório por delta
     }
     // A escolha do próximo bloco vem da árvore de decisão: respeita tempo,
     // prioriza revisão vencida e não repete o tema que acabou de ser feito.
@@ -422,6 +557,11 @@ export default function GuidedSession() {
     try {
       localStorage.setItem("soe_last_session_receipt", JSON.stringify(record));
       localStorage.removeItem("soe_active_mission");
+      if (me.data?.id) sessionStorage.removeItem(guidedDraftKey(me.data.id));
+      if (bankRunId && me.data?.id)
+        localStorage.removeItem(
+          bankKey(SESSION_KEY + "-" + bankRunId, me.data.id),
+        );
     } catch {}
     try {
       window.dispatchEvent(new CustomEvent("soe-guided-finished"));
@@ -434,6 +574,7 @@ export default function GuidedSession() {
     finishing.current = true;
     try {
       await saveFinishedSession();
+      return true;
     } catch {
       // A sessão permanece aberta, pronta para repetir a gravação.
     } finally {
@@ -544,7 +685,11 @@ export default function GuidedSession() {
       setClosing(false);
       return;
     }
-    await finish();
+    const finished = await finish();
+    if (!finished) {
+      setClosing(false);
+      return;
+    }
     const parts = ["Sessão encerrada"];
     if (completed > 0) {
       parts.push(
@@ -671,6 +816,21 @@ export default function GuidedSession() {
     [navigate],
   );
 
+  const activeBankRun =
+    showBank &&
+    bankRunId &&
+    activeBlock?.topicId &&
+    activeBlock.disciplineId &&
+    bankQuestions.length
+      ? {
+          id: bankRunId,
+          topicId: activeBlock.topicId,
+          disciplineId: activeBlock.disciplineId,
+          questions: bankQuestions.slice(0, GUIDED_BANK_SIZE),
+          onClose: () => setShowBank(false),
+        }
+      : null;
+
   return (
     <div className="mx-auto w-full max-w-4xl space-y-6 pb-20">
       <PageHeader
@@ -731,15 +891,22 @@ export default function GuidedSession() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <button
-              onClick={start}
+              onClick={() => void start(bankQuestions.length > 0)}
+              disabled={openingSession}
               className="soe-card group p-5 text-left transition-all hover:border-primary/40"
             >
               <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-md bg-primary/10 text-primary">
                 <Play className="h-4 w-4" />
               </div>
-              <p className="text-sm font-semibold">Começar sessão</p>
+              <p className="text-sm font-semibold">
+                {bankQuestions.length
+                  ? "Treinar na Base SOE"
+                  : "Começar sessão"}
+              </p>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Marca o início, abre o Browser e mede o que mudou.
+                {bankQuestions.length
+                  ? `${bankQuestions.length} questões do tema · bloco de até ${GUIDED_BANK_SIZE}`
+                  : "Inicia o cronômetro e mostra as opções para praticar."}
               </p>
               <span className="mt-3 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-primary">
                 Iniciar <ArrowRight className="h-3 w-3" />
@@ -822,19 +989,60 @@ export default function GuidedSession() {
                     Cronômetro
                   </p>
                 </div>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setBrowserOpenedAt(Date.now());
-                    void openBrowser(pushTokenData?.token || "");
-                  }}
-                >
-                  <ExternalLink className="mr-2 h-3.5 w-3.5" /> Abrir Browser
+                <Button variant="outline" onClick={openSessionBrowser}>
+                  <ExternalLink className="mr-2 h-3.5 w-3.5" />
+                  {cadernoQuery.data?.url
+                    ? "Abrir caderno da disciplina"
+                    : "Abrir Browser"}
                 </Button>
               </div>
             </div>
           </div>
 
+          {activeBankRun && <QuestionBankView guided={activeBankRun} />}
+        </div>
+      )}
+      {phase === "running" && !activeBankRun && (
+        <div className="space-y-4">
+          {activeBlock?.topicId && (
+            <section
+              className="soe-card flex flex-wrap items-center justify-between gap-3 p-4"
+              aria-label="Questões do tema"
+            >
+              <div>
+                <h2 className="text-sm font-semibold">
+                  Base SOE · {activeBlock.topicName || activeBlock.title}
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  {bankCatalogue.isPending
+                    ? "Consultando o tema…"
+                    : bankCatalogue.isError
+                      ? "Falha ao consultar a base."
+                      : bankQuestions.length
+                        ? `${bankQuestions.length} questões disponíveis${bankQuestions.length < 5 ? " · amostra pequena" : ""}`
+                        : "Nenhuma questão classificada para este tema na base."}
+                </p>
+              </div>
+              {bankQuestions.length > 0 && (
+                <Button
+                  onClick={() => {
+                    bankUsed.current = true;
+                    setShowBank(true);
+                  }}
+                >
+                  Treinar na Base SOE
+                </Button>
+              )}
+              {bankCatalogue.isError && (
+                <Button
+                  variant="outline"
+                  onClick={() => void bankCatalogue.refetch()}
+                >
+                  Tentar novamente
+                </Button>
+              )}
+            </section>
+          )}
           <BrowserSessionLivePanel
             since={startedAt ? new Date(startedAt).toISOString() : null}
             sessionTopicId={activeBlock?.topicId ?? null}
@@ -893,16 +1101,13 @@ export default function GuidedSession() {
               Como executar
             </p>
             <ol className="mt-3 space-y-2 text-xs text-muted-foreground">
-              <li>1. Abra o Browser pelo botão acima.</li>
+              <li>1. Escolha a Base SOE ou o Browser para praticar.</li>
               <li>
                 2. Resolva questões do tema até o tempo ou até sentir o padrão.
               </li>
               <li>3. Volte e encerre a sessão para ver o recibo.</li>
             </ol>
             <div className="mt-4 flex flex-wrap gap-2">
-              <Button variant="outline" onClick={startQuestions}>
-                <Target className="mr-2 h-3.5 w-3.5" /> Fazer no SOE
-              </Button>
               <Button variant="outline" onClick={explain}>
                 <Brain className="mr-2 h-3.5 w-3.5" /> IA explica
               </Button>
@@ -1106,7 +1311,7 @@ export default function GuidedSession() {
                 </h2>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {report && !report.noData
-                    ? `${report.questions} questões · ${report.correct} acertos · ${report.errors} ${report.errors === 1 ? "erro" : "erros"}`
+                    ? `${report.questions} ${report.questions === 1 ? "questão" : "questões"} · ${report.correct} ${report.correct === 1 ? "acerto" : "acertos"} · ${report.errors} ${report.errors === 1 ? "erro" : "erros"}`
                     : "Nenhuma questão nova capturada nesta sessão."}
                 </p>
                 {Boolean(report?.outsideTopicCount) && (

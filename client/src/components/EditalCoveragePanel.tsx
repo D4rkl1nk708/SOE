@@ -4,6 +4,7 @@ import { trpc } from "@/lib/trpc";
 import { openBrowser } from "@/lib/openBrowser";
 import { normalizeString } from "@shared/utils";
 import { useLocation } from "wouter";
+import { EditalBankCoverage } from "./question-bank/EditalBankCoverage";
 
 /**
  * Item 5 (v6.9.4): o edital é o que o usuário escolhe/importa — cada concurso
@@ -172,6 +173,7 @@ export function EditalCoveragePanel() {
             </div>
           </div>
 
+          <EditalBankCoverage rows={rows} />
           <div className="space-y-2">
             {blocks.map((block) => {
               const caderno = cadernoFor(block.discipline);
