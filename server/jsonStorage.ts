@@ -1045,24 +1045,24 @@ export async function createDiscipline(data: {
   name: string;
   color: string;
   weight: number;
+  restoreDeleted?: boolean;
 }): Promise<{ id: number }> {
   const db = readDatabase();
   const normName = normalizeString(data.name);
   const existing = db.disciplines.find(
     (d) => d.userId === data.userId && normalizeString(d.name) === normName,
   );
-  if (existing) {
-    // Recriação manual de uma disciplina bloqueada: remove o bloqueio.
-    const user = db.users.find((u) => u.id === data.userId);
-    if (user?.settings.deletedDisciplineNames?.length) {
-      user.settings.deletedDisciplineNames =
-        user.settings.deletedDisciplineNames.filter(
-          (name) => normalizeString(name) !== normName,
-        );
-      writeDatabase(db);
+  const user = db.users.find((u) => u.id === data.userId);
+  const deletedNames = user?.settings.deletedDisciplineNames;
+  if (user && deletedNames && (existing || data.restoreDeleted)) {
+    const remaining = deletedNames.filter((name) => normalizeString(name) !== normName);
+    if (remaining.length !== deletedNames.length) {
+      user.settings.deletedDisciplineNames = remaining;
+      if (existing) writeDatabase(db);
     }
-    return { id: existing.id };
   }
+  if (existing) return { id: existing.id };
+
   db.counters.disciplines++;
   const userDisciplines = db.disciplines.filter(
     (d) => d.userId === data.userId,

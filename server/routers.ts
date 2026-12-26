@@ -301,6 +301,7 @@ export const appRouter = router({
           name: input.name,
           color: input.color,
           weight: input.weight,
+          restoreDeleted: true,
         });
       }),
     update: protectedProcedure

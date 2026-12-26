@@ -1060,7 +1060,8 @@ o Chromium com 17 cenários. O APK de depuração foi recompilado.
   do tópico correto, incluindo envios pendentes sem duplicar os já
   confirmados. O contador do Browser e a ação de desfazer ficam separados
   das respostas da base. O rascunho da sessão pode ser retomado após
-  recarregar a mesma aba.
+  recarregar a mesma aba. Recriar uma disciplina manualmente torna a nova
+  disciplina visível de novo no plano e no treino.
 - O resultado salvo do simulado oferece um bloco de recuperação com até
   oito inéditas dos assuntos em que se perderam pontos e até quatro questões
   erradas para refazer. A seleção exclui correspondências do histórico

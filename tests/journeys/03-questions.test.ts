@@ -201,4 +201,19 @@ describe("Jornada 3 — N questões em sequência sem contagem dupla", () => {
       sessions.find((session) => session.topicName === topic.name)?.questions,
     ).toBe(1);
   });
+  it("permite recriar manualmente a disciplina de um treino", async () => {
+    const sample = {
+      name: "Disciplina de treino sintética",
+      color: "#111111",
+      weight: 1,
+    };
+    const first = await ctx.caller.discipline.create(sample);
+    await ctx.caller.discipline.delete(first);
+    const restored = await ctx.caller.discipline.create(sample);
+    expect(restored.id).not.toBe(first.id);
+    const list = await ctx.caller.discipline.list();
+    expect(list.find((discipline) => discipline.id === restored.id)?.name).toBe(
+      sample.name,
+    );
+  });
 });
