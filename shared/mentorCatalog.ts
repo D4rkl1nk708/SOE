@@ -195,7 +195,7 @@ export interface MentorCatalogCandidate {
   evidence: Array<{ field: string; label: string; value: string }>;
   template: string;
   action: MentorActionKind;
-  prepared: MentorPreparedAction;
+  prepared: Exclude<MentorPreparedAction, { type: "atividade" }>;
   urgency: number;
   validUntil: number;
   materialityValue: number;
@@ -1106,7 +1106,7 @@ function prepareAction(input: {
   window: StudentFactRecord["window"];
   now: number;
   today: string;
-}): MentorPreparedAction | null {
+}): Exclude<MentorPreparedAction, { type: "atividade" }> | null {
   const open = input.revisions
     .filter(
       (revision) =>

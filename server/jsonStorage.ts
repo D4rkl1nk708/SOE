@@ -1,3 +1,4 @@
+import { listDocuments } from "./learningService";
 import {
   availableMentorAction,
   mentorResumeAt,
@@ -3297,6 +3298,7 @@ export async function reviewFlashcard(
   next.setDate(next.getDate() + card.interval);
   card.nextReviewDate = localDayISO(next);
   card.updatedAt = now();
+  card.lastReviewedAt = card.updatedAt;
 
   db.flashcards[idx] = card;
   writeDatabase(db);
@@ -4090,6 +4092,8 @@ export async function saveEssay(
   const record: Essay = {
     ...data,
     originalImage,
+    submittedAt:
+      data.status !== "draft" && data.transcription?.trim() ? now() : undefined,
     id: db.counters.essays,
     createdAt: now(),
     updatedAt: now(),
@@ -4146,7 +4150,15 @@ export async function updateEssay(
       "essay",
     );
   }
-  db.essays[idx] = { ...db.essays[idx], ...updateData, updatedAt: now() };
+  const current = db.essays[idx];
+  const next = { ...current, ...updateData, updatedAt: now() };
+  if (
+    current.status === "draft" &&
+    next.status !== "draft" &&
+    next.transcription?.trim()
+  )
+    next.submittedAt = next.updatedAt;
+  db.essays[idx] = next;
   writeDatabase(db);
   return db.essays[idx];
 }
@@ -5579,6 +5591,7 @@ export async function reactMentorOpportunity(
   at: string = new Date().toISOString(),
   hours?: number,
 ): Promise<MentorOpportunityRecord | null> {
+  const documents = await listDocuments(userId);
   const db = mentorDb(readDatabase());
   const row = db.mentorOpportunity!.find(
     (item) => item.id === id && item.userId === userId,
@@ -5593,6 +5606,7 @@ export async function reactMentorOpportunity(
         (item) => item.userId === userId,
       ),
       settings: db.users.find((user) => user.id === userId)?.settings ?? {},
+      activities: mentorActivityInputs(db, userId, documents),
     });
     if (!prepared) return null;
     row.prepared = prepared;
@@ -5621,6 +5635,7 @@ export async function observeMentorOpportunityProgress(
   userId: number,
   now: number,
 ) {
+  const documents = await listDocuments(userId);
   const db = mentorDb(readDatabase());
   const revisions = db.revisions.filter((item) => item.userId === userId);
   const attempts = (db.questionAttempts ?? []).filter((item) =>
@@ -5628,10 +5643,18 @@ export async function observeMentorOpportunityProgress(
   );
   const errors = (db.questionErrors ?? []).filter((item) => item.userId === userId);
   const settings = db.users.find((user) => user.id === userId)?.settings ?? {};
+  const activities = mentorActivityInputs(db, userId, documents);
   let updated = 0;
   for (const row of db.mentorOpportunity!) {
     if (row.userId !== userId) continue;
-    const patch = nextMentorOpportunity(row, { revisions, attempts, errors, settings, now });
+    const patch = nextMentorOpportunity(row, {
+      revisions,
+      attempts,
+      errors,
+      settings,
+      now,
+      activities,
+    });
     if (!patch) continue;
     Object.assign(row, patch);
     updated++;
@@ -5651,6 +5674,20 @@ export async function observeMentorOpportunityProgress(
   }
   if (updated) writeDatabase(db);
   return updated;
+}
+
+function mentorActivityInputs(
+  db: Database,
+  userId: number,
+  documents: Awaited<ReturnType<typeof listDocuments>>,
+) {
+  return {
+    documents,
+    topics: db.topics.filter((item) => item.userId === userId),
+    flashcards: db.flashcards.filter((item) => item.userId === userId),
+    essays: db.essays.filter((item) => item.userId === userId),
+    settings: db.users.find((user) => user.id === userId)?.settings ?? {},
+  };
 }
 
 /** Poda de 30 dias + teto de 500 linhas. Devolve quantas saíram. */
@@ -5979,6 +6016,17 @@ export async function logGuidedSession(
   const user = db.users.find((u) => u.id === userId);
   if (!user) return;
   if (!user.settings.studySessionLog) user.settings.studySessionLog = [];
+
+  if (
+    entry.startedAt &&
+    user.settings.studySessionLog.some(
+      (row) =>
+        row.startedAt === entry.startedAt &&
+        row.topicId === entry.topicId &&
+        row.blockId === entry.blockId,
+    )
+  )
+    return;
 
   const started = new Date(entry.startedAt);
   user.settings.studySessionLog.push({

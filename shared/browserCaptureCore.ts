@@ -663,46 +663,31 @@ const WRONG_SELECTORS = [
 ];
 
 function kindFromText(text: string): AnswerKind {
-  const correctAt = Math.max(
-    text.search(/voc[eê]\s+acertou/i),
-    text.search(/resposta\s+correta/i),
-    text.search(/alternativa\s+correta/i),
-    text.search(/gabarito\s*:\s*certo/i),
-  );
-  const wrongAt = Math.max(
-    text.search(/voc[eê]\s+errou/i),
-    text.search(/resposta\s+errada/i),
-    text.search(/alternativa\s+incorreta/i),
-    text.search(/gabarito\s*:\s*errado/i),
-  );
-  if (correctAt < 0 && wrongAt < 0) return null;
-  if (wrongAt > correctAt) return "wrong";
-  if (correctAt > wrongAt) return "correct";
-  return null;
+  const correct =
+    /\b(?:voc[eê]\s+acertou|sua\s+resposta\s+est[aá]\s+correta)\b/i.test(text);
+  const wrong =
+    /\b(?:voc[eê]\s+errou|sua\s+resposta\s+est[aá]\s+incorreta)\b/i.test(text);
+  if (correct === wrong) return null;
+  return correct ? "correct" : "wrong";
 }
 
-/**
- * Detecta o banner "Você acertou!/Você errou!" — funciona mesmo quando a
- * resposta não dispara nenhuma requisição (o bug original só olhava o fetch).
- */
+/** O gabarito descreve a questão. O banner descreve a tentativa. */
 export function extractAnswerResult(
   bodyText: string,
   doc?: BrowserDocumentLike | null,
 ): { kind: AnswerKind } {
-  const fromText = kindFromText(normalizeNewlines(bodyText));
-  if (fromText) return { kind: fromText };
-
-  for (const selector of CORRECT_SELECTORS) {
+  const candidates = new Set<AnswerKind>();
+  for (const selector of [...CORRECT_SELECTORS, ...WRONG_SELECTORS]) {
     const el = safeQuery(doc, selector);
     if (!el) continue;
-    if (kindFromText(elementText(el)) === "correct") return { kind: "correct" };
+    const kind = kindFromText(elementText(el));
+    if (kind) candidates.add(kind);
   }
-  for (const selector of WRONG_SELECTORS) {
-    const el = safeQuery(doc, selector);
-    if (!el) continue;
-    if (kindFromText(elementText(el)) === "wrong") return { kind: "wrong" };
+  if (candidates.size === 1) {
+    return { kind: candidates.has("correct") ? "correct" : "wrong" };
   }
-  return { kind: null };
+  if (candidates.size > 1) return { kind: null };
+  return { kind: kindFromText(normalizeNewlines(bodyText)) };
 }
 
 const STATEMENT_SELECTORS = [
@@ -1099,6 +1084,7 @@ export function createCaptureEngine(options: CaptureEngineOptions = {}) {
     }
 
     if (!result.kind) {
+      resultBaseline = null;
       lastResultKind = null;
       return null;
     }

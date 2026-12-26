@@ -1598,7 +1598,9 @@ export default function QuestionSession() {
 
   const [activeTab, setActiveTab] = useState<
     "session" | "errors" | "browser" | "subjetivas" | "essays"
-  >(() => (hasUrlTopic ? "session" : "browser"));
+  >(() =>
+    urlParams.has("redacao") ? "essays" : hasUrlTopic ? "session" : "browser",
+  );
   const [showTimer, setShowTimer] = useState(false);
 
   useEffect(() => {
@@ -1787,12 +1789,16 @@ export default function QuestionSession() {
       return;
     if (selectedTopic !== urlTopicId) return;
     urlBootRef.current = true;
-    const focus = () => {
+    let positioned = false;
+    const position = () => {
+      if (positioned) return;
       // Estreito: ancora o topo do cartão, para o assunto aparecer antes do
       // botão. Largo: `nearest` mantém disciplina e INICIAR na mesma tela.
       const narrow = window.innerWidth < 640;
       const target = narrow ? formRef.current : iniciarRef.current;
-      target?.scrollIntoView({
+      if (!target) return;
+      positioned = true;
+      target.scrollIntoView({
         block: narrow ? "start" : "nearest",
         behavior: "auto",
       });
@@ -1813,12 +1819,10 @@ export default function QuestionSession() {
         preventScroll: true,
       });
     };
-    // rAF chega antes do botão habilitado em alguns renders; o timer cobre.
-    const frame = requestAnimationFrame(focus);
-    const timer = window.setTimeout(focus, 50);
-    // Aba já ativa na montagem: o evento `focus` não vem. Se nada tem foco,
-    // entra aqui; a guarda é a mesma (BODY, preventScroll, sem rolar).
-    if (document.hasFocus()) retryFocus();
+    position();
+    // A posição inicial é aplicada uma vez. Depois, só recuperar o foco.
+    const frame = requestAnimationFrame(position);
+    const timer = window.setTimeout(retryFocus, 50);
     // A aba pode ganhar foco depois da montagem sem disparar evento. A guarda
     // impede qualquer ação se o aluno já estiver em um campo.
     const retryInterval = window.setInterval(retryFocus, 300);

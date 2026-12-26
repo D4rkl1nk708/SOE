@@ -505,37 +505,24 @@ var SOE_BROWSER_CORE = (() => {
     '[class*="resposta-errada"]'
   ];
   function kindFromText(text) {
-    const correctAt = Math.max(
-      text.search(/voc[eê]\s+acertou/i),
-      text.search(/resposta\s+correta/i),
-      text.search(/alternativa\s+correta/i),
-      text.search(/gabarito\s*:\s*certo/i)
-    );
-    const wrongAt = Math.max(
-      text.search(/voc[eê]\s+errou/i),
-      text.search(/resposta\s+errada/i),
-      text.search(/alternativa\s+incorreta/i),
-      text.search(/gabarito\s*:\s*errado/i)
-    );
-    if (correctAt < 0 && wrongAt < 0) return null;
-    if (wrongAt > correctAt) return "wrong";
-    if (correctAt > wrongAt) return "correct";
-    return null;
+    const correct = /\b(?:voc[eê]\s+acertou|sua\s+resposta\s+est[aá]\s+correta)\b/i.test(text);
+    const wrong = /\b(?:voc[eê]\s+errou|sua\s+resposta\s+est[aá]\s+incorreta)\b/i.test(text);
+    if (correct === wrong) return null;
+    return correct ? "correct" : "wrong";
   }
   function extractAnswerResult(bodyText, doc) {
-    const fromText = kindFromText(normalizeNewlines(bodyText));
-    if (fromText) return { kind: fromText };
-    for (const selector of CORRECT_SELECTORS) {
+    const candidates = /* @__PURE__ */ new Set();
+    for (const selector of [...CORRECT_SELECTORS, ...WRONG_SELECTORS]) {
       const el = safeQuery(doc, selector);
       if (!el) continue;
-      if (kindFromText(elementText(el)) === "correct") return { kind: "correct" };
+      const kind = kindFromText(elementText(el));
+      if (kind) candidates.add(kind);
     }
-    for (const selector of WRONG_SELECTORS) {
-      const el = safeQuery(doc, selector);
-      if (!el) continue;
-      if (kindFromText(elementText(el)) === "wrong") return { kind: "wrong" };
+    if (candidates.size === 1) {
+      return { kind: candidates.has("correct") ? "correct" : "wrong" };
     }
-    return { kind: null };
+    if (candidates.size > 1) return { kind: null };
+    return { kind: kindFromText(normalizeNewlines(bodyText)) };
   }
   var STATEMENT_SELECTORS = [
     '[class*="enunciado"]',
@@ -796,6 +783,7 @@ var SOE_BROWSER_CORE = (() => {
         questionStartAt = nowMs;
       }
       if (!result.kind) {
+        resultBaseline = null;
         lastResultKind = null;
         return null;
       }

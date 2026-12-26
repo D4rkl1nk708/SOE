@@ -1,3 +1,4 @@
+import { Link } from "wouter";
 import { Check, Clock3, Play, X } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -105,6 +106,21 @@ export function MentorOpportunityActions({ opportunity, onReact }: Props) {
       >
         <Icon size={13} className="shrink-0" aria-hidden="true" />
         {label}
+        {progress?.observation === "precisa_praticar" && (
+          <span>· Você marcou que não lembrou da seção</span>
+        )}
+        {state === "accepted" &&
+          !progress?.completedAt &&
+          /^\/(guided\?.*blocoMentor=|ler\?doc=|flashcards\?cartao=|question-session\?redacao=)/.test(
+            opportunity.route,
+          ) && (
+            <Link
+              href={opportunity.route}
+              className="ml-auto text-primary underline"
+            >
+              Retomar atividade
+            </Link>
+          )}
         {progress?.comparison && (
           <span>
             · {progress.comparison.before.correct}/

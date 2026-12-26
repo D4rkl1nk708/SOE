@@ -1,3 +1,4 @@
+import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
 import { useAppearanceLayout } from "@/contexts/ThemeContext";
 import QRCode from "qrcode";
 import { useState, useEffect, useRef, useCallback } from "react";
@@ -330,6 +331,7 @@ export default function Sync() {
       trpcUtils.import.checkSync.invalidate(),
       trpcUtils.import.getSyncHistory.invalidate(),
     ]);
+    window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
     fetchBackups();
   }, [trpcUtils, fetchBackups]);
 

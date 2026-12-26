@@ -1,3 +1,5 @@
+import { useSearch } from "wouter";
+import { MENTOR_STUDY_CHANGED } from "@/lib/studyState";
 import { formatPlainTextHtml } from "@/lib/sanitize";
 import { trpc } from "@/lib/trpc";
 import { PageShell } from "@/components/layout/PageShell";
@@ -7,7 +9,7 @@ import { formatDateForDb } from "@shared/scheduling";
 import { isFlashcardDue } from "@shared/pendingCounts";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import {
   Plus,
   Trash2,
@@ -68,7 +70,10 @@ function ReviewSession({
 }) {
   const utils = trpc.useUtils();
   const reviewCard = trpc.flashcard.review.useMutation({
-    onSuccess: () => utils.flashcard.list.invalidate(),
+    onSuccess: () => {
+      void utils.flashcard.list.invalidate();
+      window.dispatchEvent(new Event(MENTOR_STUDY_CHANGED));
+    },
   });
 
   const [sessionCards] = useState<any[]>(() => cards);
@@ -101,16 +106,20 @@ function ReviewSession({
     "rgba(244, 63, 94, 0)",
   ]);
 
+  const ratingLock = useRef(false);
   const handleRate = async (quality: number) => {
-    if (!card || rating) return;
+    if (!card || ratingLock.current) return;
+    ratingLock.current = true;
     setRating(true);
     try {
       await reviewCard.mutateAsync({ id: card.id, quality });
     } catch {
       toast.error("Não foi possível registrar a revisão. Tente de novo.");
+      ratingLock.current = false;
       setRating(false);
       return;
     }
+    ratingLock.current = false;
     setRating(false);
     const newResults = [...results, { id: card.id, q: quality }];
     setResults(newResults);
@@ -547,7 +556,9 @@ export default function Flashcards() {
     },
   });
 
-  const [mode, setMode] = useState<Mode>("list");
+  const mentorCardId = Number(new URLSearchParams(useSearch()).get("cartao"));
+  const [mentorReview, setMentorReview] = useState(mentorCardId > 0);
+  const [mode, setMode] = useState<Mode>(mentorCardId > 0 ? "review" : "list");
   const [editingCard, setEditingCard] = useState<any | null>(null);
   const [filterDisc, setFilterDisc] = useState<number | null>(null);
   const [reviewFilter, setReviewFilter] = useState<"due" | "all">("due");
@@ -583,12 +594,22 @@ export default function Flashcards() {
   }, [cards, filterDisc]);
 
   const reviewCards = useMemo(() => {
+    if (mentorReview)
+      return cards.filter((card) => card.id === mentorCardId && !card.archived);
     if (leiSecaCards) return leiSecaCards;
     let list = reviewFilter === "due" ? dueCards : (cards as any[]);
     if (filterDisc)
       list = list.filter((c: any) => c.disciplineId === filterDisc);
     return list;
-  }, [dueCards, cards, filterDisc, reviewFilter, leiSecaCards]);
+  }, [
+    dueCards,
+    cards,
+    filterDisc,
+    reviewFilter,
+    leiSecaCards,
+    mentorReview,
+    mentorCardId,
+  ]);
 
   if (isLoading)
     return (
@@ -600,6 +621,7 @@ export default function Flashcards() {
   if (mode === "review") {
     const exitReview = () => {
       setLeiSecaCards(null);
+      setMentorReview(false);
       setMode("list");
     };
     return (
@@ -631,7 +653,9 @@ export default function Flashcards() {
                 Tudo em Dia!
               </p>
               <p className="text-sm opacity-50">
-                Você completou todas as revisões desta seleção.
+                {mentorReview
+                  ? "O cartão sugerido não está mais disponível."
+                  : "Você completou todas as revisões desta seleção."}
               </p>
             </div>
             <button

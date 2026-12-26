@@ -11,6 +11,37 @@ export interface ChangelogItem {
 
 export const CHANGELOG_DATA: ChangelogItem[] = [
   {
+    version: "6.18.0",
+    date: "25/12/2026",
+    title: "O Mentor acompanha suas atividades",
+    categories: [
+      {
+        title: "Mentor",
+        type: "feature",
+        items: [
+          "Retome uma sessão guiada, um cartão, uma seção de leitura ou um rascunho diretamente pela sugestão do Mentor.",
+          "A conversa mostra a conclusão após a atividade ser registrada e oferece nova prática quando você marca que não lembrou da seção.",
+        ],
+      },
+      {
+        title: "Captura do Browser",
+        type: "fix",
+        items: [
+          "A captura usa o aviso de acerto ou erro para registrar a tentativa. Certo e Errado no gabarito indicam a resposta oficial.",
+          "A sessão guiada separa as capturas de outros temas e mantém cada tentativa no seu tópico de origem.",
+        ],
+      },
+      {
+        title: "Continuidade",
+        type: "improvement",
+        items: [
+          "Entregue o texto de uma redação pelo rascunho e solicite a correção quando quiser.",
+          "A sessão e o recibo são atualizados depois que o estudo é salvo no histórico.",
+        ],
+      },
+    ],
+  },
+  {
     version: "6.17.0",
     date: "24/12/2026",
     title: "O Mentor no centro do estudo",

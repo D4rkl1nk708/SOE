@@ -29,7 +29,9 @@ export interface MentorOpportunity {
 }
 
 /** Rótulo curto do item; a tela não inventa nome nem tradução. */
-export function mentorOpportunityLabel(kind: MentorOpportunity["kind"]): string {
+export function mentorOpportunityLabel(
+  kind: MentorOpportunity["kind"] | "atividade",
+): string {
   switch (kind) {
     case "revisao_vencendo":
       return "Revisão vencida";
@@ -37,6 +39,8 @@ export function mentorOpportunityLabel(kind: MentorOpportunity["kind"]): string 
       return "Erro que se repete";
     case "janela_ociosa":
       return "Janela livre";
+    case "atividade":
+      return "Atividade de estudo";
     default:
       return "Oportunidade";
   }

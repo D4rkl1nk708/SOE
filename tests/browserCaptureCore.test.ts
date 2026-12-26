@@ -242,6 +242,33 @@ describe("núcleo: enunciado, alternativas e questão errada", () => {
     expect(wrong.questionId).toBe("12345");
   });
 
+  it("não confunde a alternativa do gabarito com o resultado da tentativa", () => {
+    expect(
+      extractAnswerResult("Você errou! Gabarito: Certo. Ver resolução").kind,
+    ).toBe("wrong");
+    expect(
+      extractAnswerResult("Você acertou! Gabarito: Errado. Ver resolução").kind,
+    ).toBe("correct");
+    expect(
+      extractAnswerResult("Gabarito: Certo\nAlternativa correta").kind,
+    ).toBeNull();
+  });
+
+  it("reconhece dois erros seguidos quando o banner some entre questões", () => {
+    const engine = createCaptureEngine();
+    const wrong = "\nVocê errou! Gabarito: Certo.";
+    const second = BODY_WITH_QUESTION.replace("#12345", "#4148428");
+    engine.ingest(snapshot());
+    expect(
+      engine.ingest(snapshot({ bodyText: BODY_WITH_QUESTION + wrong }))?.kind,
+    ).toBe("wrong");
+    expect(engine.ingest(snapshot({ bodyText: second + wrong }))).toBeNull();
+    expect(engine.ingest(snapshot({ bodyText: second }))).toBeNull();
+    expect(engine.ingest(snapshot({ bodyText: second + wrong }))?.kind).toBe(
+      "wrong",
+    );
+  });
+
   it("detecta acerto/erro só pelo texto do banner", () => {
     expect(extractAnswerResult("nada aqui").kind).toBeNull();
     expect(extractAnswerResult("Você acertou!").kind).toBe("correct");
@@ -263,6 +290,17 @@ afterEach(() => {
 });
 
 describe.each([...INJECTED_FILES])("%s", (file) => {
+  it("registra erro com gabarito Certo nos transportes do Browser", async () => {
+    const browser = boot(file, questionHtml());
+    browser.addBanner("wrong");
+    browser.doc.querySelector(".resultado").textContent =
+      "Você errou! Gabarito: Certo. Ver resolução";
+    await browser.settle();
+    browser.advance(450);
+    const [answer] = payloads(browser, "SOE_BROWSER_INCREMENT_STATS");
+    expect(answer).toMatchObject({ correctAdd: 0, errorAdd: 1 });
+  });
+
   it("1. banner aparece sem rede e é contabilizado", async () => {
     const browser = boot(file, questionHtml());
 

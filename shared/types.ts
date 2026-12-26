@@ -826,6 +826,7 @@ export interface Flashcard {
   repetitions: number; // times reviewed successfully
   nextReviewDate: string; // YYYY-MM-DD
   archived?: boolean;
+  lastReviewedAt?: string;
   /** Erro do Caderno de Erros que originou este card (evita duplicar). */
   sourceErrorId?: number;
   /** Deck do cartão: ausente = deck normal; "lei-seca" = literalidade (v6.9.7). */
@@ -994,6 +995,7 @@ export interface Essay {
   transcription: string;
   correction?: EssayCorrection;
   status: "draft" | "pending" | "corrected";
+  submittedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1226,7 +1228,8 @@ export interface MentorAgendaItem {
 export type MentorOpportunityKind =
   | "revisao_vencendo"
   | "erro_recorrente"
-  | "janela_ociosa";
+  | "janela_ociosa"
+  | "atividade";
 
 export type MentorOpportunityState =
   | "prepared"
@@ -1238,7 +1241,25 @@ export type MentorOpportunityState =
   | "ignored"
   | "moot";
 
+export type MentorActivityTarget =
+  | { kind: "guiada"; topicId: number; blockId?: string }
+  | { kind: "flashcard"; cardId: number }
+  | {
+      kind: "leitura";
+      docId: string;
+      sectionIndex: number;
+      retryAfter?: string;
+    }
+  | { kind: "redacao"; essayId: number };
+
 export type MentorPreparedAction =
+  | {
+      type: "atividade";
+      target: MentorActivityTarget;
+      count: 1;
+      minutes?: number;
+      route: string;
+    }
   | {
       type: "revisao";
       revisionIds: number[];
@@ -1326,6 +1347,7 @@ export interface MentorOpportunityRecord {
     completedAt?: string;
     evaluatedAt?: string;
     completedCount?: number;
+    observation?: "retomada" | "precisa_praticar";
     comparison?: {
       before: { total: number; correct: number };
       after: { total: number; correct: number };

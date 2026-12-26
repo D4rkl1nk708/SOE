@@ -8,7 +8,16 @@ import type { CadernoVivoState } from "./useCadernoVivo";
  * autoavaliação é do aluno ("acertei / não soube"). Nunca bloqueia para sempre.
  */
 export function SectionRecallGate({ caderno }: { caderno: CadernoVivoState }) {
-  if (!caderno.recallGate) return null;
+  if (!caderno.recallGate)
+    return caderno.canRecallMentorSection ? (
+      <button
+        type="button"
+        className="m-3 min-h-11 rounded-md bg-primary px-3 text-primary-foreground"
+        onClick={caderno.openRecall}
+      >
+        Registrar recuperação da seção
+      </button>
+    ) : null;
   return (
     <div className="space-y-2.5 border-t border-border bg-secondary/20 px-4 py-4">
       <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">

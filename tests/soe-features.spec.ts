@@ -386,3 +386,59 @@ test("Monocromático persiste sem modificar a paleta da aparência Novo", async 
     "teal",
   );
 });
+
+test("Hoje abre o cartão preparado e o Mentor mostra a revisão registrada depois de reabrir", async ({
+  page,
+  request,
+}) => {
+  const front = "Pergunta sintética do Mentor " + Date.now();
+  const created = await request.post("/api/trpc/flashcard.create", {
+    data: { json: { disciplineId: 1, front, back: "Resposta fictícia" } },
+  });
+  expect(created.ok()).toBe(true);
+  const {
+    result: {
+      data: { json: card },
+    },
+  } = await created.json();
+  try {
+    await page.goto("/?no-splash");
+    const mission = page.getByRole("heading", {
+      name: "Flashcard para revisar",
+    });
+    await expect(mission).toBeVisible({ timeout: 20_000 });
+    const panel = mission.locator("xpath=../../..");
+    await panel.getByRole("button", { name: "Começar", exact: true }).click();
+    await expect(page).toHaveURL(
+      new RegExp(`/flashcards\\?cartao=${card.id}$`),
+    );
+    await expect(page.getByText(front)).toBeVisible();
+    await page.getByRole("button", { name: "Revelar Resposta" }).click();
+    await page.getByRole("button", { name: "Bom", exact: true }).click();
+    await expect(page.getByText("Sessão Finalizada!")).toBeVisible();
+    const decisions = await request.get("/api/trpc/mentor.decisionList", {
+      params: { input: JSON.stringify({ json: { limit: 50 } }) },
+    });
+    const {
+      result: {
+        data: {
+          json: { items },
+        },
+      },
+    } = await decisions.json();
+    const entry = items.find(
+      (item: any) => item.prepared?.target?.cardId === card.id,
+    );
+    expect(entry?.messageId).toBeGreaterThan(0);
+    await page.goto(`/mentor?m=${entry.messageId}&no-splash`);
+    await expect(page.getByText("Atividade concluída")).toBeVisible({
+      timeout: 20_000,
+    });
+    await page.reload();
+    await expect(page.getByText("Atividade concluída")).toBeVisible();
+  } finally {
+    await request.post("/api/trpc/flashcard.delete", {
+      data: { json: { id: card.id } },
+    });
+  }
+});

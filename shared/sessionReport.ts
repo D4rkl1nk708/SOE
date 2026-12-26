@@ -41,6 +41,7 @@ export type SessionReport = {
   topics: SessionTopicResult[];
   strengths: string[];
   weaknesses: string[];
+  outsideTopicCount?: number;
   /** Nenhuma questão nova capturada na janela da sessão. */
   noData: boolean;
 };
@@ -156,7 +157,9 @@ export type SessionAttemptLite = {
   id: string;
   topicId: number | null;
   correct: boolean;
-  createdAt: string;
+  createdAt?: string;
+  at?: string;
+  answered?: boolean;
   source?: string | null;
 };
 
@@ -191,6 +194,16 @@ export type SessionReportFromAttemptsInput = {
  * Tentativas ainda sem tópico (classificação pendente) são contadas à parte em
  * `unclassified` — entram no total de questões, mas não em nenhum tópico.
  */
+export function sessionTopicAttempts<
+  T extends { topicId?: number | null; answered?: boolean },
+>(attempts: T[], topicId?: number | null): T[] {
+  return attempts.filter(
+    (attempt) =>
+      attempt.answered !== false &&
+      (topicId == null || attempt.topicId === topicId),
+  );
+}
+
 export function buildSessionReportFromAttempts(
   input: SessionReportFromAttemptsInput,
 ): SessionReport & { unclassified: number } {
@@ -200,8 +213,13 @@ export function buildSessionReportFromAttempts(
 
   const inWindow = hasWindow
     ? input.attempts.filter((attempt) => {
-        const at = Date.parse(String(attempt.createdAt || ""));
-        return Number.isFinite(at) && at >= startMs && at <= endMs;
+        const at = Date.parse(String(attempt.createdAt || attempt.at || ""));
+        return (
+          attempt.answered !== false &&
+          Number.isFinite(at) &&
+          at >= startMs &&
+          at <= endMs
+        );
       })
     : [];
 
@@ -226,10 +244,12 @@ export function buildSessionReportFromAttempts(
     }
   >();
   let unclassified = 0;
+  let unclassifiedCorrect = 0;
 
   for (const attempt of inWindow) {
     if (attempt.topicId === null || attempt.topicId === undefined) {
       unclassified += 1;
+      if (attempt.correct) unclassifiedCorrect++;
       continue;
     }
     const topic = topicById.get(attempt.topicId);
@@ -305,7 +325,7 @@ export function buildSessionReportFromAttempts(
   }
 
   const totalQuestions = questions + unclassified;
-  const totalCorrect = correct; // tentativas sem tópico não têm acerto contabilizado no tópico
+  const totalCorrect = correct + unclassifiedCorrect;
 
   return {
     questions: totalQuestions,

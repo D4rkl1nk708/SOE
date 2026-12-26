@@ -3,7 +3,11 @@ import { trpc } from "@/lib/trpc";
 import { invalidateStudyState } from "@/lib/studyState";
 import { notify } from "@/lib/notify";
 import { toast } from "sonner";
-import { minutesSinceIso, shouldWarnNoCapture } from "@shared/sessionReport";
+import {
+  minutesSinceIso,
+  sessionTopicAttempts,
+  shouldWarnNoCapture,
+} from "@shared/sessionReport";
 import { Button } from "@/components/ui/button";
 import {
   AlertTriangle,
@@ -119,6 +123,10 @@ export function BrowserSessionLivePanel({
   });
 
   const data = activity.data;
+  const attempts = sessionTopicAttempts(data?.attempts ?? []);
+  const inTopic = sessionTopicAttempts(attempts, sessionTopicId);
+  const outsideTopic = attempts.length - inTopic.length;
+  const markedCorrect = inTopic.filter((item) => item.correct).length;
 
   // Revisão de teste concluída automaticamente: avisar com Desfazer.
   useEffect(() => {
@@ -181,9 +189,12 @@ export function BrowserSessionLivePanel({
               Captura do Browser
             </p>
             <p className="mt-0.5 text-sm font-semibold tabular-nums">
-              Contabilizadas: {data?.count ?? 0}
+              {sessionTopicId ? "No tema da sessão" : "Capturadas"}:{" "}
+              {inTopic.length}
               <span className="ml-2 text-[11px] font-normal text-muted-foreground">
-                {data ? `${data.correct} acertos · ${data.errors} erros` : ""}
+                {data
+                  ? `${markedCorrect} acertos · ${inTopic.length - markedCorrect} erros`
+                  : ""}
               </span>
             </p>
           </div>
@@ -269,6 +280,13 @@ export function BrowserSessionLivePanel({
         </p>
       )}
 
+      {outsideTopic > 0 && (
+        <p className="mt-2 text-xs text-[var(--accent-amber)]" role="status">
+          {outsideTopic} fora do tema da sessão ou aguardando classificação.
+          Essas respostas ficam no histórico de questões.
+        </p>
+      )}
+
       {idleWarning && (
         <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-500/25 bg-amber-500/5 p-2.5">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-[var(--accent-amber)]" />
@@ -317,6 +335,13 @@ export function BrowserSessionLivePanel({
                   </span>
                 )}
               </span>
+              {sessionTopicId &&
+                item.topicId != null &&
+                item.topicId !== sessionTopicId && (
+                  <span className="text-[10px] text-[var(--accent-amber)]">
+                    Outro tema
+                  </span>
+                )}
               <span className="text-[9px] uppercase tracking-wider text-muted-foreground">
                 {item.source === "manual" ? "manual" : item.source}
               </span>

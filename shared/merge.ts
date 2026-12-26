@@ -198,6 +198,21 @@ export function smartMergeDatabases(
     settingsA.studySessionLog,
     settingsB.studySessionLog,
   ).slice(-500);
+  const recallBySection = new Map<string, any>();
+  for (const recall of [
+    ...(Array.isArray(settingsA.sectionRecalls)
+      ? settingsA.sectionRecalls
+      : []),
+    ...(Array.isArray(settingsB.sectionRecalls)
+      ? settingsB.sectionRecalls
+      : []),
+  ]) {
+    if (!recall?.docId || !Number.isInteger(recall.sectionIndex)) continue;
+    const key = `${recall.docId}::${recall.sectionIndex}`;
+    const previous = recallBySection.get(key);
+    if (!previous || String(recall.createdAt) > String(previous.createdAt))
+      recallBySection.set(key, recall);
+  }
   const mergedStudyEvents = mergeActivityList(
     settingsA.studyEvents,
     settingsB.studyEvents,
@@ -284,6 +299,9 @@ export function smartMergeDatabases(
     studySessionLog: mergedStudySessionLog,
     studyEvents: mergedStudyEvents,
     mentorProactiveFeedback: mergedFeedback,
+    sectionRecalls: [...recallBySection.values()]
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+      .slice(-500),
     editalCycle:
       Array.isArray(settingsA.editalCycle) && settingsA.editalCycle.length > 0
         ? settingsA.editalCycle
@@ -884,10 +902,13 @@ export function smartMergeDatabases(
   // 8. Flashcards
   const canonicalFlashcards = new Map<string, any>();
   let nextFlashId = 1;
+  const flashRemapA = new Map<number, number>();
+  const flashRemapB = new Map<number, number>();
   const processFlashcards = (
     list: any[],
     discMap: Map<number, number>,
     topMap: Map<number, number>,
+    ids: Map<number, number>,
   ) => {
     if (!Array.isArray(list)) return;
     for (const f of list) {
@@ -908,6 +929,10 @@ export function smartMergeDatabases(
         });
       } else {
         const existing = canonicalFlashcards.get(key)!;
+        const receipt = [existing.lastReviewedAt, f.lastReviewedAt]
+          .filter(Boolean)
+          .sort()
+          .at(-1);
         const newRep = Number(f.repetitions) || 0;
         const curRep = Number(existing.repetitions) || 0;
         const newUpdated = String(f.updatedAt || "");
@@ -921,11 +946,13 @@ export function smartMergeDatabases(
             topicId: canonicalTopId || undefined,
           });
         }
+        if (receipt) canonicalFlashcards.get(key).lastReviewedAt = receipt;
       }
+      ids.set(f.id, canonicalFlashcards.get(key).id);
     }
   };
-  processFlashcards(safeA.flashcards || [], mapDiscIdA, mapTopIdA);
-  processFlashcards(safeB.flashcards || [], mapDiscIdB, mapTopIdB);
+  processFlashcards(safeA.flashcards || [], mapDiscIdA, mapTopIdA, flashRemapA);
+  processFlashcards(safeB.flashcards || [], mapDiscIdB, mapTopIdB, flashRemapB);
 
   // 9. Subjective Answers & Concept Confusions
   const canonicalSubjective = new Map<string, any>();
@@ -969,10 +996,13 @@ export function smartMergeDatabases(
 
   const canonicalEssays = new Map<string, any>();
   let nextEssayId = 1;
+  const essayRemapA = new Map<number, number>();
+  const essayRemapB = new Map<number, number>();
   const processEssays = (
     list: any[],
     discMap: Map<number, number>,
     topMap: Map<number, number>,
+    ids: Map<number, number>,
   ) => {
     if (!Array.isArray(list)) return;
     for (const e of list) {
@@ -995,7 +1025,11 @@ export function smartMergeDatabases(
           topicId: canonicalTopId,
         });
       } else {
-        const existing = canonicalEssays.get(key);
+        const existing = canonicalEssays.get(key)!;
+        const receipt = [existing.submittedAt, e.submittedAt]
+          .filter(Boolean)
+          .sort()
+          .at(-1);
         if (e.status === "corrected" && existing.status !== "corrected") {
           canonicalEssays.set(key, {
             ...e,
@@ -1015,11 +1049,13 @@ export function smartMergeDatabases(
             topicId: canonicalTopId,
           });
         }
+        if (receipt) canonicalEssays.get(key).submittedAt = receipt;
       }
+      ids.set(e.id, canonicalEssays.get(key).id);
     }
   };
-  processEssays(safeA.essays || [], mapDiscIdA, mapTopIdA);
-  processEssays(safeB.essays || [], mapDiscIdB, mapTopIdB);
+  processEssays(safeA.essays || [], mapDiscIdA, mapTopIdA, essayRemapA);
+  processEssays(safeB.essays || [], mapDiscIdB, mapTopIdB, essayRemapB);
 
   const canonicalConfusions = new Map<string, any>();
   let nextConfId = 1;
@@ -1717,6 +1753,8 @@ export function smartMergeDatabases(
     disciplines: Map<number, number>,
     revisions: Map<number, number>,
     errors: Map<number, number>,
+    flashcards: Map<number, number>,
+    essays: Map<number, number>,
   ) {
     const next = remapTopicDisc(topics, disciplines)(row);
     const prepared = row.prepared ? { ...row.prepared } : null;
@@ -1728,31 +1766,94 @@ export function smartMergeDatabases(
     if (Array.isArray(prepared.questionErrorIds))
       prepared.questionErrorIds = mapIds(prepared.questionErrorIds, errors);
     const remapRoute = (route: string) =>
-      route.replace(/([?&]topicId=)(\d+)/, (_: string, prefix: string, id: string) =>
-        prefix + (topics.get(Number(id)) ?? id),
-      ).replace(/([?&](?:revisoes|erros|errorId)=)([^&]+)/,
-        (_: string, prefix: string, ids: string) => {
-          const decoded = new URLSearchParams(`ids=${ids}`).get("ids") ?? "";
-          const map = prefix.includes("revisoes") ? revisions : errors;
-          return prefix + encodeURIComponent(mapIds(decoded.split(",").map(Number), map).join(","));
-        },
-      );
-    if (typeof prepared.route === "string") prepared.route = remapRoute(prepared.route);
+      route
+        .replace(
+          /([?&]topicId=)(\d+)/,
+          (_: string, prefix: string, id: string) =>
+            prefix + (topics.get(Number(id)) ?? id),
+        )
+        .replace(
+          /([?&](?:revisoes|erros|errorId)=)([^&]+)/,
+          (_: string, prefix: string, ids: string) => {
+            const decoded = new URLSearchParams(`ids=${ids}`).get("ids") ?? "";
+            const map = prefix.includes("revisoes") ? revisions : errors;
+            return (
+              prefix +
+              encodeURIComponent(
+                mapIds(decoded.split(",").map(Number), map).join(","),
+              )
+            );
+          },
+        );
+    if (typeof prepared.route === "string")
+      prepared.route = remapRoute(prepared.route);
+    if (prepared.type === "atividade" && prepared.target) {
+      const target = { ...prepared.target };
+      const id =
+        target.kind === "flashcard"
+          ? flashcards.get(target.cardId)
+          : target.kind === "redacao"
+            ? essays.get(target.essayId)
+            : target.kind === "guiada"
+              ? topics.get(target.topicId)
+              : undefined;
+      if (target.kind === "leitura") return { ...next, prepared };
+      if (id == null) {
+        if ("cardId" in target) target.cardId = 0;
+        if ("essayId" in target) target.essayId = 0;
+        if ("topicId" in target) target.topicId = 0;
+        return {
+          ...next,
+          state: row.state === "accepted" ? row.state : "expired",
+          prepared: { ...prepared, target },
+        };
+      }
+      if (target.kind === "guiada") target.topicId = id;
+      if (target.kind === "flashcard") {
+        target.cardId = id;
+        prepared.route = `/flashcards?cartao=${id}`;
+      }
+      if (target.kind === "redacao") {
+        target.essayId = id;
+        prepared.route = `/question-session?redacao=${id}`;
+      }
+      const key =
+        typeof row.key === "string"
+          ? row.key.replace(/^([^:]+):\d+:/, `$1:${id}:`)
+          : row.key;
+      return { ...next, key, prepared: { ...prepared, target } };
+    }
+
     if (!row.candidateKey) return { ...next, prepared };
-    const remapSubjects = (value: string) => value.replace(/(topic|discipline):(\d+)/g,
-      (_: string, kind: string, id: string) =>
-        `${kind}:${(kind === "topic" ? topics : disciplines).get(Number(id)) ?? id}`,
-    );
+    const remapSubjects = (value: string) =>
+      value.replace(
+        /(topic|discipline):(\d+)/g,
+        (_: string, kind: string, id: string) =>
+          `${kind}:${(kind === "topic" ? topics : disciplines).get(Number(id)) ?? id}`,
+      );
     const candidateKey = remapSubjects(row.candidateKey);
     try {
       const [signal, subjects, ids, value, number, route] = JSON.parse(row.key);
-      if (signal === row.candidateKey && Array.isArray(subjects) && Array.isArray(ids) && typeof route === "string") {
+      if (
+        signal === row.candidateKey &&
+        Array.isArray(subjects) &&
+        Array.isArray(ids) &&
+        typeof route === "string"
+      ) {
         return {
-          ...next, candidateKey, prepared,
+          ...next,
+          candidateKey,
+          prepared,
           key: JSON.stringify([
-            candidateKey, subjects.map(remapSubjects).sort(),
-            mapIds(ids, Array.isArray(prepared.revisionIds) ? revisions : errors).sort((a, b) => a - b),
-            value, number, remapRoute(route),
+            candidateKey,
+            subjects.map(remapSubjects).sort(),
+            mapIds(
+              ids,
+              Array.isArray(prepared.revisionIds) ? revisions : errors,
+            ).sort((a, b) => a - b),
+            value,
+            number,
+            remapRoute(route),
           ]),
         };
       }
@@ -1775,7 +1876,10 @@ export function smartMergeDatabases(
         ? `key:${row.key}`
         : `raw:${row.id ?? ""}:${row.createdAt ?? ""}:${row.kind ?? ""}`,
     (a, b) => {
-      const chosen = a.reactionAt || b.reactionAt ? chooseMentorReaction(a, b) : chooseMentorOpportunity(a, b);
+      const chosen =
+        a.reactionAt || b.reactionAt
+          ? chooseMentorReaction(a, b)
+          : chooseMentorOpportunity(a, b);
       const progress = preferredMentorProgress(a.progress, b.progress);
       return progress ? { ...chosen, progress } : chosen;
     },
@@ -1786,6 +1890,8 @@ export function smartMergeDatabases(
         mapDiscIdB,
         revisionRemapB,
         errorRemapB,
+        flashRemapB,
+        essayRemapB,
       ),
       messageId:
         row.messageId != null
@@ -1799,6 +1905,8 @@ export function smartMergeDatabases(
         mapDiscIdA,
         revisionRemapA,
         errorRemapA,
+        flashRemapA,
+        essayRemapA,
       ),
   );
   const opportunitiesByMessage = new Map(
